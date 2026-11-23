@@ -1647,6 +1647,14 @@ jobs:
           npm run type-check
           npx vitest run src/integrations/claude-memory.test.ts src/integrations/claude-memory-runner.test.ts
           npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.13.0"
+          package-manager-cache: false
+      # Build tools run above on the development runtime; the packed SDK runs at its floor.
+      - name: Distribution and packed consumers on minimum Node
+        working-directory: sdk/typescript
+        run: npm run test:dist
 
   sdk-python-adapters:
     needs: validate-ref
