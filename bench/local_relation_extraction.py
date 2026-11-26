@@ -14,8 +14,10 @@ Arms (`--arms`, comma-separated):
           pipeline end to end; its scores say nothing about unseen notes.
   spans   a span model for entities and a relation model over their pairs,
           both zero-shot on the declared types (`--span-model`,
-          `--relation-model`). Needs `pip install gliner glirel` and the model
-          files, from the hub or from a local directory.
+          `--relation-model`). Needs `pip install gliner glirel loguru
+          sentencepiece protobuf "huggingface_hub<1" "transformers<5"` (the
+          relation model's loader predates the newer hub client) and the
+          model files, from the hub or from a local directory.
   chat    a local chat model behind an OpenAI-compatible endpoint
           (`--chat-base-url`, `--chat-model`), asked for the declared types as
           JSON. Its compute is the model server's, so memory is not reported.
