@@ -31,6 +31,36 @@ the scorer counted. “All” means the complete published split; “sample” o
 the stated selection. Answer scores are comparable only when reader and judge are held
 constant; retrieval scores are not answer accuracy or issue-resolution rates.
 
+### Scoped glossary retrieval on BGE-small
+
+A reader with grants in two namespaces requested evidence for a shared report in one of them.
+The reporting fixture contained four short source documents. Both arms used hybrid search
+and could return two passages totalling at most 240 characters. The glossary arm also looked
+up exact aliases and searched for their reviewed source passages. The [run records](../../bench/results/glossary_retrieval.jsonl)
+include the expected and observed locators, text, glossary revisions and client elapsed times.
+The deployment used local BGE-small (384 dimensions) and ClickHouse 26.11.2.4 on one host.
+
+| Query state                      | All required, off / on | Extra or wrong passages, off / on |
+| -------------------------------- | ---------------------: | --------------------------------: |
+| Alias absent from source         |              0/6 · 6/6 |                            12 · 6 |
+| Two applicable meanings          |              6/6 · 6/6 |                             0 · 0 |
+| No alias in question             |              6/6 · 6/6 |                             6 · 6 |
+| Alias after glossary replacement |              6/6 · 6/6 |                             6 · 6 |
+
+Complete retrieval rose from 18/24 to 24/24. Extra passages fell from 24 to 18.
+Client p95 (nearest rank) rose from 566.676 to 1,234.636 ms, including all glossary
+and source lookups. Eighteen enabled requests returned a glossary-marked passage.
+The six repeats per state alternated arm order. Grouping pairs by their three distinct
+question texts gives a 95% paired bootstrap interval of 0 to +50 percentage points for
+complete retrieval (10,000 resamples, seed 7). All six gains came from one alias.
+
+Keep the option experimental. This fixture tests passage retrieval using fixed labels.
+It provides no answer-quality, production-latency or independent-corpus estimate.
+The untimed checks covered the reviewed chunk in a multi-chunk source, clarification
+when alternatives exceeded the budget, grant revocation, source replacement and erasure.
+If a source is erased before its independently owned glossary link, the curator must still
+remove the stored link. See the [setup and reproduction command](./running.md#scoped-glossary-retrieval).
+
 ### Published benchmark protocol index
 
 Use this table to establish exactly what each published number measures before comparing

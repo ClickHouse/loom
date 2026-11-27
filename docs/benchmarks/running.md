@@ -12,6 +12,60 @@ virtualenv on the path, the harness silently runs that checkout's code. The `mak
 targets set `PYTHONPATH` this way (`BENCH_PYTHON` in the `Makefile`), and the commands
 below assume it is exported. `python bench/<name>.py --help` lists a harness's flags.
 
+## Scoped glossary retrieval
+
+The glossary experiment reads reviewed aliases in a single collection. Each link names a
+source URI, document revision and chunk index. Both arms call `knowledge.search` in hybrid
+mode. An exact alias match adds a search for its canonical term under the same reader and
+namespace. The glossary arm marks only the reviewed source chunk. When an ambiguous term
+cannot fit all its supported alternatives, or a reviewed alternative cannot be verified,
+the result requests clarification before returning evidence.
+
+Use a disposable, authenticated deployment. The script uses the operator CLI in the same
+checkout to mint expiring fixture credentials. The CLI needs the server's signing secret and
+access to its ClickHouse. The experiment uses a local CPU embedder and makes no LLM calls.
+The following Linux commands run from the repository root in a clean checkout, with the
+listed loopback ports free. Keep the environment in the same shell.
+
+```bash
+uv sync --frozen --python 3.12 --extra local-embedder
+export LOOM_CH_CONTAINER=ch-glossary LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000
+export LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server@sha256:7175c09031a599d17b43046abe3c79a70bd4263f77e4a8991286b4fc4886b1b0
+bash dev/ci_start_clickhouse.sh
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
+export LOOM_AUTH_REQUIRED=true LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_EMBEDDING_MODEL=local:bge-small LOOM_EMBEDDING_DIM=384 LOOM_LLM_PROVIDER=fake
+export LOOM_LOCAL_EMBEDDING_MODEL_DIR="$PWD/.venv/models" LOOM_BACKGROUND_WORKERS=off
+export LOOM_INSTANCE_LABEL=iso:glossary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"
+.venv/bin/python -m server.embedding.local_models fetch bge-small
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
+  kill -0 "$server_pid" || exit 1
+  sleep 2
+done
+.venv/bin/python -m bench.glossary_retrieval --base-url http://127.0.0.1:7790 \
+    --repeats 6 --out /tmp/glossary_retrieval.jsonl
+```
+
+The first JSONL record contains the instrument, budgets, lifecycle checks and arm summaries.
+Each following record contains one timed query, the expected and returned passages, and
+any clarification. An empty response or clarification counts as an incomplete hit.
+The scorer matches namespace, URI, revision, chunk index and text. It rejects a citation
+outside the audience or an invalid glossary marker. The run creates a fresh org and
+erases its two fixture namespaces on exit.
+
+The checks also exercise a multi-chunk source, three meanings under a two-passage budget,
+collection grant revocation and two independent erasure owners. The curator owns the
+glossary and is the only writer to it. It removes _all_ links to a retiring URI and
+can repeat that step if interrupted. If the source disappears first, retrieval rechecks the
+authorized live evidence on every request; the curator still has to remove the stored
+link. This protocol relies on the operator supplying the retired URI. It does not install
+an automatic erasure callback or coordinate concurrent glossary editors.
+
+See the [measured results](./results.md#scoped-glossary-retrieval-on-bge-small).
+
 ## 1. Prepare a server with real providers
 
 A bench on fake providers measures nothing
