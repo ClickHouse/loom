@@ -465,10 +465,15 @@ See [code index repositories](../features/code-index/repositories.md).
 ## Restricted namespaces (`classification=restricted`)
 
 A namespace whose directory row or effective code repository classification is
-`restricted` switches automatic access off. For an operator-configured repository,
-a persisted `code.repo.set_access` row overrides the configured classification and
-join policy. Widening to `standard` requires confirmation and the caller's own live
-admin grant. A read or write on a restricted namespace passes only when **all** hold:
+`restricted` switches automatic access off. With `LOOM_CODE_SELF_SERVICE_ENABLED=true`,
+for an operator-configured repository a persisted `code.repo.set_access` row overrides
+the configured classification and join policy. With self-service disabled, the
+repository registry row does not override static configuration. A restricted directory
+row or effective repository configuration still restricts access. When widening to
+`standard`, update the static configuration too if self-service is disabled and the
+entry is statically restricted. Widening through `code.repo.set_access` requires
+confirmation and the caller's own live admin grant. A read or write on a restricted
+namespace passes only when **all** hold:
 
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`

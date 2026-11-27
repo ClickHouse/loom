@@ -175,7 +175,11 @@ The base URL is the API root; Loom appends `/embeddings`. Use HTTPS for remote
 services. HTTP is supported for private self-hosted endpoints, but transmits the
 key and content unencrypted. Compatibility requires indexed float-array responses
 with the configured width; a provider using a different API needs its own adapter.
-Changing the endpoint, model or width requires rebuilding existing embeddings.
+Rebuild existing embeddings when changing the embedding space. If a replacement
+endpoint serves different weights under the same model ID, configure it to expose
+a distinct model ID and use that ID for the rebuild. The re-embed command skips rows
+already labeled with the configured model ID; changing only the endpoint does not
+rewrite those rows, even if the vectors differ at the same width.
 
 With only Anthropic API access, configure the bundled semantic embedder with
 `LOOM_EMBEDDING_PROVIDER=local`, `LOOM_EMBEDDING_MODEL=local` and
@@ -749,6 +753,8 @@ To check the LLM, use
 `synthesize: true` and `no_cache: true`. When `LOOM_READS_LLM_FREE=true`, this
 request returns HTTP 409 `READS_LLM_FREE` without synthesis. A spend cap can skip
 synthesis while retrieval still returns results. An abstention can also skip synthesis.
+The probe bypasses answer cache reads, but Loom can still store an eligible answer.
+Use a separate indexed test namespace if the probe must not affect shared cache entries.
 Use the response's `X-Trace-Id` to find a successful [generation span](../features/observability/telemetry.md#traces-and-logs)
 for the intended provider and model with `loom.llm.stage=code_answer`. A request span
 alone does not prove the model ran, and a successful call before synthesis verifies

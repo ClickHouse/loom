@@ -63,12 +63,15 @@ synthesis. With `LOOM_READS_LLM_FREE=true`, the request returns HTTP 409
 while still returning retrieval results. Check those policies before diagnosing a
 missing span as a provider failure. This probe can incur model charges.
 
-A grounded answer returns `answer` and `citations`; an unanswerable question can return
-`abstain` and `abstain_reason`. With cache lookup enabled, a matching cached synthesized
-answer can still be returned. Set `synthesize: false` and `no_cache: true` to retrieve
-citations without fresh synthesis or a cached answer. Retrieval can still use the
-query-embedding cache. The [code operation reference](../reference/operations/code.md#codeask)
-gives the full contract.
+A grounded answer returns `answer`. Its `citations` contain indexed file ranges, so
+an answer based only on pull-request or issue history can have no file citations. Use
+`code.search` to retrieve the underlying history record rather than treating an empty
+`citations` list as an abstention. An unanswerable question can return `abstain` and
+`abstain_reason`. With cache lookup enabled, a matching cached synthesized answer can
+still be returned. Set `synthesize: false` and `no_cache: true` to retrieve evidence
+without fresh synthesis or a cached answer. Retrieval can still use the query-embedding
+cache. The [code operation reference](../reference/operations/code.md#codeask) gives
+the full contract.
 
 Use `as_of` when available to check the indexed branch and commit behind the result.
 Check `abstain`, `partial` and their reasons before displaying an answer. To test
@@ -83,15 +86,16 @@ it cannot retrieve those citations. [Index freshness](../features/code-index/fre
 | ---------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Triage agent     | `code.search` for the symptom, then `code.symbol` and `code.callers` for the relevant definition              | Cited implementation and callers that explain the reported path            |
 | Design assistant | `code.impact` for a proposed symbol change and [linked team decisions](../use-cases/memory-linked-to-code.md) | Affected definitions, test mappings and lessons with their freshness state |
-| Team chatbot     | `code.ask` for a cited answer, or `code.search` for the application's own reader                              | Source ranges supporting each claim, or an explicit abstention             |
+| Team chatbot     | `code.ask` for an answer, or `code.search` for the application's own reader                                   | Supporting file ranges or history records, or an explicit abstention       |
 
 When a chatbot replies in a shared channel, every evidence source must be readable by
-both the questioner and every reader of the reply. That includes repositories and
-any memory namespaces available to `code.ask` synthesis. Checking the repository
-alone is not enough, even for a fresh answer. If the host cannot verify the scope of
-all synthesis inputs, retrieve only from explicitly authorized sources and synthesize
-in the host using only that evidence. If the host cannot establish that scope either,
-reply privately with separate authorization or abstain. See
+both the questioner and every reader of the reply. That includes repositories,
+linked trackers, and any memory namespaces available to `code.ask` synthesis.
+File citations do not show which tracker facts or memories the synthesizer saw.
+If the host cannot verify the scope of all synthesis inputs, retrieve only from
+explicitly authorized sources and synthesize in the host using only that evidence.
+If the host cannot establish that scope either, reply privately with separate
+authorization or abstain. See
 [audience-scoped retrieval](audience-scoped-retrieval.md) for the host-side pattern.
 
 The answer concerns the indexed branch, not an uncommitted local checkout. Check
@@ -202,7 +206,8 @@ For issue-resolution comparisons, give both arms the same public issue, historic
 base, tools for local work, test access and execution budgets. Keep reference fixes
 and hidden tests out of the checkout and out of retrievable evidence. Apply the same
 task cutoff to Loom's indexed source and Git, pull-request and tracker history, shared
-memory, and cached answers. If you cannot rule out access to the reference fix, label
-the result as an upper bound, not a clean comparison. Count test-gate overhead, backend
-model usage and failed or unused tools. Zero tool use is a tool-adoption result and must
-remain in the report. See [benchmark methodology](../benchmarks/methodology.md).
+memory, and cached answers. Mark any pair where either arm may have seen the reference
+fix as contaminated. Report it separately and rerun both arms with isolated evidence
+before using that task in a comparison. Count test-gate overhead, backend model usage
+and failed or unused tools. Zero tool use is a tool-adoption result and must remain in
+the report. See [benchmark methodology](../benchmarks/methodology.md).
