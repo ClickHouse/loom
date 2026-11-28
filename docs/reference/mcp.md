@@ -36,9 +36,11 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   plane, for a plugin installed in that mode. `memory` lists the toolset without
   its `code.*` tools and loads none up front. `code` lists the `code.*` tools
   alone, with the repository header or without it, and no prompt and no
-  resource. The startup paragraph says that plane's sentence. `both`, any other
-  value, and a `mode` beside another profile change nothing. The lists follow
-  the URL alone, so a shared cache may keep them.
+  resource. The startup paragraph says that plane's sentence, and in `code` it is
+  the whole of the instructions: the caller's authored profile is not read. The
+  value is trimmed and read in any case. `both`, any other value, and a `mode`
+  beside another profile change nothing. The lists follow the URL alone, so a
+  shared cache may keep them.
 
 Compact coding connections describe the common source workflows in the
 startup instructions. Find the other tools through discovery. When the `coding`
@@ -115,8 +117,8 @@ Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
 sessions with different default bindings. When a call needs a namespace
 argument, the instructions name the available namespaces. Authored profiles
-remain in the instructions. Usage hints are available in tool results and
-through `mentor.brief`.
+remain in the instructions, except on a plugin connection in code mode. Usage
+hints are available in tool results and through `mentor.brief`.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,

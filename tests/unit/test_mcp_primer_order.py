@@ -141,11 +141,10 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     """The paragraph names only tools the mode lists: the two sentences of the full
     paragraph, one each, so each mode's text is shorter than it."""
     both, memory, code = (
-        _split(
-            asyncio.run(
-                mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
-            )
-        )[0].strip()
+        # the profile follows the paragraph, in every mode but code
+        asyncio.run(mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile))
+        .partition("**My always-loaded context")[0]
+        .strip()
         for profile in ("plugin", "plugin-memory", "plugin-code")
     )
     assert both == f"{code} {memory}"
@@ -166,6 +165,31 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     # only a mode that lists a memory or tracker call is told to name its namespace
     assert "pass `namespace` (`code-a`, `mem-b`)" in texts["plugin-memory"]
     assert "namespace" not in texts["plugin-code"]
+
+
+def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[Any]) -> None:
+    """Code mode reads no memory: its sentence is the whole text and the caller's
+    profile is not rendered. Every other plugin connection ends with the profile, and
+    so does a toolset with no `coding` part, which keeps its own rules."""
+
+    def text(toolset: str, profile: str) -> str:
+        return asyncio.run(
+            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+        )
+
+    code = text("coding", "plugin-code")
+    assert code.startswith("Use Loom first for unchanged indexed code")
+    assert "be terse." not in code and "always-loaded context" not in code
+    assert wired_caller == []  # no profile render, so no restricted-access check
+    assert not mcp_primer.inlines_profile("coding", "plugin-code")
+    for toolset, profile in (
+        ("coding", "plugin"),
+        ("coding", "plugin-memory"),
+        ("core", "plugin-code"),
+    ):
+        assert "be terse." in _split(text(toolset, profile))[1], (toolset, profile)
+        assert mcp_primer.inlines_profile(toolset, profile), (toolset, profile)
+    assert not mcp_primer.inlines_profile("assistant", None)
 
 
 def test_compact_coding_primer_preserves_scope_and_profile() -> None:
