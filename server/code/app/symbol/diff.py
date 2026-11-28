@@ -273,7 +273,11 @@ class _FileSpans:
         the innermost definition that holds both. The added text can say more: decorators
         edit the definition that starts below them, and in an indented language a run as
         deep as the line above continues the definition that line ends. Text added
-        directly above a definition is otherwise a new one, which the index does not hold."""
+        directly above a definition is otherwise a new one, which the index does not hold.
+        A shallower run after a definition's last line is not placed: a row carries no
+        column, so the run may be that definition's (a statement after its last nested
+        block) or an outer one's (a method appended to a class that ends on the same
+        line), and it counts as a changed line in no definition."""
         if ins.decorates and ins.after + 1 in self.starts:
             return self.starts[ins.after + 1]
         if self.indented and ins.continues and ins.after in self.ends:

@@ -232,6 +232,24 @@ def test_added_text_places_an_insertion_the_line_numbers_cannot() -> None:
     assert [r["qualified_name"] for r in touched] == ["m::C"]
 
 
+def test_a_shallower_run_after_a_definitions_last_line_is_not_placed() -> None:
+    """A class and its last method end on one line. Text added below it and indented less
+    than it may be the method's (after a nested block) or the class's (a new method): the
+    rows carry no column to tell, so the run touches neither and is counted."""
+    rows = [_row("c", "m::C", 10, 20, "class"), _row("a", "m::C::last", 12, 20, "method")]
+
+    def touched(body: str) -> tuple[list[str], int]:
+        added = body.count("\n+")
+        diff = f"+++ b/pkg/m.py\n@@ -20,2 +20,{2 + added} @@ class C:\n{body}"
+        found, _, unmapped = _touched_rows_for_diff(rows, _parse_unified_diff_full(diff)[2])
+        return [r["qualified_name"] for r in found], unmapped
+
+    assert touched("         return 1\n+\n+    def added(self):\n+        return 2\n \n") == ([], 1)
+    assert touched("             do(x)\n+        return 1\n \n") == ([], 1)
+    # as deep as the line above: the method's
+    assert touched("         return 1\n+        x = 2\n \n") == (["m::C::last"], 0)
+
+
 def test_lines_in_no_definition_are_counted_and_a_header_does_not_claim_them() -> None:
     # module level, after C: the header names the function above, whose body ended
     assert _touched(Hunk("as_sql", ((64, 65),), (Insertion(66),))) == ([], 3)
