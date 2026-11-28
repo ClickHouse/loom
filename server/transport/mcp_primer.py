@@ -562,8 +562,8 @@ async def _initialize_instructions(
     paragraph, since its hooks carry the routing. Clients control display and
     context limits. The profile comes only with a verified
     bearer: an anonymous probe (discovery_only / open modes) must not read
-    profile content. A plugin's connection in code mode reads no memory, so its
-    paragraph is the whole text (`inlines_profile`).
+    profile content. A plugin's connection in code mode reads no memory at
+    `initialize`, so its paragraph is the whole text (`inlines_profile`).
     """
     from server.settings import settings
 
@@ -607,7 +607,7 @@ async def _initialize_instructions(
 def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
     """Whether a verified caller's `initialize` ends with their authored profile: not
     the assistant's, and not a coding-agent plugin's in code mode, which reads no
-    memory."""
+    memory at `initialize`."""
     if assistant_connection(toolset):
         return False
     return not (_plugin_connection(schema_profile) and code_only_listing(toolset, schema_profile))

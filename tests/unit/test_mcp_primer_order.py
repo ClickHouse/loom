@@ -199,9 +199,9 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
 
 
 def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[Any]) -> None:
-    """Code mode reads no memory: its sentence is the whole text and the caller's
-    profile is not rendered. Every other plugin connection ends with the profile, and
-    so does a toolset with no `coding` part, which keeps its own rules."""
+    """Code mode reads no memory at `initialize`: its sentence is the whole text and the
+    caller's profile is not rendered. Every other plugin connection ends with the
+    profile, and so does a toolset with no `coding` part, which keeps its own rules."""
 
     def text(toolset: str, profile: str) -> str:
         return asyncio.run(
