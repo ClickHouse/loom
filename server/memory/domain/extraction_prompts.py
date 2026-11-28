@@ -1987,7 +1987,7 @@ FIX RECORD, ONE PER SESSION. This session's tool calls show that it
 edited files and that its tests passed afterwards. Besides the facts
 above, emit exactly ONE fact that records the change. It is the only
 exception to "what this session changed":
-  "tags": ["fix-record", "code"] and "key": "fix_record";
+  "tags": ["fix-record", "code"], and a "key" as for any other fact;
   "value": two sentences and nothing else. First the cause: what in the
     code as it was BEFORE the edits was wrong or missing, and what
     that made happen. Then "Fixed in" and every definition the

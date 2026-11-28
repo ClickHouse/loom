@@ -11,10 +11,10 @@ The record is written only for a session whose observations show an edit and, af
 last edit, a test run that passed. The extractor is then asked for one fact that states
 the cause and names the changed definitions beside their files, which is what the code
 link pass links a memory by; `settle` keeps at most one, checks it against the edits,
-keys it by the definitions it names and ends it with the commands that passed. A run
-whose result the observation does not show (its output was cut before the summary)
-counts as no pass: a record that claims a pass nobody saw costs the next session more
-than a missing one.
+keys it by the definitions it names and ends it with the commands that passed. A record
+it leaves out stays as its cause, an ordinary fact. A run whose result the observation
+does not show (its output was cut before the summary) counts as no pass: a record that
+claims a pass nobody saw costs the next session more than a missing one.
 """
 
 from __future__ import annotations
@@ -48,14 +48,21 @@ _TEST_RUNNER = re.compile(
     r"|(?:mvn|mvnw|gradle|gradlew)\s[^|;&\n]*\btest|rspec|phpunit|dotnet\s+test"
     r")(?=$|[\s;&|)\"'])"
 )
-# The summary line a runner ends a clean run with.
+# The summary a runner closes a clean run with. A line it prints for one test, file or
+# package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
+# may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.
 _PASSED = re.compile(
-    r"^\s*(?:=+ )?(?:\d+ passed\b|OK\b|ok\s+\S+|PASS\b|test result: ok\b"
-    r"|Tests:\s+\d+ passed\b|\d+ passing\b|# fail 0\b|\d+ examples?, 0 failures\b)",
+    r"^\s*(?:=+ )?(?:\d+ passed\b|OK(?: \([^)\n]*\))?[ \t\r]*$|# fail 0\b"
+    r"|Tests:\s+(?:\d+ \w+, )*\d+ passed\b|\d+ examples?, 0 failures\b)",
     re.M,
 )
+# A summary a failure may still follow (one per test binary, a passing count ahead of
+# the failing one): a pass only in an output stored whole.
+_PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
+# Where a client or the server cut an output it stored.
+_CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 _FAILED = re.compile(
-    r"\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*(?:FAILED|FAIL)\b"
+    r"\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
     r"|\b(?:failures|errors)=[1-9]|test result: FAILED|# fail [1-9]"
     r"|Traceback \(most recent call last\)|No module named ",
     re.M,
@@ -108,7 +115,9 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     output = "\n".join(text for text in streams if text) or payload
     if _FAILED.search(output):
         return command, False
-    return command, True if _PASSED.search(output) else None
+    whole = not _CUT.search(output)
+    passed = _PASSED.search(output) or (whole and _PASSED_SO_FAR.search(output))
+    return command, True if passed else None
 
 
 def session_activity(steps: Sequence[Mapping[str, Any]]) -> Activity | None:
@@ -137,54 +146,76 @@ def is_fix_record(fact: Mapping[str, Any]) -> bool:
 def _names_edit(files: Sequence[str], edited: Sequence[str]) -> bool:
     """Whether one of `files` (as a record writes them, relative to the repository) is
     one of the `edited` paths (as the tool was given them, often absolute)."""
-    return any(e == f or e.endswith("/" + f) for f in files for e in edited)
+    paths = [e.replace("\\", "/") for e in edited]
+    return any(e == f or e.endswith("/" + f) for f in files for e in paths)
 
 
-def _definitions(value: str) -> list[str]:
-    """The definitions a record's "Fixed in" clause names, in one order for every wording."""
-    clause = value[m.end() :] if (m := _FIXED_IN.search(value)) else value
+def _parts(value: str) -> tuple[str, str]:
+    """The cause a record states and its "Fixed in" clause: the text before and after
+    the last "Fixed in", since a cause may hold the phrase too ("a regression of the bug
+    fixed in `load_rows`"). A value without the phrase is both."""
+    found = list(_FIXED_IN.finditer(value))
+    return (value[: found[-1].start()], value[found[-1].end() :]) if found else (value, value)
+
+
+def _definitions(clause: str) -> list[str]:
+    """The definitions a "Fixed in" clause names, in one order for every wording."""
     return sorted({m.name.lower() for m in mentions(clause, cap=64) if not m.in_prose})
 
 
-def record_key(value: str) -> str:
-    """The key of a record: the definitions it names, so a record for the same
-    definitions has the same key in any session. Their names as far as the key has room,
-    then a hash of all of them, so two long lists never share a key."""
-    names = _definitions(value)
+def record_key(value: str, repository: Sequence[str] = ()) -> str:
+    """The key of a record: the definitions it fixed, so a record of the same change
+    has the same key in any session and wording. Their names as far as the key has room,
+    then a hash of all of them, of the files the clause names them in (the files of the
+    whole value when it names none) and of the `repository` tags of the capture: two
+    long lists never share a key, nor does one name in two files or two repositories."""
+    clause = _parts(value)[1]
+    names = _definitions(clause)
+    files = detect_value_files(clause) or detect_value_files(value)
     slug = re.sub(r"[^a-z0-9]+", "_", "_".join(names)).strip("_")[:_SLUG_CHARS].rstrip("_")
-    digest = hashlib.sha256("\n".join(names).encode()).hexdigest()[:8]
+    identity = [*names, "", *sorted(files), "", *sorted(repository)]
+    digest = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:8]
     return f"{KEY_PREFIX}{slug}_{digest}"
 
 
-def _refused(value: str, files: Sequence[str], activity: Activity) -> str:
+def _refused(value: str, files: Sequence[str], activity: Activity | None) -> str:
     """Why a record is not written; '' when it may be."""
+    if activity is None:
+        return "no edit with a passing test run"
     if _PATCH_TEXT.search(value):
         return "patch text"
     if not _names_edit(files, activity.edited):
         return "names no edited file"
-    if not _definitions(value):
+    if not _definitions(_parts(value)[1]):
         return "names no definition"
     return ""
 
 
+def _cause_fact(fact: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A record that is not written, as the ordinary fact its cause is: the text before
+    "Fixed in", without the record's tag. None when it states no cause."""
+    cause = _parts(str(fact.get("value") or ""))[0].strip().rstrip(",;:")
+    tags = [t for t in fact.get("tags") or [] if str(t).lower() != FIX_RECORD_TAG]
+    return {**fact, "value": cause, "tags": tags} if cause else None
+
+
 def settle(
-    facts: Sequence[Mapping[str, Any]], activity: Activity | None
+    facts: Sequence[Mapping[str, Any]],
+    activity: Activity | None,
+    repository: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """`facts` with at most one fix record, and the records left out, each with the
     reason under `_fix_record`. Without an `activity` none is kept. The record kept is
     the last that names a file the session edited and a definition and quotes no patch
     (a long session is extracted in segments, and its last one holds the summary); it
-    gets its key, the files its own text names, and the test commands that passed as
-    its last sentence."""
-    if activity is None:
-        unseen = {"_fix_record": "no edit with a passing test run"}
-        return (
-            [dict(f) for f in facts if not is_fix_record(f)],
-            [{**f, **unseen} for f in facts if is_fix_record(f)],
-        )
+    gets its key (`record_key`, with the capture's `repository` tags), the files its own
+    text names, and the test commands that passed as its last sentence. A record left
+    out stays in its place as its cause (`_cause_fact`): the extractor was told to state
+    the cause nowhere else."""
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     chosen = False
+    ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in activity.commands) if activity else ""
     for fact in reversed(facts):
         if not is_fix_record(fact):
             kept.append(dict(fact))
@@ -194,14 +225,15 @@ def settle(
         why = _refused(value, files, activity) or ("a later record is kept" if chosen else "")
         if why:
             dropped.append({**fact, "_fix_record": why})
+            if cause := _cause_fact(fact):
+                kept.append(cause)
             continue
         chosen = True
-        ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in activity.commands)
         ending = "" if value.endswith((".", "!", "?")) else "."
         kept.append(
             {
                 **fact,
-                "key": record_key(value),
+                "key": record_key(value, repository),
                 "value": f"{value}{ending} Tests passed after the change: {ran}.",
                 "files": files,
             }

@@ -134,12 +134,28 @@ passed after the change: `pytest tests/test_parse.py -q`.
 
 A session capture holds what the user and the assistant said and no tool call, so whether
 the session edited a file and which command ran its tests is read from the session's tool
-observations (`observe.record`, which the plugins send after each tool call). The record
-is written only when they show an edit and, after the last edit, a test run whose latest
-output ends in a runner's clean summary (`2 passed`, `OK`, `test result: ok`). A session
-that edited nothing, whose last run failed, whose last run's summary is not in the stored
-output (the plugins store the first 800 characters of a command's output), or that sent
-no observations gets no record, and its extraction prompt is the one above, unchanged.
+observations (`observe.record`, which the plugins send after each tool call), in the order
+they were recorded. The record is written only when they show an edit and, after the last
+edit, a test run whose latest output holds the summary a runner closes a clean run with:
+`2 passed`, unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`. A
+line a runner prints for one test, file or package (`ok 1 - adds`, `PASS src/a.test.js`,
+`ok  pkg/a 0.2s`) is not one, since a failure may follow it. `test result: ok` and
+`3 passing`, which a failure may follow too, count only when the stored output was not
+cut. A session gets no record, and its extraction prompt is the one above, unchanged,
+when:
+
+- it edited nothing, its last test run failed, or it sent no observations;
+- the summary of its last run is not in the stored output (the plugins store the first
+  800 characters of a command's output);
+- its runner prints no closing summary for the run (`go test` prints one line per
+  package).
+
+Only an edit made through an edit tool counts as one. A file changed through the shell
+(`sed -i`, `git apply`, `git checkout`) is not seen: a session that edits only that way
+gets no record, and after a shell change that follows the last passing run the record
+still says the tests passed. Two tool calls recorded in the same second are read in the
+order they were written until `observe.crystallize` queues them, and in no known order
+after it.
 
 For a session that qualifies, the extraction call is asked for one fact tagged
 `fix-record`: the cause in the code as it was before the edits, then "Fixed in" and each
@@ -147,22 +163,30 @@ changed definition in backticks beside its file. The record is then checked and 
 without a model:
 
 - at most one per session, the last one the extractor wrote;
-- it names a file the session edited and at least one definition, and holds no code
-  fence and no diff line;
+- it names a file the session edited and at least one definition in backticks, and holds
+  no code fence and no line that starts with `-` or `+`;
 - its `files` are the paths its own text names, so the
   [code link pass](../../use-cases/memory-linked-to-code.md) links it to the definitions
   in them, follows their renames and marks it when they change;
-- its key is `fix_record_` and the definitions after "Fixed in", so a record for the same
-  definitions has the same key in every session;
+- its key is `fix_record_`, the definitions after the last "Fixed in", and a hash of
+  them, of the files that clause names and of the capture's `repo:` tags (its `project:`
+  tags when it has none): a record of the same change has the same key in every session,
+  and the same name in another file or repository has another;
 - its last sentence lists up to three test commands that passed after the last edit, as
   the session ran them.
 
-When another session of the same agent and user already holds a served record under that
-key, the new one is not written and the stored memory gets one `evidence` usage event.
+A record that fails a check is not written. Its cause, the text before "Fixed in", stays
+among the capture's facts as an ordinary one, since the extractor was told to state it
+nowhere else.
+
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. A capture whose only fact is the record
 makes no verifier call. The record is written through `memory.bulk_set` like every
-extracted fact, with the capture's actor and source class.
+extracted fact, with the capture's actor and source class. A record whose key another
+session holds is settled there as any
+[key two sessions share](../../architecture/memory-architecture.md#same-key-another-session):
+the same bytes reinforce the stored row, and another value is a second row, which the
+conflict resolver judges and under `newest_wins` retires the older one.
 
 ## Rules the assistant states about itself
 

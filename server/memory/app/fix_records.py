@@ -5,6 +5,7 @@ extractor wrote settled against it (`server.memory.domain.fix_record` has the ru
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import server.memory.store as memory_repo
@@ -19,30 +20,30 @@ log = logging.getLogger(__name__)
 _MAX_STEPS = 400
 
 
-def _identity(state: WorkflowState, session_id: str) -> memory_repo.Identity:
-    return memory_repo.Identity(
-        org=state.org,
-        namespace=state.namespace,
-        agent=state.agent,
-        user_id=state.user_id,
-        session_id=session_id,
-    )
-
-
 async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
     """The stored values of the latest tool observations of the capture's session, in
-    the order they were written."""
+    the order its tool calls were recorded."""
     session_id = str(state.session_id)
     rows = await memory_repo.list_by_namespace(
-        _identity(state, session_id),
+        memory_repo.Identity(
+            org=state.org,
+            namespace=state.namespace,
+            agent=state.agent,
+            user_id=state.user_id,
+            session_id=session_id,
+        ),
         scope=request_scope(),
         memory_type="episodic",
         key_prefix=f"obs:{session_id}:",
         limit=_MAX_STEPS,
         exclude_high_sensitivity=True,
     )
-    # A row's version is the time it was written; `created_at` holds whole seconds.
-    return [r.value for r in sorted(rows, key=lambda r: r.version) if isinstance(r.value, dict)]
+    # `created_at` is when the step was recorded, in whole seconds, and a rewrite of the
+    # row keeps it. The version orders the steps of one second as they were written
+    # until `observe.crystallize` rewrites them, each with a new version: after it the
+    # order of two steps of one second is not known.
+    in_order = sorted(rows, key=lambda r: (r.created_at, r.version))
+    return [r.value for r in in_order if isinstance(r.value, dict)]
 
 
 async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
@@ -60,40 +61,20 @@ async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
     return fix_record.session_activity(steps)
 
 
-async def _recorded_elsewhere(state: WorkflowState, key: str) -> str:
-    """The id of the served memory another session of this agent and user wrote under
-    `key`; '' when there is none, or when it cannot be read (the write then judges)."""
-    from server.memory.app.restore import served_now
-
-    try:
-        rows = await memory_repo.get_many_by_keys(
-            _identity(state, "*"), [key], scope=request_scope(), exclude_high_sensitivity=True
-        )
-    except Exception as e:  # noqa: BLE001 — an unread key is written and judged as any same-key row
-        log.warning("fix record: the stored record was not read: %s", e)
-        return ""
-    for row in rows:
-        if served_now(row) and str(row.session_id) != str(state.session_id):
-            return str(row.memory_id)
-    return ""
-
-
-async def settle(state: WorkflowState, activity: fix_record.Activity | None) -> list[str]:
+def settle(
+    state: WorkflowState, activity: fix_record.Activity | None, repository: Sequence[str]
+) -> None:
     """Leave at most one fix record among the capture's extracted facts, completed from
-    `activity`. A record whose definitions another session already recorded is not
-    written again: the id of that memory is returned, for the caller to reinforce."""
-    facts, dropped = fix_record.settle(state.extracted_facts or [], activity)
-    reinforce: list[str] = []
-    record = next((f for f in facts if fix_record.is_fix_record(f)), None)
-    if record is not None and (stored := await _recorded_elsewhere(state, str(record["key"]))):
-        facts.remove(record)
-        dropped.append({**record, "_fix_record": "already recorded for these definitions"})
-        reinforce.append(stored)
-    state.extracted_facts = facts
+    `activity` and keyed within the capture's `repository` tags. A record whose key
+    another session holds is written like any row of a shared key: the same bytes
+    reinforce the stored row, and another value is a second row, which the conflict
+    resolver judges and under `newest_wins` retires the older one."""
+    state.extracted_facts, dropped = fix_record.settle(
+        state.extracted_facts or [], activity, repository
+    )
     if dropped:
         log.info(
             "set_from_messages: left out %d fix record(s) %s",
             len(dropped),
             [str(f["_fix_record"]) for f in dropped][:4],
         )
-    return reinforce

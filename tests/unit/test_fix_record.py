@@ -5,6 +5,7 @@ record is checked against before it is written."""
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,11 +25,12 @@ from tests.unit.llm_fake import ScriptedLLM
 _SESSION_STEPS = fix_records.session_steps
 _FILE = "/work/repo/http/parse.py"
 _RUN = "pytest tests/test_parse.py -q 2>&1 | tail -5"
-_CAUSE = (
+_WRONG = (
     "`Request.__init__` in http/request.py indexed the result of `parse_header` in "
     "http/parse.py without a None check, so a None from `parse_header` crashed request "
-    "construction. Fixed in `parse_header` in http/parse.py and `test_empty_header`."
+    "construction."
 )
+_CAUSE = f"{_WRONG} Fixed in `parse_header` in http/parse.py and `test_empty_header`."
 
 
 def _edit(path: str = _FILE) -> dict[str, Any]:
@@ -102,12 +104,59 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         [_edit(), _run("No module named pytest", "python -m pytest tests -q")],
         # 900 passing tests, and the summary line is past the cut
         [_edit(), _run("collected 900 items\n" + "." * 900 + "\n900 passed in 4.1s")],
+        # A line for one test, package or file is no summary of the run, whatever hides
+        # the exit status and the failure.
+        [
+            _edit(),
+            _run(
+                "TAP version 13\nok 1 - adds\nnot ok 2 - subtracts", "node --test 2>&1 | head -40"
+            ),
+        ],
+        [_edit(), _run("ok 1 - adds\nok 2 - subtracts", "node --test 2>&1 | head -2")],
+        [_edit(), _run("ok  \tpkg/a\t0.2s\n--- FAIL: TestB (0.00s)", "go test ./... || true")],
+        [_edit(), _run("ok  \tpkg/a\t0.2s\n" * 60 + "FAIL\tpkg/b", "go test ./... || true")],
+        [
+            _edit(),
+            _run(
+                "PASS src/a.test.js\n" + "  ✓ adds\n" * 90 + "FAIL src/b.test.js",
+                "npx jest; echo done",
+            ),
+        ],
+        # One test binary passed, and the output is cut before the next one's result.
+        [
+            _edit(),
+            _run(
+                "test result: ok. 3 passed; 0 failed\n" + "." * 900 + "\ntest result: FAILED",
+                "cargo test || true",
+            ),
+        ],
         # a step kept without its content names no file
         [{"kind": "file_edit", "narrative": "[file_edit] tool=x", "file_paths": []}, _run(_PASS)],
     ],
 )
 def test_no_activity_without_an_edit_and_a_pass_seen_after_it(steps: list[dict[str, Any]]) -> None:
     assert fix_record.session_activity(steps) is None
+
+
+@pytest.mark.parametrize(
+    ("stdout", "command"),
+    [
+        ("===== 2 passed, 1 warning in 0.03s =====", "pytest tests -q"),
+        (
+            "Ran 124 tests in 0.718s\n\nOK (skipped=1)\nDestroying test database",
+            "python runtests.py",
+        ),
+        ("# tests 2\n# pass 2\n# fail 0", "node --test"),
+        ("Tests:       1 skipped, 2 passed, 3 total\nTime:        1.2 s", "npx jest"),
+        ("3 examples, 0 failures", "bundle exec rspec"),
+        ("running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored", "cargo test"),
+        ("  3 passing (12ms)", "npx mocha"),
+    ],
+)
+def test_the_closing_summary_of_a_clean_run_is_a_pass(stdout: str, command: str) -> None:
+    assert fix_record.session_activity([_edit(), _run(stdout, command)]) == fix_record.Activity(
+        edited=(_FILE,), commands=(command,)
+    )
 
 
 def test_the_record_gets_its_key_its_files_and_the_commands_that_passed() -> None:
@@ -127,25 +176,62 @@ def test_the_record_gets_its_key_its_files_and_the_commands_that_passed() -> Non
     assert fact_quality.junk_class(record["key"], record["value"], tags=tags) is None
 
 
+_TEMPLATE = fix_record.Activity(edited=("/work/repo/views/home.tmplx",), commands=(_RUN,))
+
+
 @pytest.mark.parametrize(
-    ("value", "activity", "why"),
+    ("value", "activity", "why", "cause"),
     [
-        (_CAUSE, None, "no edit with a passing test run"),
-        (_CAUSE + "\n```\nreturn ()\n```", _ACTIVITY, "patch text"),
-        (_CAUSE + "\n-    return None\n+    return ()", _ACTIVITY, "patch text"),
+        (_CAUSE, None, "no edit with a passing test run", _WRONG),
+        (_CAUSE + "\n```\nreturn ()\n```", _ACTIVITY, "patch text", _WRONG),
+        (_CAUSE + "\n-    return None\n+    return ()", _ACTIVITY, "patch text", _WRONG),
+        # a list of the definitions, one to a line
+        (
+            f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py",
+            _ACTIVITY,
+            "patch text",
+            _WRONG,
+        ),
         (
             "`a` in src/a.py dropped a row. Fixed in `a` in src/a.py.",
             _ACTIVITY,
             "names no edited file",
+            "`a` in src/a.py dropped a row.",
         ),
-        ("The header parser crashed. Fixed in http/parse.py.", _ACTIVITY, "names no definition"),
+        # a file of a kind the file detection does not know
+        (
+            "`render` in views/home.tmplx kept a stale title; fixed in `render` in views/home.tmplx.",
+            _TEMPLATE,
+            "names no edited file",
+            "`render` in views/home.tmplx kept a stale title",
+        ),
+        # the definition is not written as code
+        (
+            "The header parser crashed. Fixed in parse_header in http/parse.py.",
+            _ACTIVITY,
+            "names no definition",
+            "The header parser crashed.",
+        ),
     ],
 )
-def test_a_record_the_session_does_not_bear_out_is_left_out(
-    value: str, activity: fix_record.Activity | None, why: str
+def test_a_record_the_session_does_not_bear_out_is_left_out_and_its_cause_kept(
+    value: str, activity: fix_record.Activity | None, why: str, cause: str
 ) -> None:
-    kept, dropped = fix_record.settle([_record(value)], activity)
-    assert kept == [] and [f["_fix_record"] for f in dropped] == [why]
+    kept, dropped = fix_record.settle([_record(value, key="request_init_none_header")], activity)
+    assert [f["_fix_record"] for f in dropped] == [why]
+    # The cause is an ordinary fact under the extractor's key, for the verifier to judge.
+    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": ["code"]}]
+
+
+def test_a_record_that_states_no_cause_leaves_nothing() -> None:
+    kept, dropped = fix_record.settle([_record("Fixed in `parse_header` in http/parse.py.")], None)
+    assert kept == [] and len(dropped) == 1
+
+
+def test_an_edit_the_tool_named_with_backslashes_is_the_file_the_record_names() -> None:
+    windows = fix_record.Activity(edited=("C:\\repo\\http\\parse.py",), commands=(_RUN,))
+    kept, dropped = fix_record.settle([_record()], windows)
+    assert [f["key"] for f in kept] == [_KEY] and dropped == []
 
 
 def test_the_key_is_the_definitions_fixed_whatever_the_wording() -> None:
@@ -154,6 +240,15 @@ def test_the_key_is_the_definitions_fixed_whatever_the_wording() -> None:
     again = "A None header value crashed. Fixed in `test_empty_header` and `parse_header` in http/parse.py"
     assert fix_record.record_key(again) == _KEY
     assert fix_record.record_key("Fixed in `parse_header` in http/parse.py.") != _KEY
+    # A cause that holds the phrase does not move the clause: its names are not the key's.
+    regression = "A regression of the bug fixed in `load_rows` in db/rows.py. " + again
+    assert fix_record.record_key(regression) == _KEY
+    # One name in two files, and in two repositories, is two records.
+    one = "Fixed in `Reader.__init__` in a/x.py."
+    assert fix_record.record_key(one) != fix_record.record_key(one.replace("a/x.py", "b/y.py"))
+    in_r1 = fix_record.record_key(one, ["repo:r1"])
+    assert in_r1 != fix_record.record_key(one, ["repo:r2"]) and in_r1 != fix_record.record_key(one)
+    assert in_r1[:-9] == fix_record.record_key(one)[:-9] and len(in_r1) <= 64
     # Two long lists that differ past what the key has room for.
     long = "Fixed in `RequestHeaderParser.parse_continuation_line` and `RequestHeaderParser.%s`."
     a, b = fix_record.record_key(long % "parse_folded"), fix_record.record_key(long % "parse_whole")
@@ -164,8 +259,13 @@ def test_one_record_per_session_and_it_is_the_last() -> None:
     first = _record(
         "`parse_header` in http/parse.py returned None. Fixed in `parse_header` in http/parse.py."
     )
-    kept, dropped = fix_record.settle([first, _record()], _ACTIVITY)
-    assert [f["key"] for f in kept] == [_KEY]
+    kept, dropped = fix_record.settle([first, _record()], _ACTIVITY, ["repo:r1"])
+    # The earlier one stays as its cause, in its place.
+    assert [(f["key"], f["tags"]) for f in kept] == [
+        ("fix_record", ["code"]),
+        (fix_record.record_key(_CAUSE, ["repo:r1"]), ["fix-record", "code"]),
+    ]
+    assert kept[0]["value"] == "`parse_header` in http/parse.py returned None."
     assert [f["_fix_record"] for f in dropped] == ["a later record is kept"]
 
 
@@ -176,6 +276,8 @@ def test_the_rules_are_in_the_prompt_only_of_a_session_that_made_a_tested_change
     assert asked.replace(_FIX_RECORD_RULES, "") == plain
     assert asked.index(_FIX_RECORD_RULES) < asked.index("EXISTING MEMORIES")
     assert '"fix-record"' in _FIX_RECORD_RULES and "the server appends" in _FIX_RECORD_RULES
+    # The extractor keys it as any fact: a record left out is written under that key.
+    assert '"key" as for any other fact' in _FIX_RECORD_RULES
     # The schema stays the last section, which is what a sweep's prompt takes.
     assert slim_sweep_system_prompt(asked) == slim_sweep_system_prompt(plain)
     # A conversation is never asked for one.
@@ -196,62 +298,61 @@ def _capture(session_id: str = "s") -> pipeline_state.WorkflowState:
     )
 
 
-_REPLY = json.dumps(
-    {
-        "facts": [
-            _record(
-                entities=["parse_header", "request.__init__"],
-                relations=[
-                    {"s": "request.__init__", "v": "indexes_result_of", "o": "parse_header"}
-                ],
-                source_message_indices=[1],
-            )
-        ]
-    }
-)
+def _reply(value: str = _CAUSE) -> str:
+    record = _record(
+        value,
+        key="request_init_none_header",
+        entities=["parse_header", "request.__init__"],
+        relations=[{"s": "request.__init__", "v": "indexes_result_of", "o": "parse_header"}],
+        source_message_indices=[1],
+    )
+    return json.dumps({"facts": [record]})
+
+
+# The key of the capture's record: its definitions and file, in its repository.
+_CAPTURE_KEY = fix_record.record_key(_CAUSE, ["repo:r1"])
 
 
 async def _extracted(
     monkeypatch: pytest.MonkeyPatch,
     steps: list[dict[str, Any]],
     *,
-    stored: str = "",
+    reply: str = "",
     session_id: str = "s",
-) -> tuple[pipeline_state.WorkflowState, ScriptedLLM, list[str]]:
-    llm = ScriptedLLM([_REPLY])
-    reinforced: list[str] = []
+) -> tuple[pipeline_state.WorkflowState, ScriptedLLM]:
+    llm = ScriptedLLM([reply or _reply()])
 
     async def _steps(state: pipeline_state.WorkflowState) -> list[dict[str, Any]]:
         return steps
 
-    async def _stored(state: pipeline_state.WorkflowState, key: str) -> str:
-        return stored
-
-    async def _reinforce(state: pipeline_state.WorkflowState, memory_ids: list[str]) -> None:
-        reinforced.extend(memory_ids)
-
     async def _inherit(org: str, namespace: str) -> None:
         return None
 
+    events: list[dict[str, Any]] = []
+
+    async def _event(**sent: Any) -> None:
+        events.append(sent)
+
     monkeypatch.setattr(fix_records, "session_steps", _steps)
-    monkeypatch.setattr(fix_records, "_recorded_elsewhere", _stored)
-    monkeypatch.setattr(pipeline, "_reinforce_restated", _reinforce)
+    monkeypatch.setattr("server.memory.store.usage.record_usage_event", _event)
     monkeypatch.setattr("server.memory.app.coverage_sweep_gate.resolve", _inherit)
     monkeypatch.setattr("server.memory.app.extract.extract._extractor_client", lambda **_: llm)
     state = await pipeline._REGISTRY["loom.llm_extract"](_capture(session_id), {})
-    return state, llm, reinforced
+    # The write settles a key another session holds: the extract step reinforces nothing.
+    assert events == []
+    return state, llm
 
 
 @pytest.mark.asyncio
 async def test_a_capture_of_a_tested_change_writes_its_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state, llm, reinforced = await _extracted(monkeypatch, [_edit(), _run(_PASS)])
+    state, llm = await _extracted(monkeypatch, [_edit(), _run(_PASS)])
     assert "FIX RECORD" in llm.calls[0].system and len(llm.calls) == 1
     (record,) = state.extracted_facts
-    assert record["key"] == _KEY
-    assert record["value"].endswith(f"Tests passed after the change: `{_RUN}`.")
-    assert record["files"] == ["http/request.py", "http/parse.py"] and reinforced == []
+    assert record["key"] == _CAPTURE_KEY != _KEY
+    assert record["value"] == f"{_CAUSE} Tests passed after the change: `{_RUN}`."
+    assert record["files"] == ["http/request.py", "http/parse.py"]
     # The steps that follow keep it.
     for step in (
         "loom.drop_session_echoes",
@@ -264,21 +365,24 @@ async def test_a_capture_of_a_tested_change_writes_its_record(
 
 @pytest.mark.parametrize("steps", [[], [_run(_PASS)], [_edit(), _run("1 failed in 0.02s")]])
 @pytest.mark.asyncio
-async def test_a_capture_without_a_tested_change_is_not_asked_and_writes_none(
+async def test_a_capture_without_a_tested_change_is_not_asked_and_writes_no_record(
     monkeypatch: pytest.MonkeyPatch, steps: list[dict[str, Any]]
 ) -> None:
-    # The extractor returns a record all the same: it is not written.
-    state, llm, _ = await _extracted(monkeypatch, steps)
+    # The extractor returns a record all the same: its cause is a fact like any other.
+    state, llm = await _extracted(monkeypatch, steps)
     assert llm.calls[0].system == _CODING_SESSION_SYSTEM_PROMPT
-    assert state.extracted_facts == []
+    assert [(f["key"], f["value"], f["tags"]) for f in state.extracted_facts] == [
+        ("request_init_none_header", _WRONG, ["code"])
+    ]
 
 
 @pytest.mark.asyncio
 async def test_a_capture_that_names_no_session_reads_no_observations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state, llm, _ = await _extracted(monkeypatch, [_edit(), _run(_PASS)], session_id="-")
-    assert llm.calls[0].system == _CODING_SESSION_SYSTEM_PROMPT and state.extracted_facts == []
+    state, llm = await _extracted(monkeypatch, [_edit(), _run(_PASS)], session_id="-")
+    assert llm.calls[0].system == _CODING_SESSION_SYSTEM_PROMPT
+    assert [f["value"] for f in state.extracted_facts] == [_WRONG]
 
 
 @pytest.mark.asyncio
@@ -289,11 +393,15 @@ async def test_the_activity_is_read_from_the_sessions_own_observations_in_write_
 
     async def _rows(identity: Any, **kw: Any) -> list[SimpleNamespace]:
         asked.update(kw, identity=identity)
-        # Newest first, as the list reads them, and one row that is not a step.
+        # Newest first, as the list reads them, and one row that is not a step. The
+        # edit was rewritten since (`observe.crystallize`), so its version is the latest.
         return [
-            SimpleNamespace(value=_run(_PASS), version=3),
-            SimpleNamespace(value="a string value", version=2),
-            SimpleNamespace(value=_edit(), version=1),
+            SimpleNamespace(value=_run(_PASS), version=3, created_at=datetime(2024, 1, 1, 0, 0, 9)),
+            SimpleNamespace(value="a string", version=2, created_at=datetime(2024, 1, 1, 0, 0, 5)),
+            SimpleNamespace(value=_edit(), version=7, created_at=datetime(2024, 1, 1, 0, 0, 5)),
+            SimpleNamespace(
+                value=_run("1 failed"), version=1, created_at=datetime(2024, 1, 1, 0, 0, 5)
+            ),
         ]
 
     monkeypatch.setattr(fix_records, "session_steps", _SESSION_STEPS)
@@ -320,11 +428,28 @@ async def test_unreadable_observations_write_no_record(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_definitions_another_session_recorded_are_reinforced_not_written_again(
+async def test_the_cause_of_a_record_that_is_refused_is_extracted_and_judged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state, _, reinforced = await _extracted(monkeypatch, [_edit(), _run(_PASS)], stored="m-1")
-    assert state.extracted_facts == [] and reinforced == ["m-1"]
+    listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py\n- `test_empty_header`"
+    state, _ = await _extracted(monkeypatch, [_edit(), _run(_PASS)], reply=_reply(listed))
+    (cause,) = state.extracted_facts
+    assert (cause["key"], cause["value"], cause["tags"]) == (
+        "request_init_none_header",
+        _WRONG,
+        ["code"],
+    )
+    # No longer a record, so the verifier is shown it.
+    llm = ScriptedLLM([json.dumps({"verdicts": [{"i": 0, "keep": True, "why": "a cause"}]})])
+
+    async def _no_neighbours(state: pipeline_state.WorkflowState, facts: list[Any]) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [llm])
+    monkeypatch.setattr(pipeline, "_stored_neighbours", _no_neighbours)
+    state = await pipeline._REGISTRY["loom.verify_durable"](state, {})
+    assert [f["value"] for f in state.extracted_facts] == [_WRONG]
+    assert len(llm.calls) == 1 and "crashed request construction" in llm.calls[0].user
 
 
 @pytest.mark.asyncio
