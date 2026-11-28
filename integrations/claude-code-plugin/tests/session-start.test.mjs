@@ -25,6 +25,7 @@ import {
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { readCache, writeCache } from "../lib/repo-scope.mjs";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -354,13 +355,18 @@ const TAG_OWN = String.raw`Save memory about this repository with tags: \["repo:
 const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "code-x" on loom_code_\* calls\.`;
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
- *  removed after the test; `slug` null leaves a folder outside any checkout. */
-function checkout(t, slug = "x/y") {
+ *  removed after the test; `slug` null leaves a folder outside any checkout.
+ *  The checkout is set up (its instruction files hold the block) unless
+ *  `setUp` is false. */
+function checkout(t, slug = "x/y", setUp = true) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
+    for (const name of setUp ? ["CLAUDE.md", "AGENTS.md"] : []) {
+      fs.writeFileSync(path.join(dir, name), `${instructionBlock()}\n`);
+    }
   }
   t.after(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -451,6 +457,44 @@ test("the plugin's session whose helper read a cached miss, and sent no header, 
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
   assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`));
   assert.equal(readCache(dir, Date.now(), home).indexed, true);
+});
+
+test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {
+  const { home, dir } = checkout(t, "x/y", false);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/loom:loom-setup\` writes it\. Tell the user once\.`;
+  const first = await startSession(loom.url, dir, home, { env: PLUGIN });
+  assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
+  const second = await startSession(loom.url, dir, home, { env: PLUGIN });
+  assert.match(second, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), "said once");
+  assert.deepEqual(fs.readdirSync(dir), [".git"]);
+  // Codex reads AGENTS.md and is told its own command; an older block is named as one to update.
+  const codex = checkout(t, "x/y", false);
+  fs.writeFileSync(path.join(codex.dir, "AGENTS.md"), `${instructionBlock().replace("## Loom", "## Loom (older)")}\n`);
+  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.match(
+    out,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+  );
+});
+
+test("a session is not asked to set up a checkout where setup writes no block, or with the line switched off", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const start = async (slug, env) => {
+    const { home, dir } = checkout(t, slug, false);
+    return startSession(loom.url, dir, home, { env });
+  };
+  // A checkout no index holds: the block's code search would answer nothing, in either mode that lists it.
+  const unindexed = String.raw`# Loom code index: z\/w is not an indexed repository\.`;
+  assert.match(await start("z/w", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }), new RegExp(`^${unindexed}\n$`));
+  assert.match(await start("z/w", PLUGIN), new RegExp(`^${unindexed} Save memory[^\n]*\n$`));
+  // Memory mode lists no code tool.
+  assert.doesNotMatch(await start("x/y", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" }), /instruction block/);
+  // The switch, for a person who declined the block or a harness with a fresh folder each run.
+  assert.match(await start("x/y", PLUGIN), /^Loom: [^\n]*has no Loom instruction block/);
+  assert.doesNotMatch(await start("x/y", { ...PLUGIN, LOOM_SETUP_LINE: "false" }), /instruction block/);
 });
 
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {

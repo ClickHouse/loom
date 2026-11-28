@@ -473,6 +473,7 @@ read it; the erasure saga deletes from it. A new `memory` column goes into
 | `memory_exposure_breadth_hourly_refresh`                                                                                                   | `REFRESH EVERY 1 MINUTE APPEND` | `memory_exposures` → `memory_exposure_breadth_hourly` |
 | `subject_last_seen_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `subject_last_seen`                  |
 | `loom_telemetry.sli_minute_refresh`                                                                                                        | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `loom_telemetry.sli_minute`          |
+| `code_term_df_refresh`                                                                                                                     | `REFRESH AFTER 1 HOUR`          | `code_term_freq`, `code_doc_stats` → `code_term_df`   |
 
 **Insert-time or refreshable.** An insert-time view writes one part per source insert. That
 suits a low-rate source or a target read back in the same request (`memory_versions`). A
@@ -481,6 +482,18 @@ keep their mark in a sentinel row (`org = ''`, `namespace = ''`, `term = ''`) ca
 `max(version)` and read only rows at least ten seconds old. They lag a write by about a
 minute, and `memory.search` merges the newer source rows (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`,
 on), so BM25 scores are exact.
+
+**The code term snapshot.** `code_term_df_refresh` replaces `code_term_df` whole, so it is
+the one refresh whose cost follows the size of the index, not the rows written since
+the last pass. The snapshot holds one row with `org = ''` and `namespace = ''` whose `term`
+is a hash of the active parts (name and row count) of `code_term_freq` and
+`code_doc_stats` at the refresh that computed it, read from part metadata. Every insert,
+merge, mutation and delete gives a part a name not used before, so a refresh that finds
+the same hash writes the stored rows back and merges no `uniqExact` state; any other
+refresh rebuilds the table. On an index of 620,000 chunks a rebuild reads 719 MiB of
+states and the unchanged pass reads the snapshot's 62 MiB. The hour counts from the end
+of a refresh: a document frequency is at most one hour and one refresh old, and a refresh
+that outlasts the hour is followed by an hour without one.
 
 **The events stream.** `loom.events` carries budget violations only:
 `server/observability/events_stream.py` queues them and writes one committed insert per

@@ -341,7 +341,7 @@ def test_one_definition_carries_the_compact_block():
 def test_no_block_unless_uses_brief_asks_for_it():
     repo = _FakeRepo(ONE)
     plain = _run(repo, name="DB::Foo::bar", uses_brief=False)
-    assert plain.uses == [] and "edges_for_symbols" not in _ops(repo)
+    assert plain.uses is None and "edges_for_symbols" not in _ops(repo)
     asked = _run(_FakeRepo(ONE), name="DB::Foo::bar", uses_brief=True)
     assert isinstance(asked.uses, dict) and asked.uses["count"] == 4 and asked.uses_tokens > 0
     # the full `uses=true` list takes precedence over the brief flag
@@ -377,9 +377,12 @@ def test_a_hub_floor_counts_a_site_both_tiers_saw_once():
 def test_several_definitions_carry_no_block():
     repo = _FakeRepo(MANY)
     out = _run(repo, name="listFiles")
-    assert out.uses == [] and out.uses_tokens == 0
+    assert out.uses_tokens == 0
     assert "edges_for_symbols" not in _ops(repo) and "live_call_misses_for_names" not in _ops(repo)
-    assert "uses_tokens" not in out.model_dump(mode="json")
+    dump = out.model_dump(mode="json")
+    assert "uses_tokens" not in dump
+    # no block is not an empty list: the reply names why none was built
+    assert "uses" not in dump and dump["uses_skipped"] == "several_definitions"
 
 
 def test_overloads_are_several():
@@ -392,10 +395,11 @@ def test_overloads_are_several():
 def test_uses_false_skips_the_block_and_matches_the_unasked_payload():
     on = _run(_FakeRepo(ONE), name="DB::Foo::bar", uses=False)
     off = _run(_FakeRepo(ONE), name="DB::Foo::bar", uses_brief=False)
-    assert on.uses == [] and _dump(on) == _dump(off)
+    assert on.uses is None and _dump(on) == _dump(off)
     dump = off.model_dump(mode="json")
     assert "uses_tokens" not in dump and "picked_by" not in dump
-    assert dump["uses"] == [] and dump["uses_truncated"] is False
+    assert "uses" not in dump and "uses_skipped" not in dump
+    assert dump["uses_truncated"] is False
 
 
 def test_uses_true_is_the_full_list():
@@ -590,6 +594,23 @@ def test_a_type_brings_its_mentions_not_the_call_graph():
     assert uses_mod.is_type(TYPE_ROW) and not uses_mod.is_type(ONE)
     # the read is scoped to the definition's language, noise paths excluded
     assert repo.scope.langs == ("cpp",) and "ci/**" in repo.scope.exclude_globs
+
+
+def test_a_types_unread_mentions_are_not_a_read_that_found_none():
+    class _Down(_FakeRepo):
+        async def grep_chunks(self, org, ns, pattern, **kw):
+            raise RuntimeError("chunks table unavailable")
+
+    # the base repo's read answers and finds no line
+    found_none = _run(_FakeRepo(TYPE_ROW, edges=[], misses=[]), name="ChunkBuffer").uses
+    assert found_none["count"] == 0 and "note" not in found_none
+    failed = _run(_Down(TYPE_ROW, edges=[], misses=[]), name="ChunkBuffer")
+    assert failed.definitions and failed.uses == {**found_none, "note": "uses read failed"}
+    # a one-character name is not searched
+    one_letter = [{**TYPE_ROW[0], "qualified_name": "DB::T", "name": "T"}]
+    repo = _FakeRepo(one_letter, edges=[], misses=[])
+    assert _run(repo, name="T").uses == {**found_none, "note": "name is not searched"}
+    assert "grep_chunks" not in _ops(repo)
 
 
 def test_route_names_the_block():
@@ -827,7 +848,7 @@ def test_prefer_scip_edges_preserves_distinct_relations_at_one_site() -> None:
 def test_a_compact_uses_block_can_be_withheld_by_an_explicit_token_cap():
     limited = _run(_FakeRepo(ONE), name="DB::Foo::bar", token_budget=1)
     assert limited.tokens_returned <= 1
-    assert limited.uses == [] and limited.uses_tokens == 0 and limited.uses_truncated
+    assert limited.uses is None and limited.uses_tokens == 0 and limited.uses_truncated
     unlimited = _run(_FakeRepo(ONE), name="DB::Foo::bar", token_budget=0)
     assert isinstance(unlimited.uses, dict) and unlimited.uses_tokens > 1
     assert unlimited.definitions and all(not unit.elided for unit in unlimited.definitions)

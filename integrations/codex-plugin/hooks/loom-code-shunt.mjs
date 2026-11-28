@@ -78,7 +78,7 @@ import {
   formatShuntLine,
   shouldFlushShunt,
 } from "../lib/shunt-ledger.mjs";
-import { repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
+import { lookupDue, repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
 import {
   readPrivateFile,
   readSessionState,
@@ -511,6 +511,14 @@ async function main() {
   // (LOOM_CODE_LOCAL_FIRST=on / the `local_first` option, off by default)
   // stands the guard down entirely, whatever the commits.
   if (localFirstOn()) return;
+  // A shell command with no read, search or issue search in it has nothing to
+  // judge: it costs no git call while the checkout's shared entry is fresh.
+  // One that has lapsed is renewed here, as by any other call: the file
+  // context reads it before an edit and never looks it up.
+  const command = tool === "Bash" ? commandText(input) : "";
+  const search = tool === "Bash" && SHUNT_TRACKER ? ghIssueSearchInCommand(command) : null;
+  const bulks = tool === "Bash" && SHUNT_BASH ? parseBashBulkSegments(command) : [];
+  if (tool === "Bash" && !search && !bulks.length && !lookupDue(cwd)) return;
 
   const root = gitToplevel(cwd);
   if (!root) return;
@@ -571,22 +579,16 @@ async function main() {
     return;
   }
 
-  if (tool === "Bash" && SHUNT_TRACKER && repo.namespace) {
-    const search = ghIssueSearchInCommand(commandText(input));
-    if (search) {
-      await settleTrackerSearch(repo, { search, sessionId, ctxBase });
-      return;
-    }
+  if (search && repo.namespace) {
+    await settleTrackerSearch(repo, { search, sessionId, ctxBase });
+    return;
   }
 
-  if (tool === "Bash" && SHUNT_BASH) {
-    // Each bulk segment of a `;` / `&&` / `|` chain is counted in order; only
-    // a command that is one read or one grep can be denied.
-    const command = commandText(input);
-    const compound = isCompoundCommand(command);
-    for (const bulk of parseBashBulkSegments(command)) {
-      await settleBashBulk(repo, { bulk, cwd: path.resolve(cwd, bulk.cwd || "."), sessionId, ctxBase, compound });
-    }
+  // Each bulk segment of a `;` / `&&` / `|` chain is counted in order; only
+  // a command that is one read or one grep can be denied.
+  const compound = isCompoundCommand(command);
+  for (const bulk of bulks) {
+    await settleBashBulk(repo, { bulk, cwd: path.resolve(cwd, bulk.cwd || "."), sessionId, ctxBase, compound });
   }
 }
 
