@@ -224,6 +224,9 @@ test("setupNotice: one line for a checkout without the current block, once until
   assert.doesNotMatch(first, /\n/);
   assert.equal(setupNotice(root, opts), "", "said once");
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false, "the notice writes nothing to the repository");
+  // the other client reads another file of the same checkout: it hears about its own, once
+  assert.match(setupNotice(root, { client: "codex", tmp }), /AGENTS\.md has no Loom instruction block/);
+  assert.equal(setupNotice(root, { client: "codex", tmp }), "", "said once for each file");
 
   const other = scratch();
   fs.writeFileSync(path.join(other, "AGENTS.md"), `${OLD}\n`);
@@ -307,7 +310,8 @@ test("loom-setup writes nothing where the block has no call to name, and still r
 
 test("the integration page shows the block setup writes", () => {
   const page = fileURLToPath(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url));
-  assert.ok(fs.readFileSync(page, "utf8").includes(BLOCK));
+  // a Windows checkout may hold the page with CRLF line endings
+  assert.ok(fs.readFileSync(page, "utf8").replace(/\r\n/g, "\n").includes(BLOCK));
 });
 
 test("loom-setup under the Codex plugin writes AGENTS.md", () => {

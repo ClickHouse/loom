@@ -165,14 +165,15 @@ export function missingBlockMessage(file, state, client) {
 }
 
 /** SessionStart's line for a checkout without the current block, at most
- *  once a day for each checkout (the marker is a state file the daily sweep
- *  removes); "" when the block is current. The hook writes nothing to the
- *  repository: the person runs the skill. */
+ *  once a day for each instruction file (the marker is a state file the
+ *  daily sweep removes), so a client that reads another file of the checkout
+ *  still hears about its own; "" when the block is current. The hook writes
+ *  nothing to the repository: the person runs the skill. */
 export function setupNotice(root, { client, tmp } = {}) {
   if (!root) return "";
   const { file, state } = instructionStatus(root, client);
   if (state === "current") return "";
-  const marker = tmpStatePath("setup-notice", root, { tmp });
+  const marker = tmpStatePath("setup-notice", file, { tmp });
   if (readJsonFile(marker, null)) return "";
   writeJsonFile(marker, { state });
   return `Loom: ${missingBlockMessage(file, state, client)}. Tell the user once.`;
