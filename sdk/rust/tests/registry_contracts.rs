@@ -8670,13 +8670,18 @@ fn code_symbol() {
     );
     assert_eq!(
         encoded["uses"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:uses"
     );
     assert_eq!(
         encoded["uses_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.symbol:uses_truncated"
+    );
+    assert_eq!(
+        encoded["uses_skipped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.symbol:uses_skipped"
     );
     assert_eq!(
         encoded["uses_tokens"],
@@ -8775,13 +8780,18 @@ fn code_edit_context() {
     );
     assert_eq!(
         encoded["uses"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.edit_context:uses"
     );
     assert_eq!(
         encoded["uses_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.edit_context:uses_truncated"
+    );
+    assert_eq!(
+        encoded["uses_skipped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.edit_context:uses_skipped"
     );
     assert_eq!(
         encoded["uses_tokens"],

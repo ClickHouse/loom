@@ -193,9 +193,14 @@ def _drop_unfired_symbol_blocks(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _drop_unset_symbol_context(data: dict[str, Any]) -> dict[str, Any]:
-    """The uses-brief and ranking disclosures ride only when they say
-    something: `uses_tokens` when a block was budgeted, `picked_by` when
-    context was given. Otherwise neither key is on the wire."""
+    """The uses and ranking disclosures ride only when they say something:
+    `uses` when a read answered (an empty list is an answer), `uses_skipped`
+    when a requested read did not, `uses_tokens` when a block was budgeted,
+    `picked_by` when context was given. Otherwise the key is off the wire."""
+    if data.get("uses") is None:
+        data.pop("uses", None)
+    if not data.get("uses_skipped"):
+        data.pop("uses_skipped", None)
     if not data.get("uses_tokens"):
         data.pop("uses_tokens", None)
     if not data.get("picked_by"):

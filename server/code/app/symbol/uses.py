@@ -100,18 +100,19 @@ async def _symbol_uses(
     *,
     limit: int,
     scope: Any = None,
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]] | None, bool, str]:
     """The `uses` leg of code.symbol: the lines mentioning the definitions' bare names,
     read from the chunk index the way code.grep reads them (case-sensitive literal, 3x
     over-fetch), with the enclosing unit's span attached, MINUS every line inside a
     returned definition's own span. Path/line ordered, capped at `limit`; the flag says
-    when the cap or the chunk over-fetch held. Never raises."""
+    when the cap or the chunk over-fetch held. Never raises: a read that did not answer
+    returns no list and the reason, so it is never served as an empty one."""
     from server.code.app.grep import _LINE_SCAN_MAX_CHARS, _unit_spans
     from server.code.app.grep_source import recover_source_chunks
 
     needles = _bare_names(rows)
     if not needles:
-        return [], False
+        return None, False, "unsearchable_name"
     chunk_limit = min(200, limit * 3)
     try:
         with code_span("symbol.uses", results=len(needles)) as sp:
@@ -131,7 +132,7 @@ async def _symbol_uses(
             span_attrs(sp, chunks_matched=len(chunks))
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.symbol uses leg failed: %s", e)
-        return [], False
+        return None, False, "read_failed"
     definition_spans = [
         (str(r.get("path") or ""), int(r.get("start_line") or 0), int(r.get("end_line") or 0))
         for r in rows
@@ -147,7 +148,7 @@ async def _symbol_uses(
         or any(len(part) >= chunk_limit for part in fetched)
         or any(retained_source_lines(chunk) is None for chunk in chunks)
     )
-    return lines[:limit], truncated
+    return lines[:limit], truncated, ""
 
 
 async def _mention_leg(
@@ -163,4 +164,7 @@ async def _mention_leg(
         if lang in LANG_EXTENSIONS
     ]
     scope = build_scope(langs=langs, exclude_globs=list(_uses_brief.MENTION_EXCLUDE_GLOBS))
-    return await _symbol_uses(repo, org, ns, rows, limit=2 * _uses_brief.TOP_N, scope=scope)
+    lines, truncated, _skipped = await _symbol_uses(
+        repo, org, ns, rows, limit=2 * _uses_brief.TOP_N, scope=scope
+    )
+    return lines or [], truncated

@@ -88,7 +88,8 @@ is not indexed. Every resolved row carries `symbol_id`.
   entry per distinct enclosing function (at most 20; `anchors_capped` when more resolved)
   with `callers`, `callees` (compiler tier preferred; symbols outside the repository and
   parser guesses below 0.8 confidence dropped), `tests`, `module`, and the `epistemic` /
-  `causes` envelope.
+  `causes` envelope. An entry whose `callers` were cut at `neighbour_k` or were not read
+  is `lower_bound` with the cause `truncated`.
 
 `code.symbol` also accepts `name: "src/F.cpp:12"` for a single location, and the Python SDK
 exposes `agent.code.enclosing([...], include_body=True)`. See

@@ -262,6 +262,12 @@ example's `context` contains `commit`, `start_line`, `end_line` and `text`.
 Source must match the indexed revision of the usage site. An explicit token
 budget reserves room for the definition before adding usage context.
 
+A `code.symbol` reply carries `uses` only when a read of the uses answered, so an
+empty list means the read found no line and an absent key means no uses were read.
+When the request asked for uses and the reply has none, `uses_skipped` names why
+(`several_definitions`, `read_failed` or `unsearchable_name`), or `uses_truncated`
+is true where the token budget withheld the compact block.
+
 `code.search` fields worth knowing: `path_prefix`, `path_globs` / `exclude_globs`
 (rg `-g`), `langs` (rg `-t`), `pattern` (constrains both legs to chunks containing it),
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
