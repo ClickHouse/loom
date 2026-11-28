@@ -214,6 +214,18 @@ def test_a_round_with_more_vectors_than_the_row_cap_reads_them_per_file(
     assert "embeddings_for_texts:a.py" in repo.calls
 
 
+def test_the_reuse_read_counts_a_statement_for_each_hundred_paths() -> None:
+    sources = {f"f{i:03}.py": b"X = 1\n" for i in range(150)}
+
+    async def statements(reuse_from: str) -> int:
+        reads = RoundReads(_Repo(), ORG, NS)
+        await reads.prefetch(sources, embedding_model=MODEL, reuse_from=reuse_from)
+        return reads.statements
+
+    # the vectors of 150 paths with no live chunk are read in two statements
+    assert asyncio.run(statements(SOURCE_NS)) - asyncio.run(statements("")) == 2
+
+
 def _symbol(name: str, qualified: str, symbol_id: str) -> dict[str, Any]:
     return {"path": "a.py", "name": name, "qualified_name": qualified, "symbol_id": symbol_id}
 

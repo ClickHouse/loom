@@ -401,7 +401,8 @@ class RoundReads:
         except Exception as exc:  # noqa: BLE001 — a missed prefetch: each file reads its own vectors
             logger.debug("round reads: reuse prefetch skipped (%s)", exc)
             return
-        self.statements += 1
+        # as `_round_read` counts: one per 100 paths (a read cut at the cap sent fewer)
+        self.statements += max(1, (len(fresh) + 99) // 100)
         if len(found) > cap:
             return  # more vectors than a round holds at once: each file reads its own
         self._reuse_for = (reuse_from, model)
