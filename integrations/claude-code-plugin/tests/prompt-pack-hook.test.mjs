@@ -209,7 +209,7 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
 });
 
-test("a search answer with no definition outside the tests injects nothing", async (t) => {
+test("a search answer injects its pointers only when one of them is worth carrying", async (t) => {
   const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
   const prompt = "How are nested record prefixes combined before validation?";
   const prose = await contractFixture(
@@ -235,8 +235,25 @@ test("a search answer with no definition outside the tests injects nothing", asy
     answer([{ path: "tests/test_parser.py", start_line: 3, end_line: 9, symbol: "test_prefixes", kind: "function" }]),
   );
   assert.equal((await tests.ask(prompt)).out, "");
-  const asked = await tests.ask("Which tests cover how nested record prefixes are combined?");
-  assert.match(JSON.parse(asked.out).hookSpecificOutput.additionalContext, /tests\/test_parser\.py:3-9 test_prefixes/);
+  const context = async (fixture, ask) => JSON.parse((await fixture.ask(ask)).out).hookSpecificOutput.additionalContext;
+  assert.match(
+    await context(tests, "Which tests cover how nested record prefixes are combined?"),
+    /tests\/test_parser\.py:3-9 test_prefixes/,
+  );
+  // The index ranked the prose first because the prompt asks for it.
+  assert.match(await context(prose, "Where is the changelog entry for nested record prefixes?"), /- CHANGES:1-40/);
+  // Source the index reads without symbols has no definition to return.
+  const ruby = await contractFixture(
+    t,
+    answer([
+      { path: "app/services/record_parser.rb", start_line: 1, end_line: 120, kind: "other" },
+      { path: "app/services/record_parser.rb", start_line: 121, end_line: 240, kind: "other" },
+    ]),
+  );
+  assert.match(
+    await context(ruby, prompt),
+    /app\/services\/record_parser\.rb:1-120\n- app\/services\/record_parser\.rb:121-240/,
+  );
 });
 
 for (const kind of ["calls", "overrides", "inherits"]) {

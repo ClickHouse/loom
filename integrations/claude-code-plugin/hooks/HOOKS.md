@@ -395,12 +395,22 @@ record: the run and its usage counters.
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. Under either gate the answer must also hold a definition (a
-  function or method, a class, a named symbol) outside the tests, or a unit of
-  a test file when the first 16 words of the request ask for tests: an answer
-  of prose, configuration, import blocks or unasked-for tests sends nothing,
-  because it names no place to edit and the model re-reads the pointers on
-  every later request. A search with no semantic leg (a server with no embedding
+  value instead. Under either gate one of the returned units must also be worth
+  carrying, because the model re-reads the pointers on every later request. A
+  unit counts when it is a definition (a function or method, a class, a named
+  symbol) or lies in a file the index reads without definitions (Kotlin, Ruby,
+  PHP, C#, Swift, SQL, YAML and other text). It does not count when it is a
+  file's leading comments and imports, a comment block, or module-level code of
+  a language the index extracts definitions from (Python, C and C++, TypeScript
+  and JavaScript, Go, Rust, Java). A documentation or release-notes file counts
+  only when the request asks for documentation, and a test only when it asks for
+  tests. The hook reads that as the search ranking does: from every search term
+  (a word or a part of an identifier) of a request of at most 48 terms, and from
+  the first 16 of a longer one, so an issue that names a test where the fault
+  showed does not ask for tests. A test is a file under a `test`, `tests`,
+  `__tests__`, `spec` or `specs` directory or with a test-style name, so source
+  a framework keeps in a directory named `test` counts only when the request
+  asks for tests. A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the

@@ -5,8 +5,8 @@
 // callers or impact for a clear named target, otherwise search. Self-contained
 // and local-only tasks skip it. Render the actual evidence without a cross-turn
 // cache; later prompts may follow working-tree or index changes. A search answer
-// with no definition outside the tests, and no test the prompt asked for, sends
-// nothing.
+// of only prose or tests the prompt did not ask for, file preambles and
+// module-level code sends nothing.
 //
 //   LOOM_PROMPT_PACK=off            disable
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
@@ -30,7 +30,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import { accept, codeLookup, lookupBody, namesDefinition, packPayload, renderPack } from "../lib/prompt-pack.mjs";
+import { accept, codeLookup, lookupBody, packPayload, renderPack, worthSending } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
@@ -55,10 +55,10 @@ function requestLookup(op, body, options) {
   return postBounded("code.search", body, options);
 }
 
-function renderLookup(lookup, response, repo) {
+function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.search")
-    return accept(response, MIN_CONF) && namesDefinition(response, lookup.prompt)
+    return accept(response, MIN_CONF) && worthSending(response, body.query)
       ? renderPack(response, { cap: TOP_K }).text
       : "";
   if (lookup.op === "code.symbol") {
@@ -136,7 +136,7 @@ async function main() {
     serverUrl: resolveServerUrl(),
     timeoutMs: left,
   });
-  const text = renderLookup(lookup, res, repo);
+  const text = renderLookup(lookup, body, res, repo);
   scheduleExit(0);
   return text ? packPayload(text) : undefined;
 }
