@@ -89,10 +89,15 @@ class Side:
 def own_lines(was: Definition, before: Side) -> list[str]:
     """The lines that tell `was`'s text among the files of a range: its `_LINES` longest
     that do not hold its name (a rename rewrites those), without their indentation (a
-    move changes it). A definition moved whole takes them along."""
+    move changes it). A definition moved whole takes them along. A line with a NUL byte
+    is none of them: git takes each as an argument, which cannot hold one."""
     name = re.compile(r"(?<!\w)" + re.escape(_bare(was)) + r"(?!\w)")
     lines = {line.strip() for line in before.lines[max(0, was.start_line - 1) : was.end_line]}
-    told = [line for line in lines if len(line) >= _MIN_LINE and not name.search(line)]
+    told = [
+        line
+        for line in lines
+        if len(line) >= _MIN_LINE and "\x00" not in line and not name.search(line)
+    ]
     return sorted(told, key=lambda line: (-len(line), line))[:_LINES]
 
 

@@ -1311,3 +1311,14 @@ def test_a_definitions_own_lines_are_its_longest_without_its_name() -> None:
     ]
     stub = _side("a.py", "def fetch_rows():\n    pass\n")
     assert own_lines(stub.defs[0], stub) == []
+    # a line with a NUL byte cannot be an argument to git: the next longest is taken
+    nul = _side(
+        "a.py",
+        "class Reader:\n"
+        + _METHOD.replace("sorted(self.rows)", '"\x00 is in the longest line of the method"'),
+    )
+    assert own_lines(next(d for d in nul.defs if d.name == "fetch_rows"), nul) == [
+        "for i in range(start, n):",
+        "self.rows.append(-i)",
+        "self.rows.append(i)",
+    ]
