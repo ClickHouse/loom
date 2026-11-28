@@ -49,6 +49,7 @@ import {
   resolveScope,
   resolveServerUrl,
   resolveToken,
+  runHookMain,
   scheduleExit,
   envSwitch,
 } from "../lib/loom-client.mjs";
@@ -114,8 +115,8 @@ function diskPath(abs) {
 }
 
 /** After a read: the block of each file of the checkout the call read that
- *  this agent context has not been shown. A call that read only seen files
- *  costs no git call and no request. */
+ *  this agent context has not been shown, as the hook's answer. A call that
+ *  read only seen files costs no git call and no request. */
 async function afterRead(payload, token) {
   scheduleExit(0, READ_EXIT_MS);
   const cwd = payload.cwd || process.cwd();
@@ -152,11 +153,11 @@ async function afterRead(payload, token) {
   );
   const teamNamespace = teamRulesNamespace(entry, scope);
   const found = unseen.map(({ rel }, i) => ({ rel, rendered: answers[i], teamNamespace })).filter((f) => f.rendered);
-  if (found.length) process.stdout.write(JSON.stringify(readContextPayload(found)) + "\n");
+  return found.length ? readContextPayload(found) : undefined;
 }
 
-/** Before an edit: the target file's block, unless this agent context was
- *  shown it within the TTL. */
+/** Before an edit: the target file's block as the hook's answer, unless this
+ *  agent context was shown it within the TTL. */
 async function beforeEdit(payload, token) {
   const file = targetPath(payload.tool_name, payload.tool_input);
   if (!file) return;
@@ -187,26 +188,29 @@ async function beforeEdit(payload, token) {
   // An empty answer is also an answer for this session.
   remember(payload.session_id, [rendered === null ? unanswered : key]);
 
-  if (rendered) {
-    const teamNamespace = teamRulesNamespace(entry, scope);
-    process.stdout.write(JSON.stringify(contextPayload(rendered, { rel, teamNamespace })) + "\n");
-  }
+  return rendered ? contextPayload(rendered, { rel, teamNamespace: teamRulesNamespace(entry, scope) }) : undefined;
+}
+
+async function answer() {
+  if (!ENABLED) return undefined;
+  const token = resolveToken();
+  if (!token) return undefined;
+  const payload = await readStdinJson();
+  if (EVENT === "PostToolUse") return afterRead(payload, token);
+  if (EVENT !== "PreCompact") return beforeEdit(payload, token);
+  // The blocks go with the compacted context: every file is unseen again.
+  // The session's lookup counts stay.
+  const state = readSessionState(STATE, payload.session_id);
+  if (Object.keys(state.seen || {}).length) writeSessionState(STATE, payload.session_id, { ...state, seen: {} });
+  return undefined;
 }
 
 async function main() {
-  if (!ENABLED) return;
-  const token = resolveToken();
-  if (!token) return;
-  const payload = await readStdinJson();
-  if (EVENT === "PreCompact") {
-    // The blocks go with the compacted context: every file is unseen again.
-    // The session's lookup counts stay.
-    const state = readSessionState(STATE, payload.session_id);
-    if (Object.keys(state.seen || {}).length) writeSessionState(STATE, payload.session_id, { ...state, seen: {} });
-  } else if (EVENT === "PostToolUse") await afterRead(payload, token);
-  else await beforeEdit(payload, token);
+  try {
+    return await answer();
+  } finally {
+    scheduleExit(0);
+  }
 }
 
-main()
-  .catch(() => {})
-  .finally(() => scheduleExit(0));
+runHookMain(main);

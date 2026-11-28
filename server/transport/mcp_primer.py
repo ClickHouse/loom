@@ -52,6 +52,7 @@ from server.transport.mcp_tools import (
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
+    upfront_ops,
 )
 
 log = logging.getLogger("server.transport.mcp")
@@ -618,10 +619,7 @@ def _plugin_instructions(
     (``schema_profile``, the URL's own value) gets that plane's sentence alone."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
-    code = (
-        f"Use Loom first for unchanged indexed code and tests ({tool['code.search']} finds "
-        "behavior), local tools for edits, tests, Git and working-copy changes."
-    )
+    code = _plugin_code_sentence(tool, upfront_ops(toolset, schema_profile))
     if plane == "code":
         return name_ops_for_toolset(code, toolset, schema_profile)
     save = tool["memory.set"]
@@ -639,6 +637,20 @@ def _plugin_instructions(
             else " This token can read no namespace."
         )
     return name_ops_for_toolset(text, toolset, schema_profile)
+
+
+def _plugin_code_sentence(tool: dict[str, str | None], upfront: set[str]) -> str:
+    """A plugin connection's sentence about the code tools. It asks for a first call
+    only to a tool whose schema the listing loads upfront: a deferred one costs the
+    client a tool-search request before the call. With none loaded upfront it asks
+    for no first call."""
+    local = "local tools for edits, tests, Git and working-copy changes."
+    first = [
+        ref for name, ref in tool.items() if name.startswith("code.") and name in upfront and ref
+    ]
+    if not first:
+        return f"Loom's code tools search and read unchanged indexed code and tests; use {local}"
+    return f"Use {' or '.join(first)} first for unchanged indexed code and tests, {local}"
 
 
 def _coding_workspace_line(defaults: dict[str, Any] | None) -> str:

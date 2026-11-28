@@ -1,6 +1,8 @@
 // The launcher: at a prompt, after a tool call and at Stop the host waits for
-// a hand-off, not for a recording request; at a prompt it also waits for the
-// two lookups, in the same process; at SessionEnd it waits for the records.
+// a hand-off, not for a recording request; it also waits, in the same
+// process, for the scripts whose answer it reads (a prompt's two lookups, a
+// tool call's context and tests line, the gates at Stop); at SessionEnd and
+// before a compaction it waits for the records.
 // Each case runs hooks/loom-record.mjs as the host does against a fake Loom
 // that keeps its answers back until the test lets them go, so "the hook
 // returned" and "the record arrived" are observed apart.
@@ -15,7 +17,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
-import { LOOKUPS, RECORDERS, mergedContext } from "../hooks/loom-record.mjs";
+import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -207,8 +209,14 @@ function recorded(box) {
   return until(() => handedOff(box).length === 0);
 }
 
+/** Every handed-off payload is recorded and no flusher job is left to send. */
+function quiet(box) {
+  return until(() => !fs.readdirSync(box.tmp).some((name) => /^loom-(record|flush)-/.test(name)));
+}
+
 test("the launcher runs scripts that exist", () => {
-  for (const names of [...Object.values(RECORDERS), ...Object.values(LOOKUPS)]) {
+  const waited = Object.values(WAITED).map((rows) => rows.map((row) => row.script));
+  for (const names of [...Object.values(RECORDERS), ...waited]) {
     for (const name of names) assert.ok(fs.existsSync(path.join(root, "hooks", `${name}.mjs`)), name);
   }
 });
@@ -247,7 +255,8 @@ test("a copy that dies before it records leaves its job file and no cursor, and 
   const loom = await heldLoom();
   loom.release();
   try {
-    const r = await runHook("Stop", box, loom.url, dyingCopy(box));
+    // The gates run in the hook: without the audit, which a first Stop asks, they keep no state here.
+    const r = await runHook("Stop", box, loom.url, { ...dyingCopy(box), LOOM_NAMESPACE_HEALTH: "off" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // The job file and nothing else: no cursor was written, so the next Stop
     // starts from the same turns.
@@ -273,7 +282,8 @@ test("one Stop hand-off carries every recording script's write", async () => {
   const box = sandbox();
   const loom = await heldLoom();
   try {
-    const r = await runHook("Stop", box, loom.url);
+    // The audit a first Stop asks is a gate's, and the hook would wait for it.
+    const r = await runHook("Stop", box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     await arrived(loom, ["observe.crystallize", "cost.record_turns", "working_memory.set", "conversation.append"]);
   } finally {
@@ -306,15 +316,25 @@ function indexed(box) {
   );
 }
 
-test("mergedContext: the lookups' context as one answer, in their order; none without any", () => {
+test("mergedAnswer: the scripts' context as one answer, in their order; none without any", () => {
   const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
   assert.deepEqual(
-    mergedContext("UserPromptSubmit", [answer("code"), undefined, answer("memory")]),
+    mergedAnswer("UserPromptSubmit", [answer("code"), undefined, answer("memory")]),
     answer("code\nmemory"),
   );
-  assert.deepEqual(mergedContext("UserPromptSubmit", [undefined, answer("memory")]), answer("memory"));
-  assert.equal(mergedContext("UserPromptSubmit", [undefined, undefined]), null);
-  assert.equal(mergedContext("UserPromptSubmit", []), null);
+  assert.deepEqual(mergedAnswer("UserPromptSubmit", [undefined, answer("memory")]), answer("memory"));
+  assert.equal(mergedAnswer("UserPromptSubmit", [undefined, null]), null);
+  assert.equal(mergedAnswer("UserPromptSubmit", []), null);
+});
+
+test("mergedAnswer: the gates that hold a stop as one block, each reason on its own line", () => {
+  const block = (reason) => ({ decision: "block", reason });
+  assert.deepEqual(mergedAnswer("Stop", [block("run the tests"), null, block("fix the key")]), {
+    decision: "block",
+    reason: "run the tests\nfix the key",
+  });
+  assert.deepEqual(mergedAnswer("Stop", [undefined, block("fix the key")]), block("fix the key"));
+  assert.equal(mergedAnswer("Stop", [null, undefined, null]), null);
 });
 
 test("a prompt's hook prints what both lookups found and waits for neither the run's open nor the audit", async () => {
@@ -346,6 +366,136 @@ test("a prompt's hook prints what both lookups found and waits for neither the r
   }
 });
 
+const FOR_FILE = { total: 1, rendered: "- [decision] f stays pure: the cache keys on its result" };
+const TEST_GATE = {
+  tests: [{ test_path: "tests/test_a.py", why: "calls", run: "pytest tests/test_a.py" }],
+  untested: [],
+};
+
+/** Commit a source file and its test in the sandbox's checkout, then change
+ *  the source file: what a session's shell command finds after an edit. */
+function changedCheckout(box) {
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: box.cwd, stdio: "ignore" });
+  for (const d of ["src", "tests"]) fs.mkdirSync(path.join(box.cwd, d));
+  fs.writeFileSync(path.join(box.cwd, "src", "a.py"), "def f():\n    return 0\n");
+  fs.writeFileSync(path.join(box.cwd, "tests", "test_a.py"), "def test_f():\n    assert True\n");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  fs.writeFileSync(path.join(box.cwd, "src", "a.py"), "def f():\n    return 1\n");
+}
+
+const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+
+test("after a shell command one hook prints the file's memory and its tests line, each as the script alone prints it", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  const loom = await heldLoom({ replies: { "memory.for_file": FOR_FILE, "code.test_gate": TEST_GATE } });
+  loom.release();
+  const read = (session) => payload("PostToolUse", box, { session_id: session, tool_input: { command: "cat src/a.py" } });
+  const alone = (name, session) =>
+    runLauncher(["PostToolUse"], env(box, loom.url), read(session), { script: path.join(root, "hooks", `${name}.mjs`) });
+  try {
+    const r = await runLauncher(["PostToolUse"], env(box, loom.url), read("launcher"));
+    assert.equal(r.code, 0);
+    assert.equal(r.stderr, "");
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(Object.keys(out), ["hookSpecificOutput"]);
+    assert.equal(out.hookSpecificOutput.hookEventName, "PostToolUse");
+    // The scripts as hooks of their own, as another wiring starts them.
+    const memory = context(await alone("loom-file-context", "alone"));
+    const tests = context(await alone("loom-test-gate", "alone"));
+    assert.match(memory, /f stays pure/);
+    assert.match(tests, /tests\/test_a\.py/);
+    assert.equal(context(r), `${memory}\n${tests}`);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    // Index only: the tests line alone, and nothing asked of or sent to memory.
+    const before = loom.ops.length;
+    const code = await runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" }),
+      read("code-mode"),
+    );
+    assert.equal(code.stderr, "");
+    assert.equal(context(code), tests);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    assert.deepEqual([...new Set(loom.ops.slice(before))], ["code.test_gate"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop's gates answer as one block, and a mode runs its own plane's gates alone", async () => {
+  const box = sandbox();
+  fs.appendFileSync(
+    box.transcript,
+    JSON.stringify({
+      type: "assistant",
+      uuid: "a2",
+      message: {
+        id: "m2",
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t2", name: "mcp__plugin_loom_loom__loom_memory_set", input: { memory_key: "repo/decision/x" } }],
+      },
+    }) + "\n",
+  );
+  const VALIDATE = {
+    keys_scoped: 1,
+    findings: [{ check: "open_conflict", severity: "error", count: 1, samples: [{ memory_key: "repo/decision/x" }], detail: "Resolve it." }],
+  };
+  const loom = await heldLoom({ replies: { "namespace.validate": VALIDATE, "namespace.audit": AUDIT } });
+  loom.release();
+  const stop = (session, extra) =>
+    runLauncher(["Stop"], env(box, loom.url, extra), payload("Stop", box, { session_id: session, stop_hook_active: false }));
+  try {
+    const r = await stop("both");
+    assert.equal(r.stderr, "");
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(Object.keys(out).sort(), ["decision", "reason"]);
+    assert.equal(out.decision, "block");
+    // The validate gate's reason, then the audit's, each as its script prints it.
+    const [validate, health, ...rest] = out.reason.split("\n");
+    assert.deepEqual(rest, []);
+    assert.match(validate, /^Loom validate gate: 1 finding\(s\) on the 1 key\(s\) this session wrote · open_conflict: repo\/decision\/x/);
+    assert.equal(health, "loom: namespace agent-test has 1 critical usage finding (exact_key_store) — run /loom-optimize");
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    // Index only: neither gate is memory's to run, so the stop passes and sends the usage counters alone.
+    const before = loom.ops.length;
+    const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.deepEqual([...new Set(loom.ops.slice(before))], ["cost.record_turns"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("before a compaction the hook returns with the working-memory note written, and hands nothing off", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    // A hand-off, had there been one, would stay: the copy dies at its start.
+    const r = await runHook("PreCompact", box, loom.url, dyingCopy(box));
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    assert.deepEqual(handedOff(box), []);
+    // The compaction's primer reads the note: it is sent by the time the hook returns.
+    for (const op of ["working_memory.set", "observe.crystallize"]) assert.ok(loom.ops.includes(op), `${op} not sent yet`);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    // Index only: the event has nothing to record.
+    const before = loom.ops.length;
+    const code = await runHook("PreCompact", box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" });
+    assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
+    assert.deepEqual(loom.ops.slice(before), []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("a script the launcher runs beside others reports what it throws under LOOM_HOOK_DEBUG", async () => {
   const box = sandbox();
   const client = pathToFileURL(path.join(root, "lib", "loom-client.mjs")).href;
@@ -356,25 +506,34 @@ test("a script the launcher runs beside others reports what it throws under LOOM
     `import { runHookMain } from ${JSON.stringify(client)};
      runHookMain(async () => { throw new Error("no index for Bearer ${TOKEN}\\nnot shown"); });\n`,
   );
-  const urls = [throwing, path.join(box.dir, "loom-missing.mjs")].map((file) => pathToFileURL(file).href);
+  const answering = path.join(box.dir, "loom-answers.mjs");
+  fs.writeFileSync(
+    answering,
+    `import { runHookMain } from ${JSON.stringify(client)};
+     runHookMain(async () => ({ decision: "block", reason: "run the tests" }));\n`,
+  );
+  const urls = [throwing, path.join(box.dir, "loom-missing.mjs"), answering].map((file) => pathToFileURL(file).href);
   fs.writeFileSync(
     driver,
     `import { runHooksTogether } from ${JSON.stringify(client)};
-     await runHooksTogether("{}", ${JSON.stringify(urls)});\n`,
+     const answers = await runHooksTogether("{}", ${JSON.stringify(urls)});
+     process.stdout.write(JSON.stringify(answers));\n`,
   );
   try {
     const r = await runLauncher([], env(box, "http://127.0.0.1:9"), "", { script: driver });
     assert.equal(r.code, 0);
+    // The script that throws has no answer; the one beside it keeps its own.
+    assert.deepEqual(JSON.parse(r.stdout), [null, { decision: "block", reason: "run the tests" }]);
     const lines = r.stderr.trim().split("\n");
     assert.equal(lines.length, 2, r.stderr);
     // The script that does not load, then the one that throws: each by name, one redacted line.
     assert.match(lines[0], /^loom hook loom-missing\.mjs: .*Cannot find module/);
     assert.match(lines[1], /^loom hook loom-throws\.mjs: Error: no index for /);
     assert.equal(r.stderr.includes(TOKEN), false, "the token is redacted");
-    const quiet = await runLauncher([], env(box, "http://127.0.0.1:9", { LOOM_HOOK_DEBUG: "off" }), "", {
+    const silent = await runLauncher([], env(box, "http://127.0.0.1:9", { LOOM_HOOK_DEBUG: "off" }), "", {
       script: driver,
     });
-    assert.deepEqual(quiet, { code: 0, stdout: "", stderr: "" });
+    assert.deepEqual(silent, { code: 0, stdout: r.stdout, stderr: "" });
   } finally {
     await removeSandbox(box);
   }
@@ -432,8 +591,8 @@ test("a Stop tells the verdict the prompt's copy stored, once, and asks the serv
   indexed(box);
   // The prompt's lookups are answered at once; its recording calls are held.
   const loom = await heldLoom({ replies: { "namespace.audit": AUDIT }, now: ["code.search", "context.pack"] });
-  const stop = () =>
-    runLauncher(["Stop"], env(box, loom.url), payload("Stop", box, { stop_hook_active: false }), { script: HEALTH });
+  // As the host starts it: the launcher runs the gate in the hook.
+  const stop = () => runLauncher(["Stop"], env(box, loom.url), payload("Stop", box, { stop_hook_active: false }));
   const audits = () => loom.ops.filter((op) => op === "namespace.audit").length;
   try {
     const r = await runLauncher(["UserPromptSubmit"], env(box, loom.url), payload("UserPromptSubmit", box, PROMPT));
