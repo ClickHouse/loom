@@ -729,12 +729,12 @@ def _mirror_with_56_packs(tmp_path):
 
 
 def test_more_packs_than_the_limit_are_merged_before_the_gc_is_due(monkeypatch, tmp_path) -> None:
-    """Every mirror fetch writes a pack; past `_PACK_LIMIT` they are merged on the next
+    """Every mirror fetch writes a pack; past `code_mirror_gc_pack_limit` they are merged on the next
     round, not a week later."""
     git_dir, g = _mirror_with_56_packs(tmp_path)
     monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0.0)
     monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
-    monkeypatch.setattr(mirrors, "_PACK_LIMIT", 50)  # 500 in production
+    monkeypatch.setattr(settings, "code_mirror_gc_pack_limit", 50)  # 500 by default
 
     asyncio.run(mirrors.gc_if_due(str(git_dir)))
 
@@ -747,7 +747,7 @@ def test_the_repack_without_room_is_skipped_like_the_gc(monkeypatch, tmp_path) -
     git_dir, _g = _mirror_with_56_packs(tmp_path)
     monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 1e9)
     monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
-    monkeypatch.setattr(mirrors, "_PACK_LIMIT", 50)
+    monkeypatch.setattr(settings, "code_mirror_gc_pack_limit", 50)
     mark = (git_dir / mirrors._GC_MARK).stat().st_mtime
 
     asyncio.run(mirrors.gc_if_due(str(git_dir)))

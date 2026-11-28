@@ -371,12 +371,6 @@ async def _merge_page(cfg: Any, git_dir: str, repo: Any) -> None:
         logger.info("mirror %s: ledger merges of %s: %s", git_dir, cfg.namespace, e)
 
 
-# Every mirror fetch writes a pack, and a shared checkout's sandboxed job mounts each
-# one it links: a few thousand overflow its argv. Each repack makes every shared
-# checkout run a full gc, so it waits for far more packs than git's own limit of 50.
-_PACK_LIMIT = 500
-
-
 def _unkept_packs(git_dir: str) -> int:
     """The packs a gc or repack may merge: a kept pack is never rewritten."""
     try:
@@ -393,14 +387,14 @@ async def gc_if_due(git_dir: str) -> None:
     only when the disk holds a second copy of what the gc rewrites plus the margin (the
     new pack is written beside the old one); without that room it waits another
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
-    with its mirror) is never rewritten. Between gcs, more than `_PACK_LIMIT` packs get
-    a geometric repack, which merges the small ones and leaves the large one, under the
-    same room check."""
+    with its mirror) is never rewritten. Between gcs, more than `code_mirror_gc_pack_limit`
+    packs get a geometric repack, which merges the small ones and leaves the large one,
+    under the same room check."""
     hours = float(settings.code_mirror_gc_interval_h)
     if hours <= 0:
         return
     due = _mark_age_s(git_dir, _GC_MARK) >= hours * 3600
-    if not due and _unkept_packs(git_dir) <= _PACK_LIMIT:
+    if not due and _unkept_packs(git_dir) <= int(settings.code_mirror_gc_pack_limit):
         return
     size = await asyncio.to_thread(_tree_bytes, git_dir)
     free = (await asyncio.to_thread(shutil.disk_usage, git_dir)).free
