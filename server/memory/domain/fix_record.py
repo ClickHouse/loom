@@ -35,7 +35,7 @@ KEY_PREFIX = "fix_record_"
 # a key is at most 64 characters: the prefix, the names, an underscore and eight of hash
 _SLUG_CHARS = 44
 # the test commands a record carries, the latest ones, and how much of each
-_MAX_COMMANDS = 3
+_MAX_COMMANDS = 3  # not a setting: a record's stored text is built from it
 _COMMAND_CHARS = 240
 
 _INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
@@ -171,11 +171,14 @@ def _definitions(clause: str) -> list[str]:
 
 
 def record_key(value: str, repository: Sequence[str] = ()) -> str:
-    """The key of a record: the definitions it fixed, so a record of the same change
-    has the same key in any session and wording. Their names as far as the key has room,
-    then a hash of all of them, of the files the clause names them in (the files of the
-    whole value when it names none) and of the `repository` tags of the capture: two
-    long lists never share a key, nor does one name in two files or two repositories."""
+    """The key of a record: the definitions it fixed, so a record that names the same
+    definitions and files has the same key in any session and wording. Their names as
+    far as the key has room, then a hash of all of them, of the files the clause names
+    them in (the files of the whole value when it names none) and of the `repository`
+    tags of the capture: two long lists never share a key, nor does one name in two
+    files or two repositories. A record of the same change that names other files has
+    another key and is a second row: the files are what tell one name in two places
+    apart, and a key two unrelated records share lets the newer retire the older."""
     clause = _parts(value)[1]
     names = _definitions(clause)
     files = detect_value_files(clause) or detect_value_files(value)

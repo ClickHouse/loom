@@ -178,8 +178,9 @@ without a model:
   in them, follows their renames and marks it when they change;
 - its key is `fix_record_`, the definitions after the last "Fixed in", and a hash of
   them, of the files that clause names and of the capture's `repo:` tags (its `project:`
-  tags when it has none): a record of the same change has the same key in every session,
-  and the same name in another file or repository has another;
+  tags when it has none): a record that names the same definitions and files has the same
+  key in every session, and the same name in another file or repository has another. A
+  record of the same change that names other files is a second row beside the first;
 - its last sentence lists up to three test commands that passed after the last edit, as
   the session ran them. Nothing checks that those tests exercise the changed definitions.
 

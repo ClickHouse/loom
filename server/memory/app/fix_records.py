@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 # The session's latest tool observations read: its last edit and the test runs after it
 # are among them.
-_MAX_STEPS = 400
+_MAX_STEPS = 400  # not a setting: a read bound; a record needs only the latest steps
 
 
 async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
