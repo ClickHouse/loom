@@ -423,8 +423,12 @@ def plugin_profile(requested: str | None, mode: str | None) -> str | None:
     every reader of the profile sees one value: `memory` and `code` name the profile
     that lists that plane alone, read as the plugin's hooks read the option: trimmed,
     in any case. Any other mode (`both`, a typo, none) and any other profile leave the
-    value as the URL gave it."""
-    if str(requested or "").lower() != PLUGIN_SCHEMA_PROFILE:
+    value as the URL gave it. The one-plane names are not the URL's to give, so a
+    plane has one spelling: a URL that gives one names no profile."""
+    profile = str(requested or "").lower()
+    if profile in PLUGIN_PLANE_PROFILES.values():
+        return None
+    if profile != PLUGIN_SCHEMA_PROFILE:
         return requested
     return PLUGIN_PLANE_PROFILES.get(str(mode or "").strip().lower(), requested)
 

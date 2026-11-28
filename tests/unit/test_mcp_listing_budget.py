@@ -682,6 +682,11 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     assert plugin_profile("plugin", " code\n") == "plugin-code"
     for profile in ("compact", "standard", ""):
         assert selectors(schema_profile=profile, mode="code")["schema_profile"] == profile
+    # the one-plane names are the server's own: a URL that gives one names no profile
+    for profile in ("plugin-memory", "Plugin-Code"):
+        for mode in ({}, {"mode": "code"}):
+            named = selectors(toolset="coding", schema_profile=profile, **mode)
+            assert named["schema_profile"] is None, (profile, mode)
     # a toolset with no `coding` part keeps its whole listing, as it keeps its own rules
     assert _listing("core", False, "plugin-memory") == _listing("core", False, "plugin")
 
