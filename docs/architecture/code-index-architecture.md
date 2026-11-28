@@ -675,6 +675,11 @@ questions about a named identifier. An unmatched identifier does not disable
 saturation. Per-symbol deduplication still removes repeated chunks of one definition,
 and continuation pages retain the final served order.
 
+For a question about the implementation, ranking multiplies the score of a test,
+example, fuzzer or benchmark path by 0.35 and the score of a prose file by
+`LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. The prose
+penalty is off for a search constrained to paths and for a symbol lookup.
+
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
 `tutorial`). Test intent turns off the test-path penalty, the fan-in prior, the kind
