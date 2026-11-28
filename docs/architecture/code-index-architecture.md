@@ -650,6 +650,12 @@ the rows (`code/domain/index/search_confidence.py`, `code/app/search/calibrate.p
   into its distractor range, or, with no calibration,
   `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD` set at or over `LOOM_LLM_RERANK_SKIP_ABOVE`.
   The search reads 0.5 then too, and `calibration_explanation` says so.
+- **No results.** An abstain that returns no result reads 0.0.
+- **A second vector model.** The scale is the served embedder's. A request's
+  `vector_model` with no shortlist ranks on its own cosines, which are read on that
+  scale all the same, as its abstention is.
+- **No vector leg to read.** An exact symbol match reads a fixed 0.95 and the history
+  route 0.5.
 - **Not abstention.** Abstention is decided apart from the confidence, on the fused
   list: its top cosine under the abstain threshold (`below_threshold`), or a
   route-aware score (that cosine, its margin over the second hit, route agreement and
