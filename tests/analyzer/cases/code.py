@@ -49,9 +49,6 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         [1.0] * len(tokens),
         path_prefix=prefix,
         scope=scope,
-        # the pool cut on the ranking's path penalties
-        noise_penalty=0.35 if c["path_penalties"] else 1.0,
-        prose_penalty=0.25 if c["path_penalties"] else 1.0,
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
     await repo.vector_shortlist_ids(
@@ -300,6 +297,11 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.call_misses_for_names(ORG, NS, ["f"])
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
+    # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
+    await repo.live_files_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
+    await repo.embeddings_for_paths(
+        ORG, NS, embedding_model=MODEL, paths=["src/a.py", "src/b.py"], limit=2001
+    )
     await repo.name_candidates(ORG, NS, ["f", "g"])
     await repo.pending_embed_chunks(ORG, NS, MODEL, 3, 100, include_poisoned=tests_flag)
     # The recovery worker's scan for every repo in one statement,
@@ -390,6 +392,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ["getSubcolumnNameForStream(subpath,"],
     )
     await repo.caller_counts(ORG, NS, ["s1", "s2"])
+    # code.test_gate's file neighbours: the test files calling a file's other definitions
+    await repo.test_files_calling(ORG, NS, {"s1": "s1", "s2": "s1"}, limit=4)
     await repo.coverage_gaps(ORG, NS)
     await repo.coverage(ORG, NS)
     await repo.index_errors(ORG, NS, limit=10)
@@ -446,7 +450,6 @@ def cases() -> list[Case]:
                 "scope": ("none", "globs", "regex"),
                 "path_prefix": (False, True),
                 "token_gate": ("words", "underscores"),
-                "path_penalties": (False, True),
             },
         ),
         Case(

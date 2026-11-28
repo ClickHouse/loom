@@ -429,6 +429,7 @@ export interface CodeCalibrateInput {
 export interface CodeCalibrateOutput {
   noise_floor: number;
   abstain_threshold: number;
+  rerank_skip_above: number;
   embedder_model: string;
   positives: number;
   distractors: number;
@@ -1949,13 +1950,16 @@ export interface CodeTestGateInput {
 export interface CodeTestGateOutput {
   tests?: Array<Record<string, unknown>>;
   untested?: Array<Record<string, unknown>>;
+  unlinked?: Array<Record<string, unknown>>;
   changed_files?: string[];
   touched_symbols?: Array<Record<string, unknown>>;
   obligations?: boolean;
   tests_total?: number;
   untested_total?: number;
+  unlinked_total?: number;
   tests_capped?: boolean;
   untested_capped?: boolean;
+  unlinked_capped?: boolean;
   counts_floor?: boolean;
   epistemic?: string;
   causes?: string[];
@@ -5219,8 +5223,9 @@ export interface MemorySearchHit {
   version_text?: string;
   created_at?: string;
   namespace?: string;
-  code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
+  code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unlinked" | "";
   code_changed_since?: string;
+  code_rev?: string;
   code_moved?: CodeLink[];
   body_truncated?: boolean;
   next?: string;
@@ -7280,6 +7285,7 @@ export interface MemorySearchInput {
 
 export interface MemorySearchOutput {
   results: MemorySearchHit[];
+  code_note?: string;
   reader_block?: string;
   reader_instructions?: string;
   bodies_returned?: number;

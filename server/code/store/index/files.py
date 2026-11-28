@@ -362,6 +362,26 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path},
         )
 
+    async def live_files_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        """`live_files_for_path` for a round of paths in one statement per 100, routed
+        back per path; every requested path present (an empty list for one with no
+        live file row)."""
+        out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
+        for batch in _batched(sorted(out), 100):
+            rows = await self._ch.query_all(
+                """
+                SELECT * FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": batch},
+            )
+            for r in rows:
+                out.setdefault(str(r["path"]), []).append(r)
+        return out
+
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         """(path, indexed_commit, blob_sha) for every live indexed path — the
         reconcile's input. `indexed_commit` is the commit the file was last
@@ -589,7 +609,7 @@ class FilesMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND embedding_model = {{model:String}} AND path IN {{paths:Array(String)}}
               AND tombstoned_at IS NULL
-            ORDER BY path, start_line
+            ORDER BY path, start_line, chunk_id
             LIMIT {{limit:UInt32}}
             """,
             {
@@ -616,9 +636,10 @@ class FilesMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """For each of `paths` (the nearest source files by
         card), the `per_path` chunks closest to the query by exact cosine —
-        the vector leg's unit columns plus `distance`, nearest first. A
-        keyed read of a few files' vectors; no FINAL-free trick needed at
-        this size."""
+        the vector leg's unit columns plus `distance`, nearest first,
+        chunks at one distance in file order (chunks with one text have one
+        vector). A keyed read of a few files' vectors; no FINAL-free trick
+        needed at this size."""
         if not paths:
             return []
         return await self._ch.query_all(
@@ -630,7 +651,7 @@ class FilesMixin(CodeRepoBase):
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND path IN {paths:Array(String)}
               AND embedding_dim > 0 AND tombstoned_at IS NULL
-            ORDER BY distance ASC
+            ORDER BY distance ASC, path, start_line, chunk_id
             LIMIT {per_path:UInt32} BY path
             LIMIT {lim:UInt32}
             """,
@@ -656,8 +677,9 @@ class FilesMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """Up to `per_path` live chunk rows per path in the shape the fusion
         consumes (unit_from_chunk), skeleton-level units first — the file
-        header / class skeleton is the unit a file-level vote stands for.
-        No vector column."""
+        header / class skeleton is the unit a file-level vote stands for,
+        then by line; the chunk id decides between chunks that start on one
+        line. No vector column."""
         if not paths:
             return []
         return await self._ch.query_all(
@@ -668,7 +690,7 @@ class FilesMixin(CodeRepoBase):
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND tombstoned_at IS NULL
               AND path IN {paths:Array(String)}
-            ORDER BY path, kind = 'class_skeleton' DESC, start_line
+            ORDER BY path, kind = 'class_skeleton' DESC, start_line, chunk_id
             LIMIT {per_path:UInt32} BY path
             """,
             {
@@ -964,6 +986,42 @@ class FilesMixin(CodeRepoBase):
                 "hashes": sorted(set(content_hashes)),
             },
         )
+        return rows
+
+    async def embeddings_for_paths(
+        self, org: str, ns: str, *, embedding_model: str, paths: list[str], limit: int
+    ) -> list[dict[str, Any]]:
+        """`embeddings_for_texts` for a round of paths, without its content-hash
+        filter: every live, embedded chunk of `paths`, each row with its `path` and
+        its `content_hash` as hex text, so the caller applies a file's filter in
+        memory. At most `limit` rows are read: a caller that gets `limit` back has
+        not read them all."""
+        rows: list[dict[str, Any]] = []
+        for batch in _batched(sorted(set(paths)), 100):
+            rows.extend(
+                await self._ch.query_all(
+                    """
+                    SELECT path, content_hash, context_text, embedding
+                    FROM loom.code_chunks FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND embedding_model = {model:String}
+                      AND path IN {paths:Array(String)}
+                      AND embedding_dim > 0 AND tombstoned_at IS NULL
+                    LIMIT {limit:UInt32}
+                    """,
+                    {
+                        "org": org,
+                        "ns": ns,
+                        "model": embedding_model,
+                        "paths": batch,
+                        "limit": max(1, limit - len(rows)),
+                    },
+                )
+            )
+            if len(rows) >= limit:
+                break
+        for r in rows:
+            r["content_hash"] = _hex(r["content_hash"])
         return rows
 
     async def chunk_page_for_copy(

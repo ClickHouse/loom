@@ -5947,6 +5947,7 @@ class CodeCalibrateBody(TypedDict, total=False):
 class CodeCalibrateOutput(TypedDict, total=False):
     noise_floor: Required[float]
     abstain_threshold: Required[float]
+    rerank_skip_above: Required[float]
     embedder_model: Required[str]
     positives: Required[int]
     distractors: Required[int]
@@ -8171,7 +8172,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
 
 
 class CodeTestGateInput(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8185,7 +8186,7 @@ class CodeTestGateInput(TypedDict, total=False):
 
 
 class CodeTestGateBody(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8201,13 +8202,16 @@ class CodeTestGateBody(TypedDict, total=False):
 class CodeTestGateOutput(TypedDict, total=False):
     tests: NotRequired[list[dict[str, Any]]]
     untested: NotRequired[list[dict[str, Any]]]
+    unlinked: NotRequired[list[dict[str, Any]]]
     changed_files: NotRequired[list[str]]
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
     untested_total: NotRequired[int]
+    unlinked_total: NotRequired[int]
     tests_capped: NotRequired[bool]
     untested_capped: NotRequired[bool]
+    unlinked_capped: NotRequired[bool]
     counts_floor: NotRequired[bool]
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
@@ -13132,9 +13136,12 @@ class MemorySearchHit(TypedDict, total=False):
     created_at: NotRequired[str]
     namespace: NotRequired[str]
     code_state: NotRequired[
-        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+        Union[
+            Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal["unlinked", ""]
+        ]
     ]
     code_changed_since: NotRequired[str]
+    code_rev: NotRequired[str]
     code_moved: NotRequired[list["CodeLink"]]
     body_truncated: NotRequired[bool]
     next: NotRequired[str]
@@ -16108,6 +16115,7 @@ class MemorySearchBody(TypedDict, total=False):
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    code_note: NotRequired[str]
     reader_block: NotRequired[str]
     reader_instructions: NotRequired[str]
     bodies_returned: NotRequired[int]

@@ -7,15 +7,19 @@
 // cache; later prompts may follow working-tree or index changes.
 //
 //   LOOM_PROMPT_PACK=off            disable
-//   LOOM_PROMPT_PACK_MIN_CONF=0.4   skip below this retrieval_confidence; unset, skip
-//                                   unless the index labels its answer low-risk
+//   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
+//                                   unless the index labels its answer low-risk (from
+//                                   0.7 by default). A search with no semantic leg
+//                                   reads 0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
-//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the search's bound: the prompt waits on it
+//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for the pointers at most: the
+//                                   repository lookup and the answer share it
 
 import {
   envNumber,
   envSwitch,
   gitToplevel,
+  planeEnabled,
   postBounded,
   readStdinJson,
   resolveServerUrl,
@@ -29,8 +33,8 @@ import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
-const ENABLED = envSwitch("LOOM_PROMPT_PACK", true);
-// The user's prompt waits on this search; pointers that arrive later help no one.
+const ENABLED = planeEnabled("code") && envSwitch("LOOM_PROMPT_PACK", true);
+// The user's prompt waits on this lookup; pointers that arrive later help no one.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
 // Unset, the gate is the index's own low-risk label.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
@@ -94,6 +98,8 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // One bound for the pointers: the repository lookup and the answer share it.
+  const deadline = Date.now() + TIMEOUT_MS;
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
   if (!lookup) {
@@ -114,15 +120,20 @@ async function main() {
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token });
-  if (!body) return;
+  const left = deadline - Date.now();
+  // The repository lookup used the bound up: the prompt goes on without pointers.
+  if (!body || left <= 0) {
+    scheduleExit(0);
+    return;
+  }
   const res = await requestLookup(lookup.op, body, {
     token,
     serverUrl: resolveServerUrl(),
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: left,
   });
   const text = renderLookup(lookup, res, repo);
-  if (text) process.stdout.write(JSON.stringify(packPayload(text)) + "\n");
   scheduleExit(0);
+  return text ? packPayload(text) : undefined;
 }
 
 runHookMain(main);

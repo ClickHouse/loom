@@ -77,11 +77,16 @@ export function sameServer(a, b) {
 const PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 
-/** The SessionStart hook saves, for the status script, what the agent's
- *  shell does not carry: the install option's URL, and whether Claude Code
- *  ran the hook as its plugin's. A session with neither removes a stale file. */
+/** The SessionStart hook saves, for the status and setup scripts, what the
+ *  agent's shell does not carry: the install options' URL and mode, and
+ *  whether Claude Code ran the hook as its plugin's. A session with neither a
+ *  URL nor the plugin removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
-  const state = { url: normalizeUrl(env.CLAUDE_PLUGIN_OPTION_SERVER_URL), plugin: Boolean(env.CLAUDE_PLUGIN_ROOT) };
+  const state = {
+    url: normalizeUrl(env.CLAUDE_PLUGIN_OPTION_SERVER_URL),
+    plugin: Boolean(env.CLAUDE_PLUGIN_ROOT),
+    mode: String(env.CLAUDE_PLUGIN_OPTION_MODE || ""),
+  };
   if (state.url || state.plugin) writeJsonFile(installStatePath(tmp), state);
   else removeFile(installStatePath(tmp));
 }
@@ -89,6 +94,11 @@ export function saveInstall(env = process.env, { tmp } = {}) {
 /** Whether Claude Code ran the last SessionStart hook as its plugin's. */
 export function ranAsPlugin({ tmp } = {}) {
   return readJsonFile(installStatePath(tmp), {}).plugin === true;
+}
+
+/** The saved `mode` option, "" when no session saved one. */
+export function installMode({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).mode || "");
 }
 
 /** The saved install URL, "" when no session saved one. */

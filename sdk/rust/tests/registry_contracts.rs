@@ -557,6 +557,11 @@ fn memory_search() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["code_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.search:code_note"
+    );
+    assert_eq!(
         encoded["reader_block"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.search:reader_block"
@@ -9205,6 +9210,11 @@ fn code_test_gate() {
         "code.test_gate:untested"
     );
     assert_eq!(
+        encoded["unlinked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.test_gate:unlinked"
+    );
+    assert_eq!(
         encoded["changed_files"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.test_gate:changed_files"
@@ -9230,6 +9240,11 @@ fn code_test_gate() {
         "code.test_gate:untested_total"
     );
     assert_eq!(
+        encoded["unlinked_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:unlinked_total"
+    );
+    assert_eq!(
         encoded["tests_capped"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.test_gate:tests_capped"
@@ -9238,6 +9253,11 @@ fn code_test_gate() {
         encoded["untested_capped"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.test_gate:untested_capped"
+    );
+    assert_eq!(
+        encoded["unlinked_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.test_gate:unlinked_capped"
     );
     assert_eq!(
         encoded["counts_floor"],
@@ -11682,7 +11702,7 @@ fn code_calibrate() {
     let value: clickhouse_loom::CodeCalibrateInput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::CodeCalibrateOutput = serde_json::from_str("{\"noise_floor\":1.0,\"abstain_threshold\":1.0,\"embedder_model\":\"sample\",\"positives\":1,\"distractors\":1}").unwrap();
+    let value: clickhouse_loom::CodeCalibrateOutput = serde_json::from_str("{\"noise_floor\":1.0,\"abstain_threshold\":1.0,\"rerank_skip_above\":1.0,\"embedder_model\":\"sample\",\"positives\":1,\"distractors\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

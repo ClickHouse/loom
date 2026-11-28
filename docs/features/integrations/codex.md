@@ -122,6 +122,7 @@ such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `
 | no `PostToolUseFailure` event                                    | a `PostToolUse` result flagged as an error (`is_error`, `isError` or `error`) is observed as type `error`                                                                                                                                                                                                                                                                  |
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
+| no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode                                                                                                                                                                                                                    |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -131,16 +132,23 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-status` and `improve-loom-for-my-repo`, described in
+`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
 [claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
 name (`$loom-status`) or let its description trigger it.
 
-## AGENTS.md without the plugin
+## AGENTS.md
 
-With the plugin, the skills above carry the contract and `AGENTS.md` needs none. Codex
-without the plugin reads the block in [agent instructions](agent-instructions.md) from
-`AGENTS.md` at the repository root: the block names that repository's namespaces, so
-it does not belong in the global `~/.codex/AGENTS.md`.
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
+writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
+the repository root; without that block the agent rarely searches Loom's code index. It
+writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
+`$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
+checkout has none.
+
+Codex without the plugin reads the longer block in
+[agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that
+block names the repository's namespaces, so it does not belong in the global
+`~/.codex/AGENTS.md`.
 
 ## Headless
 
