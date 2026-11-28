@@ -781,10 +781,12 @@ counted in Unicode code points of the text, where the text reads `old`) and the
 the link pass left (held outside the repository's code namespace, held by a person,
 attested, flagged `conflicted`, in a repository indexed on more than one branch, or
 close to another memory once revised) or has not reached yet. The
-pass decides once, when its link follows the rename: a memory it left then is not
-revised later, and neither is one whose link already read `moved` under a build that
-revises no text ([rule 67](../architecture/rolling-upgrades.md#the-rules)). Those stay
-listed until a principal applies the edit. The report writes nothing: to apply an edit,
+pass decides when a link follows the rename, and again each time a later recheck
+rewrites that link while it reads `moved` (its file changed and its lines shifted, for
+one). A memory it left, or one whose link already read `moved` under a build that
+revises no text ([rule 67](../architecture/rolling-upgrades.md#the-rules)), is taken
+up again then and revised if nothing holds it any more. Until then it stays listed, and
+a principal may apply the edit. The report writes nothing: to apply an edit,
 read the sentence it changes, then call `memory.update` on the key with the revised text and
 `if_match_sha256` set to the listed hash. That is a revision by the caller, with its
 conflict check, and it is refused when the memory changed after the report read it. The
