@@ -636,11 +636,14 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
 
 
 def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
-    """The keys one clone dir is held under: its canonical path, and its
-    `(st_dev, st_ino)` once it exists, so two spellings of one directory (a case alias
-    on a case-insensitive volume, a symlink, a bind mount) share a key. A directory
-    that cannot be read keeps the path key alone."""
-    keys: list[str | tuple[int, int]] = [os.path.realpath(git_dir)]
+    """The keys one clone dir is held under: its canonical path, the same path with
+    the last component lowercased (so two spellings that differ only in case collide
+    before either directory exists), and its `(st_dev, st_ino)` once it exists, so two
+    spellings of one directory (a case alias on a case-insensitive volume, a symlink,
+    a bind mount) share a key. A directory that cannot be read keeps the path keys."""
+    path = os.path.realpath(git_dir)
+    head, tail = os.path.split(path)
+    keys: list[str | tuple[int, int]] = [path, os.path.join(head, tail.lower())]
     try:
         st = os.stat(git_dir)
     except OSError:
