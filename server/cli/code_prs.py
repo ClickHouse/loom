@@ -70,11 +70,13 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
 
 
 async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
-    """Merged PRs newest close first, back to `--months`, from the page the last run
-    stopped at (`pr_backfill_page`; a finished walk starts over at page 1, its rows
-    rewritten as the same versions). Forgejo's API has no merged-date search, so this
-    walk replaces GitHub's day windows."""
-    from datetime import timedelta
+    """Merged PRs newest close first, back to `--months`, resuming after the close
+    time the last run stopped at (`pr_backfill_closed`, its page in
+    `pr_backfill_page`; a finished walk starts over at page 1, its rows rewritten as
+    the same versions). Forgejo's API has no merged-date search, so this walk
+    replaces GitHub's day windows. `--max-prs` should exceed the number of PRs closed
+    in one second, or a resume re-reads that second and makes no progress."""
+    from datetime import datetime, timedelta
 
     from server.clients import forgejo
     from server.clients.github import GitHubError, RateLimited
@@ -91,16 +93,19 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
     months = args.months or settings.code_pr_backfill_months
     oldest = naive_utc_now() - timedelta(days=30 * months)
     page = int(await repo.get_state(org, ns, "pr_backfill_page") or 1)
+    closed = await repo.get_state(org, ns, "pr_backfill_closed")
+    before = datetime.fromisoformat(closed) if closed else None
     total = 0
     while total < args.max_prs:
         try:
-            prs, nxt = await forgejo.merged_prs_back_to(
+            prs, nxt, before = await forgejo.merged_prs_back_to(
                 api,
                 cfg.github_token,
                 oldest,
                 max_prs=min(200, args.max_prs - total),
                 base=cfg.git_branch,
                 start_page=page,
+                before=before,
                 max_pages=5,
             )
         except RateLimited as e:
@@ -113,6 +118,8 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
             await repo.insert_rows("code_pr_history", await pr_rows(repo, org, ns, prs))
             total += len(prs)
         print(f"  from page {page}: {len(prs)} merged PRs (total {total})")
+        closed = before.isoformat() if nxt and before else ""
+        await repo.set_state(org, ns, "pr_backfill_closed", closed)
         await repo.set_state(org, ns, "pr_backfill_page", str(nxt or 1))
         if not nxt:
             break

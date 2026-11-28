@@ -169,34 +169,52 @@ async def merged_prs_back_to(
     max_prs: int = 1000,
     base: str = "",
     start_page: int = 1,
+    before: datetime | None = None,
     max_pages: int = 20,
-) -> tuple[list[MergedPR], int]:
+) -> tuple[list[MergedPR], int, datetime | None]:
     """PRs merged into `base` and closed at or after `oldest`, newest close first
-    (`sort=recentclose`), from `start_page` on; returns them with the page to resume
-    at, 0 once the walk reached `oldest` or the last page. A page is read whole, so
-    `max_prs` is checked between pages and a resume never repeats a PR. The
-    deep-history backfill: the API has no merged-date search, and close time is merge
-    time for a merged PR. `sort=recentclose` needs Forgejo 12 or later; older servers
-    ignore it and answer in creation order."""
+    (`sort=recentclose`), resuming after the close time `before`; returns them with the
+    page to resume at (0 once the walk reached `oldest` or the last page) and the close
+    time of the last PR read. The page is only where to look: a reopened PR leaves the
+    list and moves the later ones up, so a resume steps back from `start_page` while the
+    page is empty or starts at or past `before`, and skips the PRs closed after it.
+    Across separate batches that boundary holds. Within one call the paging is an
+    offset into a list that can change between two requests, so a PR reopened while
+    the call is reading pages can be missed by that call; a later run reads it once it
+    is closed again. A page is read whole, so `max_prs` is checked between pages, and
+    should exceed the number of PRs closed in one second, or a resume re-reads the
+    boundary second and makes no progress. The deep-history backfill: the API has no
+    merged-date search, and close time is merge time for a merged PR.
+    `sort=recentclose` needs Forgejo 12 or later; older servers ignore it and answer in
+    creation order."""
     out: list[MergedPR] = []
     page = max(1, start_page)
+    seek = before is not None
     for _ in range(max_pages):
         prs, more = await _get_page(
             f"{repo}/pulls",
             token,
             {"state": "closed", "sort": "recentclose", "limit": _PAGE_SIZE, "page": page},
         )
+        first = _parse_dt(prs[0].get("closed_at")) if prs else None
+        if seek and before is not None and page > 1 and (first is None or first <= before):
+            page -= 1
+            continue
+        seek = False
         for pr in prs:
             closed = _parse_dt(pr.get("closed_at"))
+            if closed is not None and before is not None and closed > before:
+                continue  # read before the resume
             if closed is not None and closed < oldest:
-                return out, 0
+                return out, 0, before
+            before = closed or before
             merged = _merged_into(pr, base)
             if merged is None:
                 continue
             out.append(await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at"))))
         if not more:
-            return out, 0
+            return out, 0, before
         page += 1
         if len(out) >= max_prs:
-            return out, page
-    return out, page
+            return out, page, before
+    return out, page, before

@@ -42,7 +42,7 @@ are built from. `backfill-prs` sorts by close time (`sort=recentclose`), which n
 Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay GitHub-only. The API has no target-branch filter and
 no merged-date search, so the branch is matched on each PR's `base.ref` and
 `backfill-prs` walks closed PRs newest close first back to
-`LOOM_CODE_PR_BACKFILL_MONTHS`, resuming at the page it stopped at.
+`LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
 
 ## Which op answers which question
 

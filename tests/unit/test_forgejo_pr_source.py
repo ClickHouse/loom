@@ -203,7 +203,7 @@ async def test_merged_prs_since_stops_at_the_cursor() -> None:
 
 
 @pytest.mark.asyncio
-async def test_merged_prs_back_to_walks_by_close_time_and_resumes_at_a_page() -> None:
+async def test_merged_prs_back_to_walks_by_close_time_and_resumes_after_a_close_time() -> None:
     pulls = FIXTURE["pulls_closed_recentclose"]
     routes: dict[str, Any] = {
         **_no_files(pulls),
@@ -213,7 +213,7 @@ async def test_merged_prs_back_to_walks_by_close_time_and_resumes_at_a_page() ->
     calls: list[httpx.Request] = []
     oldest = datetime(2026, 11, 1)
     with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
-        prs, nxt = await forgejo.merged_prs_back_to(API, "tok", oldest, base="next")
+        prs, nxt, _ = await forgejo.merged_prs_back_to(API, "tok", oldest, base="next")
     # The walk stops at the first PR closed before `oldest`: nothing left to resume.
     expected = [
         p["number"]
@@ -229,16 +229,24 @@ async def test_merged_prs_back_to_walks_by_close_time_and_resumes_at_a_page() ->
     # returned page never repeats a PR.
     calls.clear()
     with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
-        prs, nxt = await forgejo.merged_prs_back_to(
+        prs, nxt, before = await forgejo.merged_prs_back_to(
             API, "tok", datetime(2020, 1, 1), base="next", max_prs=2
         )
     assert len(prs) == 8 and nxt == 2
     assert [c.url.params["page"] for c in calls if c.url.path.endswith("/pulls")] == ["1"]
     with patch.object(forgejo, "get_client", return_value=_replay(routes, [])):
-        rest, nxt = await forgejo.merged_prs_back_to(
-            API, "tok", datetime(2020, 1, 1), base="next", max_prs=2, start_page=nxt
+        rest, nxt, _ = await forgejo.merged_prs_back_to(
+            API,
+            "tok",
+            datetime(2020, 1, 1),
+            base="next",
+            max_prs=2,
+            start_page=nxt,
+            before=before,
         )
-    assert rest == [] and nxt == 0
+    # Page 2 is empty, so the resume steps back to page 1 and reads again only the PRs
+    # closed in the same second as `before`.
+    assert nxt == 0 and {p.number for p in rest} <= {p.number for p in prs}
 
 
 @pytest.mark.asyncio
@@ -377,3 +385,98 @@ async def test_the_github_only_backfills_send_nothing_for_a_forgejo_entry(comman
     ):
         rc = await getattr(code_prs, command)(args)
     assert rc == 2 and calls == []
+
+
+def _paged(rows: list[dict[str, Any]], size: int) -> dict[str, Any]:
+    """`rows` as `/pulls` pages of `size`, each but the last naming the next."""
+    pages = [rows[i : i + size] for i in range(0, len(rows), size)]
+    return {
+        f"/pulls?page={n}": (200, chunk, _next_link("/pulls", n + 1) if n < len(pages) else {})
+        for n, chunk in enumerate(pages, 1)
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_backfill_resumed_after_a_reopen_reads_the_pr_that_moved_up() -> None:
+    from types import SimpleNamespace
+
+    from server.cli import code_prs
+
+    pulls = FIXTURE["pulls_closed_recentclose"]
+    state: dict[str, str] = {}
+    written: list[int] = []
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(key, value)
+    repo.insert_rows.side_effect = lambda table, rows: written.extend(x["pr_number"] for x in rows)
+    repo.gh_item_titles.return_value = {}
+
+    async def backfill(rows: list[dict[str, Any]], max_prs: int) -> int:
+        routes = {**_no_files(pulls), **_paged(rows, 3)}
+        with (
+            patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
+            patch.object(code_prs, "naive_utc_now", return_value=datetime(2026, 11, 27)),
+            patch.object(code_prs, "connect_code_plane", AsyncMock()),
+            patch("server.code.store.index.CodeRepo", return_value=repo),
+        ):
+            return await code_prs._backfill_prs_forgejo(
+                SimpleNamespace(months=1, max_prs=max_prs), _forgejo_entry()
+            )
+
+    # The first run stops after page 1: 2290, 2231 and 2277 (closed without merging).
+    assert await backfill(pulls, 1) == 0 and state["pr_backfill_page"] == "2"
+    # 2277 is reopened, so 2285, the first PR of page 2, moves up into page 1.
+    reopened = [p for p in pulls if p["number"] != 2277]
+    assert await backfill(reopened, 10) == 0
+    assert sorted(set(written)) == [2231, 2281, 2285, 2286, 2287, 2288, 2290]
+    assert state["pr_backfill_page"] == "1" and state["pr_backfill_closed"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_resume_page_past_the_end_of_a_shrunk_list_steps_back() -> None:
+    # The saved page was the last one; a reopen emptied it. The walk steps back and
+    # reads the PR that moved up, where it used to return nothing and end the backfill.
+    pulls = FIXTURE["pulls_closed_recentclose"]
+    npages = -(-len(pulls) // 3)
+    routes = {**_no_files(pulls), **_paged(pulls, 3), f"/pulls?page={npages + 1}": []}
+    before = forgejo._parse_dt(pulls[2]["closed_at"])
+    oldest = datetime(2026, 10, 27)
+
+    async def walk(start_page: int) -> list[int]:
+        with patch.object(forgejo, "get_client", return_value=_replay(routes, [])):
+            prs, _nxt, _before = await forgejo.merged_prs_back_to(
+                API, "tok", oldest, base="next", start_page=start_page, before=before
+            )
+        return [p.number for p in prs]
+
+    expected = await walk(1)
+    assert expected and await walk(npages + 1) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_resume_steps_back_past_a_page_that_starts_in_the_boundary_second() -> None:
+    # Three PRs closed in the same second straddle a page boundary; a PR above them is
+    # reopened, so the unread tie member moves up onto the page before the saved one.
+    base = FIXTURE["pulls_closed_recentclose"][0]
+    stamps = ["11:00:00", "10:30:00", "10:20:00", "10:10:00", "10:05:00"]
+    stamps += ["10:00:00", "10:00:00", "10:00:00", "09:00:00"]
+    rows = [
+        {
+            **base,
+            "number": n,
+            "merged": True,
+            "closed_at": f"2026-11-20T{t}Z",
+            "merged_at": f"2026-11-20T{t}Z",
+            "base": {**base["base"], "ref": "next"},
+        }
+        for n, t in enumerate(stamps, 1)
+    ]
+    # Run 1 read pages 1 and 2 (down to 6, closed 10:00:00); 1 is then reopened.
+    reopened = rows[1:]
+    routes = {**_no_files(rows), **_paged(reopened, 3)}
+    before = forgejo._parse_dt("2026-11-20T10:00:00Z")
+    with patch.object(forgejo, "get_client", return_value=_replay(routes, [])):
+        prs, _nxt, _before = await forgejo.merged_prs_back_to(
+            API, "tok", datetime(2026, 10, 27), base="next", start_page=3, before=before
+        )
+    assert {7, 8} <= {p.number for p in prs}
