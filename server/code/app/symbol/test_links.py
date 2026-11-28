@@ -30,20 +30,30 @@ from server.settings import settings
 
 # A Python class call ends at the class symbol: a test that builds the object runs these.
 _CONSTRUCTORS = ("__init__", "__new__")
+# The depth of the walk behind every consumer's links: code.test_gate's default.
+LINK_DEPTH = 2
+# The edges that say the node at their source runs the definition at their target.
+_CALL_EDGE_KINDS = ("calls", "fixture_use")
+# What a chain of calls ends at or passes, the surest first: the touched definition
+# itself, a fixture on the way, the class of a touched constructor, the function a
+# touched nested function is defined in (a call of it need not run the nested one).
+CHAIN_ENDS = ("", "fixture", "constructor", "enclosing")
 # Coverage rows read for the executed definitions' files.
 _COVERAGE_ROWS = 2000
 # Edges read per hop of the walk.
 READ_LIMIT = 300
 # Test-map rows read for the source paths of a definition.
+# not a setting: code.test_gate reads as many, and this answer is that one
 _TEST_MAP_ROWS = 200
 
 
 @dataclass
 class Links:
-    # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence,
-    # edge_kind, roots, [via]}}, where roots is the touched symbol ids the node reaches,
-    # edge_kind the kind of the edge that reached it (`calls` when one of several is a
-    # call) and via is `constructor`, `enclosing` or `fixture`
+    # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence, roots,
+    # [via], [call_hop, call_via]}}, where roots is the touched symbol ids the node
+    # reaches and via is `constructor`, `enclosing` or `fixture`. A node that a chain of
+    # calls alone links to a touched definition carries the length of the shortest one
+    # (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -104,6 +114,40 @@ def _seed_roots(
     return roots, stands
 
 
+def _chain_step(
+    chains: dict[str, tuple[int, bool, int]],
+    node: dict[str, Any],
+    sid: str,
+    to: str,
+    kind: str,
+    hop: int,
+) -> None:
+    """Carry a chain of calls one edge back, over the edge of `kind` from the node `sid`
+    to `to`, read at `hop` (0 for the seeds' callers). `chains` holds, for a seed and for
+    every node a chain links to one, (the chain's length, whether the node is a class
+    that stands for a constructor and is not itself called, the index in `CHAIN_ENDS` of
+    what the chain ends at). A `calls` or `fixture_use` edge extends a chain. An
+    `inherits` edge into a class that stands for a constructor makes the subclass stand
+    for it too: building the subclass runs the inherited constructor. An `overrides` edge
+    carries none: a caller of the override does not run what it overrides. A chain is
+    followed through a node only when it reached the node at the hop the walk first did,
+    whose callers are the ones read. The node keeps the shortest chain, a call before a
+    class that only stands, then the surest end."""
+    length, stands, end = chains.get(to, (-1, False, 0))
+    if length != hop:
+        return
+    if kind in _CALL_EDGE_KINDS:
+        found = (hop + 1, False, max(end, int(kind == "fixture_use")))
+    elif kind == "inherits" and stands:
+        found = (hop + 1, True, end)
+    else:
+        return
+    if sid not in chains or found < chains[sid]:
+        chains[sid] = found
+        if not found[1]:
+            node["call_hop"], node["call_via"] = found[0], CHAIN_ENDS[found[2]]
+
+
 async def _walk(
     repo: CodeRepo,
     org: str,
@@ -115,9 +159,14 @@ async def _walk(
     read_limit: int,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Reverse edges from the seeds, depth <= 3. Every reached node remembers which touched
-    symbols it reaches (`roots`), so a test is credited to the definitions it links to.
+    symbols it reaches (`roots`), so a test is credited to the definitions it links to,
+    and the chain of calls that links it to one when there is one (`_chain_step`).
     Returns (impacted, capped): capped when a hop's read hit `read_limit`."""
     roots_of = {sid: set(ids) for sid, ids in roots.items()}
+    chains = {
+        sid: (0, stands.get(sid) == "constructor", CHAIN_ENDS.index(stands.get(sid, "")))
+        for sid in roots
+    }
     impacted: dict[str, dict[str, Any]] = {}
     frontier = list(roots)
     capped = False
@@ -146,16 +195,14 @@ async def _walk(
                     "hop": hop + 1,
                     "tier": str(r["tier"]),
                     "confidence": float(r["confidence"]),
-                    "edge_kind": kind,
                     "roots": [],
                 }
-                if str(r.get("edge_kind")) == "fixture_use":
+                if kind == "fixture_use":
                     impacted[sid]["via"] = "fixture"
                 elif to in stands:
                     impacted[sid]["via"] = stands[to]
                 nxt.append(sid)
-            elif kind == "calls" and impacted[sid]["hop"] == hop + 1:
-                impacted[sid]["edge_kind"] = kind  # it also calls what it overrides or inherits
+            _chain_step(chains, impacted[sid], sid, to, kind, hop)
             merged = roots_of.setdefault(sid, set())
             merged |= roots_of.get(to) or set()
             impacted[sid]["roots"] = sorted(merged)

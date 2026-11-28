@@ -44,6 +44,7 @@ from server.code.app.symbol.edges import (
 )
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.app.symbol.test_links import (
+    LINK_DEPTH,
     READ_LIMIT,
     Links,
     definition_links,
@@ -66,6 +67,7 @@ from server.core.errors import NotFoundError
 logger = logging.getLogger(__name__)
 
 # `impacted_tests` rows served: the test map's page size.
+# not a setting: the cap the field's description states
 _TEST_ROWS = 30
 
 
@@ -189,13 +191,13 @@ async def _test_links(
     ns: str,
     seeds: list[dict[str, Any]],
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
-    depth: int,
 ) -> tuple[list[dict[str, Any]], Links]:
     """(the definitions the request touches as code.test_gate reads them, their test
     links). The diff shape hands over its touched definitions (`gate_rows`); the symbol
-    shape touches the resolved seeds."""
+    shape touches the resolved seeds. The links are walked at code.test_gate's default
+    depth whatever depth the radius is asked at, so `impacted_tests` is that answer."""
     if gate_rows is None:
-        found, _, links = await definition_links(repo, org, ns, seeds, depth=depth)
+        found, _, links = await definition_links(repo, org, ns, seeds, depth=LINK_DEPTH)
         return found, links
     touched, definitions = gate_rows
     links = await link_tests(
@@ -204,7 +206,7 @@ async def _test_links(
         ns,
         touched,
         definitions,
-        depth=depth,
+        depth=LINK_DEPTH,
         read_limit=READ_LIMIT,
         neighbors=NEIGHBOR_FILL,
     )
@@ -276,7 +278,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
             else _false(),
-            _test_links(repo, org, ns, seeds, gate_rows, input.depth),
+            _test_links(repo, org, ns, seeds, gate_rows),
         )
         span_attrs(sp, results=len(impacted))
     by_hop_counts = _hop_counts(impacted)

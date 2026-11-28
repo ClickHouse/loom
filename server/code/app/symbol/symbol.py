@@ -54,7 +54,7 @@ from server.code.app.symbol.resolve import (
     near_misses,
     symbol_body,
 )
-from server.code.app.symbol.test_links import definition_gate, mirror_tests
+from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
@@ -523,9 +523,8 @@ async def _enrichment(
     return out
 
 
-# The depth of the walk behind `tests`: code.test_gate's default.
-_LINK_DEPTH = 2
 # Test files named beside a definition with no test call site.
+# not a setting: the block stands in for the example list and has its length
 _LINK_ROWS = 3
 
 
@@ -535,7 +534,7 @@ async def _test_links(
     """`tests` and `test_link_state` of a definition with no test call site to show: what
     code.test_gate answers for an edit of it, so the two ops agree. {} for a definition in
     a test file."""
-    gate = await definition_gate(repo, org, ns, [definition], depth=_LINK_DEPTH, limit=_LINK_ROWS)
+    gate = await definition_gate(repo, org, ns, [definition], depth=LINK_DEPTH, limit=_LINK_ROWS)
     state = next(iter(gate.states.values()), "")
     if not state:
         return {}

@@ -146,7 +146,8 @@ async def usage_examples(
 ) -> list[dict[str, Any]]:
     """Call sites of the symbol, optionally restricted to indexed tests. `mirror_paths`
     are the test modules named after the definition's module: their call sites are read
-    into the candidate cut first and ranked first, since a module's own tests sit there."""
+    into the candidate cut first, so the cut does not drop a module's own tests before
+    they are ranked."""
     with_context = bool(context_lines and settings.embedding_model)
     edges = await bounded(
         repo.edges_for_symbols(
@@ -175,11 +176,7 @@ async def usage_examples(
         by_location.setdefault((str(edge["path"]), int(edge["line"])), edge)
     sites = list(by_location.values())
     limit = max(1, limit)
-    ranked = (
-        _rank_test_sites(sites, related_names=related_names, mirror_paths=mirror_paths)
-        if tests_only
-        else sites
-    )
+    ranked = _rank_test_sites(sites, related_names=related_names) if tests_only else sites
 
     def location(edge: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -255,18 +252,14 @@ def _rank_test_sites(
     sites: list[dict[str, Any]],
     *,
     related_names: tuple[str, ...] = (),
-    mirror_paths: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Put test functions first, then the ones in a test module named after the
-    definition's module (`mirror_paths`), then related test functions, with one source
-    window per test before repeats."""
+    """Put related test functions first, with one source window per test before repeats."""
     counts: dict[tuple[str, str], int] = defaultdict(int)
     related_words = {word for name in related_names for word in _test_name_words(name)}
-    mirrors = set(mirror_paths)
     for site in sites:
         counts[_test_case(site)] += 1
 
-    def key(site: dict[str, Any]) -> tuple[bool, bool, bool, int, int]:
+    def key(site: dict[str, Any]) -> tuple[bool, bool, int, int]:
         path, caller = _test_case(site)
         name = caller.rsplit("::", 1)[-1]
         _, *target = str(site.get("to_qualified_name") or "").split("::")
@@ -274,13 +267,7 @@ def _rank_test_sites(
         words = _test_name_words(name)
         related = words & target_words
         shared = bool(related and ((related_words - target_words) & words))
-        return (
-            not snake(name).startswith("test_"),
-            path not in mirrors,
-            not shared,
-            -len(related),
-            -counts[path, caller],
-        )
+        return not snake(name).startswith("test_"), not shared, -len(related), -counts[path, caller]
 
     picked: dict[tuple[str, str], dict[str, Any]] = {}
     repeats = []
@@ -596,7 +583,8 @@ async def _repeated_test_reference(
         return None
     with code_span("enrich.indirect_test_reference"):
         # the test file beside the source, and the test modules named after it elsewhere
-        named = await repo.test_paths_named(org, ns, [mirror_stem(path)])
+        stem = mirror_stem(path)
+        named = await repo.test_paths_named(org, ns, [stem]) if stem else []
         candidates = {
             *sibling_test_paths(path),
             f"tests/test_{PurePosixPath(path).stem}.py",

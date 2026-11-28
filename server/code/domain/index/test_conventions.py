@@ -39,6 +39,7 @@ _MIRROR_SUFFIXES = ("_tests", "_test")
 # A shorter module name is inside too many others: `io`, `db`.
 _MIRROR_MIN_STEM = 3
 # Test modules named after one source module that a consumer lists.
+# not a setting: the length of one module's list, the same on every deployment
 MIRROR_ROWS = 5
 
 
@@ -210,45 +211,63 @@ def _mirrored_name(stem: str) -> tuple[str, bool]:
     return stem.lstrip("_"), False
 
 
+# How a test file is named after a module, the surest first.
+MIRROR_FILE = "file"
+MIRROR_DIRECTORY = "directory"
+MIRROR_BARE_NAME = "bare_name"
+_MIRROR_RULES = (MIRROR_FILE, MIRROR_DIRECTORY, MIRROR_BARE_NAME)
+
+
+def mirror_rule(src_path: str, test_path: str) -> str:
+    """How the Python file `test_path` is named after the module `src_path`, '' when it
+    is not: `file` when its name carries the module's (`test_app.py`, `app_test.py`,
+    `app_tests.py` for `app.py`), `directory` when a directory of its path is named
+    `<stem>`, `<stem>_tests` or `test_<stem>`, `bare_name` when it has the module's own
+    name (`tests/apps/app.py`). A directory that holds the module itself names nothing:
+    `pkg/__init__.py` is in `pkg/`, as is every test under it."""
+    stem = mirror_stem(src_path)
+    src = src_path.strip().lstrip("./")
+    if not stem or test_path == src or not test_path.endswith(".py"):
+        return ""
+    segs = _segments(test_path)
+    dirs, src_dirs = segs[:-1], _segments(src)[:-1]
+    name, affixed = _mirrored_name(segs[-1][:-3].lower())
+    if name == stem and affixed:
+        return MIRROR_FILE
+    named = {stem, f"{stem}_tests", f"test_{stem}"}
+    for i, d in enumerate(dirs):
+        if d.lower() in named and dirs[: i + 1] != src_dirs[: i + 1]:
+            return MIRROR_DIRECTORY
+    return MIRROR_BARE_NAME if name == stem else ""
+
+
 def mirror_test_paths(
     src_path: str, test_paths: Iterable[str], *, limit: int | None = MIRROR_ROWS
 ) -> list[str]:
-    """The Python files among `test_paths` named after the module `src_path`, at most
-    `limit` (None: all). A test file mirrors a module when its name carries the module's
-    (`test_app.py`, `app_test.py`, `app_tests.py` for `app.py`), when a directory of its
-    path is named `<stem>`, `<stem>_tests` or `test_<stem>`, or when it has the module's
-    own name (`tests/apps/app.py`). In that order: a file with the bare name under a test
-    directory is support code more often than the module's tests. Within one, the file
-    that shares more directories with the module comes first, then by path."""
-    stem = mirror_stem(src_path)
-    if not stem:
-        return []
-    src = src_path.strip().lstrip("./")
-    src_dirs = set(_segments(src)[:-1])
-    named_dirs = {stem, f"{stem}_tests", f"test_{stem}"}
+    """The Python files among `test_paths` named after the module `src_path`
+    (`mirror_rule`), at most `limit` (None: all): the files whose name carries the
+    module's, then the ones in a directory named after it, then the ones with its bare
+    name, since a file with the bare name under a test directory is support code more
+    often than the module's tests. Within one, the file that shares more directories with
+    the module comes first, then by path."""
+    src_dirs = set(_segments(src_path.strip().lstrip("./"))[:-1])
     ranked: list[tuple[int, int, str]] = []
     for tp in dict.fromkeys(test_paths):
-        if tp == src or not tp.endswith(".py"):
-            continue
-        segs = _segments(tp)
-        dirs = segs[:-1]
-        name, affixed = _mirrored_name(segs[-1][:-3].lower())
-        if name == stem and affixed:
-            grade = 0
-        elif named_dirs & {d.lower() for d in dirs}:
-            grade = 1
-        elif name == stem:
-            grade = 2
-        else:
-            continue
-        ranked.append((grade, -len(src_dirs & set(dirs)), tp))
+        rule = mirror_rule(src_path, tp)
+        if rule:
+            shared = len(src_dirs & set(_segments(tp)[:-1]))
+            ranked.append((_MIRROR_RULES.index(rule), -shared, tp))
     return [tp for _, _, tp in sorted(ranked)][:limit]
 
 
 __all__ = [
+    "MIRROR_BARE_NAME",
+    "MIRROR_DIRECTORY",
+    "MIRROR_FILE",
     "MIRROR_ROWS",
     "TEST_PAYLOAD_PATH_PATTERN",
     "is_test_unit_path",
+    "mirror_rule",
     "mirror_stem",
     "mirror_test_paths",
     "sibling_test_paths",

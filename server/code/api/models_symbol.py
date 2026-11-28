@@ -590,8 +590,9 @@ class CodeImpactOutput(_LessonsOut):
     # carries `via: "registration"` — the seed is reached through a
     # registry; the key is absent otherwise.
     impacted_symbols: list[dict[str, Any]]
-    # The test files code.test_gate lists for the same change, at most 30, strongest
-    # evidence first: each row as a code.test_gate `tests` row ({test_path, why, evidence,
+    # The test files code.test_gate lists for the same change at its default depth (2,
+    # whatever `depth` the radius is walked at), at most 30, strongest evidence first:
+    # each row as a code.test_gate `tests` row ({test_path, why, evidence,
     # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
     # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
     # definition; a test-map row of a seed or impacted path is `why: "test_map"`

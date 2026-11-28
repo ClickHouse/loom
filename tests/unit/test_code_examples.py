@@ -195,7 +195,7 @@ def test_indexed_test_examples_prefer_named_tests_and_distinct_callers() -> None
     assert [site["line"] for site in examples] == [25, 10, 40]
 
 
-def test_test_examples_come_first_from_the_module_named_after_the_definitions_module() -> None:
+def test_the_module_named_after_the_definitions_module_is_read_into_the_cut_first() -> None:
     edges = [
         _edge("tests/test_async.py", 8, "tests.test_async::test_async_context"),
         _edge("tests/test_async.py", 9, "tests.test_async::test_async_context"),
@@ -214,15 +214,18 @@ def test_test_examples_come_first_from_the_module_named_after_the_definitions_mo
 
     # the read takes the mirror module's sites into the candidate cut first
     assert repo.first_paths == [mirrors]
-    # a test function of the mirror module leads the test named for the target and the
-    # test with more call sites; a helper of the mirror module is still no test function
+    # the rank of the sites read is the same with and without them: the test named for
+    # the target, then the test with more call sites
+    plain = asyncio.run(usage_examples(repo, "org", "code", ["s"], tests_only=True))  # type: ignore[arg-type]
+    assert repo.first_paths == [mirrors, []]
     assert [(site["path"], site["line"]) for site in examples] == [
-        ("tests/test_blueprints.py", 40),
         ("tests/test_cli.py", 5),
         ("tests/test_async.py", 8),
+        ("tests/test_blueprints.py", 40),
     ]
-    plain = asyncio.run(usage_examples(repo, "org", "code", ["s"], tests_only=True))  # type: ignore[arg-type]
-    assert [(site["path"], site["line"]) for site in plain][0] == ("tests/test_cli.py", 5)
+    assert [(site["path"], site["line"]) for site in plain] == [
+        (site["path"], site["line"]) for site in examples
+    ]
 
 
 def test_edit_examples_prefer_a_test_named_for_the_related_target() -> None:

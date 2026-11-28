@@ -38,7 +38,12 @@ from server.code.app.coverage_freshness import (
 )
 from server.code.app.files import attach_reference_siblings
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.symbol.test_links import definition_links, mirror_tests
+from server.code.app.symbol.test_links import (
+    CHAIN_ENDS,
+    LINK_DEPTH,
+    definition_links,
+    mirror_tests,
+)
 from server.code.domain.index import coverage_claim as cc
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
@@ -554,13 +559,11 @@ async def search_terms(
 # ---- a test is a unit that reaches the symbol -----------------------------------------
 # Outside the ClickHouse trees the grep finds nothing and the control probe fails, which
 # would leave every Go / Python / TypeScript claim `unknown`. Three legs read what the index
-# already holds: the tests a call chain links to the subject's definitions, as
-# code.test_gate links them (exact_scoped at one hop, short_name_grep through a caller), a
-# test function named for the subject (exact_scoped), and the test file that sits beside
-# the source by the language's convention (path_convention).
-_LINK_DEPTH = 2
-# The edges of the walk that say a test runs what it reaches.
-_CALL_EDGE_KINDS = ("calls", "fixture_use")
+# already holds: the tests a chain of calls links to the subject's definitions, among the
+# links code.test_gate reads (exact_scoped when the test calls the subject, short_name_grep
+# through a caller or when it calls only the function the subject is nested in), a test
+# function named for the subject (exact_scoped), and the test file that sits beside the
+# source by the language's convention (path_convention).
 METHOD_CALLS_EDGE = "calls_edge"
 METHOD_CALLS_EDGE_2 = "calls_edge_2"
 METHOD_TEST_NAME = "test_name"
@@ -577,33 +580,55 @@ def _unit_row(tp: str, method: str, tier: str, confidence: float, evidence: str)
     }
 
 
+# What a call-chain row says of a chain that does not end at a call of the subject.
+_CHAIN_END_EVIDENCE = {
+    "fixture": ", through a fixture",
+    "constructor": ", by building its class",
+    "enclosing": ", by calling the function it is nested in",
+}
+
+
 async def _test_callers(
     repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Leg a: the test files a call chain links to the subject's definitions, among the
-    links code.test_gate lists as `static_call` for an edit of them: a test that calls
-    one, its class when it is a constructor, the function it is nested in or a fixture
-    that reaches it, and one more hop through a caller. A test that only overrides or
-    inherits the subject is the gate's to run and no evidence that a test runs it."""
-    _, _, links = await definition_links(repo, org, ns, rows, depth=_LINK_DEPTH)
+    """Leg a: the test files a chain of calls links to the subject's definitions, among
+    the links code.test_gate lists as `static_call` for an edit of them. A test that calls
+    the subject, builds the class of a constructor or uses a fixture that is the subject
+    is exact evidence; one more hop through a caller is weaker, and so is a test that
+    calls only the function the subject is nested in, which need not run the subject. A
+    chain with an `overrides` or `inherits` edge in it is the gate's to run and no
+    evidence that a test runs the subject: a test that overrides it, or calls an override
+    of it, is not listed. Each file's row is its test with the shortest, surest chain."""
+    _, _, links = await definition_links(repo, org, ns, rows, depth=LINK_DEPTH)
     called = {
-        sid: node
+        sid: {**node, "hop": node["call_hop"]}
         for sid, node in links.impacted.items()
-        if str(node.get("edge_kind")) in _CALL_EDGE_KINDS
+        if node.get("call_hop")
     }
     files, _ = static_test_files(called)
+    surest: dict[str, dict[str, Any]] = {}
+
+    def chain(node: dict[str, Any]) -> tuple[int, int]:
+        return int(node["hop"]), CHAIN_ENDS.index(node["call_via"])
+
+    for node in called.values():
+        path = str(node["path"])
+        if path not in surest or chain(node) < chain(surest[path]):
+            surest[path] = node
     out: list[dict[str, Any]] = []
     for f in files:
-        node = f["node"]
-        hop, confidence = int(node.get("hop") or 0), float(node.get("confidence") or 0.0)
-        direct = hop <= 1
+        node = surest[str(f["path"])]
+        hop, via = int(node["hop"]), str(node["call_via"])
+        confidence = float(node.get("confidence") or 0.0)
+        direct = hop <= 1 and via != "enclosing"
         out.append(
             _unit_row(
                 str(f["path"]),
                 METHOD_CALLS_EDGE if direct else METHOD_CALLS_EDGE_2,
                 cc.EXACT_SCOPED if direct else cc.SHORT_NAME_GREP,
                 confidence if direct else min(0.8, confidence),
-                f"{node.get('qualified_name')} reaches it in {hop} hop(s)",
+                f"{node.get('qualified_name')} reaches it in {hop} hop(s)"
+                + _CHAIN_END_EVIDENCE.get(via, ""),
             )
         )
     return out
@@ -643,13 +668,21 @@ async def _named_tests(repo: CodeRepo, org: str, ns: str, subject: str) -> list[
     return out
 
 
+# How a sibling row says a test module is named after the source (`tcv.mirror_rule`).
+_MIRROR_EVIDENCE = {
+    tcv.MIRROR_FILE: "named after {}",
+    tcv.MIRROR_DIRECTORY: "in a directory named after {}",
+    tcv.MIRROR_BARE_NAME: "has the file name of {}",
+}
+
+
 async def _sibling_tests(
     repo: CodeRepo, org: str, ns: str, src_paths: list[str]
 ) -> list[dict[str, Any]]:
     """Leg c: the test files the index holds live that the language's convention ties
     to the source paths: the test modules named after a Python module, wherever the
     repository keeps them, and the conventional sibling path of a file. A file both
-    rules find is listed once, as named after the module."""
+    rules find is listed once, by the rule that names it after the module."""
     mirrors = await mirror_tests(repo, org, ns, src_paths)
     by_candidate: dict[str, str] = {}
     for sp in src_paths:
@@ -662,7 +695,13 @@ async def _sibling_tests(
             named.setdefault(tp, sp)
     return [
         *(
-            _unit_row(tp, METHOD_SIBLING, cc.PATH_CONVENTION, 0.6, f"named after {sp}")
+            _unit_row(
+                tp,
+                METHOD_SIBLING,
+                cc.PATH_CONVENTION,
+                0.6,
+                _MIRROR_EVIDENCE[tcv.mirror_rule(sp, tp)].format(sp),
+            )
             for tp, sp in sorted(named.items())
         ),
         *(

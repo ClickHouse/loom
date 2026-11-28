@@ -181,6 +181,20 @@ def test_mirror_test_paths_prefers_the_file_that_shares_the_modules_directories(
     assert tcv.mirror_test_paths("src/_pytest/logging/__init__.py", ["testing/logging/test_a.py"])
 
 
+def test_a_directory_that_holds_the_module_names_no_test_after_it() -> None:
+    # every test of the package sits under the package's own directory
+    inside = ["sklearn/cluster/tests/test_k_means.py", "sklearn/tests/test_base.py"]
+    assert tcv.mirror_test_paths("sklearn/__init__.py", inside) == []
+    assert (
+        tcv.mirror_test_paths("astropy/table/table.py", ["astropy/table/tests/test_row.py"]) == []
+    )
+    # the same name elsewhere is a directory named after it
+    assert tcv.mirror_rule("sklearn/__init__.py", "tests/sklearn/test_base.py") == "directory"
+    assert tcv.mirror_rule("astropy/table/table.py", "astropy/table/tests/test_table.py") == "file"
+    assert tcv.mirror_rule("src/flask/app.py", "tests/test_apps/cliapp/app.py") == "bare_name"
+    assert tcv.mirror_rule("src/flask/app.py", "tests/test_appctx.py") == ""
+
+
 # ---- the legs over a stub repository ------------------------------------------
 
 STORE = "store/store.go"
@@ -431,6 +445,119 @@ async def test_a_test_that_only_overrides_the_subject_is_no_evidence_it_runs(pla
     assert out.tests == [] and out.verdict == cc.UNKNOWN
 
 
+W = "pkg/w.py"
+W_T = "tests/test_w.py"
+# A Python module: class `Widget` with `__init__` and `render`, and `helper` with a
+# nested `inner`.
+W_DEFS = [
+    {
+        "symbol_id": sid,
+        "qualified_name": f"pkg.w::{name}",
+        "name": name.rsplit("::", 1)[-1],
+        "kind": kind,
+        "path": W,
+        "start_line": start,
+        "end_line": end,
+        "tier": "treesitter",
+    }
+    for sid, name, kind, start, end in [
+        ("widget", "Widget", "class", 10, 40),
+        ("init", "Widget::__init__", "function", 14, 20),
+        ("render", "Widget::render", "function", 22, 40),
+        ("helper", "helper", "function", 44, 50),
+        ("inner", "helper::inner", "function", 46, 48),
+    ]
+]
+
+
+class _PyRepo(_Repo):
+    """`W_DEFS` and the reverse edges `callers`: target id -> (source id, its qualified
+    name, edge kind); a name under `tests.` is in the test file."""
+
+    def __init__(self, callers: dict[str, list[tuple[str, str, str]]]) -> None:
+        super().__init__(names=False, sibling=False)
+        self.callers = callers
+
+    async def symbols_by_name(self, org, ns, name, *, limit=50):
+        return [dict(d) for d in W_DEFS if d["qualified_name"] == name]
+
+    async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=()):
+        return [dict(d) for d in W_DEFS]
+
+    async def test_paths_named(self, org, ns, stems, *, limit=2000):
+        return []
+
+    async def edges_for_symbols(self, org, ns, ids, *, direction, **_):
+        return [
+            {
+                "from_symbol_id": frm,
+                "to_symbol_id": to,
+                "path": W_T if name.startswith("tests.") else W,
+                "line": 5,
+                "from_qualified_name": name,
+                "to_qualified_name": "",
+                "edge_kind": kind,
+                "confidence": 1.0,
+                "tier": "treesitter",
+            }
+            for to in ids
+            for frm, name, kind in self.callers.get(to, [])
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_test_that_builds_the_class_is_exact_evidence_for_its_constructor(plane) -> None:
+    plane(_PyRepo({"widget": [("t1", "tests.test_w::test_builds", "calls")]}))
+    out = await _claim("pkg.w::Widget::__init__")
+    assert out.verdict == cc.COVERED_BY and out.control["via"] == "unit_tests"
+    [row] = out.tests
+    assert row["methods"] == [h.METHOD_CALLS_EDGE] and row["tier"] == cc.EXACT_SCOPED
+    assert row["evidence"] == (
+        "tests.test_w::test_builds reaches it in 1 hop(s), by building its class"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_caller_of_the_enclosing_function_is_weak_evidence_for_a_nested_one(plane) -> None:
+    plane(_PyRepo({"helper": [("t1", "tests.test_w::test_helper", "calls")]}))
+    out = await _claim("pkg.w::helper::inner")
+    # the test calls `helper`; whether `inner` runs is the branch it takes
+    [row] = out.tests
+    assert row["methods"] == [h.METHOD_CALLS_EDGE_2] and row["tier"] == cc.SHORT_NAME_GREP
+    assert row["confidence"] == 0.8
+    assert row["evidence"] == (
+        "tests.test_w::test_helper reaches it in 1 hop(s), by calling the function it is nested in"
+    )
+    assert out.verdict == cc.UNKNOWN and out.control["ok"] is False
+    assert out.epistemic == "lower_bound"
+
+
+@pytest.mark.asyncio
+async def test_a_caller_of_an_override_is_no_evidence_and_a_later_chain_of_calls_is(plane) -> None:
+    repo = plane(
+        _PyRepo(
+            {
+                "render": [("t-fake", "tests.test_w::Fake::render", "overrides")],
+                "t-fake": [("t1", "tests.test_w::test_fake", "calls")],
+            }
+        )
+    )
+    # a test class overrides the subject and a test calls the override: that test runs
+    # the override
+    assert (await _claim("pkg.w::Widget::render")).tests == []
+    # a test an override reached first is listed by the chain of calls the next hop finds
+    repo.callers = {
+        "render": [
+            ("t-both", "tests.test_w::Both::render", "overrides"),
+            ("page", "pkg.w::page", "calls"),
+        ],
+        "page": [("t-both", "tests.test_w::Both::render", "calls")],
+    }
+    [row] = (await _claim("pkg.w::Widget::render")).tests
+    assert row["methods"] == [h.METHOD_CALLS_EDGE_2] and row["tier"] == cc.SHORT_NAME_GREP
+    assert row["evidence"] == "tests.test_w::Both::render reaches it in 2 hop(s)"
+
+
 @pytest.mark.asyncio
 async def test_a_python_modules_sibling_is_the_test_module_named_after_it() -> None:
     class Repo:
@@ -445,7 +572,7 @@ async def test_a_python_modules_sibling_is_the_test_module_named_after_it() -> N
 
     rows = await h._sibling_tests(Repo(), ORG, NS, ["src/flask/app.py"])  # type: ignore[arg-type]
     assert [(r["test_path"], r["evidence"]) for r in rows] == [
-        ("tests/app/test_views.py", "named after src/flask/app.py"),
+        ("tests/app/test_views.py", "in a directory named after src/flask/app.py"),
         ("tests/test_app.py", "named after src/flask/app.py"),
         ("src/flask/tests/test_app.py", "sits beside src/flask/app.py"),
     ]

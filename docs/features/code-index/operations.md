@@ -106,9 +106,11 @@ repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
-indirect_call` and a `via` source location. Call sites in a test module named
-after the definition's Python module (`test_app.py` or a `tests/app/` directory
-for `app.py`) are read and ranked ahead of other test files.
+indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
+sites; those in a test module named after the definition's Python module
+(`test_app.py` or a `tests/app/` directory for `app.py`) are read first, so a
+definition with more test call sites than that keeps its own module's tests among
+the candidates.
 
 A definition with no test call site to show carries `tests` and
 `test_link_state` in place of `examples`. `tests` holds the first three test
@@ -448,9 +450,9 @@ for row in r.get("co_change_missing", []):
 
 The diff shape returns the functions the changed lines sit in, the tests linked to them, and
 `co_change_missing`; `files` alone treats every function in those files as changed.
-`impacted_tests` holds the rows `code.test_gate` lists for the same change, with the same
-`why` kinds, so the two ops name the same tests; test-map rows of the impacted paths ride
-as `test_map` rows.
+`impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
+depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
+name the same tests; test-map rows of the impacted paths ride as `test_map` rows.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve

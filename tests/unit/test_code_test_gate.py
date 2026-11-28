@@ -834,23 +834,62 @@ async def test_a_definition_asked_by_name_has_the_links_of_a_diff_that_edits_it(
     assert by_name.states == {"sA": "linked"}
     # the walk seeded the definition and the neighbours its file's other definitions
     assert repo.neighbor_ids == ["sB"]
-    # a node keeps the kind of the edge that reached it, a call ahead of a class relation
-    from server.code.app.symbol.test_links import definition_links
-
-    repo.callers["sA"] = [
-        _edge("tO", "sA", "FakeA::f", "src/tests/gtest_fake.cpp", kind="overrides"),
-        _edge("tC", "sA", "TEST(A, f)", "src/tests/gtest_a.cpp", kind="overrides"),
-        _edge("tC", "sA", "TEST(A, f)", "src/tests/gtest_a.cpp"),
-    ]
-    _, _, links = await definition_links(repo, "o", "n", [dict(repo.symbols[0])], depth=1)
-    assert {sid: n["edge_kind"] for sid, n in links.impacted.items()} == {
-        "tO": "overrides",
-        "tC": "calls",
-    }
     # a definition in a test file has no test links: nothing is read
     in_test = _sym("tT", "TEST_F(Parts, x)", "src/tests/gtest_parts.cpp", 1, 9)
     empty = await definition_gate(repo, "o", "n", [in_test], depth=2, limit=30)
     assert empty.tests == [] and empty.states == {}
+
+
+async def test_a_node_keeps_the_chain_of_calls_that_links_it_to_a_definition(intel) -> None:
+    """Every node of the walk is a link; `call_hop` and `call_via` are on the ones a chain
+    of calls alone links, with what the chain ends at."""
+    from server.code.app.symbol.test_links import definition_links
+
+    def test(sid: str, to: str, name: str, kind: str = "calls") -> dict[str, Any]:
+        return _edge(sid, to, f"tests.test_w::{name}", "tests/test_w.py", kind=kind)
+
+    repo = _py_repo()
+    repo.symbols.append(_sym("fN", "pkg.w::helper::inner", "pkg/w.py", 46, 48))
+    repo.callers = {
+        "cW": [test("t1", "cW", "test_builds"), test("cS", "cW", "Sub", "inherits")],
+        "cS": [test("t3", "cS", "test_builds_sub")],
+        "fH": [test("t2", "fH", "test_helper")],
+        "mR": [
+            test("tO", "mR", "Fake::render", "overrides"),
+            test("tB", "mR", "Both::render", "overrides"),
+            test("tC", "mR", "Calls::render", "overrides"),
+            test("tC", "mR", "Calls::render"),
+            _edge("fP", "mR", "pkg.w::page", "pkg/w.py"),
+        ],
+        "tO": [test("t4", "tO", "test_fake")],
+        "fP": [test("tB", "fP", "Both::render")],
+    }
+
+    async def chains(sid: str) -> dict[str, tuple[int, int | None, str | None]]:
+        row = next(dict(s) for s in repo.symbols if s["symbol_id"] == sid)
+        _, _, links = await definition_links(repo, "o", "n", [row], depth=2)
+        return {
+            k: (n["hop"], n.get("call_hop"), n.get("call_via")) for k, n in links.impacted.items()
+        }
+
+    # a constructor: the test that builds the class, and the one that builds a subclass,
+    # which itself is no call
+    assert await chains("mI") == {
+        "t1": (1, 1, "constructor"),
+        "cS": (1, None, None),
+        "t3": (2, 2, "constructor"),
+    }
+    # a nested function: the chain ends at the function it is defined in
+    assert await chains("fN") == {"t2": (1, 1, "enclosing")}
+    # an override carries no chain, and neither does a caller of the override; a node an
+    # override reached first keeps the chain a later hop finds, and a call at the same hop
+    assert await chains("mR") == {
+        "tO": (1, None, None),
+        "tB": (1, 2, ""),
+        "tC": (1, 1, ""),
+        "fP": (1, 1, ""),
+        "t4": (2, None, None),
+    }
 
 
 async def test_edit_context_names_the_gates_tests_and_state_for_a_definition(intel) -> None:
