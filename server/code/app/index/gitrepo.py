@@ -401,7 +401,8 @@ async def grep_paths(
     written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
     Exit 1 with nothing on stderr is git's "no match", not an error."""
     literals = [literal] if isinstance(literal, str) else list(literal)
-    shown = literals[0][:40] if literals else ""
+    # several are lines of source, which may hold a literal: an error names their count
+    shown = literal[:40] if isinstance(literal, str) else f"{len(literals)} literals"
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",

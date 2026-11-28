@@ -5442,6 +5442,10 @@ async def test_a_grep_that_cannot_start_is_a_git_error(monkeypatch, errno_) -> N
         await gitrepo.grep_paths("/nowhere", "a" * 40, "f", ("x.py",))
     # E2BIG is the paths being too many, which leaves the index's verdict
     assert isinstance(raised.value, gitrepo.ArgumentsTooLong) == (errno_ == errno.E2BIG)
+    # lines of source are counted, never quoted: one may hold a literal
+    with pytest.raises(gitrepo.GitError) as raised:
+        await gitrepo.grep_paths("/nowhere", "a" * 40, ['key = "s3cret"', "x = 1"], ("x.py",))
+    assert "s3cret" not in str(raised.value) and "2 literals" in str(raised.value)
 
 
 @pytest.mark.asyncio
