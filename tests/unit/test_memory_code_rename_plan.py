@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from server.code.domain.anchor import Definition
 from server.core.errors import BackendUnavailableError, ModelCallRefused, PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.pg_lease import PublicationPending
 from server.llm import customer
 from server.memory.api.models_crud import MemoryUpdateByIdOutput
 from server.memory.app import code_link_reads, code_renames, update
@@ -864,6 +865,14 @@ async def test_a_revision_that_fails_raises_so_the_memory_stays_due(
     writer["refusal"] = failure
     with pytest.raises(type(failure)):
         await _revise(writer)
+
+
+@pytest.mark.asyncio
+async def test_a_revision_committed_with_its_publication_pending_is_written(writer: dict) -> None:
+    """Under the Postgres authority the text is committed and the delivery worker
+    publishes its rows: the memory is revised, not failed and not to be written again."""
+    writer["refusal"] = PublicationPending()
+    assert await _revise(writer)
 
 
 @pytest.mark.asyncio
