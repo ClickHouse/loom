@@ -177,8 +177,8 @@ The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI
   dashboard's **Settings → Tokens** tab.
 - After one session: the dashboard's Conversations page shows the conversation (when logging
   is on for the namespace), `run.get` on `cx-<session_id>` shows the run's observations,
-  and the next primer starts from the working-memory note when it resumes that session
-  or the tree has uncommitted changes.
+  and the next primer starts from the working-memory note, unless a new session's
+  checkout is on another branch than the note names.
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
   `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
   `loom doctor --client` (operator CLI) adds the wiring checks.
