@@ -538,3 +538,64 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
     monkeypatch.setattr(p, "policy_for", policy)
     out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
     assert out.proposals[0].content_sha256 == _HASH
+
+
+class _CountingCH:
+    def __init__(self, n: int = 0) -> None:
+        self.n = n
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any):
+        self.calls.append((sql, dict(params or {})))
+        return [{"n": self.n}] if "count()" in sql else []
+
+
+async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.settings import settings
+
+    ch = _CountingCH(n=settings.memory_proposals_scan_cap + 500)
+
+    async def no_policy(*args, **kwargs):
+        raise AssertionError("a count reads no policy")
+
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    monkeypatch.setattr(p, "policy_for", no_policy)
+    out = await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", count_only=True)
+    )
+    assert out.total == settings.memory_proposals_scan_cap + 500 and out.proposals == []
+    [(sql, _)] = ch.calls
+    assert "count()" in sql and "value" not in sql and "LIMIT" not in sql
+
+
+async def test_count_only_counts_what_the_listing_would_list(monkeypatch):
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    ch = _CountingCH()
+
+    async def policy(*args, **kwargs):
+        return pp.ProposalPolicy()
+
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    monkeypatch.setattr(p, "policy_for", policy)
+    narrow = {"org": "o", "namespace": "n", "prefix": "lesson_", "tags": ["deploy"]}
+    await proposals_ops.handle_memory_proposals(MemoryProposalsInput(**narrow, count_only=True))
+    await proposals_ops.handle_memory_proposals(MemoryProposalsInput(**narrow))
+    (count_sql, count_params), (list_sql, list_params) = ch.calls[0], ch.calls[1]
+
+    def where(sql: str) -> str:
+        return sql.split("WHERE", 1)[1].split("ORDER BY")[0].strip()
+
+    list_params.pop("cap")
+    assert where(count_sql) == where(list_sql) and count_params == list_params
+    assert count_params["p"] == "lesson_" and count_params["tags"] == ["deploy"]
+
+
+def test_count_only_refuses_a_ready_filter_it_cannot_apply() -> None:
+    from server.memory.api.models_proposals import MemoryProposalsInput
+
+    with pytest.raises(ValidationError, match="count_only"):
+        MemoryProposalsInput(org="o", namespace="n", count_only=True, only="ready")
