@@ -14,15 +14,13 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
-from server.code.app.index.ingest_parse import parse_file
+from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.settings import Settings
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
-# The languages whose functions and classes the index chunks one by one.
-_SYMBOL_LANGUAGES = {"python", "cpp", "typescript", "javascript", "go", "rust", "java"}
 _PY = b'''\
 import os
 from helpers import retry
@@ -54,35 +52,35 @@ def _intent() -> dict:
     return json.loads((_FIXTURES / "search-intent.json").read_text())
 
 
+def _language(path: str) -> str:
+    return treesitter.lang_for_path(path) or lang_detect.detect_by_extension(path)
+
+
 def test_prompt_pack_reads_a_query_as_the_search_ranking_does():
-    """The hook drops an answer of prose or tests the query did not ask for; it must
-    read the query as the ranking that lifted them does."""
+    """The hook drops an answer of tests the query did not ask for; it must read the
+    query as the ranking that lifted them does."""
     wire = _intent()
     assert set(wire["test_words"]) == priors._TEST_INTENT_TOKENS
-    assert set(wire["doc_words"]) == priors._DOC_INTENT_TOKENS
     assert (
         wire["long_query_lexemes"] == Settings.model_fields["code_search_query_max_tokens"].default
     )
     assert wire["intent_head_lexemes"] == priors._INTENT_HEAD_LEXEMES
     for case in wire["intent"]:
-        asked = (priors.asks_for_tests(case["query"]), priors.asks_for_docs(case["query"]))
-        assert asked == (case["tests"], case["docs"]), case["query"]
-    for path in wire["prose_paths"]:
-        assert priors.is_prose_path(path), path
-    for path in wire["not_prose_paths"]:
-        assert not priors.is_prose_path(path), path
+        assert priors.asks_for_tests(case["query"]) == case["tests"], case["query"]
 
 
-def test_prompt_pack_asks_for_a_definition_only_where_the_index_extracts_them():
+def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():
     wire = _intent()
-
-    def language(path: str) -> str:
-        return treesitter.lang_for_path(path) or lang_detect.detect_by_extension(path)
-
-    for path in wire["symbol_language_paths"]:
-        assert language(path) in _SYMBOL_LANGUAGES, path
-    for path in wire["other_language_paths"]:
-        assert language(path) not in _SYMBOL_LANGUAGES, path
+    held = wire["definition_source_paths"]
+    for path in held:
+        assert _language(path) in _PARSERS, path
+    # An extension the server reads as one of those languages is held too, or the
+    # fixture names it as a file whose every unit counts.
+    languages = {_language(path) for path in held}
+    named = [path.lower() for path in (*held, *wire["other_paths"])]
+    for ext in sorted({*treesitter._CPP_EXTS, *lang_detect.LANG_BY_EXTENSION}):
+        if _language(f"a{ext}") in languages:
+            assert any(path.endswith(ext) for path in named), ext
 
 
 def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
@@ -92,7 +90,7 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     assert parsed is not None
     kinds = {chunk.kind for chunk in chunk_file(parsed)}
     assert {"function", "class_skeleton", "file_header", "other"} <= kinds
-    assert kinds <= {*wire["definition_kinds"], *wire["preamble_kinds"], "other"}
+    assert kinds <= {*wire["definition_kinds"], "file_header", "other"}
     # A language with no parser has no definition to return: every chunk is `other`.
     text = parse_file("app/services/s3_uploader.rb", _RB)
     assert text is not None

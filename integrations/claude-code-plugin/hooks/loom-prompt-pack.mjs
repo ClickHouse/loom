@@ -5,8 +5,8 @@
 // callers or impact for a clear named target, otherwise search. Self-contained
 // and local-only tasks skip it. Render the actual evidence without a cross-turn
 // cache; later prompts may follow working-tree or index changes. A search answer
-// of only prose or tests the prompt did not ask for, file preambles and
-// module-level code sends nothing.
+// of only tests the prompt did not ask for and source outside a definition
+// (leading comments and imports, module-level code) sends nothing.
 //
 //   LOOM_PROMPT_PACK=off            disable
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip

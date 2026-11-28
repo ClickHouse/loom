@@ -3,16 +3,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  DOC_WORDS,
   INTENT_HEAD_LEXEMES,
   LONG_QUERY_LEXEMES,
   TEST_WORDS,
   accept,
+  asksForTests,
   codeLookup,
   lookupBody,
   renderPack,
   searchBody,
-  searchIntent,
   searchQuery,
   shouldAsk,
   worthSending,
@@ -61,14 +60,11 @@ const ASK = "where do we retry s3 uploads";
 const speaks = (results, prompt = ASK) =>
   worthSending({ results }, searchBody({ org: "o", namespace: "n" }, prompt).query);
 
-test("a definition speaks, and a file preamble or module-level code of a parsed language does not", () => {
+test("in source held to definitions a definition speaks, and its preamble and module-level code do not", () => {
   for (const kind of INTENT.definition_kinds) assert.equal(speaks([unit(kind, "src/io/retry.py")]), true, kind);
-  for (const kind of INTENT.preamble_kinds) {
-    assert.equal(speaks([unit(kind, "src/io/retry.py")]), false, kind);
-    assert.equal(speaks([unit(kind, "app/services/s3_uploader.rb")]), false, kind);
-  }
-  for (const path of INTENT.symbol_language_paths) assert.equal(speaks([unit("other", path)]), false, path);
-  const silent = [unit("file_header", "src/io/retry.py"), unit("other", "setup.py"), unit("other", "CHANGES")];
+  for (const path of INTENT.definition_source_paths)
+    for (const kind of ["other", "file_header"]) assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
+  const silent = [unit("file_header", "src/io/retry.py"), unit("other", "setup.py"), unit("other", "src/io/retry.h")];
   assert.equal(speaks(silent), false);
   // One pointer worth sending is enough: the block carries every returned pointer.
   assert.equal(speaks([...silent, unit("function", "src/io/retry.py")]), true);
@@ -78,25 +74,26 @@ test("a definition speaks, and a file preamble or module-level code of a parsed 
   assert.equal(speaks([{ path: "src/io/retry.py", start_line: 1 }]), false);
 });
 
-test("source the index reads without symbols speaks with no definition in the answer", () => {
-  for (const path of INTENT.other_language_paths) {
-    assert.equal(speaks([unit("other", path)]), true, path);
-    assert.equal(speaks([unit("other", path), unit("other", path), unit("other", "CHANGES")]), true, path);
-  }
+test("a unit of any other file speaks with no definition in the answer", () => {
+  for (const path of INTENT.other_paths)
+    for (const kind of ["other", "file_header", "comment_block", "function"]) {
+      assert.equal(speaks([unit(kind, path)]), true, `${kind} ${path}`);
+      assert.equal(speaks([unit("other", "setup.py"), unit(kind, path)]), true, `${kind} ${path}`);
+    }
 });
 
-test("a prose file counts only when the prompt asks for documentation", () => {
-  const docs = "where is the changelog entry for the retry change";
-  for (const path of INTENT.prose_paths)
-    for (const kind of ["other", "comment_block", "function"]) {
-      assert.equal(speaks([unit(kind, path)]), false, path);
-      assert.equal(speaks([unit(kind, path)], docs), true, path);
-    }
-  // A name that only looks like release notes is code.
-  for (const path of INTENT.not_prose_paths) assert.equal(speaks([unit("function", path)]), true, path);
-  // Asking for tests does not make prose a pointer, nor asking for documentation a test.
-  assert.equal(speaks([unit("other", "CHANGES")], "add a test for the s3 retry"), false);
-  assert.equal(speaks([unit("function", "tests/test_retry.py")], docs), false);
+test("a documentation task with an answer of only documentation gets its pointers", () => {
+  // A request to change a page holds none of the words the index reads as asking for documentation.
+  const pages = [
+    unit("comment_block", "docs/operations/settings/merge-tree-settings.md"),
+    unit("file_header", "docs/operations/settings/index.md"),
+    unit("other", "docs/whats-new/changelog/index.rst"),
+  ];
+  assert.equal(speaks(pages, "update the MergeTree settings page to mention the new default"), true);
+  assert.equal(speaks(pages, "fix the hook table on the Claude Code integration page"), true);
+  assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
+  // Documentation kept under a test directory is a test path.
+  assert.equal(speaks([unit("comment_block", "tests/README.md")]), false);
 });
 
 test("a unit of a test file counts only when the prompt asks for tests", () => {
@@ -116,7 +113,7 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     assert.equal(speaks([unit("function", path)], "add a test for the s3 retry"), true, path);
     assert.equal(speaks([unit("function", path)], "why is the stateless suite flaky for the s3 retry"), true, path);
   }
-  // A test the chunker reads as no definition (SQL, shell) is still what the prompt asked for.
+  // A test with no definition in the answer (a SQL test) is still what the prompt asked for.
   const sql = [unit("other", "tests/queries/0_stateless/01234_retry.sql")];
   assert.equal(speaks(sql, "which stateless tests cover the s3 retry"), true);
   assert.equal(speaks(sql), false);
@@ -127,12 +124,11 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     assert.equal(speaks([unit("function", path)]), true, path);
 });
 
-test("the hook reads what a query asks for as the index does", () => {
+test("the hook reads whether a query asks for tests as the index does", () => {
   assert.deepEqual([...TEST_WORDS].sort(), INTENT.test_words);
-  assert.deepEqual([...DOC_WORDS].sort(), INTENT.doc_words);
   assert.equal(LONG_QUERY_LEXEMES, INTENT.long_query_lexemes);
   assert.equal(INTENT_HEAD_LEXEMES, INTENT.intent_head_lexemes);
-  for (const { query, tests, docs } of INTENT.intent) assert.deepEqual(searchIntent(query), { tests, docs }, query);
+  for (const { query, tests } of INTENT.intent) assert.equal(asksForTests(query), tests, query);
 });
 
 test("the wrapped request is the query that is read", () => {

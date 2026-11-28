@@ -205,36 +205,27 @@ export function accept(res, minConfidence = null) {
   return Number(res.retrieval_confidence || 0) >= minConfidence;
 }
 
-// The chunk kinds that are a definition: a function or method, a class, and the
-// named symbol an exact-name search returns. `file_header` (a file's leading
-// comments and imports) and `comment_block` are never one; `other` is whatever
-// is left: module-level code in a parsed language, and every chunk of a file
-// the index reads without symbols (Kotlin, Ruby, PHP, C#, Swift, SQL, YAML).
+// Source the hook holds to definitions: the general-purpose languages whose
+// functions and classes the index chunks one by one. There a `function`, a
+// `class_skeleton` and the `symbol` an exact-name search returns name a place
+// to edit; the `file_header` (leading comments and imports) and `other`
+// (module-level code) do not. A unit of any other file is that file's content
+// and counts whatever its kind: a section of a document (`comment_block`), a
+// line window of a file the index reads as text, a notebook's cells, a
+// component's template, a schema, a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
-const PREAMBLE_KINDS = new Set(["file_header", "comment_block"]);
-// Languages whose functions and classes the index extracts, so a unit that is
-// not one is module-level code. In any other file `other` is all there is.
-const SYMBOL_LANGUAGE_RE = /\.(?:py|pyi|c|cc|cpp|cxx|h|hpp|hxx|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+const DEFINITION_SOURCE_RE =
+  /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
 // The hook's own reading of a test path: a test, tests, __tests__, spec or
 // specs directory, or a test-named file in any language. The index's ranking
 // demotes test directories and C++ test files only, and examples, fuzzers and
 // benchmarks with them.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// Documentation and release notes, as the index's prose rule reads a path.
-const PROSE_EXT_RE = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i;
-const PROSE_NAME_RE = /(?:^|\/)(?:CHANGELOG|CHANGES|HISTORY|NEWS|RELEASE[-_]?NOTES)(?:\.[a-z]+)?$/i;
-const CODE_EXT_RE = /\.(?:py|pyi|h|hpp|c|cc|cpp|cxx|go|rs|ts|tsx|js|jsx|java|kt|sql|sh)$/;
 
-function isProsePath(path) {
-  if (/(?:^|\/)cmakelists\.txt$/i.test(path)) return false;
-  return PROSE_EXT_RE.test(path) || (PROSE_NAME_RE.test(path) && !CODE_EXT_RE.test(path));
-}
-
-// The index ranks tests first for a query that holds one of TEST_WORDS and
-// stops demoting prose for one that holds one of DOC_WORDS. The hook reads the
-// query the same way, so it keeps what the index ranked on purpose
-// (tests/fixtures/search-intent.json holds both sides to one rule).
+// The index ranks tests first for a query that holds one of these words. The
+// hook reads the query the same way, so it keeps the tests the index ranked on
+// purpose (tests/fixtures/search-intent.json holds both sides to one rule).
 export const TEST_WORDS = new Set([
   "test",
   "tests",
@@ -255,22 +246,9 @@ export const TEST_WORDS = new Set([
   "runner",
   "pipeline",
 ]);
-export const DOC_WORDS = new Set([
-  "doc",
-  "docs",
-  "documentation",
-  "documented",
-  "readme",
-  "changelog",
-  "release",
-  "releases",
-  "guide",
-  "tutorial",
-  "manual",
-]);
 // A query of more lexemes than this is an issue body, and only its opening
-// can ask for tests or documentation: the server's `code_search_query_max_tokens`
-// default and its intent head.
+// can ask for tests: the server's `code_search_query_max_tokens` default and
+// its intent head.
 export const LONG_QUERY_LEXEMES = 48;
 export const INTENT_HEAD_LEXEMES = 16;
 const CAMEL_RE = /[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
@@ -292,27 +270,26 @@ function lexemes(query) {
   return [...seen];
 }
 
-/** What the index reads `query` as asking for. */
-export function searchIntent(query) {
+/** Whether the index reads `query` as asking for tests. */
+export function asksForTests(query) {
   const all = lexemes(query);
   const read = all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
-  return { tests: read.some((word) => TEST_WORDS.has(word)), docs: read.some((word) => DOC_WORDS.has(word)) };
+  return read.some((word) => TEST_WORDS.has(word));
 }
 
 /** Whether a search answer to `query` holds a pointer worth carrying. `accept`
  *  says the index holds code about the query; the model re-reads the pointers
- *  on every later request, so an answer of only these sends none: prose the
- *  query did not ask for, tests it did not ask for, a file's leading comments
- *  and imports, and module-level code of a language the index extracts
- *  definitions from. */
+ *  on every later request, so an answer of only these sends none: tests the
+ *  query did not ask for, and what is not a definition in source the hook
+ *  holds to definitions. Documentation counts: the index ranks it below source
+ *  for a query that does not ask for it, so documentation among the first
+ *  three is what the index holds on the query. */
 export function worthSending(res, query) {
-  const intent = searchIntent(query);
+  const tests = asksForTests(query);
   return (res?.results || []).some((unit) => {
     const path = String(unit.path || "");
-    if (isProsePath(path)) return intent.docs;
-    if (TEST_PATH_RE.test(path)) return intent.tests;
-    if (PREAMBLE_KINDS.has(unit.kind)) return false;
-    return DEFINITION_KINDS.has(unit.kind) || !SYMBOL_LANGUAGE_RE.test(path);
+    if (TEST_PATH_RE.test(path)) return tests;
+    return DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path);
   });
 }
 

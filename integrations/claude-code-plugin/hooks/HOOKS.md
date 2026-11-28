@@ -406,21 +406,22 @@ record: the run and its usage counters.
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
   value instead. Under either gate one of the returned units must also be worth
-  carrying, because the model re-reads the pointers on every later request. A
-  unit counts when it is a definition (a function or method, a class, a named
-  symbol) or lies in a file the index reads without definitions (Kotlin, Ruby,
-  PHP, C#, Swift, SQL, YAML and other text). It does not count when it is a
-  file's leading comments and imports, a comment block, or module-level code of
-  a language the index extracts definitions from (Python, C and C++, TypeScript
-  and JavaScript, Go, Rust, Java). A documentation or release-notes file counts
-  only when the request asks for documentation, and a test only when it asks for
-  tests. The hook reads that as the search ranking does: from every search term
-  (a word or a part of an identifier) of a request of at most 48 terms, and from
-  the first 16 of a longer one, so an issue that names a test where the fault
-  showed does not ask for tests. A test is a file under a `test`, `tests`,
-  `__tests__`, `spec` or `specs` directory or with a test-style name, so source
-  a framework keeps in a directory named `test` counts only when the request
-  asks for tests. A search with no semantic leg (a server with no embedding
+  carrying, because the model re-reads the pointers on every later request. In
+  Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a unit
+  counts when it is a definition (a function or method, a class, a named
+  symbol); the file's leading comments and imports and its module-level code do
+  not, and neither does any unit of a source file the index could not parse. A
+  unit of any other file counts: documentation, a notebook, a component file,
+  SQL, shell, configuration, and source the index reads as text (Kotlin, Ruby,
+  PHP, C#, Swift). A test counts only when the request asks for tests. The hook
+  reads that as the search ranking does: from every search term (a word or a
+  part of an identifier) of a request of at most 48 terms, and from the first 16
+  of a longer one, so an issue that names a test where the fault showed does not
+  ask for tests. A test is a file under a `test`, `tests`, `__tests__`, `spec`
+  or `specs` directory or with a test-style name, so source a framework keeps in
+  a directory named `test` and design documents in a directory named `specs`
+  count only when the request asks for tests.
+  A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the
