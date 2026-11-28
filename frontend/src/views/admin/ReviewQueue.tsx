@@ -121,7 +121,12 @@ export function ReviewQueue() {
   // Shown to every role; one that cannot read them sees what it needs, and nothing is read.
   // No probe: the tab reads when it opens, so the page costs no read for them.
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
-  const [tab, setTab] = useState<QueueTab>("conflicts");
+  // With proposals waiting and no open conflict (the sidebar's last count), the page starts
+  // on Proposals; a tab the person picked stays until the namespace changes.
+  const badges = useStore((s) => s.adminBadges);
+  const startTab: QueueTab = badges?.conflicts === 0 && (badges.proposals ?? 0) > 0 ? "proposals" : "conflicts";
+  const [tab, setTab] = useState<QueueTab>(startTab);
+  const picked = useRef(false);
   // A tab that is no longer offered (its probe found nothing, or its access went) hands the
   // page back to Conflicts.
   const offered: Record<QueueTab, boolean> = {
@@ -147,6 +152,7 @@ export function ReviewQueue() {
       setSeedsUsed({ learnings: false, exceptions: false });
       // A namespace switch starts from Conflicts: the previous namespace's probes (and a tab
       // they revealed) must not outlive it.
+      picked.current = false;
       setTab("conflicts");
       setAutoOpened(false);
       listLearnings({ org: identity.org, namespace: identity.namespace }, "pending", LEARNINGS_READ, { signal })
@@ -166,6 +172,9 @@ export function ReviewQueue() {
     },
     [identity.org, identity.namespace],
   );
+  useEffect(() => {
+    if (!picked.current) setTab(startTab);
+  }, [startTab, scopeKey]);
   useAbortableEffect(
     (_signal, live) => {
       setProbedAuto(null);
@@ -198,6 +207,7 @@ export function ReviewQueue() {
       <Tabs
         value={tab}
         onValueChange={(t) => {
+          picked.current = true;
           setTab(t as QueueTab);
           if (t === "auto") setAutoOpened(true);
         }}

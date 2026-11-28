@@ -206,7 +206,40 @@ describe("ReviewQueue", () => {
   });
   afterEach(() => {
     cleanup();
-    useStore.setState({ whoami: null, myNamespaces: null });
+    useStore.setState({ whoami: null, myNamespaces: null, adminBadges: null });
+  });
+
+  // The sidebar's last count says what waits: proposals with no open conflict open the
+  // page on Proposals, and a tab the person picks stays when the count changes.
+  it("opens on Proposals when proposals wait and no conflict does", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    seed("ns-a", "admin");
+    useStore.setState({
+      adminBadges: { conflicts: 0, proposals: 2, autoResolved: false, overCap: false, newAgents: 0 },
+    });
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    const tab = (name: RegExp) => screen.getByRole("tab", { name });
+    await waitFor(() => expect(tab(/Proposals/)).toHaveAttribute("aria-selected", "true"), WAIT);
+    await user.click(tab(/Conflicts/));
+    act(() => {
+      useStore.setState({
+        adminBadges: { conflicts: 0, proposals: 1, autoResolved: false, overCap: false, newAgents: 0 },
+      });
+    });
+    expect(tab(/Conflicts/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens on Conflicts while a conflict is open, whatever else waits", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    seed("ns-a", "admin");
+    useStore.setState({
+      adminBadges: { conflicts: 1, proposals: 2, autoResolved: false, overCap: false, newAgents: 0 },
+    });
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
   });
 
   it("shows Duplicates to every role, read for an admin only; Proposals to a reader; none read for an unknown role", async () => {

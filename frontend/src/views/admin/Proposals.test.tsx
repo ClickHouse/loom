@@ -159,6 +159,22 @@ describe("ProposalsPanel", () => {
     await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(2));
   });
 
+  it("lowers the sidebar's proposal count as soon as a decision lands", async () => {
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+    });
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    useStore.setState({
+      adminBadges: { conflicts: 0, proposals: 3, autoResolved: false, overCap: false, newAgents: 0 },
+    });
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for deploy_window" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Reject" }));
+    await waitFor(() => expect(useStore.getState().adminBadges?.proposals).toBe(2));
+    useStore.setState({ adminBadges: null });
+  });
+
   it("offers no decision on a key two agents proposed, shows a high one as sensitive, and says the list is cut", async () => {
     const other = { ...P, memory_id: "m2", agent: "cursor", value_preview: "", sensitivity: "high" as const };
     const lone = { ...P, memory_id: "m3", memory_key: "standup_time" };

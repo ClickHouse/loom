@@ -3,7 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Table } from "@clickhouse/click-ui/Table";
 import { decideProposals, getMemoryById, listProposals, type MemoryProposal, type MemoryById } from "../../api";
-import { useIdentity, useStore } from "../../lib/state";
+import { useIdentity, useStore, type AdminBadges } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -103,6 +103,8 @@ export function ProposalsPanel() {
         [key]: approvedHash,
       });
       const result = r.results[0];
+      // The sidebar's count drops now, not at its next read.
+      if (r.decided > 0) useStore.setState((s) => ({ adminBadges: lessProposals(s.adminBadges, r.decided) }));
       if (r.decided === 0)
         // Not a proposal any more: decided by the policy or by someone else first.
         toast(`Not decided: ${result.reason || "it is no longer a proposal"}`, "info");
@@ -250,4 +252,9 @@ export function ProposalsPanel() {
       )}
     </div>
   );
+}
+
+function lessProposals(badges: AdminBadges | null, decided: number): AdminBadges | null {
+  if (badges?.proposals == null) return badges;
+  return { ...badges, proposals: Math.max(badges.proposals - decided, 0) };
 }
