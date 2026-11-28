@@ -214,7 +214,9 @@ _INTENT_HEAD_LEXEMES = 16
 
 def _intent_lexemes(query: str) -> frozenset[str]:
     """The lexemes that can say what `query` asks for: all of them, or the first
-    `_INTENT_HEAD_LEXEMES` when the question is long enough to be an issue body."""
+    `_INTENT_HEAD_LEXEMES` when the question is long enough to be an issue body. The
+    length is the question's own: a request's `extra_terms`, which the long question
+    trim counts with it, say nothing of what is asked."""
     tokens = code_tokens(query)
     cap = int(settings.code_search_query_max_tokens)
     if 0 < cap < len(tokens):
