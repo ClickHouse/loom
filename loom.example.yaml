@@ -1951,7 +1951,8 @@ settings:
 
   # Buffered rows at which an ingest round writes a table early. A round writes one
   # INSERT per table, flushed when a read could see the rows, at this row count, or at
-  # round end. [restart]
+  # round end. Also the most vectors a backfill round reads at once from the namespace
+  # it copies them from; a round with more reads them per file. [restart]
   # code_ingest_round_write_rows: 2000
 
   # --- bot authors ---

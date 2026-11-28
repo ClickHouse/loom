@@ -39,10 +39,10 @@ def _drive(monkeypatch: pytest.MonkeyPatch, size: int, paths: list[str]) -> tupl
     seen: list[tuple[object, str, bytes]] = []
     real_prefetch = round_reads.RoundReads.prefetch
 
-    async def _prefetch(self, sources, denylist=None):
+    async def _prefetch(self, sources, denylist=None, **reads):
         assert _GIT_TEXT_SOURCE.get() == ("repo.git", "a" * 40)
         prefetched.append(sorted(sources))
-        await real_prefetch(self, sources, denylist)
+        await real_prefetch(self, sources, denylist, **reads)
 
     monkeypatch.setattr(round_reads.RoundReads, "prefetch", _prefetch)
 
@@ -86,6 +86,45 @@ def test_a_batch_runs_in_rounds_with_one_prefetch_each(monkeypatch: pytest.Monke
         assert path in reads.parsed
     rounds_seen = {id(r) for r, _, _ in seen}
     assert len(rounds_seen) == 3
+
+
+def test_each_pass_names_the_chunk_rows_its_rounds_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The index pass reads its rounds' chunk index and, when it embeds, the reuse
+    namespace's vectors; the edge pass reads no chunk but a refused path's."""
+    from types import SimpleNamespace
+
+    seen: list[dict[str, object]] = []
+
+    async def _rounds(repo, org, ns, paths, **kw):
+        seen.append({k: kw[k] for k in ("embedding_model", "reuse_from", "edges_only") if k in kw})
+
+    monkeypatch.setattr(code_backfill, "_backfill_batch_rounds", _rounds)
+
+    def run(embedder: object) -> code_backfill._Run:
+        return code_backfill._Run(
+            repo=object(),
+            cfg=SimpleNamespace(git_dir="repo.git", embed_reuse_from="trunk"),
+            args=SimpleNamespace(),
+            org="o",
+            ns="ns",
+            head="a" * 40,
+            model_name="m",
+            embedder=embedder,
+            denylist=None,
+            sem=asyncio.Semaphore(1),
+        )
+
+    async def go() -> None:
+        await run(object()).batch(["a.py"])
+        await run(None).batch(["a.py"])  # stubs: no vector is copied
+        await run(object()).edge_batch(["a.py"])
+
+    asyncio.run(go())
+    assert seen == [
+        {"embedding_model": "m", "reuse_from": "trunk"},
+        {"embedding_model": "m", "reuse_from": ""},
+        {"embedding_model": "m", "edges_only": True},
+    ]
 
 
 def test_round_size_zero_keeps_the_per_file_reads(monkeypatch: pytest.MonkeyPatch) -> None:

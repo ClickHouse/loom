@@ -1622,7 +1622,8 @@ class CodeSettings(BaseModel):
     code_ingest_round_model_concurrency: int = Field(default=16, ge=1, le=128)
     # Buffered rows at which an ingest round writes a table early. A round writes one
     # INSERT per table, flushed when a read could see the rows, at this row count, or
-    # at round end.
+    # at round end. Also the most vectors a backfill round reads at once from the
+    # namespace it copies them from; a round with more reads them per file.
     code_ingest_round_write_rows: int = Field(default=2000, ge=1, le=100_000)
     # --- bot authors -----------------------------------------------------------
     # Comma-separated GitHub logins of autonomous agents that author pull requests

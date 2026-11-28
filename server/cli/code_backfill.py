@@ -199,6 +199,9 @@ class _Run:
             denylist=self.denylist,
             git_dir=self.cfg.git_dir,
             head=self.head,
+            embedding_model=self.model_name,
+            # Only an embedding run asks the reuse namespace for vectors.
+            reuse_from=self.cfg.embed_reuse_from if self.embedder is not None else "",
         )
 
     async def edge_one(self, reads: Any, path: str, src: bytes) -> None:
@@ -237,6 +240,8 @@ class _Run:
             denylist=self.denylist,
             git_dir=self.cfg.git_dir,
             head=self.head,
+            embedding_model=self.model_name,
+            edges_only=True,
         )
 
 
@@ -719,6 +724,8 @@ async def _held_batch(
     denylist: Any,
     git_dir: str,
     head: str,
+    embedding_model: str,
+    reuse_from: str,
 ) -> str:
     """One cursor batch as the org's model calls, so its switch applies to them;
     "" once written, else why the switch held it (the cursor stays)."""
@@ -734,6 +741,8 @@ async def _held_batch(
                 denylist=denylist,
                 git_dir=git_dir,
                 head=head,
+                embedding_model=embedding_model,
+                reuse_from=reuse_from,
             )
     except customer.HOLDS as e:
         return str(e)
@@ -751,6 +760,9 @@ async def _backfill_batch_rounds(
     denylist: Any,
     git_dir: str,
     head: str,
+    embedding_model: str = "",
+    reuse_from: str = "",
+    edges_only: bool = False,
 ) -> None:
     """One cursor batch of the CLI backfill in rounds of
     `code_ingest_round_files`: the round's sources
@@ -760,6 +772,9 @@ async def _backfill_batch_rounds(
     the parse it already holds. A per-file `live_symbols_for_path` read is one
     whole-namespace-slice scan per file (~1 s, growing with the branch), which
     caps a 50k-file release branch at ~2 files/s whatever `--concurrency`.
+    With `embedding_model` the round also reads its chunk index, a refused path's
+    rows and, from `reuse_from`, the vectors its new files copy, once each; the
+    edge pass (`edges_only`) reads no chunk but a refused path's.
     Round size 0 keeps the per-file reads (the wrapper then only delegates)."""
     from server.code.app.index.pass_budget import git_text_source
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
@@ -771,7 +786,13 @@ async def _backfill_batch_rounds(
             sources = {p: src for p, src in found.items() if src is not None}
             async with RoundReads(repo, org, ns) as reads:
                 if size > 0:
-                    await reads.prefetch(sources, denylist)
+                    await reads.prefetch(
+                        sources,
+                        denylist,
+                        embedding_model=embedding_model,
+                        edges_only=edges_only,
+                        reuse_from=reuse_from,
+                    )
                 await gather_or_cancel(*(one(reads, p, sources[p]) for p in rnd if p in sources))
 
 

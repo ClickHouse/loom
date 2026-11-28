@@ -297,6 +297,11 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.call_misses_for_names(ORG, NS, ["f"])
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
+    # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
+    await repo.live_files_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
+    await repo.embeddings_for_paths(
+        ORG, NS, embedding_model=MODEL, paths=["src/a.py", "src/b.py"], limit=2001
+    )
     await repo.name_candidates(ORG, NS, ["f", "g"])
     await repo.pending_embed_chunks(ORG, NS, MODEL, 3, 100, include_poisoned=tests_flag)
     # The recovery worker's scan for every repo in one statement,
