@@ -157,7 +157,8 @@ def guidance_link_state(links: Sequence[LinkRow], readable: set[str]) -> str:
 async def _guidance_coverage(org: str, cns: str) -> tuple[str, set[str], int | None]:
     """The head the repository's links were last checked at, the paths still owed a
     recheck, and the ClickHouse time (ms) the last finished catch-up began reading at
-    (None before one finished): a link stamped after it may be one no pass has seen."""
+    (None before one finished, when every link not checked at the head counts as stamped
+    after it): a link stamped after it may be one no pass has seen."""
     checked = await code.checked_head(org, cns)
     owed = set(await unparsed_cursor(org, cns).read()) if checked else set()
     read = (await link_pass.Cursor[dict[str, Any]](f"seen/{org}/{cns}", {}).read()).get("read")

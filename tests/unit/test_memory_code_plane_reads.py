@@ -332,6 +332,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     unparsed = ""
     seen = '{"read": 5000}'
     stamped = 0
+    at_head = False
     complete_during_read = False
 
     async def readable(org, namespaces):
@@ -342,7 +343,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
         nonlocal checked
         if complete_during_read:
             checked = indexed
-        return [_link("m1", state=state, checked="c" * 40, stamped=stamped)]
+        return [_link("m1", state=state, checked=indexed if at_head else "c" * 40, stamped=stamped)]
 
     async def all_state_many(pairs):
         assert pairs == [("o", "code-a")]
@@ -386,6 +387,12 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     stamped = 2999
     seen = ""
     assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    # without a finished catch-up, links checked at the head still count
+    at_head = True
+    assert await code_link_reads.guidance_code_states("o", [row]) == [
+        "unknown" if state == "pending" else state
+    ]
+    at_head = False
     seen = '{"read": 5000}'
     # a link the writer parked behind a running pass is unknown even at the checked head
     expected = "unknown" if state == "pending" else state
