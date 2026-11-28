@@ -1010,7 +1010,8 @@ another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the m
 every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
 or checkout with more than 500 packs a gc may rewrite gets
 `git repack -d -l --geometric=2`, which merges the small packs its fetches write and
-leaves the large one. The
+leaves the large one, under the same room check as the gc (without room it logs a
+warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage

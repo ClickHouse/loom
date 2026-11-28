@@ -704,9 +704,9 @@ async def test_fix_blame_says_why_there_is_no_mirror_instead_of_a_git_error(
     assert summary["skipped"].startswith("no_git_mirror: o/code-r: clone failed")
 
 
-def test_more_packs_than_the_limit_are_merged_before_the_gc_is_due(monkeypatch, tmp_path) -> None:
-    """Every mirror fetch writes a pack; past `_PACK_LIMIT` they are merged on the next
-    round, not a week later."""
+def _mirror_with_56_packs(tmp_path):
+    """A mirror whose weekly gc ran a moment ago and that holds 56 packs, one per fetch;
+    (its path, a runner of git commands in a repository)."""
     import subprocess
 
     def g(repo, *args: str) -> str:
@@ -724,12 +724,33 @@ def test_more_packs_than_the_limit_are_merged_before_the_gc_is_due(monkeypatch, 
         g(source, "commit", "-q", "-m", str(i))
         g(git_dir, "-c", "fetch.unpackLimit=1", "fetch", "-q", str(source), "+HEAD:refs/heads/x")
     (git_dir / mirrors._GC_MARK).touch()  # the weekly gc ran a moment ago
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 56
+    return git_dir, g
+
+
+def test_more_packs_than_the_limit_are_merged_before_the_gc_is_due(monkeypatch, tmp_path) -> None:
+    """Every mirror fetch writes a pack; past `_PACK_LIMIT` they are merged on the next
+    round, not a week later."""
+    git_dir, g = _mirror_with_56_packs(tmp_path)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0.0)
     monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
     monkeypatch.setattr(mirrors, "_PACK_LIMIT", 50)  # 500 in production
-    packs = git_dir / "objects" / "pack"
-    assert len(list(packs.glob("*.pack"))) == 56
 
     asyncio.run(mirrors.gc_if_due(str(git_dir)))
 
-    assert len(list(packs.glob("*.pack"))) <= 2
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) <= 2
     g(git_dir, "rev-list", "--objects", "--quiet", "refs/heads/x")
+
+
+def test_the_repack_without_room_is_skipped_like_the_gc(monkeypatch, tmp_path) -> None:
+    """The repack writes its pack beside the old ones, so it needs the room the gc needs."""
+    git_dir, _g = _mirror_with_56_packs(tmp_path)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 1e9)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
+    monkeypatch.setattr(mirrors, "_PACK_LIMIT", 50)
+    mark = (git_dir / mirrors._GC_MARK).stat().st_mtime
+
+    asyncio.run(mirrors.gc_if_due(str(git_dir)))
+
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 56
+    assert (git_dir / mirrors._GC_MARK).stat().st_mtime == mark

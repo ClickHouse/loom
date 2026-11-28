@@ -394,25 +394,30 @@ async def gc_if_due(git_dir: str) -> None:
     new pack is written beside the old one); without that room it waits another
     interval. Nothing unreachable is pruned, and a kept pack (a checkout's packs shared
     with its mirror) is never rewritten. Between gcs, more than `_PACK_LIMIT` packs get
-    a geometric repack, which merges the small ones and leaves the large one."""
+    a geometric repack, which merges the small ones and leaves the large one, under the
+    same room check."""
     hours = float(settings.code_mirror_gc_interval_h)
     if hours <= 0:
         return
-    if _mark_age_s(git_dir, _GC_MARK) < hours * 3600:
-        if _unkept_packs(git_dir) > _PACK_LIMIT:
-            rc = await _low_priority_git(git_dir, "repack", "-d", "-l", "--geometric=2", "-q")
-            logger.info("mirror %s: repack exit %s", git_dir, rc)
+    due = _mark_age_s(git_dir, _GC_MARK) >= hours * 3600
+    if not due and _unkept_packs(git_dir) <= _PACK_LIMIT:
         return
     size = await asyncio.to_thread(_tree_bytes, git_dir)
     free = (await asyncio.to_thread(shutil.disk_usage, git_dir)).free
-    await asyncio.to_thread(_touch, git_dir, _GC_MARK)
+    if due:
+        await asyncio.to_thread(_touch, git_dir, _GC_MARK)
     if free < size + float(settings.code_mirror_gc_margin_gb) * 1024**3:
         logger.warning(
-            "mirror %s: gc skipped, %d GB free for a %d GB mirror",
+            "mirror %s: %s skipped, %d GB free for a %d GB mirror",
             git_dir,
+            "gc" if due else "repack",
             free // 1024**3,
             size // 1024**3,
         )
+        return
+    if not due:
+        rc = await _low_priority_git(git_dir, "repack", "-d", "-l", "--geometric=2", "-q")
+        logger.info("mirror %s: repack exit %s", git_dir, rc)
         return
     rc = await _low_priority_git(git_dir, "-c", "gc.auto=0", "gc", "--quiet", "--no-prune")
     logger.info("mirror %s: gc exit %s", git_dir, rc)
