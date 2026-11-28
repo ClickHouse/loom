@@ -478,7 +478,10 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
 - `changed_test`: the file is in the diff. It says nothing about a touched definition; a
   changed test runs.
 - `coverage`: an imported coverage run the index verified measured the file executing a
-  touched definition, named in `links_to`.
+  touched definition, named in `links_to`. `confidence` is the specificity of the test-map
+  row that says so: how few tests share the most specific line the file's tests run. When
+  a call chain links the file too, `evidence` names the chain's test and the row carries
+  its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
   (`links_to`), with the nearest `hop` and how many of its tests do (`callers`).
 - `stem_partner`: the file's name holds the stem of an edited file (`test_foo.py` for
@@ -493,28 +496,38 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
 A `static_call` row carries `via` when the chain does not start at the definition itself:
 `constructor` (the test calls the class of a touched `__init__` or `__new__`), `enclosing`
 (it calls the function a touched nested function is defined in) or `fixture` (it reaches
-through a fixture). Within a kind the nearest hop is first, then the file linked to more
-of the touched definitions, then the one with more tests doing so. A test file is listed
-once, under its strongest kind.
+through a fixture). Within a kind a file a call chain names a test in is first, the
+nearest hop before the others, then the file linked to more of the touched definitions,
+then the one with more tests doing so, then the more specific `coverage` row. A test file
+is listed once, under its strongest kind.
 
 The touched definitions land in two lists with different meanings:
 
 - `untested` holds the definitions an imported coverage run measured unexecuted, with the
-  run's `commit`. It is empty unless such a run exists at a revision the index verified. A
-  definition the index holds only a one-line extent for is never measured: whether its
-  declaration line ran says nothing about its body.
+  run's `commit`. It is empty unless such a run exists at a revision the index verified.
+  The run is read against a definition's body: the lines after the first of every extent
+  a tier holds of it at the run's commit. The first line is the declaration, which runs
+  when the module is imported, under whichever test imports it first; whether it ran says
+  nothing about the body, so a definition the index holds only a one-line extent for is
+  never measured. The statements of a class body also run at import: a class reads
+  executed when a test is the first to import its module. Definitions that share a name in
+  one file, such as a property's getter and setter, are touched and measured apart.
 - `unlinked` holds the definitions no coverage run measured and no call chain links a test
   to. It does not say that no test runs them: tests reach code through fixtures,
   string-dispatched entry points and public APIs the call graph holds no edge for. A
   `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
 
 `obligations` is true while `tests` or `untested` is non-empty. A green test says as much
-as its row's `why`: a `coverage` or `static_call` test ran against a touched definition, a
+as its row's `why`: a `coverage` test was measured executing a touched definition; a
+`static_call` test is linked to one by a call chain and usually, not always, runs it; a
 `stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the
 changed code. `epistemic` is `measured` when a verified coverage run settled every touched
 definition, every changed line sat in one and every changed source file touched one, and
 `lower_bound` otherwise; the op never answers `exact`. `causes` lists what limits the
-answer under either value: the call graph's own causes limit `tests`.
+answer under either value: the call graph's own causes limit `tests`, and `truncated` also
+says that the read of the coverage rows was cut. A change of test files only touches no
+source definition: it is `lower_bound` with no cause, because the gate lists the changed
+tests and does not look for the tests that use a changed test helper.
 
 ## History, PRs and releases
 

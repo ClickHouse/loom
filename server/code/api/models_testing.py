@@ -166,9 +166,11 @@ class CodeCoverageClaimOutput(BaseModel):
 class CodeTestGateOutput(BaseModel):
     # {test_path, why, evidence, run, run_unknown} per test file, strongest evidence first.
     # `why` is the kind of evidence: `changed_test` (the file is in the diff), `coverage`
-    # (a coverage run measured it executing a touched definition; `links_to`),
-    # `static_call` (a call chain links its tests to a touched definition: `hop` of the
-    # nearest, `callers` how many of its tests do, `links_to` naming up to ten of the
+    # (a coverage run measured it executing a touched definition: `links_to`, `confidence`
+    # the specificity of the test-map row that says so; when a call chain links the file
+    # too, `evidence` names the chain's test and the row carries its `hop`, `callers` and
+    # `via`), `static_call` (a call chain links its tests to a touched definition: `hop` of
+    # the nearest, `callers` how many of its tests do, `links_to` naming up to ten of the
     # definitions, `via` `constructor` when the test calls the class of a touched
     # constructor, `enclosing` when it calls the function a touched nested function is
     # defined in or `fixture` when it reaches through a fixture), `stem_partner` (its name
@@ -176,11 +178,14 @@ class CodeTestGateOutput(BaseModel):
     # about the file: `src_path`, `confidence`), `file_neighbor` (it calls `callees` other
     # definitions of the edited files and says nothing about the touched
     # ones; listed only while the other kinds leave fewer than four rows, and never more
-    # than fill the list to four). Within a kind the nearest hop is first, then the file
-    # linked to more of the touched definitions, then the one with more tests or callees.
+    # than fill the list to four). Within a kind a file a call chain names a test in is
+    # first, the nearest hop before the others, then the file linked to more of the touched
+    # definitions, then the one with more tests or callees, then the higher `confidence`.
     tests: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions a coverage run measured unexecuted, at a commit the index
-    # verified: {qualified_name, path, start_line, commit}. Empty without such a run.
+    # verified: {qualified_name, path, start_line, commit}. Empty without such a run. The
+    # run is read against the lines after a definition's first: the declaration line runs
+    # when the module is imported, under whichever test imports it first.
     untested: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions no coverage run measured and no call chain links a test
     # to: {qualified_name, path, start_line}. Not proof that no test runs them: tests reach
@@ -194,10 +199,11 @@ class CodeTestGateOutput(BaseModel):
     # by path and line (first 200).
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)
     # True while `tests` or `untested` is non-empty: run the tests, whose green says as
-    # much as each row's `why` (a `coverage` or `static_call` test ran against a touched
-    # definition; a `stem_partner`, `test_map` or `file_neighbor` test is about the file
-    # and may not run the changed code), and write a test for (or explain) the untested
-    # rows. `unlinked` alone asks for nothing.
+    # much as each row's `why` (a `coverage` test was measured executing a touched
+    # definition; a `static_call` test is linked to one by a call chain and usually, not
+    # always, runs it; a `stem_partner`, `test_map` or `file_neighbor` test is about the
+    # file and may not run the changed code), and write a test for (or explain) the
+    # untested rows. `unlinked` alone asks for nothing.
     obligations: bool = False
     # Rows of `tests` before `limit`.
     tests_total: int = 0
@@ -217,15 +223,18 @@ class CodeTestGateOutput(BaseModel):
     # `measured` when a verified coverage run settled every touched definition, every
     # changed line sat in one and every changed source file touched one; otherwise
     # `lower_bound`. The gate never answers `exact`: a static graph cannot show that no
-    # test runs a definition.
+    # test runs a definition. A change that touches no source definition is never
+    # `measured`.
     epistemic: str = "lower_bound"
     # What limits the answer, from code.callers' causes (unresolved_calls,
-    # ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read hit its
-    # row limit), which limit `tests` under either `epistemic`, and two of its own that
-    # make it `lower_bound`: `unmapped_changes` (a changed line sits in no definition the
-    # index holds: module-level code, text added above a definition, a file with no
-    # definition or one the index does not hold) and `no_coverage` (no verified coverage
-    # run measured a touched definition).
+    # ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the
+    # read of the coverage rows hit its limit), which limit `tests` under either
+    # `epistemic`, and two of its own that make it `lower_bound`: `unmapped_changes` (a
+    # changed line sits in no definition the index holds: module-level code, text added
+    # above a definition, a file with no definition or one the index does not hold) and
+    # `no_coverage` (no verified coverage run measured a touched definition). Empty under
+    # `lower_bound` for a change of test files only: the gate lists the changed tests and
+    # does not look for the tests that use a changed test helper.
     causes: list[str] = Field(default_factory=list)
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}.
     # The true size of the radius when `truncated` says the rows are a page.

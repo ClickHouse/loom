@@ -177,7 +177,8 @@ class GateInputs:
     neighbors: list[dict[str, Any]] = field(default_factory=list)
     # touched symbol_id -> {executed, commit}: what a verified coverage run measured
     measured: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # {test_path, roots}: tests a verified coverage run measured executing touched symbols
+    # {test_path, roots, confidence}: test files a verified coverage run measured executing
+    # touched symbols, with the specificity of the map row that says so
     coverage: list[dict[str, Any]] = field(default_factory=list)
     run_overrides_json: str = ""
     limit: int = 30
@@ -247,27 +248,41 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
     for p in inp.changed_paths:
         if is_test_path(p):
             add(p, CHANGED_TEST, evidence="in the diff")
-    # 2. tests a coverage run measured executing a touched definition
+    static, linked = _static_files(inp)
+    chains = {f["path"]: f for f in static}
+
+    def chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """(the test a call chain names in the file and how far it is, the row's fields)."""
+        v, hop = f["node"], int(f["node"].get("hop") or 0)
+        via = {"via": str(v["via"])} if v.get("via") else {}
+        return (
+            f"{v.get('qualified_name', '')} reaches the change in {hop} hop(s)",
+            {"hop": hop, "callers": int(f["callers"]), **via},
+        )
+
+    # 2. tests a coverage run measured executing a touched definition. A file a call chain
+    # links too keeps the chain's test name, `hop` and `callers`.
     for c in inp.coverage:
         tp, roots = str(c.get("test_path") or ""), set(c.get("roots") or ())
         links = _links_to(roots, names)
         evidence = f"a coverage run measured it executing {', '.join(links[:3])}"
-        if add(tp, COVERAGE, evidence=evidence, links_to=links):
-            rank[tp] = (len(roots), 0)
-    # 3. tests a call chain reaches a touched definition from
-    static, linked = _static_files(inp)
-    for f in static:
-        v, hop = f["node"], int(f["node"].get("hop") or 0)
+        named, fields = chain(chains[tp]) if tp in chains else ("", {})
         added = add(
-            f["path"],
-            STATIC_CALL,
-            evidence=f"{v.get('qualified_name', '')} reaches the change in {hop} hop(s)",
-            hop=hop,
-            callers=int(f["callers"]),
-            links_to=_links_to(f["roots"], names),
-            **({"via": str(v["via"])} if v.get("via") else {}),
+            tp,
+            COVERAGE,
+            evidence=f"{evidence}; {named}" if named else evidence,
+            links_to=links,
+            confidence=round(float(c.get("confidence") or 0.0), 3),
+            **fields,
         )
         if added:
+            rank[tp] = (len(roots), int(fields.get("callers") or 0))
+    # 3. tests a call chain reaches a touched definition from
+    for f in static:
+        named, fields = chain(f)
+        if add(
+            f["path"], STATIC_CALL, evidence=named, links_to=_links_to(f["roots"], names), **fields
+        ):
             rank[f["path"]] = (len(f["roots"]), int(f["callers"]))
     # 4. stem partners of changed source files, by the repository's own naming
     src_changed = [p for p in inp.changed_paths if not is_test_path(p)]
@@ -297,13 +312,15 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
             evidence=f"calls {callees} other definition(s) of the edited files",
             callees=callees,
         )
-    # Within a kind: the nearest hop, then the file that links to more of the touched
-    # definitions, then the one with more tests doing so: a module's own test file calls it
-    # from many tests, a bystander from one.
+    # Within a kind: a file a call chain names a test in, the nearest hop first, then the
+    # file that links to more of the touched definitions, then the one with more tests doing
+    # so (a module's own test file calls it from many tests, a bystander from one), then the
+    # more specific map row: the file whose tests run lines few other tests reach.
     ordered = sorted(
         rows.values(),
         key=lambda r: (
             _ORDER[r["why"]],
+            "hop" not in r,
             int(r.get("hop") or 0),
             -rank.get(r["test_path"], (0, 0))[0],
             -rank.get(r["test_path"], (0, 0))[1],

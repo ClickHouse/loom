@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from server.code.domain.index import test_gate as tg
+from server.code.store.index.symbol_rank import _prefer_scip
 from server.core.errors import ValidationError
 from server.settings import settings
 
@@ -116,7 +117,7 @@ def test_build_gate_orders_by_evidence_and_dedupes() -> None:
             {"path": "tests/unit/test_hop.py", "callees": 9},
         ],
         measured={"s1": {"executed": True, "commit": "c1"}},
-        coverage=[{"test_path": "tests/unit/test_ran.py", "roots": ["s1"]}],
+        coverage=[{"test_path": "tests/unit/test_ran.py", "roots": ["s1"], "confidence": 0.5}],
     )
     g = tg.build_gate(inp)
     # Five rows are about the change, so no file neighbour is listed.
@@ -130,7 +131,9 @@ def test_build_gate_orders_by_evidence_and_dedupes() -> None:
     # A test file keeps its first (strongest) evidence: the changed test is also in the
     # map, and a test a call chain links names its definition, whatever the map says of it.
     assert g.tests[0]["evidence"] == "in the diff"
-    assert g.tests[1]["links_to"] == ["alpha"]
+    assert g.tests[1]["links_to"] == ["alpha"] and g.tests[1]["confidence"] == 0.5
+    assert g.tests[1]["evidence"] == "a coverage run measured it executing alpha"
+    assert "hop" not in g.tests[1]
     assert g.tests[2]["links_to"] == ["alpha"] and "src_path" not in g.tests[2]
     hop = g.tests[3]
     assert hop["hop"] == 2 and hop["evidence"] == "test_b_hop reaches the change in 2 hop(s)"
@@ -139,6 +142,38 @@ def test_build_gate_orders_by_evidence_and_dedupes() -> None:
     assert g.tests[4]["src_path"] == "src/alpha.py" and "confidence" not in g.tests[4]
     assert g.tests_total == 5 and g.untested == [] and g.unlinked == []
     assert g.obligations is True
+
+
+def test_coverage_rows_put_a_chain_linked_file_first_then_the_more_specific() -> None:
+    """Every file here executes the definition. The one a call chain names a test in is
+    first and keeps the test's name; the others follow by the specificity of their map
+    row, not by path."""
+    inp = tg.GateInputs(
+        changed_paths=["src/app.py"],
+        touched=[_touched("s1", "src/app.py", "App::run")],
+        impacted={
+            "t1": _node("test_run", "tests/test_z_app.py", 1, ["s1"]),
+            "t2": _node("test_run_twice", "tests/test_z_app.py", 1, ["s1"]),
+        },
+        test_map=[],
+        measured={"s1": {"executed": True, "commit": "c1"}},
+        coverage=[
+            {"test_path": "tests/test_a_client.py", "roots": ["s1"], "confidence": 0.3},
+            {"test_path": "tests/test_b_views.py", "roots": ["s1"], "confidence": 0.9},
+            {"test_path": "tests/test_z_app.py", "roots": ["s1"], "confidence": 0.4},
+        ],
+    )
+    g = tg.build_gate(inp)
+    assert [(r["test_path"], r["why"]) for r in g.tests] == [
+        ("tests/test_z_app.py", "coverage"),
+        ("tests/test_b_views.py", "coverage"),
+        ("tests/test_a_client.py", "coverage"),
+    ]
+    first = g.tests[0]
+    assert (first["hop"], first["callers"], first["confidence"]) == (1, 2, 0.4)
+    assert first["evidence"] == (
+        "a coverage run measured it executing App::run; test_run reaches the change in 1 hop(s)"
+    )
 
 
 def test_a_map_row_follows_the_call_chain_rows_and_its_stem_partner() -> None:
@@ -363,9 +398,18 @@ class _Repo:
         self.kinds: tuple[str, ...] = ()
 
     async def functions_for_paths(self, org, ns, paths, *, kinds=(), with_revision=False, **_kw):
+        """As the store answers: the two tiers' rows of a definition folded into one, and
+        with a revision only when both were parsed at one commit (`parsed_at` on a row,
+        the indexed commit otherwise)."""
         self.kinds = self.kinds or tuple(kinds)
-        rows = [s for s in self.symbols if s["path"] in paths and s["kind"] in kinds]
-        return [{**s, "extent_commit": "c" * 40} for s in rows] if with_revision else rows
+        rows = []
+        for s in self.symbols:
+            if s["path"] in paths and s["kind"] in kinds:
+                row = {k: v for k, v in s.items() if k != "parsed_at"}
+                rows.append(
+                    {**row, "extent_commit": s.get("parsed_at", "c" * 40)} if with_revision else row
+                )
+        return _prefer_scip(rows)
 
     async def edges_for_symbols(
         self, org, ns, ids, *, direction, edge_kinds=None, limit=200, min_confidence=0.0
@@ -391,7 +435,7 @@ class _Repo:
         return {p: f for p, f in self.coverage_files.items() if p in paths}
 
     async def coverage_rows_for(self, org, ns, paths, *, limit=2000):
-        return [r for r in self.coverage_rows if r["src_path"] in paths]
+        return [r for r in self.coverage_rows if r["src_path"] in paths][:limit]
 
     async def get_state(self, org, ns, key):
         return "c" * 40
@@ -600,28 +644,140 @@ async def test_a_coverage_run_decides_untested_and_makes_the_answer_measured(int
     assert out.tests[0]["why"] == "coverage" and out.tests[0]["links_to"] == ["pkg.w::helper"]
 
 
-async def test_a_one_line_compiler_row_is_measured_on_the_parser_rows_body(intel) -> None:
-    """The compiler tier may hold a definition as its declaration line only. Whether that
-    line ran says nothing about the body: the run is read against the parser row's extent,
-    and a definition with no extent wider than a line is not measured."""
+def _parser(row: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {**row, "tier": "treesitter", **more}
+
+
+async def test_a_definition_is_measured_on_the_body_a_tier_holds_at_the_runs_commit(intel) -> None:
+    """The compiler tier may hold a definition as its declaration line only, and the two
+    tiers may have been parsed at different commits. The run is read against the body the
+    parser row holds at the run's commit, whichever row the changed line was matched in; a
+    definition with no extent wider than a line is not measured."""
     repo = _py_repo()
     repo.symbols = [
         _sym("fH", "pkg.w::helper", "pkg/w.py", 44, 44),
-        {**_sym("pH", "pkg.w::helper", "pkg/w.py", 44, 50), "tier": "treesitter"},
+        _parser(_sym("pH", "pkg.w::helper", "pkg/w.py", 44, 50)),
         _sym("fS", "pkg.w::stub", "pkg/w.py", 60, 60),
     ]
     # the body of helper ran (46-48), its declaration line did not; line 60 ran
     repo.coverage_files = {
         "pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[46, 48], [60, 60]]", "tests": 1}
     }
+    for parsed_at in ("c" * 40, "d" * 40):  # the compiler row, at the run's commit or not
+        repo.symbols[0] = {**repo.symbols[0], "parsed_at": parsed_at}
+        out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 47))
+        assert [(t["qualified_name"], t["tier"]) for t in out.touched_symbols] == [
+            ("pkg.w::helper", "scip")
+        ]
+        assert out.untested == [] and out.epistemic == "measured"
+
+    # the parser row is of another commit than the run: no body to read the run against
+    repo.symbols[1] = {**repo.symbols[1], "parsed_at": "d" * 40}
     out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 47))
-    assert [t["qualified_name"] for t in out.touched_symbols] == ["pkg.w::helper"]
-    assert out.untested == [] and out.epistemic == "measured"
+    assert out.untested == [] and out.epistemic == "lower_bound"
 
     out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 60))
     assert [t["qualified_name"] for t in out.touched_symbols] == ["pkg.w::stub"]
     assert out.untested == [] and out.epistemic == "lower_bound"
     assert "no_coverage" in out.causes
+
+
+async def test_a_declaration_line_that_ran_is_not_the_body(intel) -> None:
+    """A module first imported under a test has its `def` lines in that test's coverage.
+    The body is the lines after the first: a definition whose first line alone ran is
+    measured unexecuted, and the importing test is not one that executes it."""
+    repo = _py_repo()
+    repo.coverage_files = {
+        "pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[14, 14], [22, 22], [44, 46]]", "tests": 2}
+    }
+    evidence = '{"commit": "%s", "lines": [[14, 14], [22, 22], [44, 44]]}' % ("c" * 40)
+    repo.coverage_rows = [
+        {
+            "src_path": "pkg/w.py",
+            "test_path": "tests/test_imports.py",
+            "confidence": 1.0,
+            "evidence": evidence,
+        }
+    ]
+    diff = _one_line("pkg/w.py", 30) + "@@ -46 +46 @@\n-old\n+new\n"
+    out = await _gate(intel, repo, diff=diff)
+    assert [u["qualified_name"] for u in out.untested] == ["pkg.w::Widget::render"]
+    assert out.epistemic == "measured"
+    # helper's body ran (45-46), and not under the test that ran its first line only
+    assert [t["why"] for t in out.tests] == ["static_call"]
+
+
+async def test_definitions_that_share_a_name_are_touched_and_measured_apart(intel) -> None:
+    """A property's getter and setter carry one qualified name. The run executed the
+    getter only: an edit to the setter touches the setter, which is measured unexecuted,
+    and no test is said to have executed it."""
+    repo = _py_repo()
+    repo.symbols = [
+        _sym("cW", "pkg.w::Widget", "pkg/w.py", 10, 40, kind="class"),
+        _parser(_sym("pG", "pkg.w::Widget::size", "pkg/w.py", 12, 14)),
+        _parser(_sym("pS", "pkg.w::Widget::size", "pkg/w.py", 17, 20)),
+        _sym("sG", "pkg.w::Widget::size", "pkg/w.py", 12, 12),
+        _sym("sS", "pkg.w::Widget::size", "pkg/w.py", 17, 17),
+    ]
+    repo.callers = {"pG": [_edge("t1", "pG", "tests.test_w::test_size", "tests/test_w.py")]}
+    repo.coverage_files = {"pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[12, 14]]", "tests": 1}}
+    repo.coverage_rows = [
+        {
+            "src_path": "pkg/w.py",
+            "test_path": "tests/test_w.py",
+            "confidence": 0.9,
+            "evidence": '{"commit": "%s", "lines": [[12, 14]]}' % ("c" * 40),
+        }
+    ]
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 19))
+    assert [(t["qualified_name"], t["start_line"]) for t in out.touched_symbols] == [
+        ("pkg.w::Widget::size", 17)
+    ]
+    assert [u["start_line"] for u in out.untested] == [17]
+    assert out.tests == [] and out.epistemic == "measured"
+
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 13))
+    assert [t["start_line"] for t in out.touched_symbols] == [12]
+    assert out.untested == []
+    row = out.tests[0]
+    assert (row["why"], row["hop"], row["confidence"]) == ("coverage", 1, 0.9)
+    assert row["evidence"].endswith("; tests.test_w::test_size reaches the change in 1 hop(s)")
+
+    # a file given without hunks touches both, each measured on its own body
+    out = await _gate(intel, repo, files=["pkg/w.py"])
+    assert [t["start_line"] for t in out.touched_symbols] == [12, 17]
+    assert [u["start_line"] for u in out.untested] == [17]
+
+
+async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(
+    intel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.code.app.symbol.test_links as links
+
+    repo = _py_repo()
+    repo.coverage_files = {"pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[1, 99]]", "tests": 2}}
+    repo.coverage_rows = [
+        {
+            "src_path": "pkg/w.py",
+            "test_path": f"tests/test_{i}.py",
+            "confidence": 0.5,
+            "evidence": '{"commit": "%s", "lines": [[45, 46]]}' % ("c" * 40),
+        }
+        for i in range(3)
+    ]
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
+    assert out.epistemic == "measured" and out.causes == []
+    assert [t["why"] for t in out.tests].count("coverage") == 3
+    # the read returned as many rows as it asks for: more may exist
+    monkeypatch.setattr(links, "_COVERAGE_ROWS", 2)
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
+    assert out.causes == ["truncated"]
+    assert [t["why"] for t in out.tests].count("coverage") == 2
+
+    # a change of test files only touches no source definition: never `measured`, no cause
+    out = await _gate(intel, repo, files=["tests/test_w.py"])
+    assert [t["why"] for t in out.tests] == ["changed_test"]
+    assert (out.epistemic, out.causes) == ("lower_bound", [])
 
 
 async def test_measured_needs_every_changed_source_file_to_touch_a_definition(intel) -> None:

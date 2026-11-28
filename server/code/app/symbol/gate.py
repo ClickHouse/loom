@@ -141,7 +141,9 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     )
     # The graph is never proof that no test runs a definition: the answer is `measured`
     # only when a coverage run settled every touched definition and every changed line sat
-    # in one. The graph's own causes stay beside it: they limit `tests` either way.
+    # in one. The graph's own causes stay beside it: they limit `tests` either way. A
+    # change of test files only touches no source definition and is `lower_bound` with no
+    # cause: the changed tests are listed, the tests that use a changed helper are not.
     causes = [
         *env.causes,
         *([CAUSE_UNMAPPED] if unmapped or unseen else []),

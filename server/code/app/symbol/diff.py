@@ -327,8 +327,13 @@ def _touched_rows_for_diff(
     """(the touched definition rows in seed order, the ids the walk seeds, the changed
     lines that sit in no definition, counted in the files `symbol_rows` has a row of). A
     file with hunks touches the definitions its changed lines sit in; a file without hunks
-    (files-only shape) touches every function in it. Pure, so the diff shape's seed rule
-    is testable without a repo."""
+    (files-only shape) touches every function in it. `symbol_rows` is one row per
+    definition, as `functions_for_paths` returns them: it folds the two tiers' rows of a
+    definition into one where their spans coincide, and that row carries every tier's id
+    (`tier_ids`). Rows that share a name and sit apart are different definitions (a
+    property's getter and setter, the arms of a conditional definition), and a changed line
+    touches the one it sits in. Pure, so the diff shape's seed rule is testable without a
+    repo."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in symbol_rows:
         by_path.setdefault(str(r["path"]), []).append(r)
@@ -349,27 +354,14 @@ def _touched_rows_for_diff(
                 by_lines.append(hunk)
         found, missed = spans.edited(by_lines)
         unmapped += missed
-        edited = {str(r["qualified_name"]) for r in found}
-        # A definition the two tiers hold as two rows is edited in both, whichever row's
-        # span held the line (the compiler's may be its declaration line only).
-        touched_rows += [{**r, "via": "hunk"} for r in rows if str(r["qualified_name"]) in edited]
-    # Both tiers index the same definition under different symbol_ids: one row per (path,
-    # qualified_name), scip first, carrying every id of the rows it stands for (`tier_ids`)
-    # and the span of each (`extents`). The walk seeds all the ids: parser-tier edges point
-    # at the parser-tier id, and a definition seeded by its compiler id alone would lose the
-    # callers only the parser saw. A coverage run is read against all the extents: the
-    # compiler's may be the declaration line only.
+        touched_rows += [{**r, "via": "hunk"} for r in found]
+    # One row per definition, named by a header or a line. The walk seeds every id it
+    # carries: parser-tier edges point at the parser-tier id, and a definition seeded by
+    # its compiler id alone would lose the callers only the parser saw.
     kept: dict[tuple[str, str], dict[str, Any]] = {}
-    for r in sorted(touched_rows, key=lambda r: 0 if str(r["tier"]) == "scip" else 1):
-        key = (str(r["path"]), str(r["qualified_name"]))
-        ids = r.get("tier_ids") or [r["symbol_id"]]
-        extent = (str(r["symbol_id"]), *_span(r))
-        if key in kept:
-            first = kept[key]
-            first["tier_ids"] = list(dict.fromkeys([*first["tier_ids"], *map(str, ids)]))
-            first["extents"].append(extent)
-        else:
-            kept[key] = {**r, "tier_ids": list(dict.fromkeys(map(str, ids))), "extents": [extent]}
+    for r in touched_rows:
+        ids = dict.fromkeys(map(str, r.get("tier_ids") or [r["symbol_id"]]))
+        kept.setdefault((str(r["path"]), str(r["symbol_id"])), {**r, "tier_ids": list(ids)})
     # Deterministic, explainable order: the definitions a changed line sits in, then the
     # ones only a hunk header names, then whole-file seeds.
     rank = {"hunk": 0, "header": 1, "file": 2}
