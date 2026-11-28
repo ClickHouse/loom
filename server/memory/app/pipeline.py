@@ -241,6 +241,11 @@ async def _step_llm_extract(
         or (_is_coding_capture(state) and _user_turns(state.messages) < min_turns)
     )
     sweep_override = False if coding_off else sweep_override
+    # What the session's tool calls show of a change its tests passed on: only then is
+    # the extractor asked for a fix record.
+    from server.memory.app import fix_records
+
+    activity = await fix_records.activity_of(state) if _is_session_capture(state) else None
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         return await extract_from_messages(
@@ -268,6 +273,7 @@ async def _step_llm_extract(
             compact_prompt=_use_compact_prompt(state.messages),
             agent_learnings=_agent_learnings_on(state),
             coding_session=_is_session_capture(state),
+            fix_record=activity is not None,
         )
 
     if len(segments) == 1:
@@ -359,6 +365,8 @@ async def _step_llm_extract(
         }
         for f in extraction.facts
     ]
+    if _is_session_capture(state):
+        await _reinforce_restated(state, await fix_records.settle(state, activity))
     return state
 
 
@@ -776,12 +784,18 @@ async def _step_verify_durable(
     config: dict[str, Any],
 ) -> WorkflowState:
     """The durability verifier over a coding capture's
-    remaining facts. Drops a fact every verifier model calls non-durable, folds
-    same-claim paraphrases into the most complete member, and drops a fact a
-    stored memory already states, reinforcing that memory.
+    remaining facts but its fix record. Drops a fact every verifier model calls
+    non-durable, folds same-claim paraphrases into the most complete member, and drops
+    a fact a stored memory already states, reinforcing that memory.
     `state.skipped_unverified` counts the drops. Fails open."""
     del config
-    facts = list(state.extracted_facts or [])
+    from server.memory.domain import fix_record
+
+    # The fix record is not the verifier's to judge: it reports an edit, which the
+    # verifier's rules drop, and the session's tool calls are what vouch for it. A
+    # capture that holds nothing else makes no verifier call.
+    held = [f for f in state.extracted_facts or [] if fix_record.is_fix_record(f)]
+    facts = [f for f in state.extracted_facts or [] if not fix_record.is_fix_record(f)]
     if not facts or not _is_coding_capture(state):
         return state
     clients = _verify_clients(state)
@@ -805,7 +819,7 @@ async def _step_verify_durable(
     await _reinforce_restated(state, [f["_stored"] for f in result.dropped if "_stored" in f])
     state.extracted_facts = [
         {k: v for k, v in f.items() if not k.startswith("_")} for f in result.kept
-    ]
+    ] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out
     if result.dropped:

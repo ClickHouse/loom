@@ -88,7 +88,8 @@ A plugin's session capture (a `source:` tag) is extracted with a prompt of its o
 every capture size. It holds no conversation rule or example, and is under 9,000
 characters where the conversation prompt is about 57,000 for a short input and 86,000 for
 a longer one, because most captures hold nothing to keep and the prompt is then what the
-call costs. What the user states that holds beyond the session is kept: a standing rule, a
+call costs. A session that made a tested change is sent about 1,200 characters more (the
+[fix record](#the-fix-record) rules). What the user states that holds beyond the session is kept: a standing rule, a
 preference, a decision, a fact about their setup. What the user asks for the task alone is
 not. Its schema asks for the fields a coding fact uses and for the end of a state the user
 bounds (`valid_to`, `foresight`), so a freeze "until Friday" stops being served after that
@@ -109,13 +110,59 @@ session in the repository can reuse without reading the code again is kept:
 The rules ask for each claim to name its definitions in backticks beside their file paths,
 without line numbers: those names and paths are what the
 [code link pass](../../use-cases/memory-linked-to-code.md) links a memory by. What the
-session itself edited or added is left out: until it is committed it exists in one working
+session itself edited or added is left out, but for its one [fix record](#the-fix-record):
+until it is committed it exists in one working
 tree, and the commit history records it afterwards. The task, test results and anything
 one lookup answers (where a single name is defined, what one function's text says) are
 left out too. An empty fact list from a session capture is an answer: the extractor is not
 asked again, and the coverage sweep reads the capture only when the namespace or the call
 turns it on. `loom.verify_durable` judges what remains by the same rules. A trajectory
 replay is extracted under its own instructions and verified without the codebase rules.
+
+### The fix record
+
+A session that changed code and saw its tests pass leaves one more memory, the fix record:
+the cause, the definitions it changed beside their files, and the test commands that
+passed.
+
+```text
+`Request.__init__` in http/request.py indexed the result of `parse_header` in
+http/parse.py without a None check, so a None from `parse_header` crashed request
+construction. Fixed in `parse_header` in http/parse.py and `test_empty_header`. Tests
+passed after the change: `pytest tests/test_parse.py -q`.
+```
+
+A session capture holds what the user and the assistant said and no tool call, so whether
+the session edited a file and which command ran its tests is read from the session's tool
+observations (`observe.record`, which the plugins send after each tool call). The record
+is written only when they show an edit and, after the last edit, a test run whose latest
+output ends in a runner's clean summary (`2 passed`, `OK`, `test result: ok`). A session
+that edited nothing, whose last run failed, whose last run's summary is not in the stored
+output (the plugins store the first 800 characters of a command's output), or that sent
+no observations gets no record, and its extraction prompt is the one above, unchanged.
+
+For a session that qualifies, the extraction call is asked for one fact tagged
+`fix-record`: the cause in the code as it was before the edits, then "Fixed in" and each
+changed definition in backticks beside its file. The record is then checked and completed
+without a model:
+
+- at most one per session, the last one the extractor wrote;
+- it names a file the session edited and at least one definition, and holds no code
+  fence and no diff line;
+- its `files` are the paths its own text names, so the
+  [code link pass](../../use-cases/memory-linked-to-code.md) links it to the definitions
+  in them, follows their renames and marks it when they change;
+- its key is `fix_record_` and the definitions after "Fixed in", so a record for the same
+  definitions has the same key in every session;
+- its last sentence lists up to three test commands that passed after the last edit, as
+  the session ran them.
+
+When another session of the same agent and user already holds a served record under that
+key, the new one is not written and the stored memory gets one `evidence` usage event.
+`loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
+session's tool calls are what vouch for this one. A capture whose only fact is the record
+makes no verifier call. The record is written through `memory.bulk_set` like every
+extracted fact, with the capture's actor and source class.
 
 ## Rules the assistant states about itself
 
