@@ -265,6 +265,45 @@ def test_the_vectors_of_another_org_or_model_are_read_per_file(other: dict[str, 
     assert "embeddings_for_texts:a.py" in repo.calls
 
 
+class _Batches:
+    """Answers each statement with the next scripted rows and keeps its parameters."""
+
+    def __init__(self, *answers: int) -> None:
+        self.answers = list(answers)
+        self.asked: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.asked.append(params)
+        rows = min(self.answers.pop(0), params["limit"])
+        return [{"path": params["paths"][0], "content_hash": b"0a\x00\x00"} for _ in range(rows)]
+
+
+def test_the_vector_read_carries_its_limit_across_batches_of_paths() -> None:
+    from server.code.store.index import CodeRepo
+
+    paths = [f"f{i:03}.py" for i in range(250)]  # three statements of 100 paths at most
+
+    def read(ch: _Batches, limit: int) -> list[dict[str, Any]]:
+        repo = CodeRepo(ch)  # type: ignore[arg-type]
+        return asyncio.run(
+            repo.embeddings_for_paths(
+                ORG, SOURCE_NS, embedding_model=MODEL, paths=paths, limit=limit
+            )
+        )
+
+    # each statement may return what is left of the limit, and the last batch is read
+    ch = _Batches(2, 2, 9)
+    rows = read(ch, 5)
+    assert [(len(a["paths"]), a["limit"]) for a in ch.asked] == [(100, 5), (100, 3), (50, 1)]
+    assert len(rows) == 5 and {r["content_hash"] for r in rows} == {"0a"}
+    # a batch that fills the limit ends the read: the paths after it are not asked for
+    ch = _Batches(9, 9, 9)
+    assert len(read(ch, 5)) == 5 and len(ch.asked) == 1
+    # under the limit every path is asked for
+    ch = _Batches(1, 0, 1)
+    assert len(read(ch, 5)) == 2 and [a["limit"] for a in ch.asked] == [5, 4, 4]
+
+
 def _symbol(name: str, qualified: str, symbol_id: str) -> dict[str, Any]:
     return {"path": "a.py", "name": name, "qualified_name": qualified, "symbol_id": symbol_id}
 
