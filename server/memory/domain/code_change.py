@@ -173,8 +173,9 @@ def lead(state: str, rev: str = "", written: str = "", *, first_written: str = "
     """` (code_state=<state> rev=<commit> written=<day>)` ahead of a line's `note` for a
     memory that names code: its state, the indexed commit its worst link was anchored at
     (`anchored_commit`) when it holds one, and the day the read knows (`written_on`):
-    never an `updated_at`, which an unpin, a lock or a restore stamps. '' for a memory
-    that names no code."""
+    `written=` for the day of the text served, else `first_written=<day>` for the
+    memory's first write, never an `updated_at`, which an unpin, a lock or a restore
+    stamps. '' for a memory that names no code."""
     if not state:
         return ""
     at = f" rev={rev[:12]}" if rev else ""
