@@ -534,8 +534,25 @@ def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
         names = {"code.edit_context", "code.grep"}
+        if profile in PLUGIN_SCHEMA_PROFILES:
+            # The call the plugin's instruction block names as a task's first code
+            # lookup: an agent skips a call whose schema it has to load to make it.
+            return names | {"code.search"}
         return names if compact_shapes(profile) else names | {"code.symbol"}
     return {"code.search", "code.symbol", "code.grep", "search.query", LOOM_OP_TOOL_NAME}
+
+
+def upfront_ops(toolset: str | None, schema_profile: str | None) -> set[str]:
+    """The ops whose schemas this connection's `tools/list` marks to load upfront;
+    a client that defers tool schemas loads every other one through its tool
+    search. ``schema_profile`` is the URL's own value."""
+    from server.settings import settings
+
+    return _upfront_tools(
+        settings.mcp_always_load_tools,
+        resolve_toolset(toolset, settings.mcp_toolset),
+        resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+    )
 
 
 def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) -> None:
