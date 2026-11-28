@@ -140,9 +140,10 @@ name (`$loom-status`) or let its description trigger it.
 
 With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
 writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
-the repository root; without that block the agent rarely calls Loom's tools. The mode is
-`LOOM_MODE`'s (`both` when unset), `$loom-setup --remove` takes the block out, and the
-`loom-status` skill warns when a checkout has none.
+the repository root; without that block the agent rarely searches Loom's code index. It
+writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
+`$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
+checkout has none.
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that

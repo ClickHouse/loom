@@ -63,8 +63,8 @@ session. Loom's session primer arrives at the top, and from then on:
 
 Then set Loom up in each repository you work in: in a session there, run
 `/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md` that
-names the Loom call to make first. Without that block the agent rarely calls Loom's
-tools ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+names Loom's code search as the first code lookup. Without that block the agent rarely
+searches the index ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
@@ -92,7 +92,7 @@ and your token to `~/.loom/config.json` and override the MCP entry in
 Then set Loom up in each repository you work in: in a session there, run the
 `loom-setup` skill (`$loom-setup`). It writes the
 [instruction block](../features/integrations/claude-code.md#the-instruction-block) into
-the repository's `AGENTS.md`; without it the agent rarely calls Loom's tools.
+the repository's `AGENTS.md`; without it the agent rarely searches Loom's code index.
 
 The Codex plugin ships the same hooks and skills; the differences are on the
 [Codex](../features/integrations/codex.md) page. Don't also run `codex mcp add loom` with

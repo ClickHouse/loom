@@ -62,7 +62,7 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    every check above passed.
 4. **Stranded captures.** The client check's `flush` line (WARN only).
 5. **Instruction block.** The `instructions` line (WARN only): without the
-   block the `loom-setup` skill writes, the agent rarely calls Loom's tools.
+   block the agent rarely searches Loom's code index. It names the command.
 
 ## Report
 

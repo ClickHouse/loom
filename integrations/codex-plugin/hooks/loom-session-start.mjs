@@ -57,8 +57,8 @@ import {
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { cachedUnindexed, checkoutRemotes, lookupIndexedRepo } from "../lib/repo-scope.mjs";
-import { setupNotice } from "../lib/agent-instructions.mjs";
+import { checkoutRemotes, lookupIndexedRepo } from "../lib/repo-scope.mjs";
+import { noBlockReason, setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
@@ -149,11 +149,12 @@ async function main() {
   const client = hookClient();
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
-  // call Loom. Not for a code-only install in a checkout with no index.
+  // call the code index (LOOM_SETUP_LINE=false drops the line). Not where
+  // setup writes none: memory mode, a checkout with no index.
   const dir = checkoutDir(payload);
   const setup =
-    ["claude-code", "codex"].includes(client) && !(pluginMode() === "code" && cachedUnindexed(dir))
-      ? setupNotice(gitToplevel(dir), { client, mode: pluginMode() })
+    ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && !noBlockReason(dir, pluginMode())
+      ? setupNotice(gitToplevel(dir), { client })
       : "";
   process.stdout.write(
     renderPrimer({

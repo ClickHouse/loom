@@ -64,8 +64,8 @@ async function stub() {
   };
 }
 
-/** A checkout set up for `mode`: its instruction files hold that mode's block. */
-function sandbox(mode) {
+/** A checkout set up for Loom: its instruction files hold the block. */
+function sandbox() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
   const tmp = path.join(dir, "tmp");
@@ -78,7 +78,7 @@ function sandbox(mode) {
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
   fs.writeFileSync(path.join(cwd, "tests", "test_app.py"), "def test_f0():\n    assert True\n");
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(cwd, name), `${instructionBlock(mode)}\n`);
+  for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(cwd, name), `${instructionBlock()}\n`);
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", "https://github.com/example/app.git");
@@ -135,7 +135,7 @@ async function settled(box, server, timeoutMs = 45000) {
 export async function runSession({ mode, plugin = PLUGIN, env: extra = {} } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const server = await stub();
-  const box = sandbox(mode ?? extra.LOOM_MODE);
+  const box = sandbox();
   const sid = `mode-${process.pid}-${Date.now()}`;
   const env = hostEnv({
     PATH: process.env.PATH,

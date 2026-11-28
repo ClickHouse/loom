@@ -5,8 +5,8 @@ a fact and use the code index instead of grepping or reading files. This page gi
 block once and the file each client reads it from; paste it, fill in its two namespaces
 from `code.repos` (below), and commit it with the repository.
 
-The Claude Code and Codex plugins load context through their hooks and write their own
-shorter block with the `loom-setup` skill
+The Claude Code and Codex plugins load memory through their hooks and write their own
+shorter block, for the code index, with the `loom-setup` skill
 ([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
 for every other client, and for Claude Code or Codex connected without the plugin. It names the
 tools the `coding` toolset lists, so connect the client on `?toolset=coding`:

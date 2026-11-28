@@ -3,7 +3,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { instructionStatus, missingBlockMessage, setupMode } from "../lib/agent-instructions.mjs";
+import { instructionStatus, missingBlockMessage, noBlockReason, setupMode } from "../lib/agent-instructions.mjs";
 import {
   agentMode,
   decodeTokenClaims,
@@ -67,7 +67,7 @@ export async function clientStatus({
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
-  // unset outside a checkout.
+  // unset outside a checkout and where setup writes no block.
   instructions,
   fetchImpl = fetch,
   now = Date.now(),
@@ -158,9 +158,9 @@ export async function clientStatus({
     stranded ? `${stranded} capture job(s) older than ten minutes in ${tempDirectory}` : "no stale capture jobs",
   );
   if (instructions) {
-    const { file, state } = instructions;
+    const { file, state, client } = instructions;
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block`);
-    else add("instructions", "WARN", missingBlockMessage(file, state));
+    else add("instructions", "WARN", missingBlockMessage(file, state, client));
   }
   const required = ["server", "token", "auth", "namespace"];
   return {
@@ -187,12 +187,10 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     mcpToken: envHidden ? helperToken(config.token) : undefined,
     configUrl: envHidden && String(config.token || "").trim() ? config.url : "",
     exchangeUrl: resolveServerUrl(),
-    instructions: root
-      ? instructionStatus(root, {
-          client: fixed ? "codex" : "claude-code",
-          mode: setupMode(process.env, installMode()),
-        })
-      : undefined,
+    instructions:
+      root && !noBlockReason(root, setupMode(process.env, installMode()))
+        ? instructionStatus(root, fixed ? "codex" : "claude-code")
+        : undefined,
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.exitCode = 1;

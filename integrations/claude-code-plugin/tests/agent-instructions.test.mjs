@@ -1,6 +1,6 @@
 // The instruction block setup writes into a repository's CLAUDE.md or
-// AGENTS.md: each mode's text, writing, updating and removing it, and the
-// session-start line and status check for a checkout without it.
+// AGENTS.md: its text, writing, updating and removing it, where setup writes
+// none, and the session-start line and status check for a checkout without it.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,12 +14,14 @@ import {
   blockState,
   instructionBlock,
   instructionFile,
+  noBlockReason,
   setupMode,
   setupNotice,
   withBlock,
   withoutBlock,
 } from "../lib/agent-instructions.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
+import { writeCache } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
@@ -34,136 +36,203 @@ const words = (block) =>
     .split(/\s+/)
     .filter((w) => /[A-Za-z]/.test(w)).length;
 
-test("each mode's block names its own first call, stays short and promises nothing", () => {
-  const code = instructionBlock("code");
-  const memory = instructionBlock("memory");
-  const both = instructionBlock("both");
+const BLOCK = instructionBlock();
+
+test("the block names the code search as the first lookup, stays short and promises nothing", () => {
   // The call comes first, and knowing the answer already is no exception.
-  const codeCall =
-    /make `loom_code_search` \(the task as `query`\) your first code lookup, before any search or file read, also when you already know the file or symbol/;
-  const memoryCall =
-    /Start every task with `loom_context_pack` \(the task as `query`\), also when the task looks small/;
-  assert.match(code, codeCall);
-  assert.doesNotMatch(code, /loom_context_pack|memory/);
-  assert.match(memory, memoryCall);
-  assert.doesNotMatch(memory, /loom_code_search|index/);
-  assert.match(both, memoryCall);
-  assert.match(both, codeCall);
-  assert.ok(both.indexOf("loom_context_pack") < both.indexOf("loom_code_search"));
-  assert.equal(instructionBlock("nonsense"), both, "an unknown mode is `both`, as for the install");
-  for (const block of [code, both]) {
-    // When not to use Loom: working-copy changes and files outside the index.
-    assert.match(block, /use your own tools for working-copy changes and files it lacks/);
-  }
-  // Every request re-reads the block: one call's text under 120 words, two calls' under 140.
-  for (const [block, budget] of [
-    [code, 120],
-    [memory, 120],
-    [both, 140],
-  ]) {
-    assert.ok(words(block) < budget, `${words(block)} words`);
-    assert.match(block, /not a complete or current account/);
-    assert.match(block, /If a Loom call fails or returns nothing useful, continue without it\./);
-    // Stated as facts and triggers: no command in capitals, no ban on the agent's own tools.
-    assert.doesNotMatch(block, /\b(MUST|ALWAYS|NEVER|IMPORTANT|DO NOT)\b/);
-    assert.doesNotMatch(block, /instead of|do not (use|grep|read)|never (use|grep|read)/i);
-    assert.match(block, /^<!-- loom:start [^>]*-->\n\n## Loom\n\n/);
-    assert.match(block, /\n\n<!-- loom:end -->$/);
-  }
+  assert.match(
+    BLOCK,
+    /make `loom_code_search` \(the task as `query`\) your first code lookup, before any search or file read, also when you already know the file or symbol/,
+  );
+  // The hooks put Loom's memory in the session: the block asks for no second fetch of it.
+  assert.doesNotMatch(BLOCK, /loom_context_pack|memory/);
+  // When not to use Loom: working-copy changes and files outside the index.
+  assert.match(BLOCK, /use your own tools for working-copy changes and files it lacks/);
+  // Every request re-reads the block.
+  assert.ok(words(BLOCK) < 120, `${words(BLOCK)} words`);
+  assert.match(BLOCK, /not a complete or current account/);
+  assert.match(BLOCK, /If a Loom call fails or returns nothing useful, continue without it\./);
+  // Stated as facts and triggers: no command in capitals, no ban on the agent's own tools.
+  assert.doesNotMatch(BLOCK, /\b(MUST|ALWAYS|NEVER|IMPORTANT|DO NOT)\b/);
+  assert.doesNotMatch(BLOCK, /instead of|do not (use|grep|read)|never (use|grep|read)/i);
+  assert.match(BLOCK, /^<!-- loom:start [^>]*-->\n\n## Loom\n\n/);
+  assert.match(BLOCK, /\n\n<!-- loom:end -->$/);
 });
 
+/** A block as an older plugin worded it. */
+const OLD = BLOCK.replace("## Loom", "## Loom (older)");
+
 test("withBlock appends once, replaces in place and keeps the rest of the file byte for byte", () => {
-  const code = instructionBlock("code");
-  const both = instructionBlock("both");
-  assert.equal(withBlock("", code), `${code}\n`);
-  assert.equal(withBlock("# Rules\n", code), `# Rules\n\n${code}\n`);
-  assert.equal(withBlock("# Rules", code), `# Rules\n\n${code}\n`);
-  assert.equal(withBlock("# Rules\n\n", code), `# Rules\n\n${code}\n`);
-  const once = withBlock("# Rules\n", code);
-  assert.equal(withBlock(once, code), once, "a second write changes nothing");
-  const middle = `# Rules\n\n${code}\n\n## After\n\nkept $& $1\n`;
-  const updated = withBlock(middle, both);
-  assert.equal(updated, `# Rules\n\n${both}\n\n## After\n\nkept $& $1\n`);
+  assert.equal(withBlock("", BLOCK), `${BLOCK}\n`);
+  assert.equal(withBlock("# Rules\n", BLOCK), `# Rules\n\n${BLOCK}\n`);
+  assert.equal(withBlock("# Rules", BLOCK), `# Rules\n\n${BLOCK}\n`);
+  assert.equal(withBlock("# Rules\n\n", BLOCK), `# Rules\n\n${BLOCK}\n`);
+  const once = withBlock("# Rules\n", BLOCK);
+  assert.equal(withBlock(once, BLOCK), once, "a second write changes nothing");
+  const updated = withBlock(`# Rules\n\n${OLD}\n\n## After\n\nkept $& $1\n`, BLOCK);
+  assert.equal(updated, `# Rules\n\n${BLOCK}\n\n## After\n\nkept $& $1\n`);
   assert.equal(updated.match(/loom:start/g).length, 1, "never a second block");
 });
 
+test("a file with CRLF line endings keeps them: the block is written with the file's own", () => {
+  const crlf = BLOCK.replaceAll("\n", "\r\n");
+  const original = "# Rules\r\n\r\ntext\r\n";
+  const written = withBlock(original, BLOCK);
+  assert.equal(written, `${original}\r\n${crlf}\r\n`);
+  assert.doesNotMatch(written, /[^\r]\n/, "no bare line feed");
+  assert.equal(blockState(written), "current");
+  assert.equal(withBlock(written, BLOCK), written);
+  assert.equal(withoutBlock(written), original);
+  assert.equal(withBlock(`# Rules\r\n\r\n${OLD.replaceAll("\n", "\r\n")}\r\n`, BLOCK), `# Rules\r\n\r\n${crlf}\r\n`);
+});
+
 test("withoutBlock undoes withBlock", () => {
-  const block = instructionBlock("both");
-  for (const original of ["", "# Rules\n", "# Rules\n\ntext\n"]) {
-    assert.equal(withoutBlock(withBlock(original, block)), original);
+  for (const original of ["", "# Rules\n", "# Rules\n\ntext\n", "# Rules\r\n"]) {
+    assert.equal(withoutBlock(withBlock(original, BLOCK)), original);
   }
-  assert.equal(withoutBlock(`# Rules\n\n${block}\n\n## After\n`), "# Rules\n\n## After\n");
-  assert.equal(withoutBlock(`${block}\n\n## After\n`), "## After\n");
+  // The text comes back whole; a file that ended with no newline, or with a blank line, ends with one.
+  assert.equal(withoutBlock(withBlock("# Rules", BLOCK)), "# Rules\n");
+  assert.equal(withoutBlock(withBlock("# Rules\n\n", BLOCK)), "# Rules\n");
+  assert.equal(withoutBlock(`# Rules\n\n${BLOCK}\n\n## After\n`), "# Rules\n\n## After\n");
+  assert.equal(withoutBlock(`${BLOCK}\n\n## After\n`), "## After\n");
   assert.equal(withoutBlock("# Rules\n"), "# Rules\n", "no block: unchanged");
 });
 
-test("blockState tells a current block from another mode's and from none", () => {
-  assert.equal(blockState("", "code"), "missing");
-  assert.equal(blockState("# Rules\n", "code"), "missing");
-  assert.equal(blockState(withBlock("# Rules\n", instructionBlock("code")), "code"), "current");
-  assert.equal(blockState(withBlock("# Rules\n", instructionBlock("code")), "both"), "outdated");
-  const edited = withBlock("", instructionBlock("code")).replace("## Loom", "## Loom (edited)");
-  assert.equal(blockState(edited, "code"), "outdated");
+test("blockState tells the current block from an older one and from none", () => {
+  assert.equal(blockState(""), "missing");
+  assert.equal(blockState("# Rules\n"), "missing");
+  assert.equal(blockState(withBlock("# Rules\n", BLOCK)), "current");
+  assert.equal(blockState(withBlock("# Rules\n", OLD)), "outdated");
   // A formatter that re-wraps the lines has not changed the block.
-  const wrapped = withBlock("# Rules\n", instructionBlock("code")).replace(/ (before|also|your) /g, "\n  $1 ");
-  assert.notEqual(wrapped, withBlock("# Rules\n", instructionBlock("code")));
-  assert.equal(blockState(wrapped, "code"), "current");
+  const wrapped = withBlock("# Rules\n", BLOCK).replace(/ (before|also|your) /g, "\n  $1 ");
+  assert.notEqual(wrapped, withBlock("# Rules\n", BLOCK));
+  assert.equal(blockState(wrapped), "current");
 });
 
-test("the block goes in CLAUDE.md for Claude Code, AGENTS.md for Codex or when CLAUDE.md imports it", () => {
+test("a start marker that lost its end marker never takes the text after it into the block", () => {
+  const mine = "## Mine\n\nMy own rules, written by hand.\n";
+  const orphan = `# Rules\n\n${BLOCK.replace("\n<!-- loom:end -->", "")}\n${mine}`;
+  // The match stops at a second start marker: only the whole block is replaced or removed.
+  const two = `${orphan}\n${OLD}\n`;
+  assert.equal(withBlock(two, BLOCK), `${orphan}\n${BLOCK}\n`);
+  assert.equal(withoutBlock(two), orphan);
+  assert.equal(blockState(orphan), "missing");
+
+  // Setup stops and names the file, which stays byte for byte, on a write, a second write and a removal.
   const root = scratch();
-  assert.equal(instructionFile(root, "claude-code"), path.join(root, "CLAUDE.md"));
-  assert.equal(instructionFile(root, "codex"), path.join(root, "AGENTS.md"));
-  fs.writeFileSync(path.join(root, "CLAUDE.md"), "@AGENTS.md\n\n## Claude Code\n");
-  assert.equal(instructionFile(root, "claude-code"), path.join(root, "AGENTS.md"));
-  // A block already in CLAUDE.md stays where it is.
-  fs.writeFileSync(path.join(root, "CLAUDE.md"), withBlock("@AGENTS.md\n", instructionBlock("both")));
-  assert.equal(instructionFile(root, "claude-code"), path.join(root, "CLAUDE.md"));
+  const file = path.join(root, "CLAUDE.md");
+  const stops = (text, remove) => {
+    fs.writeFileSync(file, text);
+    assert.throws(
+      () => applyInstructions(root, { client: "claude-code", remove }),
+      (e) => e.message.startsWith(`${file} holds a Loom marker without its pair`),
+    );
+    assert.equal(fs.readFileSync(file, "utf8"), text);
+  };
+  for (const text of [orphan, two, `# Rules\n\n<!-- loom:end -->\n\n${mine}`]) {
+    stops(text, false);
+    stops(text, false);
+    stops(text, true);
+  }
+  const r = setup(root);
+  assert.equal(r.status, 1);
+  assert.match(
+    r.stderr,
+    /^loom: could not change the instruction file: .*CLAUDE\.md holds a Loom marker without its pair/,
+  );
+});
+
+test("the block goes in the file the agent reads, and stays in the one that holds it", () => {
+  const root = scratch();
+  const [claude, nested, agents] = ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "AGENTS.md"].map((f) =>
+    path.join(root, f),
+  );
+  assert.equal(instructionFile(root, "claude-code"), claude);
+  assert.equal(instructionFile(root, "codex"), agents);
+  // A repository that keeps its instructions under .claude/ gets no second file at the root.
+  fs.mkdirSync(path.dirname(nested));
+  fs.writeFileSync(nested, "# Rules\n");
+  assert.equal(instructionFile(root, "claude-code"), nested);
+  fs.writeFileSync(nested, "@../AGENTS.md\n");
+  assert.equal(instructionFile(root, "claude-code"), agents);
+  fs.writeFileSync(claude, "@AGENTS.md\n\n## Claude Code\n");
+  assert.equal(instructionFile(root, "claude-code"), agents);
+  // A block already in a file Claude Code reads stays where it is.
+  fs.writeFileSync(nested, withBlock("# Rules\n", BLOCK));
+  assert.equal(instructionFile(root, "claude-code"), nested);
+  fs.writeFileSync(claude, withBlock("@AGENTS.md\n", BLOCK));
+  assert.equal(instructionFile(root, "claude-code"), claude);
+  // AGENTS.md that CLAUDE.md does not import is Codex's: Claude Code never reads its block.
+  fs.rmSync(nested);
+  fs.writeFileSync(claude, "# Rules\n");
+  fs.writeFileSync(agents, `${BLOCK}\n`);
+  assert.equal(instructionFile(root, "claude-code"), claude);
 });
 
 test("applyInstructions creates, leaves, updates and removes; a file it emptied is deleted", () => {
   const root = scratch();
   const file = path.join(root, "CLAUDE.md");
-  const opts = { client: "claude-code", mode: "code" };
+  const opts = { client: "claude-code" };
   assert.deepEqual(applyInstructions(root, opts), { file, action: "written" });
-  assert.equal(fs.readFileSync(file, "utf8"), `${instructionBlock("code")}\n`);
+  assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
   assert.equal(applyInstructions(root, opts).action, "unchanged");
-  assert.equal(applyInstructions(root, { ...opts, mode: "both" }).action, "updated");
-  assert.equal(fs.readFileSync(file, "utf8"), `${instructionBlock("both")}\n`);
+  fs.writeFileSync(file, `${OLD}\n`);
+  assert.equal(applyInstructions(root, opts).action, "updated");
+  assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
   assert.equal(applyInstructions(root, { ...opts, remove: true }).action, "removed");
   assert.equal(fs.existsSync(file), false);
   assert.equal(applyInstructions(root, { ...opts, remove: true }).action, "absent");
 
   fs.writeFileSync(file, "# House rules\n\nUse tabs.\n");
   applyInstructions(root, opts);
-  assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${instructionBlock("code")}\n`);
+  assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n`);
   applyInstructions(root, { ...opts, remove: true });
   assert.equal(fs.readFileSync(file, "utf8"), "# House rules\n\nUse tabs.\n");
 });
 
-test("setupMode: the environment's mode, else the one the last session saved, else both", () => {
+test("setupMode: the option, else the one the last session saved, else LOOM_MODE, else both", () => {
   assert.equal(setupMode({}, ""), "both");
   assert.equal(setupMode({}, "code"), "code");
-  assert.equal(setupMode({ LOOM_MODE: "memory" }, "code"), "memory");
-  assert.equal(setupMode({ CLAUDE_PLUGIN_OPTION_MODE: "code", LOOM_MODE: "memory" }, ""), "code");
+  assert.equal(setupMode({ LOOM_MODE: "memory" }, ""), "memory");
+  // The saved option outranks the variable, as the option does for the hooks.
+  assert.equal(setupMode({ LOOM_MODE: "memory" }, "code"), "code");
+  assert.equal(setupMode({ CLAUDE_PLUGIN_OPTION_MODE: "code", LOOM_MODE: "memory" }, "both"), "code");
+});
+
+/** A checkout a session's lookup found unindexed (`indexed` false) or indexed. */
+function lookedUp(indexed, tmp = scratch()) {
+  const root = fs.realpathSync(scratch());
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeCache(root, { ts: Date.now(), indexed }, tmp);
+  return { root, tmp };
+}
+
+test("noBlockReason: no block for a memory install or a checkout no index holds", () => {
+  const root = scratch();
+  assert.equal(noBlockReason(root, "both"), "");
+  assert.equal(noBlockReason(root, "code"), "");
+  assert.match(noBlockReason(root, "memory"), /memory mode, which leaves Loom's code index out/);
 });
 
 test("setupNotice: one line for a checkout without the current block, once until the marker is swept", () => {
   const root = scratch();
   const tmp = scratch();
-  const opts = { client: "claude-code", mode: "both", tmp };
+  const opts = { client: "claude-code", tmp };
   const first = setupNotice(root, opts);
   assert.match(first, /^Loom: .*CLAUDE\.md has no Loom instruction block/);
-  assert.match(first, /the loom-setup skill writes it\. Tell the user once\.$/);
+  assert.match(first, /; `\/loom:loom-setup` writes it\. Tell the user once\.$/);
   assert.doesNotMatch(first, /\n/);
   assert.equal(setupNotice(root, opts), "", "said once");
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false, "the notice writes nothing to the repository");
 
   const other = scratch();
-  applyInstructions(other, { client: "claude-code", mode: "code" });
-  assert.match(setupNotice(other, opts), /for another mode or an older plugin; the loom-setup skill updates it/);
+  fs.writeFileSync(path.join(other, "AGENTS.md"), `${OLD}\n`);
+  assert.match(
+    setupNotice(other, { client: "codex", tmp }),
+    /AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it/,
+  );
   const done = scratch();
-  applyInstructions(done, { client: "claude-code", mode: "both" });
+  applyInstructions(done, { client: "claude-code" });
   assert.equal(setupNotice(done, opts), "");
   assert.equal(setupNotice("", opts), "", "outside a checkout");
 });
@@ -177,7 +246,7 @@ function setup(cwd, args = [], env = {}, home = scratch()) {
   });
 }
 
-test("loom-setup: writes at the checkout's root, is idempotent, follows the mode and removes", () => {
+test("loom-setup: writes at the checkout's root, is idempotent, updates and removes", () => {
   const root = fs.realpathSync(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
   fs.mkdirSync(path.join(root, "src"));
@@ -185,13 +254,15 @@ test("loom-setup: writes at the checkout's root, is idempotent, follows the mode
 
   const wrote = setup(path.join(root, "src"), [], { LOOM_MODE: "code" });
   assert.equal(wrote.status, 0, wrote.stderr);
-  assert.match(wrote.stdout, /^loom: wrote the Loom block to .*CLAUDE\.md \(mode code\)\n$/);
-  assert.equal(fs.readFileSync(file, "utf8"), `${instructionBlock("code")}\n`);
-  assert.match(setup(root, [], { LOOM_MODE: "code" }).stdout, /already current/);
-  assert.equal(fs.readFileSync(file, "utf8"), `${instructionBlock("code")}\n`);
+  assert.match(wrote.stdout, /^loom: wrote the Loom block to .*CLAUDE\.md\n$/);
+  assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
+  // One text for `code` and `both`: a teammate in the other mode changes nothing.
+  assert.match(setup(root).stdout, /already current/);
+  assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
 
-  assert.match(setup(root).stdout, /updated the Loom block in .* \(mode both\)/);
-  assert.equal(fs.readFileSync(file, "utf8"), `${instructionBlock("both")}\n`);
+  fs.writeFileSync(file, `${OLD}\n`);
+  assert.match(setup(root).stdout, /updated the Loom block in/);
+  assert.equal(fs.readFileSync(file, "utf8"), `${BLOCK}\n`);
 
   assert.match(setup(root, ["--remove"]).stdout, /removed the Loom block from/);
   assert.equal(fs.existsSync(file), false);
@@ -202,19 +273,41 @@ test("loom-setup: writes at the checkout's root, is idempotent, follows the mode
   assert.match(bad.stderr, /usage: loom-setup\.mjs \[--remove\]/);
 });
 
-test("loom-setup writes for the mode the last session's hook saved when its shell names none", () => {
+test("loom-setup writes nothing where the block has no call to name, and still removes there", () => {
   const root = fs.realpathSync(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
+  const file = path.join(root, "CLAUDE.md");
   const home = scratch();
-  // Claude Code gives the `mode` option to hooks, not to the shell a skill's command runs in.
+  // Claude Code gives the `mode` option to hooks, not to the shell a skill's
+  // command runs in: the one the last session's hook saved outranks LOOM_MODE.
+  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_MODE: "memory" }, { tmp: home });
+  const memory = setup(root, [], { LOOM_MODE: "code" }, home);
+  assert.equal(memory.status, 0, memory.stderr);
+  assert.equal(
+    memory.stdout,
+    "loom: this install runs in memory mode, which leaves Loom's code index out, so there is no first call to name: nothing written\n",
+  );
+  assert.equal(fs.existsSync(file), false);
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_MODE: "code" }, { tmp: home });
-  assert.match(setup(root, [], {}, home).stdout, /\(mode code\)/);
-  assert.equal(fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8"), `${instructionBlock("code")}\n`);
+  assert.match(setup(root, [], { LOOM_MODE: "memory" }, home).stdout, /wrote the Loom block to/);
+  assert.match(setup(root, ["--remove"], { LOOM_MODE: "memory" }).stdout, /removed the Loom block from/);
+
+  // A checkout a session looked up and found in no index.
+  const bare = lookedUp(false);
+  assert.equal(noBlockReason(bare.root, "both"), "", "another tmp: no lookup known");
+  const unindexed = setup(bare.root, [], {}, bare.tmp);
+  assert.equal(
+    unindexed.stdout,
+    "loom: no Loom code index holds this checkout, so there is no first call to name: nothing written\n",
+  );
+  assert.deepEqual(fs.readdirSync(bare.root), [".git"]);
+  const held = lookedUp(true);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
 });
 
 test("the integration page shows the block setup writes", () => {
   const page = fileURLToPath(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url));
-  assert.ok(fs.readFileSync(page, "utf8").includes(instructionBlock("both")));
+  assert.ok(fs.readFileSync(page, "utf8").includes(BLOCK));
 });
 
 test("loom-setup under the Codex plugin writes AGENTS.md", () => {
@@ -225,10 +318,10 @@ test("loom-setup under the Codex plugin writes AGENTS.md", () => {
   const r = spawnSync(process.execPath, [script], {
     cwd: root,
     encoding: "utf8",
-    env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_MODE: "memory" }),
+    env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_MODE: "code" }),
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), `${instructionBlock("memory")}\n`);
+  assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), `${BLOCK}\n`);
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false);
 });
 
@@ -243,8 +336,13 @@ test("the status check warns about a checkout without the current block and pass
     grade: "PASS",
     detail: "/r/CLAUDE.md holds the Loom instruction block",
   });
-  const missing = await line({ file: "/r/CLAUDE.md", state: "missing" });
+  const missing = await line({ file: "/r/CLAUDE.md", state: "missing", client: "claude-code" });
   assert.equal(missing.grade, "WARN");
-  assert.match(missing.detail, /has no Loom instruction block, so the agent rarely calls Loom's tools here/);
-  assert.equal((await line({ file: "/r/AGENTS.md", state: "outdated" })).grade, "WARN");
+  assert.match(
+    missing.detail,
+    /has no Loom instruction block, so the agent rarely calls Loom's code tools here; `\/loom:loom-setup` writes it/,
+  );
+  const outdated = await line({ file: "/r/AGENTS.md", state: "outdated", client: "codex" });
+  assert.equal(outdated.grade, "WARN");
+  assert.match(outdated.detail, /`\$loom-setup` updates it/);
 });
