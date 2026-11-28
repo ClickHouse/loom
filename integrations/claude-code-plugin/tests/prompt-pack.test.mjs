@@ -1,7 +1,16 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accept, renderPack, searchBody, searchQuery, shouldAsk, codeLookup, lookupBody } from "../lib/prompt-pack.mjs";
+import {
+  accept,
+  codeLookup,
+  lookupBody,
+  namesDefinition,
+  renderPack,
+  searchBody,
+  searchQuery,
+  shouldAsk,
+} from "../lib/prompt-pack.mjs";
 
 const RES = {
   abstain: false,
@@ -34,6 +43,69 @@ test("accept follows the index's own abstain and risk label, or a named confiden
   assert.equal(accept({ ...RES, retrieval_confidence: 0.3 }, 0.4), false);
   assert.equal(accept({ ...RES, results: [] }), false);
   assert.equal(accept(null), false);
+});
+
+const unit = (kind, path) => ({ path, start_line: 1, end_line: 9, kind });
+const ASK = "where do we retry s3 uploads";
+
+test("a search answer speaks only with a definition outside the tests", () => {
+  for (const kind of ["function", "class_skeleton", "symbol"])
+    assert.equal(namesDefinition({ results: [unit(kind, "src/io/retry.py")] }, ASK), true, kind);
+  // Prose, configuration, data and import blocks name no place to edit.
+  const prose = [
+    unit("other", "CHANGES"),
+    unit("other", "docs/contributing.rst"),
+    unit("comment_block", ".github/PULL_REQUEST_TEMPLATE.md"),
+    unit("file_header", "src/io/retry.py"),
+    unit("other", "setup.py"),
+  ];
+  assert.equal(namesDefinition({ results: prose }, ASK), false);
+  // One definition among them is enough: the block carries every returned pointer.
+  assert.equal(namesDefinition({ results: [...prose, unit("function", "src/io/retry.py")] }, ASK), true);
+  assert.equal(namesDefinition({ results: [] }, ASK), false);
+  assert.equal(namesDefinition({}, ASK), false);
+  assert.equal(namesDefinition(null, ASK), false);
+  assert.equal(namesDefinition({ results: [{ path: "src/io/retry.py", start_line: 1 }] }, ASK), false);
+});
+
+test("a unit of a test file counts only when the prompt asks for tests", () => {
+  const tests = [
+    "tests/test_retry.py",
+    "src/io/tests/retry.py",
+    "pkg/retry_test.go",
+    "web/retry.test.ts",
+    "web/__tests__/retry.ts",
+    "spec/retry_spec.rb",
+    "src/RetryTest.java",
+    "src/gtest_retry.cpp",
+    "src/retry-test.cpp",
+  ];
+  for (const path of tests) {
+    assert.equal(namesDefinition({ results: [unit("function", path)] }, ASK), false, path);
+    assert.equal(namesDefinition({ results: [unit("function", path)] }, "add a test for the s3 retry"), true, path);
+  }
+  // A test the chunker reads as no definition (SQL, shell) is still what the prompt asked for.
+  const sql = { results: [unit("other", "tests/queries/0_stateless/01234_retry.sql")] };
+  assert.equal(namesDefinition(sql, "which stateless tests cover the s3 retry"), true);
+  assert.equal(namesDefinition(sql, ASK), false);
+  // Asking for tests does not make prose a pointer.
+  assert.equal(namesDefinition({ results: [unit("other", "CHANGES")] }, "add a test for the s3 retry"), false);
+  // A name that only contains the word is a source file.
+  for (const path of ["src/contest.py", "src/latest/retry.py", "src/attestation.go", "src/testing_utils.py"])
+    assert.equal(namesDefinition({ results: [unit("function", path)] }, ASK), true, path);
+});
+
+test("only the opening of a request asks for tests", () => {
+  const onlyTests = { results: [unit("function", "tests/test_upload.py")] };
+  const issue =
+    "Reject an empty bucket name on upload. An upload with an empty bucket name is retried until the deadline " +
+    "and then fails with a timeout. It should raise a ValueError before the first request. Run the relevant " +
+    "tests before submitting.";
+  assert.equal(namesDefinition(onlyTests, issue), false);
+  assert.equal(namesDefinition(onlyTests, "why does test_empty_bucket fail"), true);
+  assert.equal(namesDefinition(onlyTests, "Which pytest fixture builds the client?"), true);
+  // The wrapped request is what is read, as for the search itself.
+  assert.equal(namesDefinition(onlyTests, "<task>fix the bucket name check</task> Then run the tests."), false);
 });
 
 test("renderPack caps and deduplicates one answer without hiding later evidence", () => {

@@ -205,6 +205,35 @@ export function accept(res, minConfidence = null) {
   return Number(res.retrieval_confidence || 0) >= minConfidence;
 }
 
+// The unit kinds that are a definition: a function or method, a class, and the
+// named symbol an exact-name search returns. The other kinds are prose,
+// configuration, data and import blocks.
+const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
+// A test directory or a test-named file, as the index's test-path rule reads them.
+const TEST_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+const TEST_WORDS = new Set(["test", "tests", "testing", "pytest", "fixture", "fixtures"]);
+// An issue body names a test where the fault showed, so only the opening of a
+// request can ask for tests.
+const INTENT_HEAD_WORDS = 16;
+
+function asksForTests(prompt) {
+  const head = (searchQuery(prompt).match(/[A-Za-z0-9]+/g) || []).slice(0, INTENT_HEAD_WORDS);
+  return head.some((word) => TEST_WORDS.has(word.toLowerCase()));
+}
+
+/** Whether a search answer holds a pointer worth carrying: a definition outside
+ *  the tests, or a unit of a test file when the prompt asks for tests. `accept`
+ *  says the index holds code about the prompt; an answer of prose,
+ *  configuration, import blocks or unasked-for tests still names no place to
+ *  edit, and the model re-reads its pointers on every later request. */
+export function namesDefinition(res, prompt) {
+  const tests = asksForTests(prompt);
+  return (res?.results || []).some((unit) =>
+    TEST_PATH_RE.test(String(unit.path || "")) ? tests : DEFINITION_KINDS.has(unit.kind),
+  );
+}
+
 export function pointerOf(unit) {
   const s = Number(unit.start_line || 0);
   const e = Number(unit.end_line || 0);

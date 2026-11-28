@@ -296,7 +296,9 @@ const SEARCH = {
   abstain: false,
   retrieval_confidence: 0.6,
   retrieval_risk: "low",
-  results: [{ path: "src/Merge/Executor.h", start_line: 10, end_line: 40, symbol: "DB::Executor" }],
+  results: [
+    { path: "src/Merge/Executor.h", start_line: 10, end_line: 40, symbol: "DB::Executor", kind: "class_skeleton" },
+  ],
 };
 const PACK = {
   section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },

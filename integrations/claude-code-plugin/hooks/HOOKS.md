@@ -395,7 +395,12 @@ record: the run and its usage counters.
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. A search with no semantic leg (a server with no embedding
+  value instead. Under either gate the answer must also hold a definition (a
+  function or method, a class, a named symbol) outside the tests, or a unit of
+  a test file when the first 16 words of the request ask for tests: an answer
+  of prose, configuration, import blocks or unasked-for tests sends nothing,
+  because it names no place to edit and the model re-reads the pointers on
+  every later request. A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the
