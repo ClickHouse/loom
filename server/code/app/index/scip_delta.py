@@ -237,6 +237,7 @@ async def apply_delta(
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
     skipped files are marked stale under it (`_mark_stale`)."""
     stats = ScipApplyStats()
+    skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
     refused = _path_refusal(org, ns)
 
@@ -257,7 +258,9 @@ async def apply_delta(
         if refused(path):
             stats.files_skipped_excluded += 1
             return False
-        return True
+        # Two documents of one path, one failed: this entry lacks what the failed one
+        # defined, so a key diff against it would tombstone those rows. They stay.
+        return path not in skipped_paths
 
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     reading = False

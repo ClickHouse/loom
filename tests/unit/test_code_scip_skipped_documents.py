@@ -99,6 +99,30 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
 
 
 @pytest.mark.asyncio
+async def test_a_path_in_files_and_skipped_files_keeps_its_rows_and_is_marked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two documents of one path, one converted and one not: `files` holds the converted
+    document's symbols only, so a key diff against it would tombstone what the failed
+    document defined. The apply leaves the file's rows as they are and marks it."""
+    apply_files = AsyncMock()
+    monkeypatch.setattr(scip_delta, "_apply_files", apply_files)
+    repo = AsyncMock()
+    repo.scip_stale_marks.return_value = {"src/b.cpp"}
+    delta = ScipDelta(
+        commit="c" * 40,
+        files=[ScipFile(path="src/both.cpp"), ScipFile(path="src/b.cpp")],
+        skipped_files=["src/both.cpp"],
+    )
+    await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
+    applied = [f.path for call in apply_files.await_args_list for f in call.args[4]]
+    assert applied == ["src/b.cpp"]
+    repo.set_states.assert_awaited_once_with(
+        "o", "n", {"scip_stale:clang:src/both.cpp": "c" * 40, "scip_stale:clang:src/b.cpp": ""}
+    )
+
+
+@pytest.mark.asyncio
 async def test_an_apply_that_marks_and_clears_nothing_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
