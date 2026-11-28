@@ -757,7 +757,9 @@ value stated, as any revision does. Nobody asked for it, so it changes that memo
 It is not written where a caller's revision would do more: the conflict check finds the
 revised text a duplicate, a restatement, a refinement or a contradiction of another
 memory, or the conflict resolver would judge it against one. It also retires no other row
-of the same key. Such a memory keeps its text and is listed with its `edits`.
+of the same key. Such a memory keeps its text and is listed with its `edits`. The conflict
+check runs on the new text's embedding, so a revision refused there has cost its writer
+one embedding call, each time the pass takes the memory up.
 
 The new version stays its writer's row (`actor` is kept) and leaves an audit row by
 `process:code_rename` and a `memory.revised` event; `memory.history` keeps the text it
