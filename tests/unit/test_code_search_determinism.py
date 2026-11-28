@@ -291,7 +291,8 @@ async def test_overloads_of_one_name_and_span_come_in_file_order() -> None:
 @pytest.mark.asyncio
 async def test_symbol_lookup_reads_its_candidates_in_one_order() -> None:
     """The candidate keys come back in no order and the live read takes the first 4,000:
-    they are sorted, the compiler tier's before the parser tier's."""
+    they are sorted, the compiler tier's before the parser tier's. Asserted on the keys
+    the read is given: the rows show the order only past 4,000 candidates."""
     candidates = [
         {"tier": "treesitter", "qualified_name": "m::f", "symbol_id": "s2"},
         {"tier": "scip", "qualified_name": "m::f", "symbol_id": "s9"},
