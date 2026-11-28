@@ -5821,17 +5821,15 @@ async def test_a_wide_range_whose_files_cannot_be_told_is_not_searched(
         reason = (
             "git cannot search them" if why == "git-cannot-search" else "its lines are in too many"
         )
-        assert (
-            logged
-            == [
-                (
-                    "INFO",
-                    f"memory links: a definition not searched for across the {changed} files "
-                    f"changed in c0..c1 of code-a: {reason}",
-                )
-            ]
-            * 2
-        )
+        # what git cannot search is the range's, said once; whose lines are in too many
+        # files is each definition's
+        assert logged == [
+            (
+                "INFO",
+                f"memory links: a definition not searched for across the {changed} files "
+                f"changed in c0..c1 of code-a: {reason}",
+            )
+        ] * (1 if why == "git-cannot-search" else 2)
 
 
 @pytest.mark.asyncio

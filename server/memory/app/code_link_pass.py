@@ -391,7 +391,8 @@ class RepoReads:
         `memory_code_links_mirror_changed_files` paths (each is an argument to git),
         more than `limit` files holding one at either end (a line any file has), or a
         search git cannot run or finish, which is then not made again over this range.
-        Each is logged, the second as a warning once a range."""
+        Each is logged: the second as a warning and the last once a range, the others
+        for each definition."""
         if len(paths) > settings.memory_code_links_mirror_changed_files:
             if ("too wide", base, head) not in self._read:
                 self._read["too wide", base, head] = True
@@ -405,10 +406,10 @@ class RepoReads:
                     self.cns,
                 )
             return None
+        if ("unsearchable", base, head) in self._read:
+            return None  # found out, and logged, for another definition: not again
         held: set[str] = set()
         why = "" if lines else "it has no line of its own"
-        if ("unsearchable", base, head) in self._read:
-            why = "git cannot search them"  # found out for another definition: not again
         ends = ((head, set(paths.values()) - {""}), (base, set(paths))) if not why else ()
         for commit, some in ends:
             takes = sorted(filter(scope.takes, some))
