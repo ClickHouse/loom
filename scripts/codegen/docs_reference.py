@@ -701,7 +701,7 @@ def render_schema() -> str:
         else:
             head = " ".join(body.split("(", 1)[0].split())
             target = re.search(r"\bTO (loom(?:_telemetry)?\.\w+)", head)
-            refresh = re.search(r"REFRESH (EVERY [^A]+?)(?: APPEND)?(?: TO|$)", head)
+            refresh = re.search(r"REFRESH ((?:EVERY|AFTER) [^A]+?)(?: APPEND)?(?: TO|$)", head)
             sources = sorted(
                 set(re.findall(r"\bFROM (loom\.\w+)", body)) - {target.group(1) if target else ""}
             )

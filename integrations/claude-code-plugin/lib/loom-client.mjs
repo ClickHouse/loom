@@ -1059,9 +1059,9 @@ export function diffHeaders(diff, max) {
 // hooks/loom-record.mjs runs an event's scripts in one process.
 // While `shared` is set, a script's runHookMain keeps its main for
 // runHooksTogether to start, readStdinJson answers the payload that was
-// handed off, resolveScope and gitToplevel look a directory up once for all
-// of them, and scheduleExit does nothing: the process ends when every main
-// has returned, not when the first one is done.
+// handed off, parsed once for all of them, resolveScope and gitToplevel look
+// a directory up once for all of them, and scheduleExit does nothing: the
+// process ends when every main has returned, not when the first one is done.
 let shared = null;
 
 /**
@@ -1070,12 +1070,13 @@ let shared = null;
  * Resolves, when all of them have returned, to what each main returned (its
  * answer for the host, or undefined); nothing they throw escapes. The
  * sharing starts with the call: a scope the caller resolves before it
- * awaits the result is the one the scripts get.
+ * awaits the result is the one the scripts get. `payload` is `raw` as a
+ * caller that read it already parsed it (`parsePayload`).
  */
-export async function runHooksTogether(raw, urls) {
+export async function runHooksTogether(raw, urls, payload) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   scheduleExit(0, 2 * requestTimeoutMs() + 10000);
-  shared = { raw, mains: [], scopes: new Map(), tops: new Map() };
+  shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const url of urls) {
     shared.script = basename(url);
     try {
@@ -1221,15 +1222,23 @@ export function readStdinText() {
   });
 }
 
+/** The host's hook payload in `raw` (JSON text), normalized: a plain object,
+ *  {} for empty text, malformed JSON and any non-object value. */
+export function parsePayload(raw) {
+  try {
+    return normalizePayload(raw.trim() ? JSON.parse(raw) : {});
+  } catch {
+    return {};
+  }
+}
+
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
- *  on a payload over MAX_STDIN_CHARS. */
+ *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
+ *  parse: each gets an object of its own whose values are the others' too,
+ *  and none changes them. */
 export function readStdinJson() {
-  return (shared ? Promise.resolve(shared.raw) : readStdinText()).then((raw) => {
-    try {
-      return normalizePayload(raw.trim() ? JSON.parse(raw) : {});
-    } catch {
-      return {};
-    }
-  });
+  if (!shared) return readStdinText().then(parsePayload);
+  shared.payload ??= parsePayload(shared.raw);
+  return Promise.resolve({ ...shared.payload });
 }
