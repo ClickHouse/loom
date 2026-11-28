@@ -43,7 +43,7 @@ import inspect
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from server.code.store.index.symbols import NameCandidates
 
@@ -198,7 +198,9 @@ class RoundReads:
     def _unsettled(self) -> bool:
         return bool(self._pending or self._inflight_paths)
 
-    def _buffers(self, keyed_by: str, keys: Iterable[Any]) -> bool:
+    def _buffers(
+        self, keyed_by: Literal["names", "qualified", "symbols", "callees"], keys: Iterable[Any]
+    ) -> bool:
         """Whether a row buffered or being written carries one of `keys`."""
         wanted = keys if isinstance(keys, set) else set(keys)
         return not (
