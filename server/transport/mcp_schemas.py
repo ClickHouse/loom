@@ -421,11 +421,12 @@ PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values()
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:
     """The URL's `?schema_profile=` with a plugin connection's `?mode=` folded in, so
     every reader of the profile sees one value: `memory` and `code` name the profile
-    that lists that plane alone. Any other mode (`both`, a typo, none) and any other
-    profile leave the value as the URL gave it."""
+    that lists that plane alone, read as the plugin's hooks read the option: trimmed,
+    in any case. Any other mode (`both`, a typo, none) and any other profile leave the
+    value as the URL gave it."""
     if str(requested or "").lower() != PLUGIN_SCHEMA_PROFILE:
         return requested
-    return PLUGIN_PLANE_PROFILES.get(str(mode or "").lower(), requested)
+    return PLUGIN_PLANE_PROFILES.get(str(mode or "").strip().lower(), requested)
 
 
 def plugin_plane(schema_profile: str | None) -> str:
