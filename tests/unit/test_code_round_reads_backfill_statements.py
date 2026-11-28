@@ -226,6 +226,45 @@ def test_the_reuse_read_counts_a_statement_for_each_hundred_paths() -> None:
     assert asyncio.run(statements(SOURCE_NS)) - asyncio.run(statements("")) == 2
 
 
+def test_a_file_write_ends_the_no_file_row_answer() -> None:
+    async def go() -> tuple[_Repo, list[Any]]:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch(SOURCES, embedding_model=MODEL)
+        before = await reads.live_files_for_path(ORG, NS, "logo.png")
+        await reads.insert_rows("code_files", [{"path": "logo.png"}])
+        return repo, [before, await reads.live_files_for_path(ORG, NS, "logo.png")]
+
+    repo, (before, after) = asyncio.run(go())
+    assert before == [] and after == []
+    # answered from the round's read, then read after the buffered row was written
+    assert [c for c in repo.calls if c.startswith("live_files_for_path:")] == [
+        "live_files_for_path:logo.png"
+    ]
+    assert repo.inserted == ["code_files"]
+
+
+@pytest.mark.parametrize("other", [{"org": "other"}, {"embedding_model": "m2"}])
+def test_the_vectors_of_another_org_or_model_are_read_per_file(other: dict[str, str]) -> None:
+    async def go() -> tuple[_Repo, Any]:
+        repo = _Repo(vectors={"a.py": [_vector("h1", "t1")]})
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch(SOURCES, embedding_model=MODEL, reuse_from=SOURCE_NS)
+        asked = {"org": ORG, "embedding_model": MODEL} | other
+        return repo, await reads.embeddings_for_texts(
+            asked["org"],
+            SOURCE_NS,
+            embedding_model=asked["embedding_model"],
+            path="a.py",
+            content_hashes=["h1"],
+        )
+
+    repo, rows = asyncio.run(go())
+    # the round read this org's vectors under its model: it answers for no other
+    assert [r["context_text"] for r in rows] == ["t1"]
+    assert "embeddings_for_texts:a.py" in repo.calls
+
+
 def _symbol(name: str, qualified: str, symbol_id: str) -> dict[str, Any]:
     return {"path": "a.py", "name": name, "qualified_name": qualified, "symbol_id": symbol_id}
 
