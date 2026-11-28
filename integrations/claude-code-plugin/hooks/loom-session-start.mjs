@@ -37,6 +37,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
@@ -52,6 +53,7 @@ import {
   renderPrimer,
   matchNoteLine,
   notIndexedLine,
+  opensConversation,
   ownsMcpEntry,
   staleMirrorLine,
   startPackBody,
@@ -103,6 +105,10 @@ async function main() {
   }
 
   const payload = await readStdinJson();
+  const memory = planeEnabled("memory");
+  const code = planeEnabled("code");
+  // Started first: git reads the tree while the lookups below hold this process.
+  const tree = memory && opensConversation(payload) ? treeStatus(checkoutDir(payload)) : null;
   const scope = resolveScope(payload.cwd);
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 100 }));
 
@@ -116,8 +122,6 @@ async function main() {
     })
     .catch(() => "");
 
-  const memory = planeEnabled("memory");
-  const code = planeEnabled("code");
   // The model must not log turns itself: the Stop hook does when the owner's
   // Record conversations switch is on. The plugin's own entry lists no tool
   // that would, so only another wiring's session is told.
@@ -128,10 +132,16 @@ async function main() {
   const [versionLine, result, codeBlock, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
     health,
     memory
-      ? postBounded(
-          "context.pack",
-          startPackBody(scope, payload, { tokenBudget, runId: sessionRunId(payload.session_id) || "" }),
-          { token, serverUrl },
+      ? Promise.resolve(tree).then((status) =>
+          postBounded(
+            "context.pack",
+            startPackBody(scope, payload, {
+              tokenBudget,
+              runId: sessionRunId(payload.session_id) || "",
+              treeStatus: status,
+            }),
+            { token, serverUrl },
+          ),
         )
       : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
@@ -159,6 +169,17 @@ async function main() {
     }),
   );
   scheduleExit(0);
+}
+
+/** What `git status --short` prints in `cwd`, trimmed ("" for a clean tree);
+ *  null when git is missing, `cwd` is no checkout, or the call fails or times
+ *  out. Not `git()`, which would hold this process until git answered. */
+function treeStatus(cwd) {
+  return new Promise((resolve) => {
+    execFile("git", ["status", "--short"], { cwd, timeout: 1500, windowsHide: true }, (err, stdout) =>
+      resolve(err ? null : String(stdout).trim()),
+    );
+  });
 }
 
 /** The Record conversations switch for this scope: the flusher's cached

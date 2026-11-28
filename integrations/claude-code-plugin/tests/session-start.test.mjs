@@ -15,6 +15,7 @@ import {
   codeScopeLine,
   indexStatusBody,
   localFirstBlock,
+  opensConversation,
   ownsMcpEntry,
   renderPrimer,
   repoTagLine,
@@ -25,6 +26,7 @@ import {
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { readCache, writeCache } from "../lib/repo-scope.mjs";
+import { blockKeyFor } from "../lib/working-memory.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -196,6 +198,41 @@ test("the session-start pack names this project's own bookmark block", () => {
   assert.equal(b.session_block, "session:hooktest");
 });
 
+// A new or cleared conversation on a clean tree continues nothing; every other
+// start, and one whose tree could not be read, may be the bookmark's own.
+test("the pack asks for no bookmark only at a new or cleared conversation on a clean tree", () => {
+  const CLEAN = "";
+  const DIRTY = " M app.py\n?? notes.txt";
+  const FAILED = null;
+  const body = (source, status) =>
+    startPackBody(
+      { ...scope, project: "hooktest" },
+      { session_id: "s1", ...(source ? { source } : {}) },
+      { env: {}, treeStatus: status },
+    );
+  const kept = body("compact", CLEAN);
+  for (const [source, status, block] of [
+    ["startup", CLEAN, "-"],
+    ["clear", CLEAN, "-"],
+    ["startup", DIRTY, "session:hooktest"],
+    ["startup", FAILED, "session:hooktest"],
+    ["resume", CLEAN, "session:hooktest"],
+    ["compact", CLEAN, "session:hooktest"],
+    [undefined, CLEAN, "session:hooktest"],
+  ]) {
+    const b = body(source, status);
+    assert.equal(b.session_block, block, `${source} ${JSON.stringify(status)}`);
+    // Nothing else in the request differs.
+    assert.deepEqual({ ...b, session_block: "" }, { ...kept, session_block: "" });
+  }
+  // The hook reads the tree only where its answer decides, and a tree nobody read keeps the bookmark.
+  assert.deepEqual(
+    ["startup", "clear", "resume", "compact", undefined].map((source) => opensConversation({ source })),
+    [true, true, false, false, false],
+  );
+  assert.equal(startPackBody(scope, { source: "startup" }, { env: {} }).session_block, "session:loom");
+});
+
 const CODE = '# Loom code index: acme/app @ main; pass namespace "code-app" on loom_code_* calls.';
 
 test("renderPrimer: notices, the checkout's one line, the primer under its heading, then the lines", () => {
@@ -297,20 +334,26 @@ const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.met
 const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
 
-/** A fake Loom that knows one indexed repository, x/y, and has no primer to give. */
-async function fakeLoom() {
+/** A fake Loom that knows one indexed repository, x/y, and has no primer to give
+ *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent. */
+async function fakeLoom({ pack = () => ({}) } = {}) {
   const ops = [];
+  const packs = [];
   const srv = http.createServer((req, res) => {
-    req.resume();
+    let sent = "";
+    req.on("data", (c) => (sent += c));
     req.on("end", () => {
       const op = req.url.replace(/^\/v1\//, "");
       ops.push(op);
+      if (op === "context.pack") packs.push(JSON.parse(sent));
       const body =
         op === "code.repos"
           ? { repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }] }
           : op === "code.index_status"
             ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1 }
-            : {};
+            : op === "context.pack"
+              ? pack(packs.at(-1))
+              : {};
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
@@ -319,6 +362,7 @@ async function fakeLoom() {
   return {
     url: `http://127.0.0.1:${srv.address().port}`,
     ops,
+    packs,
     close: () => {
       srv.closeAllConnections();
       srv.close();
@@ -329,7 +373,7 @@ async function fakeLoom() {
 /** What marks a hook Claude Code runs for its plugin. */
 const PLUGIN = { CLAUDE_PLUGIN_ROOT: fileURLToPath(new URL("..", import.meta.url)) };
 
-function startSession(url, cwd, home, { client, env = {} } = {}) {
+function startSession(url, cwd, home, { client, env = {}, source } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
       cwd: home,
@@ -346,7 +390,9 @@ function startSession(url, cwd, home, { client, env = {} } = {}) {
     let out = "";
     child.stdout.on("data", (c) => (out += c));
     child.on("close", () => resolve(out));
-    child.stdin.end(JSON.stringify({ cwd, session_id: "s1", hook_event_name: "SessionStart" }));
+    child.stdin.end(
+      JSON.stringify({ cwd, session_id: "s1", hook_event_name: "SessionStart", ...(source ? { source } : {}) }),
+    );
   });
 }
 
@@ -461,4 +507,47 @@ test("a session outside any checkout still hears why no index was looked up; onl
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
   assert.match(out, /^# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>\/<name> [^\n]*\n$/);
   assert.equal(await startSession(loom.url, dir, home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } }), "");
+});
+
+// The server serves the named project's `session:*` block and none for "-".
+test("a new session on a clean tree hears no bookmark; a dirty tree, a compaction and a resume keep theirs", async (t) => {
+  const { home, dir } = checkout(t);
+  const key = blockKeyFor(path.basename(dir));
+  const NOTE = `<working-memory block="${key}">goal: finish the parser</working-memory>`;
+  const PINNED = "<pinned>Deploys go out on Tuesdays.</pinned>";
+  const loom = await fakeLoom({
+    pack: (body) => ({ rendered: [body.session_block === key ? NOTE : "", PINNED].filter(Boolean).join("\n") }),
+  });
+  t.after(loom.close);
+  // Memory mode: the primer's memory parts alone, with no code lookup to wait for.
+  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
+  const start = async (source, opts = {}) => {
+    const out = noIds(await startSession(loom.url, dir, home, { env: MEMORY, ...opts, source }));
+    return { out, block: loom.packs.at(-1).session_block };
+  };
+  const kept = await start("compact");
+  assert.equal(kept.block, key);
+  assert.ok(kept.out.includes(`${NOTE}\n${PINNED}`));
+  for (const source of ["resume", undefined]) assert.deepEqual(await start(source), kept, String(source));
+  // The clean tree: the primer without the bookmark, and nothing in its place.
+  for (const source of ["startup", "clear"]) {
+    const fresh = await start(source);
+    assert.equal(fresh.block, "-", source);
+    assert.equal(fresh.out, kept.out.replace(`${NOTE}\n`, ""), source);
+  }
+  assert.equal((await start("startup", { client: "codex", env: { LOOM_MODE: "memory" } })).block, "-");
+  // Uncommitted work is the tree the bookmark describes.
+  fs.writeFileSync(path.join(dir, "notes.txt"), "draft\n");
+  assert.deepEqual(await start("startup"), kept);
+});
+
+test("a new session where git reads no tree keeps the bookmark", async (t) => {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  await startSession(loom.url, dir, home, {
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" },
+    source: "startup",
+  });
+  assert.equal(loom.packs.at(-1).session_block, blockKeyFor(path.basename(dir)));
 });

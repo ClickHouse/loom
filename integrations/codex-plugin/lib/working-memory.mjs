@@ -137,8 +137,8 @@ export function buildSessionState({ goal, files, git, lastText, cwd, writtenAt, 
 
 /** Body for working_memory.set. Agent scope (session_id/run_id default to
  *  "-") so the SAME block is what context.pack loads at the next
- *  SessionStart — after a compaction, a resume, or a brand-new session on
- *  the same project. */
+ *  SessionStart — after a compaction, a resume, or a new session on the
+ *  same project whose tree has uncommitted changes. */
 export function setBody(scope, project, content) {
   return {
     org: scope.org,

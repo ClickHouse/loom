@@ -103,7 +103,7 @@ receives on stdout.
 
 | Event                                                                      | Script                | Reads                              | Output                                              | Side effects                                                                                                                                                                                                                                | Off                                |
 | -------------------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| SessionStart                                                               | loom-session-start    | cwd, session_id                    | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                       | `LOOM_INJECT_CONTEXT=false`        |
+| SessionStart                                                               | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                       | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                                           | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                           | each script's own                  |
 | UserPromptSubmit, in loom-record                                           | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search                                                                                                                                                                                                                                 | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                                           | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                                | `LOOM_PROMPT_RECALL=off`           |
@@ -243,7 +243,12 @@ record: the run and its usage counters.
   whose shell carries neither.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
-  `LOOM_CONTEXT_RUNS=true`), plus: the repository's memory tag; in an indexed
+  `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation (`source` `startup`
+  or `clear`) whose `git status --short` prints nothing asks for no
+  working-memory note (`session_block: "-"`): on a clean tree it continues no
+  earlier session. A resume, a compaction, a start that names no source and one
+  where git gives no answer ask for the project's. Plus: the repository's
+  memory tag; in an indexed
   checkout the code scope line and, with a
   `LOOM_CODE_MAP_TOKEN_BUDGET` of 100 or more, the repo map; the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
@@ -494,7 +499,8 @@ record: the run and its usage counters.
   working_memory.set per project (block session:<project>) with the goal,
   `git status --short --branch`, the files edited this session and the last
   assistant text, written only when it changed (always at PreCompact). The
-  primer after a compaction loads it first. With `LOOM_PLUGIN_SCRATCHPAD=on`
+  primer after a compaction or a resume loads it first, and so does a new
+  session's on a tree with uncommitted changes. With `LOOM_PLUGIN_SCRATCHPAD=on`
   each Stop also appends the turn's one-line conclusion to the run's
   scratchpad block.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and

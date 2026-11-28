@@ -25,10 +25,25 @@ export function runsLimit(env = process.env) {
   return n >= 1 ? Math.floor(n) : 8;
 }
 
+/** Whether the session opens a conversation of its own: the host names a new
+ *  one `startup` and a cleared one `clear`. A `resume`, a `compact` and a start
+ *  that names no source continue one. */
+export function opensConversation(payload) {
+  return payload.source === "startup" || payload.source === "clear";
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
- *  session ("" when none). */
-export function startPackBody(scope, payload, { tokenBudget = 1200, runId = "", env = process.env } = {}) {
+ *  session ("" when none), `treeStatus` what `git status --short` printed in
+ *  the checkout (null when it was not read, or git failed). */
+export function startPackBody(
+  scope,
+  payload,
+  { tokenBudget = 1200, runId = "", env = process.env, treeStatus = null } = {},
+) {
   const sessionId = payload.session_id || "";
+  // A new or cleared conversation on a clean tree continues nothing: the
+  // bookmark's goal, tree and last reply are another session's.
+  const fresh = opensConversation(payload) && treeStatus === "";
   const body = {
     org: scope.org,
     namespace: scope.namespace,
@@ -40,9 +55,9 @@ export function startPackBody(scope, payload, { tokenBudget = 1200, runId = "", 
     mode: "startup",
     token_budget: tokenBudget,
     top_k: 5,
-    // Only this project's Stop-hook bookmark, not every
-    // repository's the agent has worked in.
-    session_block: blockKeyFor(scope.project),
+    // Only this project's Stop-hook bookmark, not every repository's the
+    // agent has worked in; "-" asks for none. Never empty, which serves all.
+    session_block: fresh ? "-" : blockKeyFor(scope.project),
     // The session's own id and the run hook's run id (sessionRunId), so
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
