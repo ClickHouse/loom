@@ -547,18 +547,17 @@ at. When its old text is gone from git, a link that matched it takes the text th
 check finds and a changed one stays `changed`; one whose old text no longer parses keeps
 its last state, and the worker reports it.
 
-After a rename a memory's text still says the old name until it is revised, by the
-link pass where the swap is certain ([below](#a-memorys-text-after-a-rename)) or by a
-person. Until then the reads that serve its links (listed below, `namespace.validate`
-apart) name where the code is now. A link that is `fresh`, `moved` or `changed` at another path or symbol than
-the memory was written against is served with both: the current `path`, `symbol`,
-`start_line` and `end_line` (trunk's, at the link's last check), and `was_path` and
-`was_symbol`, the oldest of the identities the link keeps (its last 16; a claim the
-`revise` policy found to hold is re-anchored where the code is and still carries them).
-A link to a file carries the path it was written against and no lines. A definition
-renamed back to its first name carries neither, nor does an `unresolved` or `missing`
-link, nor a link to a definition that replaced a link to its file. In text the line
-reads
+After a rename a memory's text still says the old name until it is revised, by the link
+pass where the swap is certain ([below](#a-memorys-text-after-a-rename)) or by a person.
+Until then the reads that serve its links (listed below, `namespace.validate` apart) name
+where the code is now. A link that is `fresh`, `moved` or `changed` at another path or
+symbol than the memory was written against is served with both: the current `path`,
+`symbol`, `start_line` and `end_line` (trunk's, at the link's last check), and `was_path`
+and `was_symbol`, the oldest of the identities the link keeps (its last 16; a claim the
+`revise` policy found to hold is re-anchored where the code is and still carries them). A
+link to a file carries the path it was written against and no lines. A definition renamed
+back to its first name carries neither, nor does an `unresolved` or `missing` link, nor a
+link to a definition that replaced a link to its file. In text the line reads
 ``(code moved: `reader::fetch_rows` is now `reader::load_rows` at src/reader.py:12-40)``;
 a line whose code also changed keeps its warning and adds the same clause. A line names
 two such links and counts the rest. Naming the place moves no result: a `moved` memory
@@ -752,13 +751,13 @@ The revision is one `memory.update_by_id` write on the hash of the text the edit
 planned for, so a memory rewritten in the meantime is left alone. The write reads the
 memory again under its key's lock, and one pinned, verified, attested or no longer
 `active` since the pass read it keeps its text. A revision that fails, or that another
-conditional write kept from the key's lock, is tried again by a later pass. It runs that write's
-blacklist and conflict checks, embeds the new text and closes the facts the old value
-stated, as any revision does. Nobody asked for it, so it changes that memory alone. It is
-not written where a caller's revision would do more: the conflict check finds the revised
-text a duplicate, a restatement, a refinement or a contradiction of another memory, or
-the conflict resolver would judge it against one. It also retires no other row of the
-same key. Such a memory keeps its text and is listed with its `edits`.
+conditional write kept from the key's lock, is tried again by a later pass. It runs that
+write's blacklist and conflict checks, embeds the new text and closes the facts the old
+value stated, as any revision does. Nobody asked for it, so it changes that memory alone.
+It is not written where a caller's revision would do more: the conflict check finds the
+revised text a duplicate, a restatement, a refinement or a contradiction of another
+memory, or the conflict resolver would judge it against one. It also retires no other row
+of the same key. Such a memory keeps its text and is listed with its `edits`.
 
 The new version stays its writer's row (`actor` is kept) and leaves an audit row by
 `process:code_rename` and a `memory.revised` event; `memory.history` keeps the text it
@@ -818,16 +817,15 @@ first of these reasons that applies:
 | `would_unlink`           | would lose a link once revised: the new name is not one definition on the indexed trunk, or the revised text no longer names a definition or file it is linked to.                                                                                                                                                                                                                                              |
 
 A memory whose text names no old name or path is not listed, whatever its links, key, tags
-and `files` say: its bare name still holds after a move, or the link is back where the text
-says. A sentence ends after `.`, `!` or `?` and a space (not after a one-letter abbreviation
-such as `e.g.`), at a blank line and before a list item; a line break alone does not end
-one. The words that mark a sentence as
-being about the name are English, and `call` or `calls` is not one: it is read as calling
-the code. The finding reads the 2,000 memories whose `moved` link was last checked (of
-those under `keys` when given), in the repositories the caller may read, and no
-high-sensitivity memory; a link whose code also changed is listed under `code_links_stale`. Neither the
-memory's key, tags, `files`, entities and concepts nor a line number written in its text
-is edited.
+and `files` say: its bare name still holds after a move, or the link is back where the
+text says. A sentence ends after `.`, `!` or `?` and a space (not after a one-letter
+abbreviation such as `e.g.`), at a blank line and before a list item; a line break alone
+does not end one. The words that mark a sentence as being about the name are English, and
+`call` or `calls` is not one: it is read as calling the code. The finding reads the 2,000
+memories whose `moved` link was last checked (of those under `keys` when given), in the
+repositories the caller may read, and no high-sensitivity memory; a link whose code also
+changed is listed under `code_links_stale`. Neither the memory's key, tags, `files`,
+entities and concepts nor a line number written in its text is edited.
 
 ## Time
 
