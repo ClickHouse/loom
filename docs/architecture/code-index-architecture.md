@@ -688,8 +688,9 @@ test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
 where such a word names where a fault showed: a traceback path, a version listing, a
 link. Only its first 16 lexemes are read for intent, which hold the title of a report
-or the request a long prompt opens with. A long prompt that states its request after
-that opening is ranked as a report.
+or the request a long prompt opens with. They are counted in the question as sent, so a
+template's headings before the title are among them. A long prompt that states its
+request after that opening is ranked as a report.
 
 ### Symbol bodies
 
