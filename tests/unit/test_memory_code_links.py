@@ -5473,8 +5473,13 @@ async def test_paths_too_many_for_git_leave_the_index_verdict(monkeypatch, why) 
     monkeypatch.setattr(gitrepo, "grep_paths", too_many)
     scope = SimpleNamespace(cfg=SimpleNamespace(git_dir="/nowhere", namespace="code-a"))
     assert await memory_links.grep_words(scope, "c1", "f", ["a.py"], limit=5) == []
-    # no index answers for a line: a search cut short found nothing out
-    assert await memory_links.grep_lines(scope, "c1", ["f(x)"], ["a.py"], limit=5) is None
+    # no index answers for a line: a search cut short found nothing out. A timeout is
+    # the paths', and is raised for the caller to stop searching them
+    if why == "timed-out":
+        with pytest.raises(memory_links.GrepTimedOut):
+            await memory_links.grep_lines(scope, "c1", ["f(x)"], ["a.py"], limit=5)
+    else:
+        assert await memory_links.grep_lines(scope, "c1", ["f(x)"], ["a.py"], limit=5) is None
 
 
 @pytest.mark.asyncio
@@ -5772,7 +5777,9 @@ async def test_a_range_past_the_file_cap_is_read_where_the_definitions_lines_are
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["too-many-hold-them", "git-cannot-search", "past-the-setting"])
+@pytest.mark.parametrize(
+    "why", ["too-many-hold-them", "git-cannot-search", "git-cannot-finish", "past-the-setting"]
+)
 async def test_a_wide_range_whose_files_cannot_be_told_is_not_searched(
     monkeypatch, caplog, why: str
 ) -> None:
@@ -5789,9 +5796,11 @@ async def test_a_wide_range_whose_files_cannot_be_told_is_not_searched(
         }
     files, row = _renaming_world(monkeypatch, commits)
     monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)
-    if why == "git-cannot-search":
+    if why in ("git-cannot-search", "git-cannot-finish"):
 
         async def no_search(scope, commit, lines, paths, *, limit):
+            if why == "git-cannot-finish":
+                raise code_links.code.GrepTimedOut("git grep 1 literals timed out")
             return None
 
         monkeypatch.setattr(code_links.code, "grep_lines", no_search)
@@ -5819,17 +5828,17 @@ async def test_a_wide_range_whose_files_cannot_be_told_is_not_searched(
         ]
     else:
         reason = (
-            "git cannot search them" if why == "git-cannot-search" else "its lines are in too many"
+            "its lines are in too many" if why == "too-many-hold-them" else "git cannot search them"
         )
-        # what git cannot search is the range's, said once; whose lines are in too many
-        # files is each definition's
+        # what git cannot finish is the range's, said once; what it cannot run, or whose
+        # lines are in too many files, is each definition's
         assert logged == [
             (
                 "INFO",
                 f"memory links: a definition not searched for across the {changed} files "
                 f"changed in c0..c1 of code-a: {reason}",
             )
-        ] * (1 if why == "git-cannot-search" else 2)
+        ] * (1 if why == "git-cannot-finish" else 2)
 
 
 @pytest.mark.asyncio
@@ -5906,12 +5915,55 @@ async def test_a_line_search_git_cannot_finish_is_not_made_again_over_the_range(
 
     async def no_search(scope, commit, lines, paths, *, limit):
         searched.append(list(lines))
-        return None
+        raise code_links.code.GrepTimedOut("git grep 1 literals timed out")
 
     monkeypatch.setattr(code_links.code, "grep_lines", no_search)
     for line in ("a line of one definition", "a line of another"):
         assert await files.turnover_holding("c0", "c1", [line], "pkg/a.py", limit=2) is None
     assert searched == [["a line of one definition"]]
+
+
+@pytest.mark.asyncio
+async def test_a_line_search_that_fails_on_one_definitions_lines_is_made_for_the_next(
+    monkeypatch, caplog
+) -> None:
+    # git takes each line as an argument, and one definition lost over the range holds a
+    # line past what an argument may be: that search fails on its lines, not on the range
+    from server.code.app.index import gitrepo
+
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        }
+    )
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)  # five changed
+    blob = "BLOB = '" + "9" * 131_072 + "'"
+
+    async def grep_paths(git_dir, rev, literals, paths, **kw):
+        if any(len(one) >= 131_072 for one in literals):
+            raise gitrepo.ArgumentsTooLong("git grep 1 literals: 5 paths")
+        return [p for p in paths if any(one in commits.get((rev, p), "") for one in literals)]
+
+    async def ingest_scope(org, cns, commit):
+        cfg = SimpleNamespace(git_dir="/nowhere", namespace="code-a")
+        return SimpleNamespace(under=lambda path: True, takes=lambda path: True, cfg=cfg)
+
+    monkeypatch.setattr(gitrepo, "grep_paths", grep_paths)
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    monkeypatch.setattr(code_links.code, "grep_lines", _REAL_GREP_LINES)
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        assert await files.turnover_holding("c0", "c1", [blob], "pkg/z.py", limit=2) is None
+        assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+    # the failed search is said for its definition alone
+    assert [r.getMessage() for r in caplog.records] == [
+        "memory links: mirror search for 1 of its lines over 5 paths of code-a cut short: "
+        "ArgumentsTooLong",
+        "memory links: a definition not searched for across the 5 files changed in "
+        "c0..c1 of code-a: git cannot search them",
+    ]
 
 
 @pytest.mark.asyncio

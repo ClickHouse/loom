@@ -389,10 +389,10 @@ class RepoReads:
         holds one of `lines`: at `head` under its path there, at `base` under its old
         one. None when that cannot be told: no line to look for, more than
         `memory_code_links_mirror_changed_files` paths (each is an argument to git),
-        more than `limit` files holding one at either end (a line any file has), or a
-        search git cannot run or finish, which is then not made again over this range.
-        Each is logged: the second as a warning and the last once a range, the others
-        for each definition."""
+        more than `limit` files holding one at either end (a line any file has), a
+        search git cannot run, or one it does not finish in its time, which is then not
+        made again over this range. Each is logged: the second as a warning and the last
+        once a range, the others for each definition."""
         if len(paths) > settings.memory_code_links_mirror_changed_files:
             if ("too wide", base, head) not in self._read:
                 self._read["too wide", base, head] = True
@@ -406,7 +406,7 @@ class RepoReads:
                     self.cns,
                 )
             return None
-        if ("unsearchable", base, head) in self._read:
+        if ("unfinished", base, head) in self._read:
             return None  # found out, and logged, for another definition: not again
         held: set[str] = set()
         why = "" if lines else "it has no line of its own"
@@ -414,11 +414,14 @@ class RepoReads:
         for commit, some in ends:
             takes = sorted(filter(scope.takes, some))
             # one past the bound: a cut list is never taken as whole
-            found = await code.grep_lines(scope, commit, lines, takes, limit=limit + 1)
-            if found is None:
+            try:
+                found = await code.grep_lines(scope, commit, lines, takes, limit=limit + 1)
+            except code.GrepTimedOut:
                 # the paths are the same for every definition of the range: the next
-                # one's search would wait as long
-                self._read["unsearchable", base, head] = True
+                # one's search would wait as long. A search git cannot run may fail on
+                # these lines alone (each is an argument), so the next one's is made
+                self._read["unfinished", base, head] = True
+                found = None
             if found is None or len(found) > limit:
                 why = "git cannot search them" if found is None else "its lines are in too many"
                 break
