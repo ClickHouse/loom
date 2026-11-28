@@ -16,6 +16,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
@@ -63,6 +64,7 @@ async function stub() {
   };
 }
 
+/** A checkout set up for Loom: its instruction files hold the block. */
 function sandbox() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
@@ -76,6 +78,7 @@ function sandbox() {
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
   fs.writeFileSync(path.join(cwd, "tests", "test_app.py"), "def test_f0():\n    assert True\n");
+  for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(cwd, name), `${instructionBlock()}\n`);
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", "https://github.com/example/app.git");

@@ -248,7 +248,8 @@ record: the run and its usage counters.
   `LOOM_CODE_MAP_TOKEN_BUDGET` of 100 or more, the repo map; the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
   `LOOM_SESSION_BRIEF_PRIMER=on`); the collections line
-  (`LOOM_COLLECTIONS_LINE=off`); for a wiring whose MCP entry may list the
+  (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
+  a wiring whose MCP entry may list the
   conversation tools, the recording line, which states the owner's Record
   conversations switch; and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
@@ -283,6 +284,15 @@ record: the run and its usage counters.
   writes one when asked. The names and descriptions are their creators'
   words, so the list sits inside the recalled-data block. Silent with no
   collection, or when the server does not answer.
+- **loom-session-start, setup line.** In a checkout whose instruction file
+  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
+  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes,
+  one `Loom:` line says so and names the command, at most once a day for
+  each instruction file (a marker among the tmp state files, which the daily
+  sweep removes). The block names a code tool, so the line is the code plane's:
+  silent in memory mode and in a checkout no index holds, where setup writes
+  nothing, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
+  writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts
@@ -588,6 +598,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_CODE_MAP` (on), `LOOM_CODE_MAP_TOKEN_BUDGET` (0 = no map)                                                                               | session-start                 | the repo map                                                                                    |
 | `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                 | the task inbox line                                                                             |
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                 | the collections line                                                                            |
+| `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off                                                                                |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
