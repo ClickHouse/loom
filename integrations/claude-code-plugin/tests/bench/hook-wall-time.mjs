@@ -10,6 +10,7 @@
 //
 //   node tests/bench/hook-wall-time.mjs --plugin <plugin dir> [--latency 300]
 //        [--tools 55] [--stops 3] [--runs 5] [--settle <ms>] [--json out.json]
+//        [--mode both|memory|code]
 //
 // To compare two revisions, run it on each one's plugin directory (for
 // `main`: `git archive origin/main integrations/claude-code-plugin | tar -x
@@ -24,7 +25,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 function args(argv) {
-  const o = { plugin: "", latency: 300, tools: 55, stops: 3, runs: 5, json: "", settle: "" };
+  const o = { plugin: "", latency: 300, tools: 55, stops: 3, runs: 5, json: "", settle: "", mode: "" };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i].replace(/^--/, "");
     if (!(k in o)) throw new Error(`unknown argument ${argv[i]}`);
@@ -130,6 +131,8 @@ async function session(o, manifest, server) {
     NODE_OPTIONS: `--require ${path.join(here, "proclog.cjs")}`,
     LOOM_BENCH_PROCLOG: box.proclog,
     ...(o.settle === "" ? {} : { LOOM_CONV_SETTLE_MS: o.settle }),
+    // The install's `mode` option, as Claude Code hands it to a hook.
+    ...(o.mode ? { CLAUDE_PLUGIN_OPTION_MODE: o.mode } : {}),
   };
   const events = []; // {event, tool, ms, hooks: [{script, ms}]}
   let n = 0;
@@ -327,6 +330,7 @@ async function main() {
   }
   const out = {
     plugin: o.plugin,
+    mode: o.mode || "both",
     latencyMs: o.latency,
     tools: o.tools,
     stops: o.stops,
@@ -348,7 +352,9 @@ async function main() {
   };
   if (o.json) fs.writeFileSync(o.json, JSON.stringify(out, null, 2));
   const f = (x) => x.toFixed(0).padStart(6);
-  console.log(`plugin ${o.plugin}\nlatency ${o.latency} ms, ${o.tools} tool calls, ${o.stops} stops, ${o.runs} runs`);
+  console.log(
+    `plugin ${o.plugin}\nmode ${o.mode || "both"}, latency ${o.latency} ms, ${o.tools} tool calls, ${o.stops} stops, ${o.runs} runs`,
+  );
   console.log(`\nevent                      firings  procs  median ms  session ms`);
   for (const e of perEvent)
     console.log(

@@ -538,6 +538,19 @@ def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     return {"code.search", "code.symbol", "code.grep", "search.query", LOOM_OP_TOOL_NAME}
 
 
+def upfront_ops(toolset: str | None, schema_profile: str | None) -> set[str]:
+    """The ops whose schemas this connection's `tools/list` marks to load upfront;
+    a client that defers tool schemas loads every other one through its tool
+    search. ``schema_profile`` is the URL's own value."""
+    from server.settings import settings
+
+    return _upfront_tools(
+        settings.mcp_always_load_tools,
+        resolve_toolset(toolset, settings.mcp_toolset),
+        resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+    )
+
+
 def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) -> None:
     """Apply one loading policy to registry and synthetic descriptors alike."""
     names = {op.mcp_tool_name for op in ALL_OPERATIONS if op.name in requested}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.settings import settings
-from server.transport import mcp_primer
+from server.transport import mcp_primer, mcp_tools
 
 PROFILE = "<section label='persona'>" + "be terse. " * 600 + "</section>"
 NAMESPACE = "agent-a-long-default-namespace-name"
@@ -103,8 +104,7 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules = rules.strip()
     assert len(rules) <= 320 and "\n" not in rules
     for part in (
-        "Use Loom first for unchanged indexed code and tests",
-        "`loom_code_search`",
+        "Use `loom_code_edit_context` or `loom_code_grep` first for unchanged indexed code",
         "`loom_search` recalls saved memory",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
@@ -135,6 +135,36 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     )
 
 
+def test_a_plugin_connection_is_asked_to_call_first_only_a_tool_loaded_upfront(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client that defers tool schemas pays a tool-search request before a call to a
+    deferred tool, so the paragraph asks for a first call only to the tools the listing
+    marks to load upfront, and for none when the deployment loads none upfront."""
+
+    def sentence_and_upfront(profile: str) -> tuple[str, set[str]]:
+        text = asyncio.run(
+            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+        )
+        tools = asyncio.run(mcp_tools._tools_descriptor(schema_profile=profile, toolset="coding"))
+        upfront = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
+        return _split(text)[0].strip(), upfront
+
+    for configured in ("auto", "code.search,code.symbol", "code.callers,memory.set"):
+        monkeypatch.setattr(settings, "mcp_always_load_tools", configured)
+        for profile in ("plugin", "plugin-code"):
+            text, upfront = sentence_and_upfront(profile)
+            first = text.split(" first for unchanged indexed code")[0]
+            named = set(re.findall(r"`(loom_code_\w+)`", first))
+            assert named and named == {t for t in upfront if t.startswith("loom_code_")}, text
+    monkeypatch.setattr(settings, "mcp_always_load_tools", "")
+    for profile in ("plugin", "plugin-code"):
+        text, upfront = sentence_and_upfront(profile)
+        assert not upfront
+        assert " first " not in text and "loom_code_" not in text, text
+        assert text.startswith("Loom's code tools search and read unchanged indexed code")
+
+
 def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -148,7 +178,7 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
         for profile in ("plugin", "plugin-memory", "plugin-code")
     )
     assert both == f"{code} {memory}"
-    assert code.startswith("Use Loom first for unchanged indexed code")
+    assert code.startswith("Use `loom_code_edit_context` or `loom_code_grep` first")
     assert "loom_search" not in code
     assert memory.startswith("`loom_search` recalls saved memory") and "loom_code" not in memory
 

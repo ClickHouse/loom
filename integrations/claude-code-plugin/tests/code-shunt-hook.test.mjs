@@ -335,6 +335,63 @@ const SYMBOL = {
   },
 };
 
+test("a shell command with nothing to judge starts no git while the checkout's entry is fresh, and renews one that has lapsed", {
+  skip: process.platform === "win32",
+}, async () => {
+  // A shell call runs before every command of a session: one that reads no file,
+  // searches none and searches no issues has nothing for the index to answer.
+  const { dir } = checkout({ "src/a.cpp": BIG });
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
+  const tmp = seed(dir);
+  const cache = cachePathFor(dir, tmp);
+  const fresh = fs.readFileSync(cache, "utf8");
+  const bin = path.join(tmp, "bin");
+  const calls = path.join(tmp, "git-calls");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "git"), '#!/bin/sh\necho "$*" >> "$GIT_CALLS"\nPATH="$REAL_PATH" exec git "$@"\n', {
+    mode: 0o755,
+  });
+  // A git first on PATH that notes each call and runs the real one.
+  const noted = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH, GIT_CALLS: calls };
+  const shell = (command, { env = noted, url } = {}) =>
+    runHook({ tool_name: "Bash", tool_input: { command }, cwd: dir, session_id: "idle" }, { tmp, env, url });
+  for (const command of ["python3 -m pytest tests/test_a.py -q", "git status --short", "make test", "ls src"]) {
+    const r = await shell(command);
+    assert.equal(r.deny, null, command);
+    assert.equal(r.log, "", command);
+  }
+  assert.equal(fs.existsSync(calls), false, "no git call");
+  assert.equal(fs.readFileSync(cache, "utf8"), fresh, "no repository lookup");
+  // The entry lapses during shell-only work. The file context reads it before
+  // an edit and never looks it up, so the next command renews it.
+  fs.writeFileSync(cache, JSON.stringify({ ...JSON.parse(fresh), ts: Date.now() - 11 * 60 * 1000 }));
+  const answers = {
+    "/v1/code.repos": {
+      repos: [
+        { repo: "x/y", org: "o", namespace: "code-x", primary_namespace: "team", branch: "main", readable: true },
+      ],
+    },
+    "/v1/code.index_status": { repo: "x/y", git_head: FAR_BEHIND, path_prefixes: [] },
+  };
+  await withServer(answers, async (url, seen) => {
+    const r = await shell("make test", { env: {}, url });
+    assert.equal(r.deny, null);
+    assert.deepEqual(
+      seen.map((s) => s.url),
+      ["/v1/code.repos", "/v1/code.index_status"],
+    );
+    const renewed = JSON.parse(fs.readFileSync(cache, "utf8"));
+    assert.ok(Date.now() - renewed.ts < 60 * 1000, "the entry is current again");
+    assert.equal(renewed.primaryNamespace, "team");
+    // Current again, the next command asks nothing.
+    await shell("make test", { env: {}, url });
+    assert.equal(seen.length, 2);
+  });
+  // A read is still judged: the checkout is looked up for it.
+  await shell("cat src/a.cpp");
+  assert.match(fs.readFileSync(calls, "utf8"), /rev-parse --show-toplevel/);
+});
+
 test("a Bash command of several parts is never refused: its reads are counted, the index is not asked", async () => {
   const { dir } = checkout({
     "src/a.cpp": BIG,
