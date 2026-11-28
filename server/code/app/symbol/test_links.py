@@ -14,12 +14,9 @@ from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.domain.index import coverage_runs as cr
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
-from server.code.store.index.coverage import COVERAGE_ROW_PATHS
 
 # A Python class call ends at the class symbol: a test that builds the object runs these.
 _CONSTRUCTORS = ("__init__", "__new__")
-# Coverage rows read for the executed definitions' files.
-_COVERAGE_ROWS = 2000
 
 
 @dataclass
@@ -156,8 +153,7 @@ async def _coverage(
             executed.setdefault(str(r["path"]), []).append((str(r["symbol_id"]), run["body"]))
     if not executed:
         return measured, [], False
-    rows = await repo.coverage_rows_for(org, ns, list(executed), limit=_COVERAGE_ROWS)
-    capped = len(executed) > COVERAGE_ROW_PATHS or len(rows) >= _COVERAGE_ROWS
+    rows, capped = await repo.coverage_rows_for(org, ns, list(executed))
     current, _ = await partition_coverage_rows(repo, org, ns, rows)
     tests: dict[str, dict[str, Any]] = {}
     for row in current:
