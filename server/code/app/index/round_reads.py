@@ -19,10 +19,12 @@ from the cache, so a later file in the round re-reads a name this round redefine
 (headers before sources); a `code_edges` insert drops its paths. Prefetch failures fail
 open to the per-file reads.
 
-With `embedding_model` the prefetch also reads the round's chunk index, the chunk and
-file rows of the paths `ingest_file` refuses (their tombstone reads), and with
-`reuse_from` the vectors that namespace holds for the round's paths with no live chunk
-yet, up to `code_ingest_round_write_rows` of them; a larger round reads them per file.
+With `embedding_model` the prefetch also reads the round's chunk index, the chunk index
+and file rows of the paths it did not parse (`parse_for_round` gives none for a file
+the ingest stops at before parsing; `ingest_file` reads those rows for the ones it
+tombstones), and with `reuse_from` the vectors that namespace holds for the round's
+paths with no live chunk yet, up to `code_ingest_round_write_rows` of them; a larger
+round reads them per file.
 
 The round's writes are buffered. A read keyed by name, qualified name, symbol or
 callee edge writes the buffer first only when an unwritten row carries one of its keys
@@ -374,17 +376,18 @@ class RoundReads:
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str
     ) -> None:
         """The chunk index each file's content-addressed reconcile compares on, the file
-        rows of the paths `ingest_file` refuses, and the vectors `reuse_from` holds for
-        the paths with no live chunk yet (every chunk of those is new, so each would
-        ask). An edges-only round reads no chunk but a refused path's, to tombstone it."""
-        refused = [p for p in paths if p not in self.parsed]
-        indexed = refused if edges_only else paths
+        rows of the paths the round did not parse (`parse_for_round` gave none), and
+        the vectors `reuse_from` holds for the paths with no live chunk yet (every
+        chunk of those is new, so each would ask). An edges-only round reads no chunk
+        index but an unparsed path's, which `ingest_file` reads for one it tombstones."""
+        unparsed = [p for p in paths if p not in self.parsed]
+        indexed = unparsed if edges_only else paths
         if indexed:
             index = await self._round_read("live_chunk_index_for_paths", indexed, model)
             for path, rows in index.items():
                 self._chunk_index.setdefault((path, model), rows)
-        if refused:
-            self._files = await self._round_read("live_files_for_paths", refused)
+        if unparsed:
+            self._files = await self._round_read("live_files_for_paths", unparsed)
         fresh = [p for p in self.parsed if self._chunk_index.get((p, model), None) == []]
         if edges_only or not fresh or not reuse_from or reuse_from == self._ns:
             return
