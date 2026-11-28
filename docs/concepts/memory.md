@@ -515,9 +515,10 @@ none of those lines contests nothing. That search is not made for a definition w
 such line of 12 characters or more, when those files are more than 32 with the link's
 own, when more than `memory_code_links_mirror_changed_files` changed (a warning in the
 server log names the range), or when git cannot run it or finish it in its time; nor is a
-range searched whose diff cannot be read. A search git did not finish in its time is not
-tried again for the other links of that range in the pass: the files are the same for
-each. Over a range not searched a live link is read as if nothing was renamed.
+range searched whose diff cannot be read. A search git did not finish in its time, or
+could not run because the paths of those files are more than it takes in one command, is
+not tried again for the other links of that range in the pass: the files are the same
+for each. Over a range not searched a live link is read as if nothing was renamed.
 An `unresolved` link is looked for from the commit its code was last read at, so its
 range grows with every commit. While that range is within 32 files, the link is followed
 once one definition that may be it is left. A wider range is read only where its lines

@@ -396,8 +396,9 @@ class RepoReads:
           info, for each definition;
         - a search git cannot run: info, for each definition, and a warning from
           `memory_links._grep` when its arguments were too long;
-        - a search git does not finish in its time: that warning and the info line, once
-          a range, as the search is not made again over this range."""
+        - a search git does not finish in its time, or cannot run for the paths alone:
+          that warning and the info line, once a range, as the search is not made again
+          over this range."""
         if len(paths) > settings.memory_code_links_mirror_changed_files:
             if ("too wide", base, head) not in self._read:
                 self._read["too wide", base, head] = True
@@ -411,7 +412,7 @@ class RepoReads:
                     self.cns,
                 )
             return None
-        if ("unfinished", base, head) in self._read:
+        if ("unsearchable", base, head) in self._read:
             return None  # found out, and logged, for another definition: not again
         held: set[str] = set()
         why = "" if lines else "it has no line of its own"
@@ -421,11 +422,12 @@ class RepoReads:
             # one past the bound: a cut list is never taken as whole
             try:
                 found = await code.grep_lines(scope, commit, lines, takes, limit=limit + 1)
-            except code.GrepTimedOut:
+            except (code.GrepTimedOut, code.PathsTooLong):
                 # the paths are the same for every definition of the range: the next
-                # one's search would wait as long. A search git cannot run may fail on
-                # these lines alone (each is an argument), so the next one's is made
-                self._read["unfinished", base, head] = True
+                # one's search would wait as long, or fail as this one did. Any other
+                # search git cannot run may fail on these lines alone (each is an
+                # argument), so the next one's is made
+                self._read["unsearchable", base, head] = True
                 found = None
             if found is None or len(found) > limit:
                 why = "git cannot search them" if found is None else "its lines are in too many"

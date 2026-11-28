@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 # what `grep_lines` raises, for its caller to catch
 GrepTimedOut = gitrepo.GrepTimedOut
+PathsTooLong = gitrepo.PathsTooLong
 
 
 def trunk_namespace(org: str, namespace: str) -> str:
@@ -186,7 +187,8 @@ async def grep_lines(
     """Up to `limit` of `paths` whose text at `commit` holds one of `lines` as written.
     None when git cannot tell, and for arguments too long to pass to git: no index
     answers for a line, so a search cut short found nothing out. One git does not finish
-    in its time raises `GrepTimedOut`: the same paths take as long for any lines."""
+    in its time raises `GrepTimedOut`, and one whose `paths` alone are too long to pass
+    raises `PathsTooLong`: the same paths fail the same way for any lines."""
     return await _grep(scope, commit, list(lines), paths, limit=limit, word=False)
 
 
@@ -220,7 +222,7 @@ async def _grep(
             scope.cfg.namespace,
             type(e).__name__,
         )
-        if not word and isinstance(e, GrepTimedOut):
+        if not word and isinstance(e, (GrepTimedOut, PathsTooLong)):
             raise
         return [] if word else None
     except gitrepo.GitError:

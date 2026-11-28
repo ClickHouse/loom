@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import signal
+import struct
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -37,6 +38,10 @@ class GitError(RuntimeError):
 
 class ArgumentsTooLong(GitError):
     """A git command whose arguments are past the system's limit (E2BIG)."""
+
+
+class PathsTooLong(ArgumentsTooLong):
+    """One whose paths alone are past it, whatever else it is given."""
 
 
 class GrepTimedOut(GitError):
@@ -425,7 +430,10 @@ async def grep_paths(
         )
     except OSError as e:  # an argument list past the system's limit, or no git to run
         if e.errno == errno.E2BIG:
-            raise ArgumentsTooLong(f"git grep {shown}: {len(pathspecs)} paths") from None
+            # an argument counts its bytes, its NUL and its pointer
+            alone = sum(len(os.fsencode(p)) + 1 + struct.calcsize("P") for p in pathspecs)
+            kind = PathsTooLong if alone > os.sysconf("SC_ARG_MAX") else ArgumentsTooLong
+            raise kind(f"git grep {shown}: {len(pathspecs)} paths") from None
         logger.warning("git grep did not start: %s", e)  # the cause, for the operator
         raise GitError(f"git grep {shown} did not start") from None
     try:
