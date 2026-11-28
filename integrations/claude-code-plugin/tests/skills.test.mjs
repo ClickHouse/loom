@@ -88,3 +88,24 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   }
   assert.match(mentor, /toolset=tracker/);
 });
+
+test("the skill listing stays within its bytes: three listed skills, short descriptions", () => {
+  // The client puts every listed skill's description in the first request of
+  // every session, in every mode, whether or not the skill is used. Detail
+  // belongs in the body, which loads on use.
+  const root = path.join(here, "..", "skills");
+  const listed = {};
+  for (const name of fs.readdirSync(root)) {
+    const frontmatter = fs.readFileSync(path.join(root, name, "SKILL.md"), "utf8").split("\n---\n")[0];
+    if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter)) continue;
+    const folded = frontmatter.match(/^description: >\n((?: {2}.*\n?)+)/m);
+    assert.ok(folded, `${name}: a folded description`);
+    listed[name] = Buffer.byteLength(folded[1].trim().replace(/\s*\n\s*/g, " "));
+  }
+  assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor"]);
+  for (const [name, bytes] of Object.entries(listed)) {
+    assert.ok(bytes <= 400, `${name}: description is ${bytes} bytes (cap 400)`);
+  }
+  const total = Object.values(listed).reduce((a, b) => a + b, 0);
+  assert.ok(total <= 1100, `listed descriptions are ${total} bytes (cap 1100)`);
+});
