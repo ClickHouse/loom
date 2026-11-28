@@ -335,6 +335,36 @@ const SYMBOL = {
   },
 };
 
+test("a shell command with nothing to judge starts no git and looks no repository up", {
+  skip: process.platform === "win32",
+}, async () => {
+  // A shell call runs before every command of a session: one that reads no file,
+  // searches none and searches no issues has nothing for the index to answer.
+  const { dir } = checkout({ "src/a.cpp": BIG });
+  // No repository entry: a lookup would ask code.repos, and this server refuses the connection.
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-tmp-")));
+  const bin = path.join(tmp, "bin");
+  const calls = path.join(tmp, "git-calls");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "git"), '#!/bin/sh\necho "$*" >> "$GIT_CALLS"\nPATH="$REAL_PATH" exec git "$@"\n', {
+    mode: 0o755,
+  });
+  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH, GIT_CALLS: calls };
+  const shell = (command) =>
+    runHook({ tool_name: "Bash", tool_input: { command }, cwd: dir, session_id: "idle" }, { tmp, env });
+  for (const command of ["python3 -m pytest tests/test_a.py -q", "git status --short", "make test", "ls src"]) {
+    const r = await shell(command);
+    assert.equal(r.deny, null, command);
+    assert.equal(r.log, "", command);
+  }
+  assert.equal(fs.existsSync(calls), false, "no git call");
+  assert.equal(fs.existsSync(cachePathFor(dir, tmp)), false, "no repository lookup");
+  // A read is still judged: the checkout is looked up for it.
+  await shell("cat src/a.cpp");
+  assert.match(fs.readFileSync(calls, "utf8"), /rev-parse --show-toplevel/);
+  assert.equal(fs.existsSync(cachePathFor(dir, tmp)), true);
+});
+
 test("a Bash command of several parts is never refused: its reads are counted, the index is not asked", async () => {
   const { dir } = checkout({
     "src/a.cpp": BIG,

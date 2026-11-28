@@ -393,9 +393,12 @@ test("after a shell command one hook prints the file's memory and its tests line
   indexed(box);
   const loom = await heldLoom({ replies: { "memory.for_file": FOR_FILE, "code.test_gate": TEST_GATE } });
   loom.release();
-  const read = (session) => payload("PostToolUse", box, { session_id: session, tool_input: { command: "cat src/a.py" } });
+  const read = (session) =>
+    payload("PostToolUse", box, { session_id: session, tool_input: { command: "cat src/a.py" } });
   const alone = (name, session) =>
-    runLauncher(["PostToolUse"], env(box, loom.url), read(session), { script: path.join(root, "hooks", `${name}.mjs`) });
+    runLauncher(["PostToolUse"], env(box, loom.url), read(session), {
+      script: path.join(root, "hooks", `${name}.mjs`),
+    });
   try {
     const r = await runLauncher(["PostToolUse"], env(box, loom.url), read("launcher"));
     assert.equal(r.code, 0);
@@ -437,18 +440,37 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
       message: {
         id: "m2",
         role: "assistant",
-        content: [{ type: "tool_use", id: "t2", name: "mcp__plugin_loom_loom__loom_memory_set", input: { memory_key: "repo/decision/x" } }],
+        content: [
+          {
+            type: "tool_use",
+            id: "t2",
+            name: "mcp__plugin_loom_loom__loom_memory_set",
+            input: { memory_key: "repo/decision/x" },
+          },
+        ],
       },
     }) + "\n",
   );
   const VALIDATE = {
     keys_scoped: 1,
-    findings: [{ check: "open_conflict", severity: "error", count: 1, samples: [{ memory_key: "repo/decision/x" }], detail: "Resolve it." }],
+    findings: [
+      {
+        check: "open_conflict",
+        severity: "error",
+        count: 1,
+        samples: [{ memory_key: "repo/decision/x" }],
+        detail: "Resolve it.",
+      },
+    ],
   };
   const loom = await heldLoom({ replies: { "namespace.validate": VALIDATE, "namespace.audit": AUDIT } });
   loom.release();
   const stop = (session, extra) =>
-    runLauncher(["Stop"], env(box, loom.url, extra), payload("Stop", box, { session_id: session, stop_hook_active: false }));
+    runLauncher(
+      ["Stop"],
+      env(box, loom.url, extra),
+      payload("Stop", box, { session_id: session, stop_hook_active: false }),
+    );
   try {
     const r = await stop("both");
     assert.equal(r.stderr, "");
@@ -458,8 +480,14 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
     // The validate gate's reason, then the audit's, each as its script prints it.
     const [validate, health, ...rest] = out.reason.split("\n");
     assert.deepEqual(rest, []);
-    assert.match(validate, /^Loom validate gate: 1 finding\(s\) on the 1 key\(s\) this session wrote · open_conflict: repo\/decision\/x/);
-    assert.equal(health, "loom: namespace agent-test has 1 critical usage finding (exact_key_store) — run /loom-optimize");
+    assert.match(
+      validate,
+      /^Loom validate gate: 1 finding\(s\) on the 1 key\(s\) this session wrote · open_conflict: repo\/decision\/x/,
+    );
+    assert.equal(
+      health,
+      "loom: namespace agent-test has 1 critical usage finding (exact_key_store) — run /loom-optimize",
+    );
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     // Index only: neither gate is memory's to run, so the stop passes and sends the usage counters alone.
     const before = loom.ops.length;
@@ -483,7 +511,8 @@ test("before a compaction the hook returns with the working-memory note written,
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(handedOff(box), []);
     // The compaction's primer reads the note: it is sent by the time the hook returns.
-    for (const op of ["working_memory.set", "observe.crystallize"]) assert.ok(loom.ops.includes(op), `${op} not sent yet`);
+    for (const op of ["working_memory.set", "observe.crystallize"])
+      assert.ok(loom.ops.includes(op), `${op} not sent yet`);
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     // Index only: the event has nothing to record.
     const before = loom.ops.length;
@@ -535,6 +564,89 @@ test("a script the launcher runs beside others reports what it throws under LOOM
     });
     assert.deepEqual(silent, { code: 0, stdout: r.stdout, stderr: "" });
   } finally {
+    await removeSandbox(box);
+  }
+});
+
+/** A fake Loom that answers each op after `delays[op]` ms (at once without one). */
+async function slowLoom({ replies = {}, delays = {} } = {}) {
+  const ops = [];
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const op = String(req.url).replace("/v1/", "");
+      ops.push(op);
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(replies[op] || { rendered: "", results: [], repos: [] }));
+      }, delays[op] || 0);
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    ops,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+test("a prompt waits for a lookup no longer than the prompt's bound, and prints what the other found", async () => {
+  const box = sandbox();
+  indexed(box);
+  // The recall is never answered; the request bound alone would hold the prompt for 8 s.
+  const loom = await heldLoom({ replies: { "code.search": SEARCH }, now: ["code.search"] });
+  const bounds = { LOOM_PROMPT_PACK_TIMEOUT_MS: "400", LOOM_HOOK_TIMEOUT_MS: "8000" };
+  try {
+    const started = Date.now();
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, bounds),
+      payload("UserPromptSubmit", box, PROMPT),
+    );
+    const waited = Date.now() - started;
+    assert.equal(r.code, 0);
+    assert.equal(r.stderr, "");
+    assert.ok(loom.ops.includes("context.pack"), "the recall was asked");
+    const text = context(r);
+    assert.match(text, /src\/Merge\/Executor\.h:10-40 DB::Executor/);
+    assert.doesNotMatch(text, /Loom recall/);
+    assert.ok(waited < 5000, `the prompt waited ${waited} ms`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("the code pointers' repository lookup and their answer share the prompt's bound", async () => {
+  const box = sandbox();
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: box.cwd });
+  const replies = {
+    "code.repos": { repos: [{ repo: "x/y", org: "acme", namespace: "code-x", branch: "main", readable: true }] },
+    "code.index_status": { repo: "x/y", git_head: "abc", path_prefixes: [] },
+    "code.search": SEARCH,
+  };
+  // Each answer comes inside the bound; the two together do not.
+  const loom = await slowLoom({ replies, delays: { "code.repos": 600, "code.search": 600 } });
+  const prompt = (bound) =>
+    runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, {
+        CLAUDE_PLUGIN_OPTION_MODE: "code",
+        LOOM_PROMPT_PACK_TIMEOUT_MS: bound,
+        LOOM_RUN_LEDGER: "off",
+      }),
+      payload("UserPromptSubmit", box, PROMPT),
+    );
+  try {
+    const r = await prompt("900");
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    // The checkout is known by now: with room for the answer, the pointers arrive.
+    assert.match(context(await prompt("5000")), /src\/Merge\/Executor\.h:10-40 DB::Executor/);
+  } finally {
+    await loom.close();
     await removeSandbox(box);
   }
 });

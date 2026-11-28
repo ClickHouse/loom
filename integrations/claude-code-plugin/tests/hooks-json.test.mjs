@@ -72,8 +72,7 @@ test("a prompt starts one process, which opens the session's run", () => {
 });
 
 test("the launcher runs each waited script for the tools it is for, in a mode that has its plane", () => {
-  const after = (tool, mode) =>
-    waitedScripts("PostToolUse", JSON.stringify({ tool_name: tool }), { LOOM_MODE: mode });
+  const after = (tool, mode) => waitedScripts("PostToolUse", JSON.stringify({ tool_name: tool }), { LOOM_MODE: mode });
   // One script names a changed file's tests per tool: the blast radius after an
   // edit tool, the test gate after a shell. A tool that ran both would get the
   // tests line twice.
