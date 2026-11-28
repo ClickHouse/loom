@@ -86,9 +86,9 @@ a release changed is kept; whether its CI was green at the time is dropped.
 
 A plugin's session capture (a `source:` tag) is extracted with a prompt of its own, at
 every capture size. It holds no conversation rule or example, and is under 9,000
-characters where the conversation prompt is about 57,000 for a short input and 86,000 for
-a longer one, because most captures hold nothing to keep and the prompt is then what the
-call costs. What the user states that holds beyond the session is kept: a standing rule, a
+characters, less than a sixth of the conversation prompt for an input of either size,
+because most captures hold nothing to keep and the prompt is then what the call costs.
+What the user states that holds beyond the session is kept: a standing rule, a
 preference, a decision, a fact about their setup. What the user asks for the task alone is
 not. Its schema asks for the fields a coding fact uses and for the end of a state the user
 bounds (`valid_to`, `foresight`), so a freeze "until Friday" stops being served after that
