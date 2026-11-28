@@ -91,6 +91,13 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
 
+/** What a prompt waits for at most (ms): a lookup it waits for (the code
+ *  pointers, the recall) answers within it or is skipped.
+ *  LOOM_PROMPT_PACK_TIMEOUT_MS. */
+export function promptBoundMs() {
+  return Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
+}
+
 // --- mode and planes ----------------------------------------------------------
 // What a hook sends belongs to one of three planes. `memory` is everything the
 // session's memory is made of or read from: tool observations, the

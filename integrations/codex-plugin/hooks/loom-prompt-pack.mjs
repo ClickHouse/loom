@@ -12,7 +12,8 @@
 //                                   0.7 by default). A search with no semantic leg
 //                                   reads 0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
-//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the search's bound: the prompt waits on it
+//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for at most: the repository
+//                                   lookup and the answer share it
 
 import {
   envNumber,
@@ -20,6 +21,7 @@ import {
   gitToplevel,
   planeEnabled,
   postBounded,
+  promptBoundMs,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
@@ -33,16 +35,16 @@ import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
 const ENABLED = planeEnabled("code") && envSwitch("LOOM_PROMPT_PACK", true);
-// The user's prompt waits on this search; pointers that arrive later help no one.
-const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
+// The user's prompt waits on this lookup; pointers that arrive later help no one.
+const TIMEOUT_MS = promptBoundMs();
 // Unset, the gate is the index's own low-risk label.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
 
 /** The checkout's indexed repository: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates). */
-function indexedRepo(root) {
-  return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs: TIMEOUT_MS });
+function indexedRepo(root, timeoutMs) {
+  return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs });
 }
 
 function requestLookup(op, body, options) {
@@ -97,6 +99,8 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // One bound for the prompt: the repository lookup and the answer share it.
+  const deadline = Date.now() + TIMEOUT_MS;
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
   if (!lookup) {
@@ -110,18 +114,23 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  const repo = await indexedRepo(root);
+  const repo = await indexedRepo(root, TIMEOUT_MS);
   if (!repo.indexed) {
     scheduleExit(0);
     return;
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token });
-  if (!body) return;
+  const left = deadline - Date.now();
+  // The repository lookup used the bound up: the prompt goes on without pointers.
+  if (!body || left <= 0) {
+    scheduleExit(0);
+    return;
+  }
   const res = await requestLookup(lookup.op, body, {
     token,
     serverUrl: resolveServerUrl(),
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: left,
   });
   const text = renderLookup(lookup, res, repo);
   scheduleExit(0);

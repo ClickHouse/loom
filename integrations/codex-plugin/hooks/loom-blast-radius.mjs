@@ -37,6 +37,7 @@ import {
   diffHeaders,
   resolveServerUrl,
   resolveToken,
+  runHookMain,
   scheduleExit,
   envSwitch,
 } from "../lib/loom-client.mjs";
@@ -127,8 +128,8 @@ async function main() {
     if (decision.emit) blast = renderBlast(rel, impact, { maxNames: MAX_NAMES, touchedPaths, tests: !named });
   }
   const text = [blast, advice.map((a) => a.text).join("\n")].filter(Boolean).join(" ");
-  if (text) process.stdout.write(JSON.stringify(blastPayload(text)) + "\n");
   scheduleExit(0);
+  return text ? blastPayload(text) : undefined;
 }
 
-main().catch(() => scheduleExit(0));
+runHookMain(main);

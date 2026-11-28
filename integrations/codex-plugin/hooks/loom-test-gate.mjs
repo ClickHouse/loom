@@ -49,6 +49,7 @@ import {
   diffHeaders,
   resolveServerUrl,
   resolveToken,
+  runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { cachedUnindexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
@@ -80,20 +81,19 @@ const MODE = planeEnabled("code") ? gateMode() : "off";
 const DEPTH = gateDepth();
 const AFTER_TOOL = process.argv[2] === "PostToolUse";
 
-/** After a shell command: the line for the files it changed, or nothing. */
+/** After a shell command: the line for the files it changed, or null. */
 async function advise(payload, token) {
   const tool = normalizeToolName(payload.tool_name);
-  if (tool !== "Bash" && tool !== "PowerShell") return;
+  if (tool !== "Bash" && tool !== "PowerShell") return null;
   const cwd = payload.cwd || process.cwd();
   // This runs after every shell command: a checkout already known to have no index costs no git call.
-  if (cachedUnindexed(cwd)) return;
+  if (cachedUnindexed(cwd)) return null;
   const { root, files } = adviceFiles(payload, { cwd });
-  if (!files.length) return;
+  if (!files.length) return null;
   const repo = await resolveIndexedRepo(root, { consumer: "claude-code-testgate" });
-  if (!repo.indexed) return;
+  if (!repo.indexed) return null;
   const lines = await adviceLines(payload, files, { root, repo, token, depth: DEPTH });
-  const out = advicePayload(lines.map((l) => l.text).join("\n"));
-  if (out) process.stdout.write(JSON.stringify(out) + "\n");
+  return advicePayload(lines.map((l) => l.text).join("\n"));
 }
 
 async function main() {
@@ -108,9 +108,9 @@ async function main() {
   }
   const payload = await readStdinJson();
   if (AFTER_TOOL) {
-    await advise(payload, token);
+    const advice = await advise(payload, token);
     scheduleExit(0);
-    return;
+    return advice;
   }
   // A Stop fired by our own block must never block again.
   if (payload.stop_hook_active) {
@@ -196,9 +196,8 @@ async function main() {
   // An answered stop returned above, so it keeps the change's one block.
   writeSessionState("testgate", payload.session_id, decision.cache);
   const needsPython = (gate?.tests || []).some((t) => /^pytest(\s|$)/.test(String(t?.run || "")));
-  const out = gatePayload(renderGate(gate, { python: needsPython ? checkoutPython(root) : undefined, testExists }));
-  if (out) process.stdout.write(JSON.stringify(out) + "\n");
   scheduleExit(0);
+  return gatePayload(renderGate(gate, { python: needsPython ? checkoutPython(root) : undefined, testExists }));
 }
 
-main().catch(() => scheduleExit(0));
+runHookMain(main);
