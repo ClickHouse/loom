@@ -387,12 +387,17 @@ class RepoReads:
     ) -> set[str] | None:
         """The paths of a wide range (`paths`: old -> its path at `head`) whose text
         holds one of `lines`: at `head` under its path there, at `base` under its old
-        one. None when that cannot be told: no line to look for, more than
-        `memory_code_links_mirror_changed_files` paths (each is an argument to git),
-        more than `limit` files holding one at either end (a line any file has), a
-        search git cannot run, or one it does not finish in its time, which is then not
-        made again over this range. Each is logged: the second as a warning and the last
-        once a range, the others for each definition."""
+        one. None when that cannot be told, each case logged:
+
+        - no line to look for: info, for each definition;
+        - more than `memory_code_links_mirror_changed_files` paths (each is an argument
+          to git): a warning, once a range;
+        - more than `limit` files holding a line at either end (a line any file has):
+          info, for each definition;
+        - a search git cannot run: info, for each definition, and a warning from
+          `memory_links._grep` when its arguments were too long;
+        - a search git does not finish in its time: that warning and the info line, once
+          a range, as the search is not made again over this range."""
         if len(paths) > settings.memory_code_links_mirror_changed_files:
             if ("too wide", base, head) not in self._read:
                 self._read["too wide", base, head] = True
