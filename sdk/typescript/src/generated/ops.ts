@@ -795,6 +795,8 @@ export interface CodeUnit {
   score?: number;
   recent_prs?: Array<Record<string, unknown>>;
   examples?: Array<Record<string, unknown>>;
+  tests?: Array<Record<string, unknown>>;
+  test_link_state?: string;
   lessons?: Array<Record<string, unknown>>;
   lessons_unread?: boolean;
   churn?: number;

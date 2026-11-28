@@ -6,6 +6,7 @@ definitions and include edges.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN
@@ -475,6 +476,7 @@ class EdgesMixin(CodeRepoBase):
         tests_only: bool = False,
         caller_revision: str = "",
         sites_per_caller: int = 1,
+        first_paths: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -516,6 +518,10 @@ class EdgesMixin(CodeRepoBase):
         cannot crowd out test examples. `caller_revision` reads live incoming
         edges at one revision and keeps up to `sites_per_caller` per caller ID.
         With `tests_only`, that read also excludes fixture and data paths.
+
+        `first_paths` are call-site paths ordered ahead of tier and confidence, so
+        `limit` cuts the other paths' sites first: the test modules named after the
+        definition's module, for the example read.
         """
         if not symbol_ids:
             return []
@@ -535,6 +541,7 @@ class EdgesMixin(CodeRepoBase):
         if tests_only and caller_revision:
             tests_sql += " AND NOT match(path, {payload_path_pattern:String})"
         current_sql = "AND indexed_commit = {source_revision:String}" if caller_revision else ""
+        first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
@@ -550,8 +557,8 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY tier DESC, confidence DESC, path, line, to_qualified_name, from_qualified_name,
-                     to_symbol_id, from_symbol_id
+            ORDER BY {first_sql} tier DESC, confidence DESC, path, line,
+                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,
@@ -574,6 +581,7 @@ class EdgesMixin(CodeRepoBase):
                     else {}
                 ),
                 **({"per_match": int(per_match)} if per_match else {}),
+                **({"first_paths": list(first_paths)} if first_paths else {}),
             },
         )
         return rows

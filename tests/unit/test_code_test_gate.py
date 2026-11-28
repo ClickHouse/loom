@@ -305,6 +305,14 @@ def test_untested_needs_a_measurement_and_unlinked_needs_no_link() -> None:
     ]
     assert (g.unlinked_total, g.untested_total, g.unmeasured) == (2, 1, 3)
     assert {r["why"] for r in g.tests} == {"static_call", "file_neighbor", "test_map"}
+    # the same sorting, one word per definition
+    assert g.states == {
+        "s1": "unlinked",
+        "s2": "unlinked",
+        "s3": "linked",
+        "s4": "executed",
+        "s5": "unexecuted",
+    }
 
 
 def test_unlinked_alone_is_no_obligation() -> None:
@@ -808,3 +816,100 @@ async def test_a_coverage_run_of_another_revision_measures_nothing(intel) -> Non
     assert out.untested == []
     assert [u["qualified_name"] for u in out.unlinked] == ["pkg.w::Widget::render"]
     assert out.epistemic == "lower_bound" and "no_coverage" in out.causes
+
+
+# ---- the same links for a definition asked by name --------------------------------
+
+
+async def test_a_definition_asked_by_name_has_the_links_of_a_diff_that_edits_it(intel) -> None:
+    from server.code.app.symbol.test_links import definition_gate
+
+    repo = _Repo()
+    repo.neighbors = [{"path": "src/tests/gtest_g.cpp", "callees": 1}]
+    out = await _gate(intel, repo, diff=_DIFF, depth=2)
+    # the row as a name lookup resolves it: the gate's rows, order and status
+    by_name = await definition_gate(repo, "o", "n", [dict(repo.symbols[0])], depth=2, limit=30)
+    assert by_name.tests == out.tests and len(out.tests) == 3
+    assert by_name.unlinked == out.unlinked == []
+    assert by_name.states == {"sA": "linked"}
+    # the walk seeded the definition and the neighbours its file's other definitions
+    assert repo.neighbor_ids == ["sB"]
+    # a node keeps the kind of the edge that reached it, a call ahead of a class relation
+    from server.code.app.symbol.test_links import definition_links
+
+    repo.callers["sA"] = [
+        _edge("tO", "sA", "FakeA::f", "src/tests/gtest_fake.cpp", kind="overrides"),
+        _edge("tC", "sA", "TEST(A, f)", "src/tests/gtest_a.cpp", kind="overrides"),
+        _edge("tC", "sA", "TEST(A, f)", "src/tests/gtest_a.cpp"),
+    ]
+    _, _, links = await definition_links(repo, "o", "n", [dict(repo.symbols[0])], depth=1)
+    assert {sid: n["edge_kind"] for sid, n in links.impacted.items()} == {
+        "tO": "overrides",
+        "tC": "calls",
+    }
+    # a definition in a test file has no test links: nothing is read
+    in_test = _sym("tT", "TEST_F(Parts, x)", "src/tests/gtest_parts.cpp", 1, 9)
+    empty = await definition_gate(repo, "o", "n", [in_test], depth=2, limit=30)
+    assert empty.tests == [] and empty.states == {}
+
+
+async def test_edit_context_names_the_gates_tests_and_state_for_a_definition(intel) -> None:
+    from server.code.app.symbol.symbol import _test_links
+
+    repo = _Repo()
+    linked = await _test_links(repo, "o", "n", dict(repo.symbols[0]))
+    assert linked == {
+        "tests": [
+            {
+                "test_path": "src/tests/gtest_parts.cpp",
+                "why": "static_call",
+                "evidence": "TEST_F(Parts, x) reaches the change in 2 hop(s)",
+                "hop": 2,
+            },
+            {
+                "test_path": "tests/queries/0_stateless/01234_a.sql",
+                "why": "test_map",
+                "evidence": "test map, confidence 0.80",
+                "run": "tests/clickhouse-test 01234_a",
+            },
+        ],
+        "test_link_state": "linked",
+    }
+    # g has no caller: the file-level row is still named, and the state says what it is
+    unlinked = await _test_links(repo, "o", "n", dict(repo.symbols[1]))
+    assert unlinked["test_link_state"] == "unlinked"
+    assert [t["why"] for t in unlinked["tests"]] == ["test_map"]
+    # a coverage run that measured g unexecuted outranks the graph
+    repo.coverage_files = {"src/A.cpp": {"commit_sha": "c" * 40, "lines": "[[10, 20]]"}}
+    measured = await _test_links(repo, "o", "n", dict(repo.symbols[1]))
+    assert measured["test_link_state"] == "unexecuted"
+    in_test = _sym("tT", "TEST_F(Parts, x)", "src/tests/gtest_parts.cpp", 1, 9)
+    assert await _test_links(repo, "o", "n", in_test) == {}
+
+
+async def test_impact_lists_the_gates_tests_for_the_same_diff(intel, monkeypatch) -> None:
+    from server.code.api.models_symbol import CodeImpactInput
+    from server.code.app.symbol import impact
+
+    class Repo(_Repo):
+        async def pr_history_for(self, org, ns, *, paths, limit):
+            return []
+
+        async def reviewers_by_pr(self, org, ns, pr_numbers):
+            return {}
+
+        async def top_reviewers(self, org, ns, *, days=180, limit=6):
+            return []
+
+    repo = Repo()
+    repo.neighbors = [{"path": "src/tests/gtest_g.cpp", "callees": 1}]
+    gate = await _gate(intel, repo, diff=_DIFF, depth=2)
+    monkeypatch.setattr(impact, "schedule_code_trace", lambda **kw: None)
+    with patch.object(impact, "CodeRepo", return_value=repo):
+        out = await impact.handle_code_impact(
+            CodeImpactInput(org="o", namespace="n", diff=_DIFF, depth=2)
+        )
+    assert out.impacted_tests == gate.tests
+    assert [t["why"] for t in out.impacted_tests] == ["static_call", "test_map", "file_neighbor"]
+    # the score still counts the test map's rows only
+    assert out.blast_radius_score == round(len(out.impacted_symbols) / 50.0 + 1 / 40.0, 3)

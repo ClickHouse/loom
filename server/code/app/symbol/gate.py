@@ -27,26 +27,18 @@ from server.code.app.symbol.diff import (
     _touched_rows_for_diff,
 )
 from server.code.app.symbol.edges import _hop_counts
-from server.code.app.symbol.test_links import link_tests
+from server.code.app.symbol.test_links import READ_LIMIT, gate_of, link_tests, touched_of
 from server.code.domain.index.epistemic import CAUSE_NO_COVERAGE, CAUSE_UNMAPPED
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
-from server.settings import settings
-
-_GATE_READ_LIMIT = 300
 
 
 async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     """Pre-PR obligations for a diff: tests to run (evidence-ordered, with a run command
     when derivable), the touched definitions a coverage run measured unexecuted and the
     ones the index links no test to. See code/domain/index/test_gate.py for the rules."""
-    from server.code.domain.index.test_gate import (
-        NEIGHBOR_FILL,
-        GateInputs,
-        build_gate,
-        is_test_path,
-    )
+    from server.code.domain.index.test_gate import NEIGHBOR_FILL, is_test_path
 
     require_code_intel()
     if not (input.files or input.diff):
@@ -69,19 +61,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         )
         span_attrs(sp, results=len(symbol_rows))
     rows, seed_ids, unmapped = _touched_rows_for_diff(symbol_rows, changes)
-    touched = sorted(
-        (
-            {
-                "symbol_id": str(r["symbol_id"]),
-                "qualified_name": str(r["qualified_name"]),
-                "path": str(r["path"]),
-                "start_line": int(r["start_line"] or 0),
-                "tier": str(r["tier"]),
-            }
-            for r in rows
-        ),
-        key=lambda r: (r["path"], r["start_line"]),
-    )
+    touched = touched_of(rows)
     # A changed source file that touches no definition (unindexed, a script module, a
     # document) is a change no definition answers for.
     unseen = set(src_paths) - {t["path"] for t in touched}
@@ -101,7 +81,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
                 rows,
                 symbol_rows,
                 depth=input.depth,
-                read_limit=_GATE_READ_LIMIT,
+                read_limit=READ_LIMIT,
                 # Enough to fill the list: a neighbour that is already a row leaves the
                 # list one row longer, so one fewer is needed.
                 neighbors=NEIGHBOR_FILL,
@@ -116,19 +96,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         test_map = await repo.test_map_for(org, ns, src_paths, limit=200) if src_paths else []
         span_attrs(sp, results=len(test_map))
 
-    gate = build_gate(
-        GateInputs(
-            changed_paths=changed,
-            touched=touched,
-            impacted=impacted,
-            test_map=test_map,
-            neighbors=links.neighbors,
-            measured=links.measured,
-            coverage=links.coverage,
-            run_overrides_json=str(settings.code_test_gate_run_templates),
-            limit=input.limit,
-        )
-    )
+    gate = gate_of(links, changed, touched, test_map, limit=input.limit)
 
     by_hop_counts = _hop_counts(impacted)
     env = _envelope(

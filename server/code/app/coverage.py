@@ -38,9 +38,11 @@ from server.code.app.coverage_freshness import (
 )
 from server.code.app.files import attach_reference_siblings
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.test_links import definition_links, mirror_tests
 from server.code.domain.index import coverage_claim as cc
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
+from server.code.domain.index.test_gate import static_test_files
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.settings import settings
@@ -552,12 +554,13 @@ async def search_terms(
 # ---- a test is a unit that reaches the symbol -----------------------------------------
 # Outside the ClickHouse trees the grep finds nothing and the control probe fails, which
 # would leave every Go / Python / TypeScript claim `unknown`. Three legs read what the index
-# already holds: the `calls` edges from test units into the subject's definitions
-# (exact_scoped), a test function named for the subject (exact_scoped), and the test file
-# that sits beside the source by the language's convention (path_convention).
-_EDGE_LIMIT = 400
-_DEPTH2_MAX_INTERMEDIATES = 50
-_DEPTH2_WHEN_FEWER_THAN = 3
+# already holds: the tests a call chain links to the subject's definitions, as
+# code.test_gate links them (exact_scoped at one hop, short_name_grep through a caller), a
+# test function named for the subject (exact_scoped), and the test file that sits beside
+# the source by the language's convention (path_convention).
+_LINK_DEPTH = 2
+# The edges of the walk that say a test runs what it reaches.
+_CALL_EDGE_KINDS = ("calls", "fixture_use")
 METHOD_CALLS_EDGE = "calls_edge"
 METHOD_CALLS_EDGE_2 = "calls_edge_2"
 METHOD_TEST_NAME = "test_name"
@@ -574,64 +577,33 @@ def _unit_row(tp: str, method: str, tier: str, confidence: float, evidence: str)
     }
 
 
-async def _test_callers(repo: CodeRepo, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
-    """Leg a: `calls` edges from test-unit paths into `ids`; one more hop
-    through non-test callers when the first hop found few test callers."""
-    edges = await repo.edges_for_symbols(
-        org,
-        ns,
-        ids,
-        direction="callers",
-        edge_kinds=["calls"],
-        limit=_EDGE_LIMIT,
-        min_confidence=0.6,
-    )
-    out: list[dict[str, Any]] = []
-    middle: list[dict[str, Any]] = []
-    for e in edges:
-        path = str(e.get("path") or "")
-        if tcv.is_test_unit_path(path):
-            out.append(
-                _unit_row(
-                    path,
-                    METHOD_CALLS_EDGE,
-                    cc.EXACT_SCOPED,
-                    float(e.get("confidence") or 0.0),
-                    f"{e.get('from_qualified_name')} calls it at line {int(e.get('line') or 0)}",
-                )
-            )
-        else:
-            middle.append(e)
-    if len(out) >= _DEPTH2_WHEN_FEWER_THAN or not middle:
-        return out
-    mids = list(
-        dict.fromkeys(str(e.get("from_symbol_id") or "") for e in middle if e.get("from_symbol_id"))
-    )[:_DEPTH2_MAX_INTERMEDIATES]
-    names = {
-        str(e.get("from_symbol_id") or ""): str(e.get("from_qualified_name") or "") for e in middle
+async def _test_callers(
+    repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Leg a: the test files a call chain links to the subject's definitions, among the
+    links code.test_gate lists as `static_call` for an edit of them: a test that calls
+    one, its class when it is a constructor, the function it is nested in or a fixture
+    that reaches it, and one more hop through a caller. A test that only overrides or
+    inherits the subject is the gate's to run and no evidence that a test runs it."""
+    _, _, links = await definition_links(repo, org, ns, rows, depth=_LINK_DEPTH)
+    called = {
+        sid: node
+        for sid, node in links.impacted.items()
+        if str(node.get("edge_kind")) in _CALL_EDGE_KINDS
     }
-    hop2 = await repo.edges_for_symbols(
-        org,
-        ns,
-        mids,
-        direction="callers",
-        edge_kinds=["calls"],
-        limit=_EDGE_LIMIT,
-        min_confidence=0.6,
-    )
-    for e in hop2:
-        path = str(e.get("path") or "")
-        if not tcv.is_test_unit_path(path):
-            continue
-        via = names.get(str(e.get("to_symbol_id") or ""), "a caller")
+    files, _ = static_test_files(called)
+    out: list[dict[str, Any]] = []
+    for f in files:
+        node = f["node"]
+        hop, confidence = int(node.get("hop") or 0), float(node.get("confidence") or 0.0)
+        direct = hop <= 1
         out.append(
             _unit_row(
-                path,
-                METHOD_CALLS_EDGE_2,
-                cc.SHORT_NAME_GREP,
-                min(0.8, float(e.get("confidence") or 0.0)),
-                f"{e.get('from_qualified_name')} calls it through {via} "
-                f"at line {int(e.get('line') or 0)}",
+                str(f["path"]),
+                METHOD_CALLS_EDGE if direct else METHOD_CALLS_EDGE_2,
+                cc.EXACT_SCOPED if direct else cc.SHORT_NAME_GREP,
+                confidence if direct else min(0.8, confidence),
+                f"{node.get('qualified_name')} reaches it in {hop} hop(s)",
             )
         )
     return out
@@ -656,7 +628,7 @@ async def _named_tests(repo: CodeRepo, org: str, ns: str, subject: str) -> list[
         return []
     rows = await repo.symbols_by_ids(org, ns, list(wanted)[:200])
     out: list[dict[str, Any]] = []
-    for r in rows:
+    for r in sorted(rows, key=lambda r: (str(r.get("path") or ""), str(r.get("symbol_id")))):
         path = str(r.get("path") or "")
         if tcv.is_test_unit_path(path):
             out.append(
@@ -674,18 +646,31 @@ async def _named_tests(repo: CodeRepo, org: str, ns: str, subject: str) -> list[
 async def _sibling_tests(
     repo: CodeRepo, org: str, ns: str, src_paths: list[str]
 ) -> list[dict[str, Any]]:
-    """Leg c: the conventional sibling test files of the source paths that
-    the index holds live."""
+    """Leg c: the test files the index holds live that the language's convention ties
+    to the source paths: the test modules named after a Python module, wherever the
+    repository keeps them, and the conventional sibling path of a file. A file both
+    rules find is listed once, as named after the module."""
+    mirrors = await mirror_tests(repo, org, ns, src_paths)
     by_candidate: dict[str, str] = {}
     for sp in src_paths:
         for cand in tcv.sibling_test_paths(sp):
             by_candidate.setdefault(cand, sp)
-    if not by_candidate:
-        return []
-    present = await repo.live_paths_present(org, ns, list(by_candidate))
+    present = await repo.live_paths_present(org, ns, list(by_candidate)) if by_candidate else set()
+    named: dict[str, str] = {}
+    for sp, tests in sorted(mirrors.items()):
+        for tp in tests:
+            named.setdefault(tp, sp)
     return [
-        _unit_row(tp, METHOD_SIBLING, cc.PATH_CONVENTION, 0.6, f"sits beside {by_candidate[tp]}")
-        for tp in sorted(present)
+        *(
+            _unit_row(tp, METHOD_SIBLING, cc.PATH_CONVENTION, 0.6, f"named after {sp}")
+            for tp, sp in sorted(named.items())
+        ),
+        *(
+            _unit_row(
+                tp, METHOD_SIBLING, cc.PATH_CONVENTION, 0.6, f"sits beside {by_candidate[tp]}"
+            )
+            for tp in sorted(present - named.keys())
+        ),
     ]
 
 
@@ -710,11 +695,10 @@ async def unit_tests_reaching(
     """The three unit-test legs for a subject, merged per test file
     (methods appended, the strongest tier, the highest confidence), in the
     shape `claim_tests` returns. A path subject takes only the sibling leg."""
-    ids = list(dict.fromkeys(str(r.get("symbol_id") or "") for r in rows if r.get("symbol_id")))
     legs = [_leg(_sibling_tests(repo, org, ns, src_paths), "sibling")]
     if subject_kind == "symbol":
-        if ids:
-            legs.append(_leg(_test_callers(repo, org, ns, ids[:20]), "calls"))
+        if rows:
+            legs.append(_leg(_test_callers(repo, org, ns, rows[:20]), "calls"))
         legs.append(_leg(_named_tests(repo, org, ns, subject), "names"))
     found = [r for part in await asyncio.gather(*legs) for r in part]
     return merge_test_rows([], found)
@@ -724,8 +708,10 @@ def merge_test_rows(
     base: list[dict[str, Any]], extra: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """`base` rows gain the methods, tier and confidence of `extra` rows on
-    the same test path; new paths are appended; the order is claim_tests'
-    (tier rank, confidence descending, path)."""
+    the same test path; new paths are appended; the order is tier rank, then
+    confidence descending, then the order the rows came in: `base`'s own
+    (claim_tests orders by path), then `extra`'s, so linked test files stay
+    in the order the links rank them."""
     merged: dict[str, dict[str, Any]] = {}
     for r in [*base, *extra]:
         tp = str(r.get("test_path") or "")
@@ -745,13 +731,10 @@ def merge_test_rows(
         if cur["tier"] != before or not cur.get("evidence"):
             cur["evidence"] = r.get("evidence") or cur.get("evidence") or ""
     rank = {t: i for i, t in enumerate(cc.TIER_ORDER)}
+    # sorted() is stable: equal tier and confidence keep the order of arrival
     return sorted(
         merged.values(),
-        key=lambda r: (
-            rank.get(str(r.get("tier") or ""), 9),
-            -float(r["confidence"]),
-            r["test_path"],
-        ),
+        key=lambda r: (rank.get(str(r.get("tier") or ""), 9), -float(r["confidence"])),
     )
 
 

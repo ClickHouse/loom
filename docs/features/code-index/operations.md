@@ -106,7 +106,17 @@ repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
-indirect_call` and a `via` source location.
+indirect_call` and a `via` source location. Call sites in a test module named
+after the definition's Python module (`test_app.py` or a `tests/app/` directory
+for `app.py`) are read and ranked ahead of other test files.
+
+A definition with no test call site to show carries `tests` and
+`test_link_state` in place of `examples`. `tests` holds the first three test
+files [`code.test_gate`](#find-the-tests-a-change-obliges) lists for an edit of
+that definition, each with its `why`. `test_link_state` is `executed` or
+`unexecuted` when a verified coverage run measured the definition, else
+`linked` when a call chain links a test to it and `unlinked` when none does.
+`unlinked` is not proof that no test runs it.
 
 When an exact call expression such as `convert(row.value)` is absent,
 `related_on_miss: true` looks for its qualified argument in the same scope.
@@ -436,8 +446,11 @@ for row in r.get("co_change_missing", []):
     print("usually changes with this diff:", row)
 ```
 
-The diff shape returns the functions the changed lines sit in, the tests that reach them, and
+The diff shape returns the functions the changed lines sit in, the tests linked to them, and
 `co_change_missing`; `files` alone treats every function in those files as changed.
+`impacted_tests` holds the rows `code.test_gate` lists for the same change, with the same
+`why` kinds, so the two ops name the same tests; test-map rows of the impacted paths ride
+as `test_map` rows.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
@@ -445,7 +458,7 @@ only when they already exist there.
 
 ### Check function changes and API contracts
 
-Use `code.impact` to find indexed callers and tests that reach a proposed change.
+Use `code.impact` to find indexed callers and the tests linked to a proposed change.
 Read `epistemic` and `causes` before treating the result as a complete dependency
 list. Dynamic calls and consumers outside the indexed repositories can be missing.
 

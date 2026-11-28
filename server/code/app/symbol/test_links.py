@@ -1,6 +1,8 @@
 """The tests the index links to a set of touched definitions, and what a coverage run
 measured of each: the reverse walk through the call graph, the test files that call the
-other definitions of the edited files, and the imported execution evidence.
+other definitions of the edited files, and the imported execution evidence. Every
+consumer reads them here, so `code.test_gate`, `code.impact`, `code.edit_context` and
+`code.coverage_claim` name the same tests for a definition and say the same of it.
 """
 
 from __future__ import annotations
@@ -10,23 +12,38 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.app.coverage_freshness import measured_definitions, partition_coverage_rows
+from server.code.app.symbol.diff import DEFINITION_KINDS
 from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.domain.index import coverage_runs as cr
+from server.code.domain.index import test_conventions as tcv
+from server.code.domain.index.test_gate import (
+    NEIGHBOR_FILL,
+    Gate,
+    GateInputs,
+    build_gate,
+    is_test_path,
+)
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.code.store.index.coverage import COVERAGE_ROW_PATHS
+from server.settings import settings
 
 # A Python class call ends at the class symbol: a test that builds the object runs these.
 _CONSTRUCTORS = ("__init__", "__new__")
 # Coverage rows read for the executed definitions' files.
 _COVERAGE_ROWS = 2000
+# Edges read per hop of the walk.
+READ_LIMIT = 300
+# Test-map rows read for the source paths of a definition.
+_TEST_MAP_ROWS = 200
 
 
 @dataclass
 class Links:
-    # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, roots, [via]}}, where
-    # roots is the touched symbol ids the node reaches and via is `constructor`, `enclosing`
-    # or `fixture`
+    # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence,
+    # edge_kind, roots, [via]}}, where roots is the touched symbol ids the node reaches,
+    # edge_kind the kind of the edge that reached it (`calls` when one of several is a
+    # call) and via is `constructor`, `enclosing` or `fixture`
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -121,12 +138,15 @@ async def _walk(
             sid, to = str(r["from_symbol_id"]), str(r["to_symbol_id"])
             if sid in roots and sid not in impacted:
                 continue  # a seed calling a seed
+            kind = str(r.get("edge_kind") or "")
             if sid not in impacted:
                 impacted[sid] = {
                     "qualified_name": str(r["from_qualified_name"]),
                     "path": str(r["path"]),
                     "hop": hop + 1,
                     "tier": str(r["tier"]),
+                    "confidence": float(r["confidence"]),
+                    "edge_kind": kind,
                     "roots": [],
                 }
                 if str(r.get("edge_kind")) == "fixture_use":
@@ -134,6 +154,8 @@ async def _walk(
                 elif to in stands:
                     impacted[sid]["via"] = stands[to]
                 nxt.append(sid)
+            elif kind == "calls" and impacted[sid]["hop"] == hop + 1:
+                impacted[sid]["edge_kind"] = kind  # it also calls what it overrides or inherits
             merged = roots_of.setdefault(sid, set())
             merged |= roots_of.get(to) or set()
             impacted[sid]["roots"] = sorted(merged)
@@ -221,3 +243,119 @@ async def link_tests(
         measured=measured,
         coverage=coverage,
     )
+
+
+def _source_paths(rows: list[dict[str, Any]]) -> list[str]:
+    """The paths of `rows` that are not test files, once each, in order."""
+    paths = (str(r.get("path") or "") for r in rows)
+    return list(dict.fromkeys(p for p in paths if p and not is_test_path(p)))
+
+
+def touched_of(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The touched definition rows as the gate's rules read them, by path and line."""
+    return sorted(
+        (
+            {
+                "symbol_id": str(r["symbol_id"]),
+                "qualified_name": str(r["qualified_name"]),
+                "path": str(r["path"]),
+                "start_line": int(r["start_line"] or 0),
+                "tier": str(r["tier"]),
+            }
+            for r in rows
+        ),
+        key=lambda r: (r["path"], r["start_line"]),
+    )
+
+
+def gate_of(
+    links: Links,
+    changed_paths: list[str],
+    touched: list[dict[str, Any]],
+    test_map: list[dict[str, Any]],
+    *,
+    limit: int,
+) -> Gate:
+    """The test rows and the status of `touched` (`touched_of` rows) under the gate's
+    rules, from the links read for them and the test-map rows of the change."""
+    return build_gate(
+        GateInputs(
+            changed_paths=changed_paths,
+            touched=touched,
+            impacted=links.impacted,
+            test_map=test_map,
+            neighbors=links.neighbors,
+            measured=links.measured,
+            coverage=links.coverage,
+            run_overrides_json=str(settings.code_test_gate_run_templates),
+            limit=limit,
+        )
+    )
+
+
+async def definition_links(
+    repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]], *, depth: int
+) -> tuple[list[dict[str, Any]], list[str], Links]:
+    """(the definitions of `rows` as the gate touches them, their source paths, their test
+    links): the links a diff that edits exactly these definitions has. `rows` are resolved
+    symbol rows; one in a test file has no test links. A row is matched to its file's
+    definition row by any tier's id, so the walk seeds every id of it; a kind the gate
+    reads no row of (a variable, a type alias) is touched as resolved."""
+    paths = _source_paths(rows)
+    sources = [r for r in rows if str(r.get("path") or "") in paths]
+    if not paths:
+        return [], [], Links()
+    symbol_rows = await repo.functions_for_paths(org, ns, paths, limit=2000, kinds=DEFINITION_KINDS)
+    by_id = {str(sid): d for d in symbol_rows for sid in d.get("tier_ids") or [d["symbol_id"]]}
+    touched: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in sources:
+        ids = [str(sid) for sid in r.get("tier_ids") or [r["symbol_id"]]]
+        row = next((by_id[sid] for sid in ids if sid in by_id), r)
+        touched.setdefault((str(row["path"]), str(row["symbol_id"])), row)
+    found = list(touched.values())
+    links = await link_tests(
+        repo,
+        org,
+        ns,
+        found,
+        symbol_rows or found,
+        depth=depth,
+        read_limit=READ_LIMIT,
+        neighbors=NEIGHBOR_FILL,
+    )
+    return found, paths, links
+
+
+async def definition_gate(
+    repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]], *, depth: int, limit: int
+) -> Gate:
+    """`code.test_gate`'s answer for a diff that edits exactly the definitions `rows`; an
+    empty one when every row is in a test file."""
+    paths = _source_paths(rows)
+    if not paths:
+        return Gate()
+    (found, _, links), test_map = await asyncio.gather(
+        definition_links(repo, org, ns, rows, depth=depth),
+        repo.test_map_for(org, ns, paths, limit=_TEST_MAP_ROWS),
+    )
+    return gate_of(links, paths, touched_of(found), test_map, limit=limit)
+
+
+async def mirror_tests(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    src_paths: list[str],
+    *,
+    limit: int | None = tcv.MIRROR_ROWS,
+) -> dict[str, list[str]]:
+    """Python module path -> the live test modules named after it, the best first and at
+    most `limit` (`mirror_test_paths`); a module with none is absent. One read of the
+    file table for every path."""
+    stems = {p: tcv.mirror_stem(p) for p in dict.fromkeys(src_paths)}
+    wanted = sorted({s for s in stems.values() if s})
+    if not wanted:
+        return {}
+    named = await repo.test_paths_named(org, ns, wanted)
+    found = {p: tcv.mirror_test_paths(p, named, limit=limit) for p, s in stems.items() if s}
+    return {p: tests for p, tests in found.items() if tests}

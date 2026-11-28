@@ -60,6 +60,7 @@ class _Repo:
         self.seeds, self.edges, self.tested = seeds, edges, list(tested)
         self._store = CodeRepo(_CH(bodies or {}))  # type: ignore[arg-type]
         self.edge_reads: list[list[str]] = []
+        self.first_paths: list[list[str]] = []
         self.tests_only = tests_only
 
     async def innermost_chunk_at(self, org: str, ns: str, path: str, line: int) -> str | None:
@@ -81,11 +82,13 @@ class _Repo:
         limit: int,
         with_revision: bool,
         tests_only: bool,
+        first_paths: Any = (),
     ) -> list[dict[str, Any]]:
         assert direction == "callers"
         assert not with_revision
         assert tests_only == self.tests_only
         self.edge_reads.append(list(ids))
+        self.first_paths.append(list(first_paths))
         return self.edges[:limit]
 
     async def test_map_for(self, org: str, ns: str, paths: list[str]) -> list[dict[str, Any]]:
@@ -190,6 +193,36 @@ def test_indexed_test_examples_prefer_named_tests_and_distinct_callers() -> None
     examples = asyncio.run(usage_examples(repo, "org", "code", ["s"], tests_only=True))  # type: ignore[arg-type]
 
     assert [site["line"] for site in examples] == [25, 10, 40]
+
+
+def test_test_examples_come_first_from_the_module_named_after_the_definitions_module() -> None:
+    edges = [
+        _edge("tests/test_async.py", 8, "tests.test_async::test_async_context"),
+        _edge("tests/test_async.py", 9, "tests.test_async::test_async_context"),
+        _edge("tests/test_blueprints.py", 30, "tests.test_blueprints::make_blueprint"),
+        _edge("tests/test_blueprints.py", 40, "tests.test_blueprints::test_nested"),
+        _edge("tests/test_cli.py", 5, "tests.test_cli::test_blueprint_register"),
+    ]
+    for edge in edges:
+        edge["to_qualified_name"] = "web.blueprints::Blueprint::register"
+    repo = _Repo(seeds=[], edges=edges, tests_only=True)
+    mirrors = ["tests/test_blueprints.py"]
+
+    examples = asyncio.run(
+        usage_examples(repo, "org", "code", ["s"], tests_only=True, mirror_paths=mirrors)  # type: ignore[arg-type]
+    )
+
+    # the read takes the mirror module's sites into the candidate cut first
+    assert repo.first_paths == [mirrors]
+    # a test function of the mirror module leads the test named for the target and the
+    # test with more call sites; a helper of the mirror module is still no test function
+    assert [(site["path"], site["line"]) for site in examples] == [
+        ("tests/test_blueprints.py", 40),
+        ("tests/test_cli.py", 5),
+        ("tests/test_async.py", 8),
+    ]
+    plain = asyncio.run(usage_examples(repo, "org", "code", ["s"], tests_only=True))  # type: ignore[arg-type]
+    assert [(site["path"], site["line"]) for site in plain][0] == ("tests/test_cli.py", 5)
 
 
 def test_edit_examples_prefer_a_test_named_for_the_related_target() -> None:

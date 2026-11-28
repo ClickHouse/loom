@@ -135,6 +135,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.max_stateless_test_number(ORG, NS)
     # The reference sibling next to a test
     await repo.live_paths_present(ORG, NS, ["tests/queries/0_stateless/00001_a.reference"])
+    # The test modules named after a Python module
+    await repo.test_paths_named(ORG, NS, ["app", "blueprints"])
     # The convention rules' index reads
     await repo.stateless_paths_for_numbers(ORG, NS, ["04652", "04653"])
     await repo.paths_containing(
@@ -160,6 +162,10 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
         per_match=c["per_match"],
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
+    # The example read: test call sites, a module's own test files first
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
+    )
     await repo.live_edges_to_symbols(
         ORG,
         NS,

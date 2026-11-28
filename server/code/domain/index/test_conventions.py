@@ -5,9 +5,10 @@ evidence outside the ClickHouse trees is a `calls` edge from a test unit,
 then a test function named for the symbol, then a test file that sits
 beside the source by the language's convention. This module holds the
 conventions themselves — which paths are test units, which function
-names a test of `Bare` (or `Owner::Bare`) conventionally carries, and
-where a source file's sibling test would live — as pure functions with
-no I/O, so the handler's legs and the tests share one vocabulary.
+names a test of `Bare` (or `Owner::Bare`) conventionally carries, where
+a source file's sibling test would live, and which test modules are
+named after a Python module — as pure functions with no I/O, so the
+handler's legs and the tests share one vocabulary.
 
 Data under `testdata/` or `fixtures/` is a payload, not a unit; a
 generated `.pb.go` is never a test.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Iterable
 
 from server.code.domain.index import coverage_claim as cc
 
@@ -31,6 +33,13 @@ _JAVA_TEST_RE = re.compile(r"(^Test[A-Z]\w*|Tests?|IT)\.java$")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _MAX_NAMES = 12
 _MAX_SIBLINGS = 8
+# What a test module's name carries around the name of the module it tests, one of them.
+_MIRROR_PREFIX = "test_"
+_MIRROR_SUFFIXES = ("_tests", "_test")
+# A shorter module name is inside too many others: `io`, `db`.
+_MIRROR_MIN_STEM = 3
+# Test modules named after one source module that a consumer lists.
+MIRROR_ROWS = 5
 
 
 def _segments(path: str) -> list[str]:
@@ -135,7 +144,10 @@ def sibling_test_paths(path: str) -> list[str]:
     `<stem>_test.go` beside it, Python's `test_<stem>.py` beside it or under
     `tests/`, TypeScript's `<stem>.test.ts` / `.spec.ts` / `__tests__/`,
     Java's `src/test/java/…/<Stem>Test.java`, Rust's `tests/<stem>.rs`,
-    C++'s `tests/gtest_<stem>.cpp` / `<stem>_test.cpp`. Capped at eight."""
+    C++'s `tests/gtest_<stem>.cpp` / `<stem>_test.cpp`. Capped at eight.
+    A Python package that keeps its tests elsewhere (a top-level `tests/`
+    tree, a directory per module) is `mirror_test_paths`' to find, over the
+    test paths the index holds."""
     p = path.strip().lstrip("./")
     segs = _segments(p)
     if not segs:
@@ -172,9 +184,73 @@ def sibling_test_paths(path: str) -> list[str]:
     return [x for x in dict.fromkeys(out) if x != p][:_MAX_SIBLINGS]
 
 
+def mirror_stem(src_path: str) -> str:
+    """The name the tests of a Python module are named after: the file's stem, or the
+    package directory for an `__init__.py`, lowercased and without leading underscores.
+    '' for another language and for a name under three characters."""
+    segs = _segments(src_path.strip().lstrip("./"))
+    if not segs or not segs[-1].endswith(".py"):
+        return ""
+    stem = segs[-1][:-3]
+    if stem == "__init__":
+        stem = segs[-2] if len(segs) > 1 else ""
+    stem = stem.lstrip("_").lower()
+    return stem if len(stem) >= _MIRROR_MIN_STEM else ""
+
+
+def _mirrored_name(stem: str) -> tuple[str, bool]:
+    """(the module name a lowercase file stem carries, whether a test affix carried it):
+    `test_app`, `app_test` and `app_tests` carry `app`; `app` carries itself. One affix
+    is read, with its underscore, so `test_unittest` carries `unittest` and not `unit`."""
+    if stem.startswith(_MIRROR_PREFIX):
+        return stem[len(_MIRROR_PREFIX) :].lstrip("_"), True
+    for suffix in _MIRROR_SUFFIXES:
+        if stem.endswith(suffix):
+            return stem[: -len(suffix)].lstrip("_"), True
+    return stem.lstrip("_"), False
+
+
+def mirror_test_paths(
+    src_path: str, test_paths: Iterable[str], *, limit: int | None = MIRROR_ROWS
+) -> list[str]:
+    """The Python files among `test_paths` named after the module `src_path`, at most
+    `limit` (None: all). A test file mirrors a module when its name carries the module's
+    (`test_app.py`, `app_test.py`, `app_tests.py` for `app.py`), when a directory of its
+    path is named `<stem>`, `<stem>_tests` or `test_<stem>`, or when it has the module's
+    own name (`tests/apps/app.py`). In that order: a file with the bare name under a test
+    directory is support code more often than the module's tests. Within one, the file
+    that shares more directories with the module comes first, then by path."""
+    stem = mirror_stem(src_path)
+    if not stem:
+        return []
+    src = src_path.strip().lstrip("./")
+    src_dirs = set(_segments(src)[:-1])
+    named_dirs = {stem, f"{stem}_tests", f"test_{stem}"}
+    ranked: list[tuple[int, int, str]] = []
+    for tp in dict.fromkeys(test_paths):
+        if tp == src or not tp.endswith(".py"):
+            continue
+        segs = _segments(tp)
+        dirs = segs[:-1]
+        name, affixed = _mirrored_name(segs[-1][:-3].lower())
+        if name == stem and affixed:
+            grade = 0
+        elif named_dirs & {d.lower() for d in dirs}:
+            grade = 1
+        elif name == stem:
+            grade = 2
+        else:
+            continue
+        ranked.append((grade, -len(src_dirs & set(dirs)), tp))
+    return [tp for _, _, tp in sorted(ranked)][:limit]
+
+
 __all__ = [
+    "MIRROR_ROWS",
     "TEST_PAYLOAD_PATH_PATTERN",
     "is_test_unit_path",
+    "mirror_stem",
+    "mirror_test_paths",
     "sibling_test_paths",
     "snake",
     "test_unit_names",

@@ -1,8 +1,9 @@
 """A test is a unit that reaches the symbol. The coverage
-claim reads the `calls` edges from test units, the test functions named for
-the subject and the sibling test file by convention — on any repository,
-not only the ClickHouse trees — and a reaching unit is the positive control
-where the ClickHouse probe finds nothing."""
+claim reads the tests a call chain links to the subject (the links
+code.test_gate lists), the test functions named for the subject and the test
+file the language's convention ties to the source — on any repository, not
+only the ClickHouse trees — and a reaching unit is the positive control where
+the ClickHouse probe finds nothing."""
 
 from __future__ import annotations
 
@@ -108,6 +109,78 @@ def test_sibling_test_paths_by_language() -> None:
     assert tcv.sibling_test_paths("") == []
 
 
+@pytest.mark.parametrize(
+    "src, stem",
+    [
+        ("src/flask/app.py", "app"),
+        ("src/flask/__init__.py", "flask"),
+        ("src/_pytest/_code/__init__.py", "code"),
+        ("src/attr/_make.py", "make"),
+        ("django/db/models/Query.py", "query"),
+        ("pkg/io.py", ""),  # under three characters: inside too many names
+        ("__init__.py", ""),
+        ("store/store.go", ""),  # the rule is Python's
+        ("", ""),
+    ],
+)
+def test_mirror_stem_is_the_name_a_modules_tests_carry(src: str, stem: str) -> None:
+    assert tcv.mirror_stem(src) == stem
+
+
+def test_mirror_test_paths_finds_the_modules_named_after_a_source_module() -> None:
+    tests = [
+        "tests/test_appctx.py",  # holds the stem, is not named after it
+        "tests/test_apps/cliapp/app.py",  # a fixture application with the bare name
+        "tests/test_app.py",
+        "tests/app_test.py",
+        "tests/unit/app_tests.py",
+        "tests/test__app.py",
+        "tests/app/test_routes.py",  # a directory named after the module
+        "tests/app_tests/test_views.py",
+        "tests/test_app/helpers.py",
+        "tests/application/test_x.py",
+        "tests/testapp.py",  # an affix needs its underscore
+        "tests/app/data.json",  # not Python
+    ]
+    found = tcv.mirror_test_paths("src/flask/app.py", tests, limit=None)
+    # the files a test affix names after the module, then the directories named after it,
+    # then a file with the bare name; by path within each
+    assert found == [
+        "tests/app_test.py",
+        "tests/test__app.py",
+        "tests/test_app.py",
+        "tests/unit/app_tests.py",
+        "tests/app/test_routes.py",
+        "tests/app_tests/test_views.py",
+        "tests/test_app/helpers.py",
+        "tests/test_apps/cliapp/app.py",
+    ]
+    assert tcv.mirror_test_paths("src/flask/app.py", tests) == found[: tcv.MIRROR_ROWS]
+    assert tcv.mirror_test_paths("src/flask/app.py", ["src/flask/app.py"]) == []
+    assert tcv.mirror_test_paths("src/pkg/io.py", ["tests/test_io.py"]) == []
+
+
+def test_a_module_named_like_a_test_keeps_its_name() -> None:
+    # one affix is read: `test_unittest` carries `unittest`, not `unit`
+    tests = ["testing/test_unittest.py", "testing/test_unit.py", "testing/test_doctest.py"]
+    assert tcv.mirror_test_paths("src/_pytest/unittest.py", tests) == ["testing/test_unittest.py"]
+    assert tcv.mirror_test_paths("src/_pytest/doctest.py", tests) == ["testing/test_doctest.py"]
+    assert tcv.mirror_test_paths("src/pkg/unit.py", tests) == ["testing/test_unit.py"]
+
+
+def test_mirror_test_paths_prefers_the_file_that_shares_the_modules_directories() -> None:
+    tests = [
+        "tests/backends/base/test_operations.py",
+        "tests/backends/mysql/test_operations.py",
+        "tests/migrations/test_operations.py",
+    ]
+    assert tcv.mirror_test_paths("django/db/backends/mysql/operations.py", tests)[0] == (
+        "tests/backends/mysql/test_operations.py"
+    )
+    # a package is named by its directory
+    assert tcv.mirror_test_paths("src/_pytest/logging/__init__.py", ["testing/logging/test_a.py"])
+
+
 # ---- the legs over a stub repository ------------------------------------------
 
 STORE = "store/store.go"
@@ -150,6 +223,23 @@ class _Repo:
             ]
         return []
 
+    async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=()):
+        self.calls.append(("functions", tuple(paths)))
+        return [
+            {
+                "symbol_id": "get",
+                "qualified_name": "store.store::Store::Get",
+                "kind": "function",
+                "path": STORE,
+                "start_line": 10,
+                "end_line": 20,
+                "tier": "treesitter",
+            }
+        ]
+
+    async def test_files_calling(self, org, ns, definitions, *, limit):
+        return []
+
     async def coverage_rows_for(self, org, ns, paths, *, limit=2000):
         return []
 
@@ -182,6 +272,8 @@ class _Repo:
                     "path": STORE_T,
                     "line": 12,
                     "from_qualified_name": "store.store::TestStore_Get",
+                    "to_qualified_name": "store.store::Store::Get",
+                    "edge_kind": "calls",
                     "confidence": 1.0,
                     "tier": "treesitter",
                 },
@@ -191,6 +283,8 @@ class _Repo:
                     "path": CACHE,
                     "line": 40,
                     "from_qualified_name": "store.store::Cache::Load",
+                    "to_qualified_name": "store.store::Store::Get",
+                    "edge_kind": "calls",
                     "confidence": 0.9,
                     "tier": "treesitter",
                 },
@@ -203,12 +297,14 @@ class _Repo:
                         "path": STORE_T,
                         "line": 100 + i,
                         "from_qualified_name": f"store.store::TestGet{i}",
+                        "to_qualified_name": "store.store::Store::Get",
+                        "edge_kind": "calls",
                         "confidence": 1.0,
                         "tier": "treesitter",
                     }
                 )
             return rows
-        if ids == ["load"]:
+        if "load" in ids:  # the second hop's frontier holds every first-hop caller
             return [
                 {
                     "from_symbol_id": "t-load",
@@ -216,6 +312,8 @@ class _Repo:
                     "path": "store/cache_test.go",
                     "line": 7,
                     "from_qualified_name": "store.store::TestCache_Load",
+                    "to_qualified_name": "store.store::Cache::Load",
+                    "edge_kind": "calls",
                     "confidence": 1.0,
                     "tier": "treesitter",
                 }
@@ -280,12 +378,13 @@ async def test_a_test_unit_calling_the_symbol_covers_it(plane) -> None:
     assert row["test_path"] == STORE_T and row["tier"] == cc.EXACT_SCOPED
     # all three legs agree on the one file; the edge's evidence leads
     assert set(row["methods"]) == {h.METHOD_CALLS_EDGE, h.METHOD_TEST_NAME, h.METHOD_SIBLING}
-    assert row["evidence"].startswith("store.store::TestStore_Get calls it at line 12")
+    assert row["evidence"] == "store.store::TestStore_Get reaches it in 1 hop(s)"
     assert row["confidence"] == 1.0
-    # depth two ran (one test caller < 3) and found the test of the intermediate
+    # the walk's second hop found the test of the intermediate caller
     hop2 = next(r for r in out.tests if r["test_path"] == "store/cache_test.go")
     assert hop2["methods"] == [h.METHOD_CALLS_EDGE_2] and hop2["tier"] == cc.SHORT_NAME_GREP
-    assert "through store.store::Cache::Load" in hop2["evidence"]
+    assert hop2["evidence"] == "store.store::TestCache_Load reaches it in 2 hop(s)"
+    assert hop2["confidence"] == 0.8
     assert out.epistemic == "exact" and out.strongest_tier == cc.EXACT_SCOPED
     assert out.tests_total == 2
     # the ClickHouse control grep still ran, in every tree
@@ -293,12 +392,65 @@ async def test_a_test_unit_calling_the_symbol_covers_it(plane) -> None:
 
 
 @pytest.mark.asyncio
-async def test_depth_two_is_skipped_when_the_first_hop_has_enough(plane) -> None:
+async def test_the_claim_reads_the_links_the_test_gate_reads(plane) -> None:
     repo = plane(_Repo(extra_test_callers=3))
     out = await _claim()
     assert out.verdict == cc.COVERED_BY
-    assert not any(c == ("edges", ("load",), "callers") for c in repo.calls)
-    assert all(r["test_path"] != "store/cache_test.go" for r in out.tests)
+    # the subject is touched as its file's definition row, and both hops are walked
+    # however many tests the first found: the same walk as code.test_gate's
+    assert ("functions", (STORE,)) in repo.calls
+    hops = [c[1] for c in repo.calls if c[0] == "edges"]
+    assert hops[0] == ("get",) and "load" in hops[1]
+    assert [r["test_path"] for r in out.tests] == [STORE_T, "store/cache_test.go"]
+
+
+@pytest.mark.asyncio
+async def test_a_test_that_only_overrides_the_subject_is_no_evidence_it_runs(plane) -> None:
+    repo = plane(_Repo(names=False, sibling=False))
+
+    async def edges(org, ns, ids, *, direction, edge_kinds=None, limit=200, **_):
+        if ids != ["get"]:
+            return []
+        return [
+            {
+                "from_symbol_id": "t-fake",
+                "to_symbol_id": "get",
+                "path": STORE_T,
+                "line": 30,
+                "from_qualified_name": "store.store::fakeStore::Get",
+                "to_qualified_name": "store.store::Store::Get",
+                "edge_kind": "overrides",
+                "confidence": 1.0,
+                "tier": "treesitter",
+            }
+        ]
+
+    repo.edges_for_symbols = edges  # type: ignore[method-assign]
+    out = await _claim()
+    # code.test_gate lists the file as a test to run; the claim does not call it coverage
+    assert out.tests == [] and out.verdict == cc.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_python_modules_sibling_is_the_test_module_named_after_it() -> None:
+    class Repo:
+        async def test_paths_named(self, org, ns, stems, *, limit=2000):
+            assert stems == ["app"]
+            return ["tests/test_app.py", "tests/test_appctx.py", "tests/app/test_views.py"]
+
+        async def live_paths_present(self, org, ns, paths):
+            # the conventional places beside the source are still asked for
+            assert "src/flask/tests/test_app.py" in paths and "tests/flask/test_app.py" in paths
+            return {"src/flask/tests/test_app.py", "tests/test_app.py"} & set(paths)
+
+    rows = await h._sibling_tests(Repo(), ORG, NS, ["src/flask/app.py"])  # type: ignore[arg-type]
+    assert [(r["test_path"], r["evidence"]) for r in rows] == [
+        ("tests/app/test_views.py", "named after src/flask/app.py"),
+        ("tests/test_app.py", "named after src/flask/app.py"),
+        ("src/flask/tests/test_app.py", "sits beside src/flask/app.py"),
+    ]
+    assert {(r["tier"], r["confidence"]) for r in rows} == {(cc.PATH_CONVENTION, 0.6)}
+    assert all(r["methods"] == [h.METHOD_SIBLING] for r in rows)
 
 
 @pytest.mark.asyncio
@@ -372,3 +524,18 @@ def test_merge_keeps_the_strongest_tier_and_claim_tests_order() -> None:
     assert merged[0]["evidence"] == "x calls it at line 3"  # the strongest tier's evidence leads
     assert cc.epistemic_of([{"method": h.METHOD_CALLS_EDGE}]) == "exact"
     assert cc.epistemic_of([{"method": h.METHOD_SIBLING}]) == "lower_bound"
+
+
+def test_merge_keeps_linked_files_in_the_order_the_links_rank_them() -> None:
+    def linked(path: str) -> dict:
+        return {
+            "test_path": path,
+            "methods": [h.METHOD_CALLS_EDGE],
+            "tier": cc.EXACT_SCOPED,
+            "confidence": 1.0,
+            "evidence": "t reaches it in 1 hop(s)",
+        }
+
+    # equal tier and confidence: the order of arrival, not the path
+    merged = h.merge_test_rows([], [linked("tests/z_test.go"), linked("tests/a_test.go")])
+    assert [r["test_path"] for r in merged] == ["tests/z_test.go", "tests/a_test.go"]
