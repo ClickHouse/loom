@@ -480,3 +480,71 @@ async def test_a_resume_steps_back_past_a_page_that_starts_in_the_boundary_secon
             API, "tok", datetime(2026, 10, 27), base="next", start_page=3, before=before
         )
     assert {7, 8} <= {p.number for p in prs}
+
+
+def _pr(number: int, updated: str, ref: str = "next") -> dict[str, Any]:
+    """The recorded PR 2231 as another PR, updated at `updated`, merged into `ref`."""
+    pr = FIXTURE["pulls_closed_recentupdate"][0]
+    return {**pr, "number": number, "updated_at": updated, "base": {**pr["base"], "ref": ref}}
+
+
+@pytest.mark.asyncio
+async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor() -> None:
+    from server.code.workers import pr_history as w
+
+    # Newest update first, one PR a page: 9001 into `next`, ten PRs into another
+    # branch, 9002 into `next`, then 9003, updated before the cursor.
+    others = [_pr(9100 + i, f"2026-11-20T11:{59 - i:02d}:00Z", "v17.0") for i in range(10)]
+    rows = [
+        _pr(9001, "2026-11-20T12:00:00Z"),
+        *others,
+        _pr(9002, "2026-11-10T00:00:00Z"),
+        _pr(9003, "2026-10-20T00:00:00Z"),
+    ]
+    routes = {**_no_files(rows), **_paged(rows, 1)}
+    repo = AsyncMock()
+
+    async def _state(org: str, ns: str, key: str) -> str:
+        return {"git_head": "a" * 40, "pr_cursor": "2026-11-01T00:00:00"}.get(key, "")
+
+    repo.get_state.side_effect = _state
+    repo.gh_item_titles.return_value = {}
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
+        patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
+    ):
+        result = await w.run_pass()
+    assert result.errors == []
+    _table, written = repo.insert_rows.call_args_list[0].args
+    assert sorted(x["pr_number"] for x in written) == [9001, 9002]
+    assert repo.set_state.call_args.args[2:] == ("pr_cursor", "2026-11-20T12:00:00")
+
+    # A budget keeps the oldest PRs, so the cursor never passes one left unread.
+    since = datetime(2026, 11, 1)
+    with patch.object(forgejo, "get_client", return_value=_replay(routes, [])):
+        prs = await forgejo.merged_prs_since(API, "tok", since, max_prs=1, base="next")
+    assert [p.number for p in prs] == [9002]
+
+
+@pytest.mark.asyncio
+async def test_a_tie_at_the_pr_budget_is_read_with_the_rest_of_its_second() -> None:
+    # 9002 and 9003 were updated in the same second and the budget is one PR. The
+    # worker's cursor is the newest `updated_at` returned, and the next pass skips
+    # everything at or before it, so the cut keeps the tie whole.
+    rows = [
+        _pr(9001, "2026-11-20T12:00:00Z"),
+        _pr(9003, "2026-11-10T00:00:00Z"),
+        _pr(9002, "2026-11-10T00:00:00Z"),
+    ]
+    routes = {**_no_files(rows), **_paged(rows, 2)}
+    seen: list[int] = []
+    cursor: datetime | None = datetime(2026, 11, 1)
+    for _ in range(3):
+        with patch.object(forgejo, "get_client", return_value=_replay(routes, [])):
+            prs = await forgejo.merged_prs_since(API, "tok", cursor, max_prs=1, base="next")
+        if not prs:
+            break
+        seen += [p.number for p in prs]
+        cursor = max(p.updated_at for p in prs)
+    assert sorted(seen) == [9001, 9002, 9003]

@@ -132,33 +132,40 @@ async def merged_prs_since(
     base: str = "",
 ) -> list[MergedPR]:
     """PRs merged into `base` and updated after `since`, with files, oldest-updated
-    first: closed PRs newest update first (`sort=recentupdate`), stopping at the first
-    one at or before `since`, at most 10 pages, as `github.merged_prs_since` walks."""
-    collected: list[MergedPR] = []
+    first: closed PRs newest update first (`sort=recentupdate`) down to the first one
+    at or before `since`, then the oldest `max_prs` of those merged into `base`, plus
+    any updated in the same second as the last of them. The walk reads down to
+    `since` and keeps that tie, so the newest `updated_at` returned is a cursor that
+    no page-count cut and no tie leaves behind: the list has no branch filter, and a
+    walk cut at a page count could stop behind other branches' PRs. The paging is an
+    offset into a list that can change between two requests and has no `since`
+    filter, so a PR reopened while one walk is reading pages can be missed by that
+    walk; a later run reads it once it is closed again."""
+    found: list[tuple[datetime, dict[str, Any], datetime]] = []
     page = 1
-    while len(collected) < max_prs and page <= 10:
+    while True:
         prs, more = await _get_page(
             f"{repo}/pulls",
             token,
             {"state": "closed", "sort": "recentupdate", "limit": _PAGE_SIZE, "page": page},
         )
-        drained = False
         for pr in prs:
             updated = _parse_dt(pr.get("updated_at"))
             if since is not None and updated is not None and updated <= since:
-                drained = True
+                more = False
                 break
             merged = _merged_into(pr, base)
-            if merged is None:
-                continue
-            collected.append(await _hydrate_pr(repo, token, pr, merged, updated))
-            if len(collected) >= max_prs:
-                break
-        if drained or not more:
+            if merged is not None:
+                found.append((updated or merged, pr, merged))
+        if not more:
             break
         page += 1
-    collected.sort(key=lambda p: p.updated_at)
-    return collected
+    found.sort(key=lambda f: f[0])
+    if len(found) > max_prs:
+        # Keep the PRs updated in the same second as the last one kept: the cursor is
+        # that second, and the next pass skips every PR at or before it.
+        found = [f for f in found if f[0] <= found[max_prs - 1][0]]
+    return [await _hydrate_pr(repo, token, pr, m, u) for u, pr, m in found]
 
 
 async def merged_prs_back_to(
