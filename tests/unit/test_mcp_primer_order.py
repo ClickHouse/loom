@@ -51,9 +51,9 @@ def wired_caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 
 
 def _split(text: str) -> tuple[str, str]:
-    """The text before the profile and the profile."""
-    at = text.index("**My always-loaded context")
-    return text[:at], text[at:]
+    """The text before the profile and the profile, '' for a text that carries none."""
+    before, mark, profile = text.partition("**My always-loaded context")
+    return before, mark + profile
 
 
 @pytest.mark.parametrize(
@@ -171,10 +171,11 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     """The paragraph names only tools the mode lists: the two sentences of the full
     paragraph, one each, so each mode's text is shorter than it."""
     both, memory, code = (
-        # the profile follows the paragraph, in every mode but code
-        asyncio.run(mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile))
-        .partition("**My always-loaded context")[0]
-        .strip()
+        _split(
+            asyncio.run(
+                mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+            )
+        )[0].strip()
         for profile in ("plugin", "plugin-memory", "plugin-code")
     )
     assert both == f"{code} {memory}"
@@ -208,8 +209,8 @@ def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[
         )
 
     code = text("coding", "plugin-code")
-    assert code.startswith("Use Loom first for unchanged indexed code")
-    assert "be terse." not in code and "always-loaded context" not in code
+    assert " first for unchanged indexed code" in code and "loom_search" not in code
+    assert _split(code) == (code, "") and "be terse." not in code
     assert wired_caller == []  # no profile render, so no restricted-access check
     assert not mcp_primer.inlines_profile("coding", "plugin-code")
     for toolset, profile in (
