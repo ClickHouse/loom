@@ -248,7 +248,8 @@ record: the run and its usage counters.
   `LOOM_CODE_MAP_TOKEN_BUDGET` of 100 or more, the repo map; the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
   `LOOM_SESSION_BRIEF_PRIMER=on`); the collections line
-  (`LOOM_COLLECTIONS_LINE=off`); for a wiring whose MCP entry may list the
+  (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
+  a wiring whose MCP entry may list the
   conversation tools, the recording line, which states the owner's Record
   conversations switch; and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
@@ -283,6 +284,15 @@ record: the run and its usage counters.
   writes one when asked. The names and descriptions are their creators'
   words, so the list sits inside the recalled-data block. Silent with no
   collection, or when the server does not answer.
+- **loom-session-start, setup line.** In a checkout whose instruction file
+  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
+  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes,
+  one `Loom:` line says so and names the command, at most once a day for
+  each instruction file (a marker among the tmp state files, which the daily
+  sweep removes). The block names a code tool, so the line is the code plane's:
+  silent in memory mode and in a checkout no index holds, where setup writes
+  nothing, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
+  writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts
@@ -291,11 +301,21 @@ record: the run and its usage counters.
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules
   namespace) and injects, as additionalContext on the read's result or
-  before the edit, a heading the plugin writes, the server's text unchanged
-  inside a recalled-data block whose tags carry an id only this install can
-  compute, and after the block, in the plugin's words, how to remove a wrong
-  team rule and read rows left out (each only when the server's text ends
-  with that footer). The block costs no model request, and a file with no
+  before the edit, the server's text unchanged inside a recalled-data block
+  whose tags carry an id only this install can compute, and after the block,
+  in the plugin's words, how to remove a wrong team rule and read rows left
+  out (each only when the server's text ends with that footer). The block's
+  fixed text is its two tags, its note and the server's first line, which
+  names the file; the note names shared namespaces only when the block holds
+  a row of the team-rules namespace, and another member's row in the person's
+  own namespace does not add it. The person's rows are asked for by the
+  checkout's `repo:<id>` tags, the session scope's and each remote's (the
+  scope's id is one remote's, and which one follows the cached index match),
+  and not by the `project:` tag, so a row of another repository checked out
+  under the same folder name or `LOOM_PROJECT_NAME` is not served; a checkout
+  with no remote, and a folder outside git (where only an edit asks, by the
+  bare file name), asks by the `project:` tag. The block costs no model
+  request, and a file with no
   memory adds nothing. A read is Read's file, a Grep of one file, and in a
   shell command each file read whole or by a line range (`cat`, `sed -n`,
   `head`, `tail`, an awk NR range) or searched by name (`grep pattern file`),
@@ -312,7 +332,10 @@ record: the run and its usage counters.
   not asked about again, and costs no git call and no request. Before an
   edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
   not asked about again; an edit lookup the server did not answer counts for
-  the file's edits alone, so a read of it still asks.
+  the file's edits alone, so a read of it still asks. An empty answer counts
+  as asked, except while the checkout's last repository lookup is one the
+  server did not answer: the request then lacks the id of a fork's parent
+  that only the server names, so the file's next read or edit asks again.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (started as a hook of its own, the script ends
   its process by 2 s whatever hangs);
@@ -395,7 +418,23 @@ record: the run and its usage counters.
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. A search with no semantic leg (a server with no embedding
+  value instead. Under either gate one of the returned units must also be worth
+  carrying, because the model re-reads the pointers on every later request. In
+  Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a unit
+  counts when it is a definition (a function or method, a class, a named
+  symbol); the file's leading comments and imports and its module-level code do
+  not, and neither does any unit of a source file the index could not parse. A
+  unit of any other file counts: documentation, a notebook, a component file,
+  SQL, shell, configuration, and source the index reads as text (Kotlin, Ruby,
+  PHP, C#, Swift). A test counts only when the request asks for tests. The hook
+  reads that as the search ranking does: from every search term (a word or a
+  part of an identifier) of a request of at most 48 terms, and from the first 16
+  of a longer one, so an issue that names a test where the fault showed does not
+  ask for tests. A test is a file under a `test`, `tests`, `__tests__`, `spec`
+  or `specs` directory or with a test-style name, so source a framework keeps in
+  a directory named `test` and design documents in a directory named `specs`
+  count only when the request asks for tests.
+  A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the
@@ -576,8 +615,8 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
 | `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                    | the credential and the server                                                                   |
 | `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                    | identity; default from the token's claims (`coding` namespace)                                  |
-| `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                    | project name override; `namespace` makes the project the namespace                              |
-| `LOOM_REPO_REMOTE`                                                                                                                            | every hook                    | the remote the `repo:<id>` tag hashes                                                           |
+| `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                    | project name override (file memory is asked by repository); `namespace` makes it the namespace  |
+| `LOOM_REPO_REMOTE`                                                                                                                            | every hook                    | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone               |
 | `LOOM_MODE` (both), the `mode` option                                                                                                         | every hook, headers helper    | `both`, `memory` or `code`: the planes the session uses                                         |
 | `LOOM_CLIENT` (claude-code)                                                                                                                   | every hook                    | the client name when no argument names it                                                       |
 | `LOOM_HOOK_TIMEOUT_MS`, `LOOM_HOOK_EXIT_MS`                                                                                                   | every hook                    | request bound and exit grace overrides                                                          |
@@ -588,6 +627,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_CODE_MAP` (on), `LOOM_CODE_MAP_TOKEN_BUDGET` (0 = no map)                                                                               | session-start                 | the repo map                                                                                    |
 | `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                 | the task inbox line                                                                             |
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                 | the collections line                                                                            |
+| `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off                                                                                |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |

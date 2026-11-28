@@ -104,7 +104,8 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules = rules.strip()
     assert len(rules) <= 320 and "\n" not in rules
     for part in (
-        "Use `loom_code_edit_context` or `loom_code_grep` first for unchanged indexed code",
+        "Use `loom_code_edit_context` or `loom_code_search` or `loom_code_grep` first for "
+        "unchanged indexed code",
         "`loom_search` recalls saved memory",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
@@ -179,7 +180,9 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
         for profile in ("plugin", "plugin-memory", "plugin-code")
     )
     assert both == f"{code} {memory}"
-    assert code.startswith("Use `loom_code_edit_context` or `loom_code_grep` first")
+    assert code.startswith(
+        "Use `loom_code_edit_context` or `loom_code_search` or `loom_code_grep` first"
+    )
     assert "loom_search" not in code
     assert memory.startswith("`loom_search` recalls saved memory") and "loom_code" not in memory
 
@@ -235,9 +238,13 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     assert len(compact) < len(full)
     assert "repository bound to this connection" in rules
     assert "`loom_code_edit_context`" in rules
-    edit_read = "If the editor needs a local read first, start with one line near the edit."
-    assert edit_read in rules
-    assert edit_read in _split(full)[0]
+    # what an edit needs in context; every request of the connection carries these bytes
+    for text, following in ((rules, "Use `loom_code_search`"), (_split(full)[0], "Inspect a")):
+        pre_edit = text[text.index("Before editing, ") : text.index(following)]
+        assert pre_edit.endswith(
+            "; read a definition if replies omit its signature, docstring or edit lines. "
+        )
+        assert len(pre_edit.encode()) <= 156
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` to read known line ranges together" in rules
     assert "unindexed paths" in rules

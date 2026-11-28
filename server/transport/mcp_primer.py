@@ -703,8 +703,8 @@ def _coding_instructions(
         and (not compact or name in {"code.search", "code.grep", "code.read", "code.callers"})
     ]
     definition_hint = (
-        f"Before editing, use {tool['code.edit_context']} with a definition or literal clues. "
-        "If the editor needs a local read first, start with one line near the edit. "
+        f"Before editing, use {tool['code.edit_context']} with a definition or literal clues; "
+        "read a definition if replies omit its signature, docstring or edit lines. "
         if tool["code.edit_context"]
         else ""
     )

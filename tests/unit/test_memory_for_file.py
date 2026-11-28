@@ -222,6 +222,44 @@ async def test_a_link_read_that_fails_leaves_the_file_match_standing(
 
 
 @pytest.mark.asyncio
+async def test_links_are_read_from_the_repository_the_first_repo_tag_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.code.app import memory_links
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.store import code_links as store_links
+
+    # A fork and its upstream, both configured in the org, the fork first.
+    remotes = {"fork": "https://github.com/someone/app", "upstream": "https://github.com/acme/app"}
+    repos = [
+        SimpleNamespace(org="o", namespace=f"code-{name}", git_remote=remote, repo="")
+        for name, remote in remotes.items()
+    ]
+    read: list[list[str]] = []
+
+    async def no_links(org: str, trunks: list[str], *a: Any, **k: Any) -> list[dict[str, Any]]:
+        read.append(trunks)
+        return []
+
+    monkeypatch.setattr(memory_links, "configured_repos", lambda: repos)
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr(store_links, "for_paths", no_links)
+    fork, upstream = (repo_tag(r) for r in remotes.values())
+    # The plugins send the checkout's own repository first, then its other remotes.
+    for tags in ([upstream, fork], [fork, upstream], ["project:app", upstream, fork]):
+        request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", tags=tags)
+        assert await mff._linked(request, "src/a.cpp", ["ns"]) == {}
+    assert read == [["code-upstream"], ["code-fork"], ["code-upstream"]]
+    # A first repository that is not configured has no links, whatever the next one is.
+    unknown = MemoryForFileInput(
+        org="o", namespace="ns", path="src/a.cpp", tags=["repo:0000000000", upstream]
+    )
+    assert await mff._linked(unknown, "src/a.cpp", ["ns"]) == {} and len(read) == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("links_fail", [True, False])
 async def test_listing_rows_says_when_the_links_read_failed_and_keeps_the_file_match(
     monkeypatch: pytest.MonkeyPatch, links_fail: bool
