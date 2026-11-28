@@ -854,6 +854,9 @@ async def _backfill_batch_rounds(
                     await gather_or_cancel(
                         *(one(reads, p, sources[p]) for p in rnd if p in sources)
                     )
+                    # Written here so a failure is printed and counted. `__aexit__` then
+                    # finds nothing buffered; after a hold or a cancellation it is the
+                    # only write, and its failure ends the command.
                     try:
                         await reads.flush()
                     except Exception as e:  # noqa: BLE001 — counted below; the run reports it
