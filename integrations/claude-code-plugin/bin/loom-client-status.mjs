@@ -3,9 +3,11 @@
 import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { instructionStatus, missingBlockMessage, noBlockReason, setupMode } from "../lib/agent-instructions.mjs";
 import {
   agentMode,
   decodeTokenClaims,
+  gitToplevel,
   loomConfig,
   loomConfigPath,
   loomTokenPath,
@@ -19,6 +21,7 @@ import {
   entryIsFixed,
   helperEnvHidden,
   helperToken,
+  installMode,
   ranAsPlugin,
   sameServer,
   statusServerUrl,
@@ -63,6 +66,9 @@ export async function clientStatus({
   // The server an agent's exchange went to: the hooks' server, which may
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
+  // Where the checkout's instruction block stands (`instructionStatus`);
+  // unset outside a checkout and where setup writes no block.
+  instructions,
   fetchImpl = fetch,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -151,6 +157,11 @@ export async function clientStatus({
     stranded ? "WARN" : "PASS",
     stranded ? `${stranded} capture job(s) older than ten minutes in ${tempDirectory}` : "no stale capture jobs",
   );
+  if (instructions) {
+    const { file, state, client } = instructions;
+    if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block`);
+    else add("instructions", "WARN", missingBlockMessage(file, state, client));
+  }
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
@@ -167,6 +178,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
   const fixed = entryIsFixed();
   const envHidden = helperEnvHidden(process.env, ranAsPlugin());
   const config = loomConfig();
+  const root = gitToplevel(process.cwd());
   const result = await clientStatus({
     serverUrl: fixed ? resolveServerUrl() : statusServerUrl(),
     token,
@@ -175,6 +187,10 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     mcpToken: envHidden ? helperToken(config.token) : undefined,
     configUrl: envHidden && String(config.token || "").trim() ? config.url : "",
     exchangeUrl: resolveServerUrl(),
+    instructions:
+      root && !noBlockReason(root, setupMode(process.env, installMode()))
+        ? instructionStatus(root, fixed ? "codex" : "claude-code")
+        : undefined,
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.exitCode = 1;
