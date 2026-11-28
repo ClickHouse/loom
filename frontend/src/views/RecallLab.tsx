@@ -279,6 +279,7 @@ interface RecallRow {
   keyword: boolean;
   writer: SearchWriter;
   hit?: SearchHit;
+  version?: string; // the keyword row's revision, which a ranked hit must match to merge into it
 }
 
 // Writer lookups a search runs at once.
@@ -543,6 +544,7 @@ export function RecallLab() {
               keyword: entry !== undefined,
               writer: row,
               hit,
+              version: entry?.version_text,
             };
           }),
         );
@@ -559,10 +561,13 @@ export function RecallLab() {
             setRows((cur) => {
               const mine = cur?.find((x) => x.id === id);
               if (!cur || !mine) return cur;
-              // The keyword row that holds the hit gains its score and evidence.
-              if (cur.some((x) => x.id === named))
+              // The keyword row that holds the hit's revision gains its score and evidence; a row
+              // showing another revision stays as it is, and the hit keeps its own row and text.
+              const held = cur.find((x) => x.id === named);
+              if (held && held.version === mine.hit?.version_text)
                 return cur.filter((x) => x.id !== id).map((x) => (x.id === named ? { ...x, hit: mine.hit } : x));
-              return cur.map((x) => (x.id === id ? { ...x, id: named, writer: { ...x.writer, ...writer } } : x));
+              const rowId = held ? id : named;
+              return cur.map((x) => (x.id === id ? { ...x, id: rowId, writer: { ...x.writer, ...writer } } : x));
             });
           }
         };

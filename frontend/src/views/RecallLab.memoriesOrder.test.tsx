@@ -143,6 +143,33 @@ describe("Recall Lab and the Memories list", () => {
     await waitFor(() => expect(screen.getByText("0.900")).toBeTruthy());
   });
 
+  it("keeps a legacy hit with its own text when the keyword row shows another revision", async () => {
+    const held = { ...entry("older_azure"), user_id: "u", session_id: "s", version_text: "v2" };
+    held.value = "Azure cache uses provider B";
+    const page = { entries: [held], total: 1, today: 0, truncated: false };
+    vi.mocked(listMemories).mockResolvedValueOnce(page);
+    vi.mocked(listMemories).mockResolvedValueOnce(page);
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [
+        {
+          ...hit("older_azure", 0.9),
+          content_excerpt: "Azure cache uses provider A",
+          version_text: "v1",
+          user_id: undefined,
+          session_id: undefined,
+        },
+      ],
+      embedding_model: "m",
+    });
+    useStore.setState({ view: "recall" });
+    render(<RecallLab />);
+    await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
+    await screen.findByText("Azure cache uses provider B", {}, { timeout: 3000 });
+    await waitFor(() => expect(screen.getByText("Azure cache uses provider A")).toBeTruthy());
+    expect(screen.getAllByText("older_azure")).toHaveLength(2);
+    expect(screen.getAllByText("0.900")).toHaveLength(1); // the score stays on the ranked hit's own row
+  });
+
   it("keeps a legacy hit that another writer's row of the same key holds", async () => {
     const held = { ...entry("older_azure"), user_id: "u", session_id: "s" };
     const other = { ...entry("older_azure"), user_id: "v", session_id: "t" };
