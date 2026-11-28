@@ -81,9 +81,8 @@ async function main() {
   const decision = decideAudit(state, 2 * requestTimeoutMs());
   if (decision.cache !== state) writeJsonFile(cp, decision.cache);
   const line = decision.audit ? await verdict(payload, token) : decision.line;
-  const out = healthPayload(line);
-  if (out) process.stdout.write(JSON.stringify(out) + "\n");
   scheduleExit(0);
+  return healthPayload(line);
 }
 
 runHookMain(main);

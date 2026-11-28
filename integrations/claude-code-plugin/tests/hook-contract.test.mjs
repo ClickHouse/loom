@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
-import { RECORDERS } from "../hooks/loom-record.mjs";
+import { RECORDERS, WAITED } from "../hooks/loom-record.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
@@ -47,10 +47,14 @@ function wiredGeneric() {
   });
 }
 
-/** [{event, script}] for every script the recording launcher runs: Codex and
- *  a hand-wired client start each of them as a hook of its own. */
+/** [{event, script}] for every script the launcher runs, the recording ones
+ *  and those the host waits for: Codex and a hand-wired client start each of
+ *  them as a hook of its own. */
 function recorded() {
-  return Object.entries(RECORDERS).flatMap(([event, names]) => names.map((name) => ({ event, script: `${name}.mjs` })));
+  const waited = Object.entries(WAITED).map(([event, rows]) => [event, rows.map((row) => row.script)]);
+  return [...Object.entries(RECORDERS), ...waited].flatMap(([event, names]) =>
+    names.map((name) => ({ event, script: `${name}.mjs` })),
+  );
 }
 
 const HOOKS = [...wired(), ...recorded()];
