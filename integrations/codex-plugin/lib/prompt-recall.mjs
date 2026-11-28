@@ -255,8 +255,7 @@ export function blockId(text, key = recallKey === undefined ? (recallKey = loadR
  *  tags carry an id derived from the text under a secret (blockId), and the note
  *  says only the close tag with that id ends the block: stored text cannot know
  *  it, so it cannot write the block's end. The tag name inside the text is also
- *  rewritten (neutraliseTagName). `shared: false` leaves the note's clause on
- *  shared namespaces out: a file's block that holds no team row passes it. */
+ *  rewritten (neutraliseTagName). `shared: false`: the note names no shared namespace. */
 export function recalledDataBlock(text, { shared = true } = {}) {
   const body = neutraliseTagName(text);
   const id = blockId(body);

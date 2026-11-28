@@ -56,6 +56,7 @@ import {
 import {
   READ_FILES_PER_CALL,
   READ_LOOKUP_TIMEOUT_MS,
+  checkoutRepoIds,
   contextPayload,
   decideInject,
   lookupFileContext,
@@ -140,9 +141,12 @@ async function afterRead(payload, token) {
 
   const scope = resolveScope(cwd);
   const entry = readCache(root);
+  const repoIds = checkoutRepoIds(scope, cwd);
   const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
   const answers = await Promise.all(
-    unseen.map(({ rel }) => lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, post: postBounded, bound })),
+    unseen.map(({ rel }) =>
+      lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, post: postBounded, bound }),
+    ),
   );
   // An empty answer is also an answer for this session. An unanswered file
   // stays unseen: its next read, or its edit, asks again.
@@ -183,6 +187,7 @@ async function beforeEdit(payload, token) {
     rel,
     tokenBudget: TOKENS,
     entry,
+    repoIds: checkoutRepoIds(scope, cwd),
     post: postBounded,
     bound: { token, serverUrl: resolveServerUrl() },
   });

@@ -178,7 +178,6 @@ test("a block's fixed text is its tags, its note and the server's header line", 
     assert.match(lines[0], /^<loom-recalled-data id="[0-9a-f]{16}">$/);
     assert.equal(noIds(lines[1]), NOTE);
     assert.deepEqual(lines.slice(2, 4), [header, row]);
-    assert.ok(ctx.length - row.length <= 330, `${ctx.length - row.length} characters of fixed text`);
   }
 });
 

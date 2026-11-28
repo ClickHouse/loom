@@ -11,13 +11,15 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { forFileBody } from "../lib/file-context.mjs";
+import { checkoutRepoIds, forFileBody } from "../lib/file-context.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
 const ACME = "https://github.com/acme/app.git";
 const OTHER = "https://github.com/other/app.git";
+const FORK = "https://github.com/someone/app.git";
 const tagOf = (remote) => `repo:${repoIdentity(remote).id}`;
 
 /** A folder `<base>/<name>` holding README.md: a checkout with one commit when
@@ -97,14 +99,36 @@ async function withDirs(fn) {
   }
 }
 
-test("forFileBody: the repository's tag alone when the scope has a repository, else the scope's tags", () => {
+test("forFileBody: the checkout's repository tags when it has any, else the scope's tags", () => {
   const scope = { org: "o", namespace: "me", tags: ["project:app", "repo:abc"], repo: { id: "abc" } };
-  assert.deepEqual(forFileBody(scope, "a.py", 300, null).tags, ["repo:abc"]);
-  assert.deepEqual(forFileBody({ ...scope, tags: ["project:app"], repo: null }, "a.py", 300, null).tags, [
+  assert.deepEqual(forFileBody(scope, "a.py", 300, null, ["abc", "def"]).tags, ["repo:abc", "repo:def"]);
+  assert.deepEqual(forFileBody({ ...scope, tags: ["project:app"], repo: null }, "a.py", 300, null, []).tags, [
     "project:app",
   ]);
   // LOOM_PROJECT_SCOPE=namespace: the folder is the namespace and never a tag.
-  assert.deepEqual(forFileBody({ ...scope, tags: [], repo: null }, "a.py", 300, null).tags, []);
+  assert.deepEqual(forFileBody({ ...scope, tags: [], repo: null }, "a.py", 300, null, []).tags, []);
+});
+
+test("checkoutRepoIds: the scope's id and each remote's, the scope's first; none without a repository", async () => {
+  await withDirs(async (base) => {
+    const dir = folder(base, "app", FORK);
+    execFileSync("git", ["remote", "add", "acme", ACME], { cwd: dir });
+    execFileSync("git", ["remote", "add", "mirror", "git@github.com:Acme/App.git"], { cwd: dir });
+    const id = (remote) => repoIdentity(remote).id;
+    assert.deepEqual(checkoutRepoIds({ repo: repoIdentity(ACME) }, dir), [id(ACME), id(FORK)]);
+    assert.deepEqual(checkoutRepoIds({ repo: repoIdentity(FORK) }, dir), [id(FORK), id(ACME)]);
+    assert.deepEqual(checkoutRepoIds({ repo: null }, dir), []);
+    process.env.LOOM_REPO_REMOTE = OTHER;
+    try {
+      assert.deepEqual(checkoutRepoIds({ repo: repoIdentity(OTHER) }, dir), [id(OTHER)], "the one remote it names");
+    } finally {
+      delete process.env.LOOM_REPO_REMOTE;
+    }
+    for (let i = 0; i < 16; i++) {
+      execFileSync("git", ["remote", "add", `r${i}`, `https://github.com/r${i}/app.git`], { cwd: dir });
+    }
+    assert.equal(checkoutRepoIds({ repo: repoIdentity(FORK) }, dir).length, 16, "the op takes 16 tags");
+  });
 });
 
 test("two repositories checked out under one folder name do not share file memory", async () => {
@@ -165,6 +189,72 @@ test("with no repository identity the folder's tag is what the hook asks by", as
       } finally {
         tagged.close();
       }
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+/** Write the checkout's shared repository cache entry, as a hook's index lookup does. */
+function cacheEntry(dir, tmp, entry) {
+  fs.writeFileSync(cachePathFor(dir, tmp), JSON.stringify({ ts: Date.now(), ...entry }));
+}
+const UNANSWERED = { indexed: false, unresolved: true };
+
+test("the repository id moving with the cached index match does not hide the checkout's rows", async () => {
+  await withDirs(async (base, tmp) => {
+    // The scope's id is acme's while the index match is cached and the other remote's
+    // once a lookup the server did not answer replaces the entry: the index matched a
+    // third remote, or matched origin beside an `upstream` remote. A row carries the id
+    // of the moment it was written.
+    const third = folder(base, "third/app", FORK);
+    execFileSync("git", ["remote", "add", "acme", ACME], { cwd: third });
+    const both = folder(base, "both/app", ACME);
+    execFileSync("git", ["remote", "add", "upstream", FORK], { cwd: both });
+    const cases = [
+      [third, { indexed: true, repo: "acme/app", matchedVia: "remote:acme" }, [tagOf(ACME), tagOf(FORK)]],
+      [both, { indexed: true, repo: "acme/app", matchedVia: "origin" }, [tagOf(ACME), tagOf(FORK)]],
+    ];
+    for (const [dir, indexed, cachedTags] of cases) {
+      for (const written of [tagOf(ACME), tagOf(FORK)]) {
+        const srv = await loom([{ path: "README.md", tags: ["project:app", written] }]);
+        try {
+          cacheEntry(dir, tmp, indexed);
+          const cached = await hook(dir, tmp, srv.url, "PreToolUse", { ...edit(dir), session_id: `c${written}` });
+          cacheEntry(dir, tmp, UNANSWERED);
+          const after = await hook(dir, tmp, srv.url, "PreToolUse", { ...edit(dir), session_id: `u${written}` });
+          assert.match(cached, /anchored to README\.md/);
+          assert.match(after, /anchored to README\.md/);
+          assert.deepEqual(
+            srv.bodies.map((b) => b.tags),
+            [cachedTags, [tagOf(FORK), tagOf(ACME)]],
+          );
+        } finally {
+          srv.close();
+        }
+      }
+    }
+  });
+});
+
+test("a fork matched through the server's fork_of row is asked for by the parent's id and its own", async () => {
+  await withDirs(async (base, tmp) => {
+    const fork = folder(base, "app", FORK);
+    // One row written under the cached match, one before any lookup answered.
+    const srv = await loom([
+      { path: "README.md", tags: ["project:app", tagOf(ACME)] },
+      { path: "README.md", tags: ["project:app", tagOf(FORK)] },
+    ]);
+    try {
+      cacheEntry(fork, tmp, { indexed: true, repo: "acme/app", matchedVia: "fork_of" });
+      assert.match(await hook(fork, tmp, srv.url, "PreToolUse", edit(fork)), /anchored to README\.md/);
+      // The parent is not a remote of the checkout: only the server's answer names it.
+      cacheEntry(fork, tmp, UNANSWERED);
+      await hook(fork, tmp, srv.url, "PreToolUse", { ...edit(fork), session_id: "unanswered" });
+      assert.deepEqual(
+        srv.bodies.map((b) => b.tags),
+        [[tagOf(ACME), tagOf(FORK)], [tagOf(FORK)]],
+      );
     } finally {
       srv.close();
     }

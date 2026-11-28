@@ -8,7 +8,7 @@
 // session should cost one lookup, not ten.
 
 import path from "node:path";
-import { commandText, normalizeToolName, patchFiles, pathUnder } from "./loom-client.mjs";
+import { commandText, git, normalizeToolName, patchFiles, pathUnder, repoIdentity } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { parseBashBulkSegments } from "./shell-command.mjs";
 
@@ -245,14 +245,33 @@ export function teamRulesNamespace(entry, scope) {
   return ns;
 }
 
+// The most tags one memory.for_file request takes (server/memory/api/models_for_file.py).
+const FOR_FILE_TAGS_MAX = 16;
+
+/** The ids a row written from this checkout can carry as `repo:<id>`: the scope's
+ *  and each remote's. The scope's id is one remote's, and which one moves with
+ *  the shared cache entry (resolveRemote: the indexed match while one is cached,
+ *  else `upstream`, else `origin`), so a row carries the id of the moment it was
+ *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository. */
+export function checkoutRepoIds(scope, cwd) {
+  if (!scope.repo) return [];
+  if ((process.env.LOOM_REPO_REMOTE || "").trim()) return [scope.repo.id];
+  const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
+    .split("\n")
+    .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
+    .filter(Boolean);
+  return [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+}
+
 /** The `memory.for_file` body: the person's namespace, plus the team one. The
  *  server's tag filter is any-of, so the person's rows are asked for by the
- *  repository's `repo:<id>` tag alone: the folder's `project:` tag beside it
- *  would also admit the rows of another repository checked out under the same
- *  folder name. A checkout with no remote, and a folder outside git, has no
- *  repository identity and asks by the scope's own tags (the folder's). */
-export function forFileBody(scope, rel, tokenBudget, entry) {
-  const tags = scope.repo ? [`repo:${scope.repo.id}`] : scope.tags;
+ *  checkout's `repo:<id>` tags (`repoIds`, from checkoutRepoIds) and not the
+ *  folder's `project:` tag, which would also admit the rows of another
+ *  repository checked out under the same folder name. A checkout with no
+ *  remote, and a folder outside git, has no repository identity and asks by
+ *  the scope's own tags (the folder's). */
+export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
+  const tags = repoIds.length ? repoIds.map((id) => `repo:${id}`) : scope.tags;
   const body = { org: scope.org, namespace: scope.namespace, path: rel, tags, token_budget: tokenBudget };
   const team = teamRulesNamespace(entry, scope);
   if (team) body.extra_namespaces = [team];
@@ -264,8 +283,8 @@ export function forFileBody(scope, rel, tokenBudget, entry) {
  * nothing about the file, null when it did not answer — this hook never
  * errors. `post` is injectable for tests.
  */
-export async function lookupFileContext({ scope, rel, tokenBudget, entry, post, bound = {} }) {
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry), bound);
+export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, post, bound = {} }) {
+  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), bound);
   if (!res) return null;
   return res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
 }
