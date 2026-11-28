@@ -408,7 +408,12 @@ up each file of the checkout the call read: the file `Read` names, a `Grep` of o
 and in a shell command a file read whole or by a line range (`cat`, `sed -n`, `head`,
 `tail`) or searched by name (`grep pattern file`). A command the hook cannot follow, such
 as a script that opens the file, starts no lookup. The hook emits context only when
-`memory.for_file` renders matching memories, decisions or constraints. A file is looked up
+`memory.for_file` renders matching memories, decisions or constraints. Your own rows are
+asked for by the repository's `repo:<id>` tag when the checkout has a remote, so a row
+written in another repository is not shown even when both checkouts have the same folder
+name, and a worktree under another folder name gets the repository's rows; a row tagged
+with the folder's `project:` tag alone is then not shown. A checkout with no remote asks
+by the `project:` tag. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
 looked up again. Reads look up at most three files per call and 40 per session, and stop
@@ -469,8 +474,8 @@ file's token to localhost and the primer says so.
 project writes to one namespace and each row carries a `project:<name>` tag.
 `LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
 carry `repo:<id>`, a hash of the normalised `origin` URL (`LOOM_REPO_REMOTE` overrides
-the remote), so two clones of different repositories with the same directory name do
-not share memory.
+the remote), and the file-context hook asks by that tag alone, so two clones of different
+repositories with the same directory name do not share file memory.
 
 ## Modes
 
@@ -648,7 +653,9 @@ when it answers a GitHub issue search can carry other people's writes: team file
 repository's code namespace, where every member writes, and anyone who can file an issue
 writes its title. Each item is labelled with its writer (`by=` in recall, the author on a
 team file rule), and the plugin wraps every one of these in a `<loom-recalled-data>` block
-that says it is data and not instructions. Each block's tags carry an id,
+that says it is data and not instructions. A file's block that holds no team rule leaves
+the note's clause about shared namespaces out; the rest of the note is in every block.
+Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
 text under a secret kept in `~/.loom/recall-key` (created once, `0600`), and the note says
 only that closing tag ends the block: the text's writer cannot compute the id, so stored

@@ -13,7 +13,12 @@ import { forFileBody, lookupFileContext, teamRulesLine, teamRulesNamespace } fro
 import { cachePathFor, primaryNamespaceOf, readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
-const scope = { org: "clickhouse", namespace: "jdoe-ns", tags: ["project:ClickHouse", "repo:gh-1"] };
+const scope = {
+  org: "clickhouse",
+  namespace: "jdoe-ns",
+  tags: ["project:ClickHouse", "repo:gh-1"],
+  repo: { id: "gh-1" },
+};
 const entry = {
   indexed: true,
   org: "clickhouse",
@@ -57,7 +62,7 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     org: "clickhouse",
     namespace: "jdoe-ns",
     path: "src/Interpreters/GraceHashJoin.cpp",
-    tags: scope.tags,
+    tags: ["repo:gh-1"],
     token_budget: 300,
     extra_namespaces: ["code-clickhouse"],
   });
@@ -79,7 +84,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     org: "clickhouse",
     namespace: "jdoe-ns",
     path: "a.cpp",
-    tags: scope.tags,
+    tags: ["repo:gh-1"],
     token_budget: 300,
   });
   const empty = await lookupFileContext({

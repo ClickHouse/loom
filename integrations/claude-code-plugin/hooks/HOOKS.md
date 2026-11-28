@@ -291,11 +291,17 @@ record: the run and its usage counters.
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules
   namespace) and injects, as additionalContext on the read's result or
-  before the edit, a heading the plugin writes, the server's text unchanged
-  inside a recalled-data block whose tags carry an id only this install can
-  compute, and after the block, in the plugin's words, how to remove a wrong
-  team rule and read rows left out (each only when the server's text ends
-  with that footer). The block costs no model request, and a file with no
+  before the edit, the server's text unchanged inside a recalled-data block
+  whose tags carry an id only this install can compute, and after the block,
+  in the plugin's words, how to remove a wrong team rule and read rows left
+  out (each only when the server's text ends with that footer). The block's
+  fixed text is its two tags, its note and the server's first line, which
+  names the file; the note names shared namespaces only when the block holds
+  a team row. The person's rows are asked for by the repository's `repo:<id>`
+  tag alone, so a row of another repository checked out under the same folder
+  name is not served; a checkout with no remote, and a folder outside git
+  (where only an edit asks, by the bare file name), asks by the folder's
+  `project:` tag. The block costs no model request, and a file with no
   memory adds nothing. A read is Read's file, a Grep of one file, and in a
   shell command each file read whole or by a line range (`cat`, `sed -n`,
   `head`, `tail`, an awk NR range) or searched by name (`grep pattern file`),

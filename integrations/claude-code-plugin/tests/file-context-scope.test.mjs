@@ -1,0 +1,172 @@
+// loom-file-context asks for a file's memory by the repository, not by the
+// checkout's folder name: the real hook, started as the host starts it, in
+// real checkouts, against a server that filters rows by tag the way
+// memory.for_file does (any-of).
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { forFileBody } from "../lib/file-context.mjs";
+import { repoIdentity } from "../lib/loom-client.mjs";
+import { hostEnv } from "./host-env.mjs";
+
+const HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
+const ACME = "https://github.com/acme/app.git";
+const OTHER = "https://github.com/other/app.git";
+const tagOf = (remote) => `repo:${repoIdentity(remote).id}`;
+
+/** A folder `<base>/<name>` holding README.md: a checkout with one commit when
+ *  `remote` is not null (and that remote as `origin` when it is a URL). */
+function folder(base, name, remote) {
+  const dir = path.join(base, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "README.md"), "# app\n");
+  if (remote === null) return dir;
+  const git = (...a) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "c");
+  if (remote) git("remote", "add", "origin", remote);
+  return dir;
+}
+
+/** A fake Loom holding `rows` ({path, tags}) in the caller's namespace: a row
+ *  is served when the request's tag list is empty or shares a tag with it.
+ *  `bodies` lists the memory.for_file requests. */
+async function loom(rows) {
+  const bodies = [];
+  const srv = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = raw ? JSON.parse(raw) : {};
+      if (req.url === "/v1/memory.for_file") bodies.push(body);
+      const tags = body.tags || [];
+      const hits = rows.filter((r) => r.path === body.path && (!tags.length || tags.some((t) => r.tags.includes(t))));
+      const rendered = hits.length ? `Loom: 1 memory anchored to ${body.path} — read before editing:\n- k: v` : "";
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ total: hits.length, rendered }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  return { bodies, url: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() };
+}
+
+/** The text the hook adds for `payload` in `dir` ("" for none). */
+function hook(dir, tmp, url, event, payload, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [HOOK, event], {
+      cwd: dir,
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: tmp,
+        TMPDIR: tmp,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: "t",
+        LOOM_ORG: "o",
+        LOOM_NAMESPACE: "me",
+        ...env,
+      }),
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.on("close", (code) => {
+      assert.equal(code, 0);
+      resolve(out.trim() ? JSON.parse(out).hookSpecificOutput.additionalContext : "");
+    });
+    child.stdin.end(JSON.stringify({ session_id: "s", cwd: dir, ...payload }));
+  });
+}
+
+const edit = (dir) => ({ tool_name: "Edit", tool_input: { file_path: path.join(dir, "README.md") } });
+const read = (dir) => ({ tool_name: "Read", tool_input: { file_path: path.join(dir, "README.md") } });
+
+/** Run `fn(base, tmp)` in two fresh directories, removed afterwards. */
+async function withDirs(fn) {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-fc-scope-")));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-fc-scope-tmp-")));
+  try {
+    await fn(base, tmp);
+  } finally {
+    for (const d of [base, tmp]) fs.rmSync(d, { recursive: true, force: true });
+  }
+}
+
+test("forFileBody: the repository's tag alone when the scope has a repository, else the scope's tags", () => {
+  const scope = { org: "o", namespace: "me", tags: ["project:app", "repo:abc"], repo: { id: "abc" } };
+  assert.deepEqual(forFileBody(scope, "a.py", 300, null).tags, ["repo:abc"]);
+  assert.deepEqual(forFileBody({ ...scope, tags: ["project:app"], repo: null }, "a.py", 300, null).tags, [
+    "project:app",
+  ]);
+  // LOOM_PROJECT_SCOPE=namespace: the folder is the namespace and never a tag.
+  assert.deepEqual(forFileBody({ ...scope, tags: [], repo: null }, "a.py", 300, null).tags, []);
+});
+
+test("two repositories checked out under one folder name do not share file memory", async () => {
+  await withDirs(async (base, tmp) => {
+    const acme = folder(base, "one/app", ACME);
+    const other = folder(base, "two/app", OTHER);
+    // What a session in acme/app wrote: the folder's tag and the repository's.
+    const srv = await loom([{ path: "README.md", tags: ["project:app", tagOf(ACME)] }]);
+    try {
+      assert.match(await hook(acme, tmp, srv.url, "PreToolUse", edit(acme)), /anchored to README\.md/);
+      assert.equal(await hook(other, tmp, srv.url, "PreToolUse", edit(other)), "", "another repository's row");
+      assert.deepEqual(
+        srv.bodies.map((b) => b.tags),
+        [[tagOf(ACME)], [tagOf(OTHER)]],
+      );
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+test("a worktree of the repository under another folder name gets its file memory", async () => {
+  await withDirs(async (base, tmp) => {
+    const acme = folder(base, "app", ACME);
+    const tree = path.join(base, "app-review");
+    execFileSync("git", ["worktree", "add", "-q", tree], { cwd: acme, stdio: "ignore" });
+    const srv = await loom([{ path: "README.md", tags: ["project:app", tagOf(ACME)] }]);
+    try {
+      assert.match(await hook(tree, tmp, srv.url, "PostToolUse", read(tree)), /anchored to README\.md/);
+      assert.deepEqual(srv.bodies[0].tags, [tagOf(ACME)]);
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+test("with no repository identity the folder's tag is what the hook asks by", async () => {
+  await withDirs(async (base, tmp) => {
+    const local = folder(base, "local/app", ""); // a checkout with no remote
+    const plain = folder(base, "plain/app", null); // not a git checkout
+    const srv = await loom([{ path: "README.md", tags: ["project:app"] }]);
+    try {
+      assert.match(await hook(local, tmp, srv.url, "PostToolUse", read(local)), /anchored to README\.md/);
+      // Outside git a read starts no lookup; an edit asks by the bare file name.
+      assert.equal(await hook(plain, tmp, srv.url, "PostToolUse", read(plain)), "");
+      assert.match(await hook(plain, tmp, srv.url, "PreToolUse", edit(plain)), /anchored to README\.md/);
+      assert.deepEqual(
+        srv.bodies.map((b) => [b.path, b.tags]),
+        [
+          ["README.md", ["project:app"]],
+          ["README.md", ["project:app"]],
+        ],
+      );
+      // A row a checkout with a remote wrote is not this folder's.
+      const tagged = await loom([{ path: "README.md", tags: ["project:other", tagOf(ACME)] }]);
+      try {
+        assert.equal(await hook(local, tmp, tagged.url, "PreToolUse", edit(local)), "");
+      } finally {
+        tagged.close();
+      }
+    } finally {
+      srv.close();
+    }
+  });
+});
