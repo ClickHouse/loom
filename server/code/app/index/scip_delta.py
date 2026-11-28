@@ -272,6 +272,10 @@ async def apply_delta(
             reading = False
             if batch is None:
                 break
+            # a skipped path keeps its rows, deleted or not (the full run's rule)
+            batch = [f for f in batch if not (f.deleted and f.path in skipped_paths)]
+            if not batch:
+                continue
             refreshed.update(f.path for f in batch)
             await _apply_files(repo, org, ns, delta.commit, batch, stats)
             del batch  # freed before the next round is read
