@@ -100,7 +100,8 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
 
 
 def write_failed(counters: dict[str, int]) -> str:
-    """Why a batch a failed write left rows out of stops its run, "" when none did."""
+    """The reason a batch stops its run when a failed write left rows out of it, else
+    ""."""
     return "a write failed" if unwritten(counters) else ""
 
 
