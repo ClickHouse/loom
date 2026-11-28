@@ -751,7 +751,8 @@ and applies them itself when all of these hold:
 The revision is one `memory.update_by_id` write on the hash of the text the edits were
 planned for, so a memory rewritten in the meantime is left alone. The write reads the
 memory again under its key's lock, and one pinned, verified, attested or no longer
-`active` since the pass read it keeps its text. It runs that write's
+`active` since the pass read it keeps its text. A revision that fails, or that another
+conditional write kept from the key's lock, is tried again by a later pass. It runs that write's
 blacklist and conflict checks, embeds the new text and closes the facts the old value
 stated, as any revision does. Nobody asked for it, so it changes that memory alone. It is
 not written where a caller's revision would do more: the conflict check finds the revised
