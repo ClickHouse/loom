@@ -1622,7 +1622,8 @@ class CodeSettings(BaseModel):
     code_ingest_round_model_concurrency: int = Field(default=16, ge=1, le=128)
     # Buffered rows at which an ingest round writes a table early. A round writes one
     # INSERT per table, flushed when a read could see the rows, at this row count, or
-    # at round end.
+    # at round end. Also the most vectors a backfill round reads at once from the
+    # namespace it copies them from; a round with more reads them per file.
     code_ingest_round_write_rows: int = Field(default=2000, ge=1, le=100_000)
     # --- bot authors -----------------------------------------------------------
     # Comma-separated GitHub logins of autonomous agents that author pull requests
@@ -1639,7 +1640,9 @@ class CodeSettings(BaseModel):
     code_fusion_signals: bool = True
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
-    # first 512 cleaned words embed). Under the cap nothing changes. 0 = off.
+    # first 512 cleaned words embed, and a test or documentation word asks for
+    # tests or docs only among the first 16 lexemes). Under the cap nothing
+    # changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
     # decay^excess before the cut; a file's best unit never decays. 0 = off.

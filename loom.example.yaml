@@ -1951,7 +1951,8 @@ settings:
 
   # Buffered rows at which an ingest round writes a table early. A round writes one
   # INSERT per table, flushed when a read could see the rows, at this row count, or at
-  # round end. [restart]
+  # round end. Also the most vectors a backfill round reads at once from the namespace
+  # it copies them from; a round with more reads them per file. [restart]
   # code_ingest_round_write_rows: 2000
 
   # --- bot authors ---
@@ -1974,7 +1975,8 @@ settings:
 
   # Long-question trim: past this many lexemes the question is treated as an issue body
   # (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words
-  # embed). Under the cap nothing changes. 0 = off. [restart]
+  # embed, and a test or documentation word asks for tests or docs only among the first
+  # 16 lexemes). Under the cap nothing changes. 0 = off. [restart]
   # code_search_query_max_tokens: 48
 
   # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by

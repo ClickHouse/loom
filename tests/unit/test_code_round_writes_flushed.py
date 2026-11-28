@@ -198,6 +198,8 @@ async def test_a_held_batch_keeps_the_rows_a_failed_write_left_out() -> None:
         git_dir="repo.git",
         head="a" * 40,
         counters=counters,
+        embedding_model="",
+        reuse_from="",
     )
     assert "switched off" in held
     assert code_backfill.unwritten(counters) == {"code_edges": 1}

@@ -225,6 +225,9 @@ class _Run:
             git_dir=self.cfg.git_dir,
             head=self.head,
             counters=self.counters,
+            embedding_model=self.model_name,
+            # Only an embedding run asks the reuse namespace for vectors.
+            reuse_from=self.cfg.embed_reuse_from if self.embedder is not None else "",
         )
         return held or write_failed(self.counters)
 
@@ -265,6 +268,8 @@ class _Run:
             git_dir=self.cfg.git_dir,
             head=self.head,
             counters=self.edges,
+            embedding_model=self.model_name,
+            edges_only=True,
         )
         return write_failed(self.edges)
 
@@ -762,6 +767,8 @@ async def _held_batch(
     git_dir: str,
     head: str,
     counters: dict[str, int],
+    embedding_model: str,
+    reuse_from: str,
 ) -> str:
     """One cursor batch as the org's model calls, so its switch applies to them;
     "" once written, else why the switch held it (the cursor stays). The rows its
@@ -779,6 +786,8 @@ async def _held_batch(
                 git_dir=git_dir,
                 head=head,
                 counters=counters,
+                embedding_model=embedding_model,
+                reuse_from=reuse_from,
             )
     except customer.HOLDS as e:
         return str(e)
@@ -797,6 +806,9 @@ async def _backfill_batch_rounds(
     git_dir: str,
     head: str,
     counters: dict[str, int],
+    embedding_model: str = "",
+    reuse_from: str = "",
+    edges_only: bool = False,
 ) -> None:
     """One cursor batch of the CLI backfill in rounds of
     `code_ingest_round_files`: the round's sources
@@ -806,6 +818,9 @@ async def _backfill_batch_rounds(
     the parse it already holds. A per-file `live_symbols_for_path` read is one
     whole-namespace-slice scan per file (~1 s, growing with the branch), which
     caps a 50k-file release branch at ~2 files/s whatever `--concurrency`.
+    With `embedding_model` the round also reads its chunk index, a refused path's
+    rows and, from `reuse_from`, the vectors its new files copy, once each; the
+    edge pass (`edges_only`) reads no chunk but a refused path's.
     Round size 0 keeps the per-file reads (the wrapper then only delegates).
 
     The rows a round's failed writes left out are added to `counters` as the round
@@ -827,7 +842,13 @@ async def _backfill_batch_rounds(
             try:
                 async with reads:
                     if size > 0:
-                        await reads.prefetch(sources, denylist)
+                        await reads.prefetch(
+                            sources,
+                            denylist,
+                            embedding_model=embedding_model,
+                            edges_only=edges_only,
+                            reuse_from=reuse_from,
+                        )
                     await gather_or_cancel(
                         *(one(reads, p, sources[p]) for p in rnd if p in sources)
                     )
