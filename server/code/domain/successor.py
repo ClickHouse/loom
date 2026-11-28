@@ -237,15 +237,13 @@ def _may_be(
     was: Definition, before: Side, d: Definition, now: Side, had: Side | None, left: Side | None
 ) -> bool:
     """Whether a small `was` may be `d` in another file or scope. Under `_SMALL` tokens
-    a text is mostly its signature, and two stubs have one shape (`class
-    ReadError(Exception): pass`, `RetryError`). From module level its name is its own:
-    it goes, into any scope, under a name of its own words (`_read_rows`,
-    `read_rows_v2`), and to the module level of another file under one that holds them
-    or that they hold, two words at least or a number apart (`_grown`; in its own file
-    `successor` decides, where a width alone is a sibling); one shared word is no
-    kinship among every changed file. A member's name is one any
-    class may define (`__iter__`, `close`): it goes only with its class
-    (`_with_its_class`), under a name the search of its own file would take (`_kin`)."""
+    a text is mostly its signature, and two stubs have one shape. From module level its
+    name is its own: it goes into any scope under a name of its own words
+    (`_read_rows`, `read_rows_v2`), and to the module level of another file under a
+    name grown from them (`_grown`; in its own file `successor` decides). A member's
+    name is one any class may define (`__iter__`, `close`): it goes only with its
+    class (`_with_its_class`), under a name the search of its own file would take
+    (`_kin`)."""
     a, b = _words(was.name), _words(d.name)
     same = bool(a) and _unversioned(a) == _unversioned(b)
     scope, target = _scope_of(was), _scope_of(d)
