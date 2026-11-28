@@ -9,7 +9,7 @@
 // per file and once per test per session. The line rides the tool result, so it
 // costs no model request, and it arrives while the file is still being
 // edited. An edit tool's call gets the same line from loom-blast-radius, the
-// one hook wired for those tools.
+// one script run after those tools.
 //
 // Stop: if the working tree has uncommitted changes THIS SESSION made
 // in a loom-indexed repo, ask `code.test_gate` for the change's obligations
