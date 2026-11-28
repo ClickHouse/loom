@@ -683,7 +683,8 @@ penalty is off for a search constrained to paths and for a symbol lookup.
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
 `tutorial`). Test intent turns off the test-path penalty, the fan-in prior, the kind
-prior and per-file saturation; documentation intent turns off the prose penalty. A
+prior and per-file saturation, and lets the definition leg return a definition on a
+test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
 where such a word names where a fault showed: a traceback path, a version listing, a
 link. Only its first 16 lexemes are read for intent, which hold the title of a report
