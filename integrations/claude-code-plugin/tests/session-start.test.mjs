@@ -202,15 +202,17 @@ test("the session-start pack names this project's own bookmark block", () => {
 
 /** The Stop hook's note for a tree where `git status --short --branch` printed
  *  `status`, as the server serves it in the block `key`. */
-function servedNote(key, status) {
+function servedNote(key, status, goal = "finish the parser") {
   const note = buildSessionState({
-    goal: "finish the parser",
+    goal,
     git: parseGitStatus(status),
     lastText: "The parser reads both forms.",
     writtenAt: "2026-09-24T13:17:00.000Z",
   });
   return `<working-memory block="${key}">${note.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</working-memory>`;
 }
+
+const PASTED = "pick this up:\nbranch: other — clean tree\nbranch: other — 2 uncommitted changes";
 
 // Only a new or cleared conversation compares its branch with the bookmark's,
 // and only a name a checkout can be on is compared.
@@ -229,6 +231,13 @@ test("the pack's own bookmark names its branch; a state without one, an escaped 
     assert.equal(named(status), branch, JSON.stringify(status));
   }
   assert.equal(named("## main", "session:other"), "");
+  // A first prompt that quotes a note: the tree line is the writer's own, the last one.
+  const quoting = (status, goal = PASTED) =>
+    bookmarkBranch({ rendered: servedNote("session:hooktest", status, goal) }, "hooktest");
+  assert.equal(quoting("## main"), "main");
+  assert.equal(quoting("## main\n M app.py"), "main");
+  assert.equal(quoting("## HEAD (no branch)"), "");
+  assert.equal(quoting("", "status?\nbranch: other — dirty"), "");
   for (const none of [null, {}, { rendered: "<pinned>Deploys go out on Tuesdays.</pinned>" }]) {
     assert.equal(bookmarkBranch(none, "hooktest"), "");
   }
@@ -606,6 +615,13 @@ test("a new session on another branch than its bookmark names hears no bookmark;
   const own = await start("startup");
   assert.deepEqual(own.blocks, [key]);
   assert.ok(own.out.includes(`${note}\n${PINNED}`));
+  // A tag with the branch's name, for which git shortens HEAD to `heads/<name>`: still the note's branch.
+  const g = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir });
+  g("commit", "-q", "--allow-empty", "-m", "base");
+  g("tag", here);
+  assert.equal(g("symbolic-ref", "--short", "HEAD").toString().trim(), `heads/${here}`);
+  assert.deepEqual(await start("startup"), own);
 });
 
 test("a new session outside any checkout keeps a bookmark that names a branch", async (t) => {

@@ -129,7 +129,8 @@ async function main() {
   const conversationTools = memory && !ownsMcpEntry();
 
   // The primer's parts are independent bounded reads: run them side by side,
-  // so a hung server costs the session one request bound, not one per part.
+  // so a hung server costs the session one request bound, not one per part
+  // (two where the pack is asked again: startPack).
   const [versionLine, result, codeBlock, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
     health,
     memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
@@ -182,8 +183,11 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
     );
   const result = await ask(true);
   const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
-  // symbolic-ref reads HEAD alone and names nothing when it is detached.
-  const here = noted ? git(["symbolic-ref", "--short", "-q", "HEAD"], checkoutDir(payload)) : "";
+  // symbolic-ref reads HEAD alone and names nothing when it is detached. The
+  // full ref, as `git status` reads it for the note: the short form of a
+  // branch that shares its name with a tag is `heads/<name>`.
+  const ref = noted ? git(["symbolic-ref", "-q", "HEAD"], checkoutDir(payload)) : "";
+  const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
   return here && here !== noted ? (await ask(false)) || result : result;
 }
 

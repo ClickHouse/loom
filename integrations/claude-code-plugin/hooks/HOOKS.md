@@ -245,10 +245,10 @@ record: the run and its usage counters.
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
-  branch than `git symbolic-ref --short HEAD` does, the hook asks the pack
-  again without the note (`session_block: "-"`); the first answer stands when
-  the second fails. A resume, a compaction, a start that names no source, and
-  a note or a checkout that names no branch keep the note. Plus: the
+  branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
+  the pack again without the note (`session_block: "-"`); the first answer
+  stands when the second fails. A resume, a compaction, a start that names no
+  source, and a note or a checkout that names no branch keep the note. Plus: the
   repository's memory tag; in an indexed
   checkout the code scope line and, with a
   `LOOM_CODE_MAP_TOKEN_BUDGET` of 100 or more, the repo map; the task inbox line

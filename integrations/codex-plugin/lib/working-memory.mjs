@@ -141,9 +141,15 @@ export function buildSessionState({ goal, files, git, lastText, cwd, writtenAt, 
 /** The branch a note's tree line names; "" when the note has no such line or
  *  the line names no branch a checkout can be compared with: git's words for a
  *  state without one hold a space, the writer's placeholder a bracket, and a
- *  name the server escaped an `&`. */
+ *  name the server escaped holds an `&`, as does a branch with an `&` of its
+ *  own. The tree line is the last line that starts like one and ends as the
+ *  writer ends it: the goal above it keeps its line breaks, so a prompt that
+ *  quotes a note puts such lines before it. */
 export function noteBranch(note) {
-  const m = /^branch: ([^\s&()]+) — /m.exec(String(note || ""));
+  const tree = String(note || "")
+    .split("\n")
+    .findLast((line) => line.startsWith("branch: "));
+  const m = /^branch: ([^\s&()]+) — (?:clean tree|\d+ uncommitted changes?)$/.exec(tree || "");
   return m ? m[1] : "";
 }
 
