@@ -722,7 +722,8 @@ async def _close_index(
         started=started,
         done=counters["files"],
         rows_written=counters["chunks"] + counters["symbols"] + counters["edges"],
-        # A row a failed write left out is a failure of the pass, as a file's error is.
+        # A row a failed write left out is a failure of the pass, as a file's error is:
+        # the number adds failed files and rows left out.
         errors=counters["errors"] + sum(unwritten(counters).values()),
         counters=counters,
         phase="index",
