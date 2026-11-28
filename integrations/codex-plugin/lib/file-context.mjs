@@ -8,9 +8,18 @@
 // session should cost one lookup, not ten.
 
 import path from "node:path";
-import { commandText, git, normalizeToolName, patchFiles, pathUnder, repoIdentity } from "./loom-client.mjs";
+import {
+  commandText,
+  git,
+  normalizeToolName,
+  patchFiles,
+  pathUnder,
+  repoIdentity,
+  shuntCachePath,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { parseBashBulkSegments } from "./shell-command.mjs";
+import { readJsonFile } from "./tmp-state.mjs";
 
 export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 
@@ -263,13 +272,24 @@ export function checkoutRepoIds(scope, cwd) {
   return [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
 }
 
+/** True while the checkout's last repository lookup is one the server did not
+ *  answer (the shared cache entry at any age, as resolveRemote reads it). The
+ *  scope's id is then a remote's own, and no request can carry the id of a
+ *  parent only the server names (a `fork_of` match), so an empty answer may be
+ *  missing the rows written under it and is no answer for the session. */
+export function repoLookupUnanswered(root) {
+  return Boolean(root) && readJsonFile(shuntCachePath(root), null)?.unresolved === true;
+}
+
 /** The `memory.for_file` body: the person's namespace, plus the team one. The
  *  server's tag filter is any-of, so the person's rows are asked for by the
  *  checkout's `repo:<id>` tags (`repoIds`, from checkoutRepoIds) and not the
  *  folder's `project:` tag, which would also admit the rows of another
  *  repository checked out under the same folder name. A checkout with no
  *  remote, and a folder outside git, has no repository identity and asks by
- *  the scope's own tags (the folder's). */
+ *  the scope's own tags (the folder's). The scope's id goes first: with no
+ *  team namespace in the request, the server reads a row's code links from the
+ *  repository the first `repo:` tag names. */
 export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
   const tags = repoIds.length ? repoIds.map((id) => `repo:${id}`) : scope.tags;
   const body = { org: scope.org, namespace: scope.namespace, path: rel, tags, token_budget: tokenBudget };

@@ -127,7 +127,8 @@ test("checkoutRepoIds: the scope's id and each remote's, the scope's first; none
     for (let i = 0; i < 16; i++) {
       execFileSync("git", ["remote", "add", `r${i}`, `https://github.com/r${i}/app.git`], { cwd: dir });
     }
-    assert.equal(checkoutRepoIds({ repo: repoIdentity(FORK) }, dir).length, 16, "the op takes 16 tags");
+    // 19 remotes name 18 repositories (`mirror` is acme's): two more ids than the op's 16 tags.
+    assert.equal(checkoutRepoIds({ repo: repoIdentity(FORK) }, dir).length, 16, "18 ids cut to the op's 16 tags");
   });
 });
 
@@ -237,23 +238,70 @@ test("the repository id moving with the cached index match does not hide the che
   });
 });
 
-test("a fork matched through the server's fork_of row is asked for by the parent's id and its own", async () => {
+test("a fork whose parent only the server names is asked about again once a repository lookup answers", async () => {
   await withDirs(async (base, tmp) => {
     const fork = folder(base, "app", FORK);
-    // One row written under the cached match, one before any lookup answered.
-    const srv = await loom([
-      { path: "README.md", tags: ["project:app", tagOf(ACME)] },
-      { path: "README.md", tags: ["project:app", tagOf(FORK)] },
-    ]);
+    // What a session wrote under the cached match: the parent's id, which no remote of the fork has.
+    const srv = await loom([{ path: "README.md", tags: ["project:app", tagOf(ACME)] }]);
+    const matched = { indexed: true, repo: "acme/app", matchedVia: "fork_of" };
+    // The scope's id is read from the entry at any age, so one past its minute counts too.
+    const old = { ...UNANSWERED, ts: Date.now() - 5 * 60 * 1000 };
+    const cases = [
+      ["PostToolUse", read(fork), UNANSWERED],
+      ["PreToolUse", edit(fork), UNANSWERED],
+      ["PreToolUse", edit(fork), old],
+    ];
     try {
-      cacheEntry(fork, tmp, { indexed: true, repo: "acme/app", matchedVia: "fork_of" });
-      assert.match(await hook(fork, tmp, srv.url, "PreToolUse", edit(fork)), /anchored to README\.md/);
-      // The parent is not a remote of the checkout: only the server's answer names it.
-      cacheEntry(fork, tmp, UNANSWERED);
-      await hook(fork, tmp, srv.url, "PreToolUse", { ...edit(fork), session_id: "unanswered" });
+      for (const [i, [event, payload, unanswered]] of cases.entries()) {
+        const call = { ...payload, session_id: `s${i}` };
+        cacheEntry(fork, tmp, unanswered);
+        assert.equal(await hook(fork, tmp, srv.url, event, call), "", "the request cannot carry the parent's id");
+        cacheEntry(fork, tmp, matched);
+        assert.match(await hook(fork, tmp, srv.url, event, call), /anchored to README\.md/, "asked again");
+        assert.equal(await hook(fork, tmp, srv.url, event, call), "", "shown once");
+      }
       assert.deepEqual(
         srv.bodies.map((b) => b.tags),
-        [[tagOf(ACME), tagOf(FORK)], [tagOf(FORK)]],
+        cases.flatMap(() => [[tagOf(FORK)], [tagOf(ACME), tagOf(FORK)]]),
+      );
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+test("an empty answer under an unanswered repository lookup is no answer, and ends no session's reads", async () => {
+  await withDirs(async (base, tmp) => {
+    const dir = folder(base, "app", ACME);
+    const srv = await loom([]);
+    try {
+      cacheEntry(dir, tmp, UNANSWERED);
+      // More than the three unanswered lookups that end a session's reads: the server answered these.
+      for (let i = 0; i < 4; i++) assert.equal(await hook(dir, tmp, srv.url, "PostToolUse", read(dir)), "");
+      assert.equal(srv.bodies.length, 4, "each read asks");
+      cacheEntry(dir, tmp, { indexed: false });
+      for (let i = 0; i < 2; i++) assert.equal(await hook(dir, tmp, srv.url, "PostToolUse", read(dir)), "");
+      assert.equal(srv.bodies.length, 5, "an empty answer once a lookup answered is the session's answer");
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+test("LOOM_REPO_REMOTE names the one repository the hook asks by, whatever the checkout's remotes are", async () => {
+  await withDirs(async (base, tmp) => {
+    const dir = folder(base, "app", FORK);
+    execFileSync("git", ["remote", "add", "acme", ACME], { cwd: dir });
+    // A row written before the override was set carries a remote's id.
+    const srv = await loom([{ path: "README.md", tags: ["project:app", tagOf(FORK)] }]);
+    try {
+      const named = await hook(dir, tmp, srv.url, "PreToolUse", edit(dir), { LOOM_REPO_REMOTE: OTHER });
+      assert.equal(named, "", "file memory follows the override");
+      const unset = await hook(dir, tmp, srv.url, "PreToolUse", { ...edit(dir), session_id: "unset" });
+      assert.match(unset, /anchored to README\.md/);
+      assert.deepEqual(
+        srv.bodies.map((b) => b.tags),
+        [[tagOf(OTHER)], [tagOf(FORK), tagOf(ACME)]],
       );
     } finally {
       srv.close();

@@ -449,7 +449,10 @@ alone; a worktree under another folder name gets the repository's rows. A checko
 remote asks by the `project:` tag. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
-looked up again. Reads look up at most three files per call and 40 per session, and stop
+looked up again. An empty answer does not count while the checkout's last repository
+lookup is one the server did not answer: a fork whose parent only the server names is
+then asked for by its own id alone, so the file is looked up again at its next read or
+edit. Reads look up at most three files per call and 40 per session, and stop
 after three lookups the server did not answer.
 
 The blast-radius hook runs on `PostToolUse` after `Edit`, `Write` and `MultiEdit`.
@@ -507,9 +510,10 @@ file's token to localhost and the primer says so.
 project writes to one namespace and each row carries a `project:<name>` tag.
 `LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
 carry `repo:<id>`, a hash of the normalised `origin` URL (`LOOM_REPO_REMOTE` overrides
-the remote), and the file-context hook asks by the checkout's `repo:` tags and not by the
-project tag, so two clones of different repositories with the same directory name, or
-with one `LOOM_PROJECT_NAME`, do not share file memory.
+the remote), and the file-context hook asks by the checkout's `repo:` tags (the
+override's alone when it is set) and not by the project tag, so two clones of different
+repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
+file memory.
 
 ## Modes
 
