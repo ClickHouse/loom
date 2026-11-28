@@ -81,7 +81,7 @@ def _calibrate(
         # the request skipped the vector leg, no embedder is configured, the leg failed
         # or it ran and returned no row (a scope or path filter that admits no embedded
         # chunk, an embedding backlog)
-        confidence = search_confidence.NO_COSINE_CONFIDENCE
+        confidence = search_confidence.UNREAD_CONFIDENCE
         explanation = "no vector row, best cosine unknown"
     result.retrieval_confidence = round(confidence, 3)
     result.calibration_explanation = explanation + (", constrained=true" if constrained else "")
