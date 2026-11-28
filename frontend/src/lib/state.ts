@@ -350,10 +350,12 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, whether Loom retired a memory
- *  on its own lately, whether it is over its LLM cap, and the agents new in the last 24 h. */
+/** One namespace's admin badge answer: its open conflicts and pending proposals (null when
+ *  that count is unknown), whether Loom retired a memory on its own lately, whether it is
+ *  over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
   conflicts: number | null;
+  proposals: number | null;
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;

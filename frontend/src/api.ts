@@ -1051,6 +1051,17 @@ export async function countConflicts(
   return r.total ?? 0;
 }
 
+/** How many proposals wait in a namespace: `memory.proposals` with `count_only`, one count
+ *  over every pending proposal the caller may read, with no row or value. */
+export async function countProposals(id: Pick<Identity, "org" | "namespace">, opts: RequestOpts = {}): Promise<number> {
+  const r = await post<{ total?: number | null }>(
+    "/v1/memory.proposals",
+    { org: id.org, namespace: id.namespace, count_only: true },
+    opts.signal,
+  );
+  return r.total ?? 0;
+}
+
 /** The conflicted memory keys of a namespace, for the cards' chips
  *  — the same operation with `keys_only`, one FINAL read of the key columns and no value
  *  column. */

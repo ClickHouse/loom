@@ -4,7 +4,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countConflicts, countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countConflicts, countNewAgents, countProposals, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHasAutoResolved } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
@@ -34,6 +34,8 @@ export interface NavItem {
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
   badgeTone?: "default" | "warn" | "accent";
+  /** What the badge counts, read out with the entry's name (the number alone says less). */
+  badgeLabel?: string;
 }
 
 // The phone's More dialog uses the same destinations so route labels stay in sync.
@@ -74,11 +76,8 @@ export const MAIN: NavItem[] = RAIL_GROUPS.flatMap((g) => g.items);
 export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "gear", scope: "namespace" };
 export const DOCS_ITEM: NavItem = { id: "help", label: "Documentation", icon: "book" };
 
-// Admin drawer items. Review queue is HIDDEN by default — it's a
-// usually-empty surface (conflicts/learnings only appear on
-// multi-writer namespaces) and a permanent rail entry advertising
-// emptiness is noise. The route stays resolvable for deep links; when there's actually
-// something to review the entry slides in automatically via the badge logic below.
+// Admin drawer items. Review queue is added by `adminItems` for an admin of a memory
+// namespace, so it can be found with nothing pending or after a failed count.
 //
 // Badges are layered on at render time by `adminItems` so the
 // labels can come straight from the const while count / warning
@@ -180,17 +179,37 @@ export function adminItems(
       return { ...item, badge: badges.newAgents, badgeTone: "accent" };
     return item;
   });
-  const open = !!badges?.conflicts;
-  if (!open && !badges?.autoResolved) return items;
-  // Open conflicts warn with their count; recent auto-resolutions alone use the
-  // Auto-resolved tab's icon, no number.
-  const review: NavItem = {
+  if (!isMemoryNamespace(namespace, mine)) return items;
+  return [reviewItem(badges), ...items];
+}
+
+/** The Review queue entry. Its count is the review items waiting, open conflicts plus
+ *  pending proposals, and its name says each kind or that a kind went uncounted. */
+function reviewItem(badges: AdminBadges | null): NavItem {
+  const conflicts = badges?.conflicts ?? null;
+  const proposals = badges?.proposals ?? null;
+  const pending = (conflicts ?? 0) + (proposals ?? 0);
+  // The icon follows what waits: conflicts warn, proposals ask, recent auto-resolutions
+  // alone use the Auto-resolved tab's icon.
+  const icon: IconName = conflicts
+    ? "warning"
+    : proposals
+      ? "question"
+      : badges?.autoResolved
+        ? "flash"
+        : "check-in-circle";
+  return {
     id: "admin:review_queue",
     label: "Review queue",
-    icon: open ? "warning" : "flash",
-    badge: badges?.conflicts || undefined,
+    icon,
+    badge: pending || undefined,
+    badgeLabel: badges ? `${countOf(conflicts, "conflict")}, ${countOf(proposals, "proposal")}` : undefined,
   };
-  return [review, ...items];
+}
+
+function countOf(n: number | null, kind: string): string {
+  if (n === null) return `${kind}s not counted`;
+  return `${n} ${n === 1 ? kind : `${kind}s`}`;
 }
 
 export function Sidebar() {
@@ -219,15 +238,15 @@ export function Sidebar() {
   // fails; polling on "unknown" would fire conflicts.list + cost.budget_status every 30 s
   // into AUTH_INSUFFICIENT. Unknown does not poll.
   const roleHere = roleOnNamespace(whoami, myNamespaces, identity?.namespace ?? "");
-  // The badges count conflicts, budget and agents of the memory plane; a code index or a
-  // tracker namespace has none, so its admin is not polled for them either.
+  // The badges count conflicts, proposals, budget and agents of the memory plane; a code
+  // index or a tracker namespace has none, so its admin is not polled for them either.
   const pollsBadges = roleHere === "admin" && isMemoryNamespace(identity?.namespace ?? "", myNamespaces);
 
   const visibleAdmin = adminItems(whoami, myNamespaces, identity?.namespace ?? "", badges);
-  const conflicts = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
+  const review = visibleAdmin.find((item) => item.id === "admin:review_queue");
 
-  // Fetch conflict count + recent auto-resolutions + budget + agents activity on identity
-  // change and refresh every 60s. All four are fail-quiet — a missing
+  // Fetch conflict and proposal counts + recent auto-resolutions + budget + agents activity on
+  // identity change and refresh every 60s. All five are fail-quiet — a missing
   // backend op just leaves its badge hidden. Only for a known admin of this
   // namespace: otherwise a viewer-only token draws AUTH_INSUFFICIENT 403s on every page
   // load, and a token-only principal through the fail-open gate. Each call also passes
@@ -249,7 +268,7 @@ export function Sidebar() {
     let cancelled = false;
     const fetch_ = async () => {
       const tasks: Promise<void>[] = [];
-      const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
+      const next: AdminBadges = { conflicts: null, proposals: null, autoResolved: false, overCap: false, newAgents: 0 };
       if (canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the number, not 100 rows with their values (33 MB per tick
@@ -260,6 +279,18 @@ export function Sidebar() {
             })
             .catch(() => {
               /* hide */
+            }),
+        );
+      }
+      if (canCall("memory.proposals", roleHere, whoami)) {
+        tasks.push(
+          // One count over every pending proposal in scope, past the listing's scan cap.
+          countProposals({ org: identity.org, namespace: identity.namespace })
+            .then((n) => {
+              next.proposals = n;
+            })
+            .catch(() => {
+              /* unknown: the entry says so */
             }),
         );
       }
@@ -405,11 +436,11 @@ export function Sidebar() {
                 Admin
               </span>
               <span className="flex items-center gap-2">
-                {!!conflicts && !adminOpen && (
+                {!!review?.badge && !adminOpen && (
                   <span>
-                    <span className="sr-only">, {conflicts} open conflicts</span>
+                    <span className="sr-only">, review queue: {review.badgeLabel}</span>
                     <span aria-hidden="true">
-                      <NavBadge count={conflicts} tone="warn" collapsed={false} />
+                      <NavBadge count={review.badge} tone={badges?.conflicts ? "warn" : "default"} collapsed={false} />
                     </span>
                   </span>
                 )}
@@ -528,7 +559,7 @@ function NavBtn({
         onActivate();
       }}
       className={`${NAV_ITEM} ${collapsed ? "justify-center px-2!" : "justify-between"}`}
-      aria-label={collapsed ? collapsedName(item) : undefined}
+      aria-label={collapsed || item.badgeLabel ? linkName(item) : undefined}
       aria-current={active ? "page" : undefined}
       aria-describedby={hint ? hintId : undefined}
     >
@@ -556,9 +587,10 @@ function NavBtn({
   );
 }
 
-/** A collapsed item's name: its label, and its badge's count, which the name would
- *  otherwise hide. */
-function collapsedName(item: NavItem): string {
+/** An item's name with what its badge counts, which a collapsed rail or a bare number
+ *  would otherwise hide. */
+export function linkName(item: NavItem): string {
+  if (item.badgeLabel) return `${item.label}, ${item.badgeLabel}`;
   if (!item.badge) return item.label;
   return item.badge >= 999 ? `${item.label}, attention required` : `${item.label}, ${item.badge}`;
 }
