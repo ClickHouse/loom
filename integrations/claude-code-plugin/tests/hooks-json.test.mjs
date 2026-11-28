@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
+import { parsePayload } from "../lib/loom-client.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(path.join(here, "..", "hooks", "hooks.json"), "utf8"));
@@ -72,7 +73,7 @@ test("a prompt starts one process, which opens the session's run", () => {
 });
 
 test("the launcher runs each waited script for the tools it is for, in a mode that has its plane", () => {
-  const after = (tool, mode) => waitedScripts("PostToolUse", JSON.stringify({ tool_name: tool }), { LOOM_MODE: mode });
+  const after = (tool, mode) => waitedScripts("PostToolUse", { tool_name: tool }, { LOOM_MODE: mode });
   // One script names a changed file's tests per tool: the blast radius after an
   // edit tool, the test gate after a shell. A tool that ran both would get the
   // tests line twice.
@@ -98,7 +99,7 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("mcp__plugin_loom_loom__loom_code_grep", "code"), []);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
-  const at = (event, mode) => waitedScripts(event, "{}", { LOOM_MODE: mode });
+  const at = (event, mode) => waitedScripts(event, {}, { LOOM_MODE: mode });
   assert.deepEqual(at("Stop", "both"), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
   assert.deepEqual(at("Stop", "code"), ["loom-test-gate"]);
   assert.deepEqual(at("Stop", "memory"), ["loom-validate-gate", "loom-namespace-health"]);
@@ -106,7 +107,7 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(at("UserPromptSubmit", "code"), ["loom-prompt-pack"]);
   assert.deepEqual(at("UserPromptSubmit", "memory"), ["loom-prompt-recall"]);
   // A payload that names no tool starts no script wired for one.
-  assert.deepEqual(waitedScripts("PostToolUse", "not json", { LOOM_MODE: "both" }), []);
+  assert.deepEqual(waitedScripts("PostToolUse", parsePayload("not json"), { LOOM_MODE: "both" }), []);
   assert.deepEqual(at("SessionEnd", "both"), []);
 });
 

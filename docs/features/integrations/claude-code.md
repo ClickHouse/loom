@@ -297,8 +297,7 @@ the index labels its own answer low-risk (or, with `LOOM_PROMPT_PACK_MIN_CONF`
 set, from that confidence) and never when it abstains; they are candidates, and
 the text does not tell the model to stop searching. The prompt waits for the lookup
 no longer than `LOOM_PROMPT_PACK_TIMEOUT_MS` (2.5 s), which the repository lookup and
-the answer share; the memory recall beside it has the same bound for its request, and
-one that has not answered by then is skipped. A search with no semantic leg
+the answer share: pointers that have not arrived by then are skipped. A search with no semantic leg
 reads `medium` (confidence 0.5), so it sends no search pointers: a server with no
 embedding model, or a vector leg that failed or missed its deadline.
 `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends them there too, and then also for every
@@ -504,11 +503,12 @@ claude plugin install loom@loom --config mode=code
   `GET /v1/health` in every mode, for the hooks' request bound.
 - **An event starts one hook process in every mode.** At a prompt, after a tool call, at
   Stop and before a compaction that process is the launcher (`hooks/loom-record.mjs`),
-  which loads only the scripts whose plane the mode runs. In code mode a shell command
-  starts the shunt before it and the launcher after it, which runs the tests line alone;
-  an edit runs the blast radius; a Stop runs the test gate. Where an event has only
-  memory's scripts the launcher loads none. A script whose plane is off sends no request
-  and prints nothing.
+  which loads a script the session waits for only where the mode runs its plane. In code
+  mode a shell command starts the shunt before it and the launcher after it, which runs
+  the tests line alone; an edit runs the blast radius; a Stop runs the test gate. After a
+  call that has only memory's scripts to wait for the launcher loads none of them. The
+  recording scripts are loaded in every mode, and each checks its plane itself: one whose
+  plane is off sends no request and prints nothing.
 - **The three skills are listed in every mode**: a skill's description is fixed text the
   client loads at start.
 - **The listing needs a server that reads `?mode=`** ([MCP reference](../../reference/mcp.md)).
@@ -678,7 +678,7 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_RECALL_MIN_CONF`  | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                   |
 | `LOOM_PROMPT_RECALL_MAX_CHARS` | `1200`                    | cap on the injected recall                                                                 |
 | `LOOM_PROMPT_PACK_TOP_K`       | `3`                       | pointers per prompt (`LOOM_PROMPT_PACK=off` turns the pack off)                            |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`  | `2500`                    | what a prompt waits for its lookups at most: the code pointers and the memory recall       |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`  | `2500`                    | what a prompt waits for the code pointers at most: their repository lookup and answer      |
 | `LOOM_PROMPT_PACK_MIN_CONF`    | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label  |
 | `LOOM_FILE_CONTEXT_TTL_MIN`    | `30`                      | minutes before an edit fetches the same file's context again                               |
 | `LOOM_BLAST_DEPTH`             | `1`                       | `code.impact` depth for the blast-radius line                                              |
@@ -752,7 +752,8 @@ you modified or have not committed, unindexed repositories, and any call the ind
 not answer in full within 2.5 s. A Bash command of several parts (`;`, `&&`, `||`, a newline or a pipe) is
 never denied, because a denial withholds every part; its reads and greps are still
 counted. A shell command with no read, no search of files and no issue search in it is
-not judged, and costs no git call and no repository lookup. The same command passes on
+not judged, and costs no git call while the checkout's repository lookup is current;
+once it is ten minutes old, the command renews it. The same command passes on
 the next try after a symbol or tracker-shunt denial.
 
 Staleness does not turn the shunt off: an unmodified file is answered as of its indexed

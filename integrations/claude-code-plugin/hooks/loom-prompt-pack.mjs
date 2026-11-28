@@ -12,8 +12,8 @@
 //                                   0.7 by default). A search with no semantic leg
 //                                   reads 0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
-//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for at most: the repository
-//                                   lookup and the answer share it
+//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for the pointers at most: the
+//                                   repository lookup and the answer share it
 
 import {
   envNumber,
@@ -21,7 +21,6 @@ import {
   gitToplevel,
   planeEnabled,
   postBounded,
-  promptBoundMs,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
@@ -36,15 +35,15 @@ import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
 const ENABLED = planeEnabled("code") && envSwitch("LOOM_PROMPT_PACK", true);
 // The user's prompt waits on this lookup; pointers that arrive later help no one.
-const TIMEOUT_MS = promptBoundMs();
+const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
 // Unset, the gate is the index's own low-risk label.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
 
 /** The checkout's indexed repository: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates). */
-function indexedRepo(root, timeoutMs) {
-  return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs });
+function indexedRepo(root) {
+  return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs: TIMEOUT_MS });
 }
 
 function requestLookup(op, body, options) {
@@ -99,7 +98,7 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
-  // One bound for the prompt: the repository lookup and the answer share it.
+  // One bound for the pointers: the repository lookup and the answer share it.
   const deadline = Date.now() + TIMEOUT_MS;
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
@@ -114,7 +113,7 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  const repo = await indexedRepo(root, TIMEOUT_MS);
+  const repo = await indexedRepo(root);
   if (!repo.indexed) {
     scheduleExit(0);
     return;

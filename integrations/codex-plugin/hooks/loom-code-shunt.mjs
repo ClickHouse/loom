@@ -78,7 +78,7 @@ import {
   formatShuntLine,
   shouldFlushShunt,
 } from "../lib/shunt-ledger.mjs";
-import { repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
+import { lookupDue, repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
 import {
   readPrivateFile,
   readSessionState,
@@ -512,11 +512,13 @@ async function main() {
   // stands the guard down entirely, whatever the commits.
   if (localFirstOn()) return;
   // A shell command with no read, search or issue search in it has nothing to
-  // judge: it costs no git call and no repository lookup.
+  // judge: it costs no git call while the checkout's shared entry is fresh.
+  // One that has lapsed is renewed here, as by any other call: the file
+  // context reads it before an edit and never looks it up.
   const command = tool === "Bash" ? commandText(input) : "";
   const search = tool === "Bash" && SHUNT_TRACKER ? ghIssueSearchInCommand(command) : null;
   const bulks = tool === "Bash" && SHUNT_BASH ? parseBashBulkSegments(command) : [];
-  if (tool === "Bash" && !search && !bulks.length) return;
+  if (tool === "Bash" && !search && !bulks.length && !lookupDue(cwd)) return;
 
   const root = gitToplevel(cwd);
   if (!root) return;

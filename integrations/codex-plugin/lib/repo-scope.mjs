@@ -118,20 +118,32 @@ export function readCache(root, now = Date.now(), tmp = os.tmpdir()) {
   }
 }
 
-/** True when the shared cache holds a fresh, definite answer that the
- *  checkout around `cwd` is not indexed. For a hook that runs after every
- *  shell command: the root is the nearest directory above `cwd` with a `.git`
- *  entry, found without starting git. Where git would name another root, or
- *  nothing has looked the checkout up yet, there is no entry and the answer
- *  is false. */
-export function cachedUnindexed(cwd, { now = Date.now(), tmp = os.tmpdir() } = {}) {
+/** The nearest directory above `cwd` with a `.git` entry, found without
+ *  starting git: the checkout's root for a hook that runs on every shell
+ *  command. null outside a checkout. */
+function checkoutDir(cwd) {
   for (let dir = path.resolve(String(cwd || ".")); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) {
-      const entry = readCache(dir, now, tmp);
-      return Boolean(entry && !entry.indexed && !entry.unresolved);
-    }
-    if (dir === path.dirname(dir)) return false;
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    if (dir === path.dirname(dir)) return null;
   }
+}
+
+/** True when the shared cache holds a fresh, definite answer that the
+ *  checkout around `cwd` (`checkoutDir`) is not indexed. Where git would name
+ *  another root, or nothing has looked the checkout up yet, there is no entry
+ *  and the answer is false. */
+export function cachedUnindexed(cwd, { now = Date.now(), tmp = os.tmpdir() } = {}) {
+  const dir = checkoutDir(cwd);
+  const entry = dir && readCache(dir, now, tmp);
+  return Boolean(entry && !entry.indexed && !entry.unresolved);
+}
+
+/** True when the checkout around `cwd` (`checkoutDir`) has no fresh entry in
+ *  the shared cache, so its next lookup asks the server. False outside a
+ *  checkout, which has nothing to look up. */
+export function lookupDue(cwd, { now = Date.now(), tmp = os.tmpdir() } = {}) {
+  const dir = checkoutDir(cwd);
+  return Boolean(dir) && !readCache(dir, now, tmp);
 }
 
 export function writeCache(root, entry, tmp = os.tmpdir()) {

@@ -49,7 +49,7 @@
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
-  normalizePayload,
+  parsePayload,
   planeEnabled,
   printHookAnswer,
   readStdinText,
@@ -105,23 +105,20 @@ export function matchesTool(tools, toolName) {
   return new RegExp(tools).test(toolName);
 }
 
-/** The scripts of `event` the host waits for on this payload, in this mode. */
-export function waitedScripts(event, raw, env = process.env) {
-  const rows = (WAITED[event] || []).filter((row) => row.planes.every((plane) => planeEnabled(plane, env)));
-  if (!rows.some((row) => row.tools)) return rows.map((row) => row.script);
-  let toolName = "";
-  try {
-    toolName = normalizePayload(JSON.parse(raw)).tool_name || "";
-  } catch {
-    /* no tool named: no script is wired for the call */
-  }
-  return rows.filter((row) => !row.tools || matchesTool(row.tools, toolName)).map((row) => row.script);
+/** The scripts of `event` the host waits for on `payload`, in this mode. A
+ *  payload that names no tool starts no script wired for one. */
+export function waitedScripts(event, payload, env = process.env) {
+  return (WAITED[event] || [])
+    .filter((row) => row.planes.every((plane) => planeEnabled(plane, env)))
+    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""))
+    .map((row) => row.script);
 }
 
-function run(raw, names) {
+function run(raw, names, payload) {
   return runHooksTogether(
     raw,
     names.map((name) => new URL(`./${name}.mjs`, import.meta.url).href),
+    payload,
   );
 }
 
@@ -142,10 +139,9 @@ export function mergedAnswer(event, answers) {
  *  it is started (loom-run has the rules): a SessionEnd that comes before
  *  that copy has run finds the begin, asks it and closes the run, and the
  *  copy then asks nothing. */
-function keepBegin(raw) {
+function keepBegin(payload) {
   try {
     if (!planeEnabled("ledger") || !runLedgerEnabled() || !resolveToken()) return;
-    const payload = normalizePayload(JSON.parse(raw));
     if (payload.session_id) keepRunBegin(payload, () => resolveScope(payload.cwd || process.cwd()));
   } catch {
     /* nothing kept: the copy asks no begin, and the hook still hands off and looks up */
@@ -160,13 +156,16 @@ async function hook(script, event, client) {
     process.stdin.destroy();
     return run(raw, RECORDERS[event]);
   }
+  // Parsed once: the hook reads the tool's name and the run's begin from it,
+  // and the scripts it runs read it too.
+  const payload = parsePayload(raw);
   // Started first: they share what the hook looks up about the checkout below.
-  const names = waitedScripts(event, raw);
-  const waited = names.length ? run(raw, names) : null;
+  const names = waitedScripts(event, payload);
+  const waited = names.length ? run(raw, names, payload) : null;
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
   if (agentMode() || resolveToken()) {
-    if (event === "UserPromptSubmit") keepBegin(raw);
+    if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;

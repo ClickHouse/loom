@@ -4,9 +4,7 @@
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the plane-tagged blocks the session has not seen, only when
-// memory is not abstaining and its retrieval_confidence clears the bar. The
-// prompt waits on the request for the prompt's bound at most
-// (LOOM_PROMPT_PACK_TIMEOUT_MS); a recall that arrives later is skipped.
+// memory is not abstaining and its retrieval_confidence clears the bar.
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -20,7 +18,6 @@ import {
   envNumber,
   planeEnabled,
   postBounded,
-  promptBoundMs,
   readStdinJson,
   resolveScope,
   resolveServerUrl,
@@ -85,7 +82,6 @@ async function main() {
   const res = await postBounded("context.pack", recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K }), {
     token,
     serverUrl: resolveServerUrl(),
-    timeoutMs: promptBoundMs(),
   });
   if (!acceptPack(res, MIN_CONF)) {
     scheduleExit(0);
