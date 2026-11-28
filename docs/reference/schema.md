@@ -366,7 +366,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_doc_stats_mv` | `code_doc_stats` | `code_chunks` | on insert |
 | `code_symbol_ids_mv` | `code_symbol_ids` | `code_symbols` | on insert |
 | `code_symbol_names_mv` | `code_symbol_names` | `code_symbols` | on insert |
-| `code_term_df_refresh` | `code_term_df` | `code_doc_stats`, `code_term_freq` | refreshable, every 1 hour |
+| `code_term_df_refresh` | `code_term_df` | `code_doc_stats`, `code_term_freq` | refreshable, after 1 hour |
 | `code_term_freq_mv` | `code_term_freq` | `code_chunks` | on insert |
 | `entity_degree_mv` | `entity_degree` | `entity_edges` | on insert |
 | `memory_code_link_queue_mv` | `memory_code_link_queue` | `memory` | on insert |
