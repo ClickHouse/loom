@@ -23,6 +23,7 @@
 import {
   envNumber,
   envSwitch,
+  git,
   gitToplevel,
   hookClient,
   planeEnabled,
@@ -37,7 +38,6 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
@@ -45,6 +45,7 @@ import { localFirstOn } from "../lib/code-shunt.mjs";
 import { sessionRunId } from "../lib/run-hook.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
+  bookmarkBranch,
   checkoutDir,
   codeArbitration,
   codeScopeLine,
@@ -105,10 +106,6 @@ async function main() {
   }
 
   const payload = await readStdinJson();
-  const memory = planeEnabled("memory");
-  const code = planeEnabled("code");
-  // Started first: git reads the tree while the lookups below hold this process.
-  const tree = memory && opensConversation(payload) ? treeStatus(checkoutDir(payload)) : null;
   const scope = resolveScope(payload.cwd);
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 100 }));
 
@@ -122,6 +119,8 @@ async function main() {
     })
     .catch(() => "");
 
+  const memory = planeEnabled("memory");
+  const code = planeEnabled("code");
   // The model must not log turns itself: the Stop hook does when the owner's
   // Record conversations switch is on. The plugin's own entry lists no tool
   // that would, so only another wiring's session is told.
@@ -131,19 +130,7 @@ async function main() {
   // so a hung server costs the session one request bound, not one per part.
   const [versionLine, result, codeBlock, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
     health,
-    memory
-      ? Promise.resolve(tree).then((status) =>
-          postBounded(
-            "context.pack",
-            startPackBody(scope, payload, {
-              tokenBudget,
-              runId: sessionRunId(payload.session_id) || "",
-              treeStatus: status,
-            }),
-            { token, serverUrl },
-          ),
-        )
-      : null,
+    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
     code && envSwitch("LOOM_CODE_MAP", true) ? buildCodeBlock(scope, token, checkoutDir(payload)) : "",
@@ -171,15 +158,22 @@ async function main() {
   scheduleExit(0);
 }
 
-/** What `git status --short` prints in `cwd`, trimmed ("" for a clean tree);
- *  null when git is missing, `cwd` is no checkout, or the call fails or times
- *  out. Not `git()`, which would hold this process until git answered. */
-function treeStatus(cwd) {
-  return new Promise((resolve) => {
-    execFile("git", ["status", "--short"], { cwd, timeout: 1500, windowsHide: true }, (err, stdout) =>
-      resolve(err ? null : String(stdout).trim()),
+/** The session-start pack. A new or cleared conversation in a checkout on
+ *  another branch than the project's bookmark names is not that note's
+ *  session: the pack is asked again without it, and the first answer stands
+ *  when the second fails. */
+async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
+  const ask = (bookmark) =>
+    postBounded(
+      "context.pack",
+      startPackBody(scope, payload, { tokenBudget, runId: sessionRunId(payload.session_id) || "", bookmark }),
+      { token, serverUrl },
     );
-  });
+  const result = await ask(true);
+  const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
+  // symbolic-ref reads HEAD alone and names nothing when it is detached.
+  const here = noted ? git(["symbolic-ref", "--short", "-q", "HEAD"], checkoutDir(payload)) : "";
+  return here && here !== noted ? (await ask(false)) || result : result;
 }
 
 /** The Record conversations switch for this scope: the flusher's cached

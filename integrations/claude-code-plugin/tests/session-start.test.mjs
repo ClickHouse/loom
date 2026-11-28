@@ -10,6 +10,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import {
+  bookmarkBranch,
   checkoutDir,
   codeArbitration,
   codeScopeLine,
@@ -26,7 +27,7 @@ import {
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { readCache, writeCache } from "../lib/repo-scope.mjs";
-import { blockKeyFor } from "../lib/working-memory.mjs";
+import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -198,39 +199,50 @@ test("the session-start pack names this project's own bookmark block", () => {
   assert.equal(b.session_block, "session:hooktest");
 });
 
-// A new or cleared conversation on a clean tree continues nothing; every other
-// start, and one whose tree could not be read, may be the bookmark's own.
-test("the pack asks for no bookmark only at a new or cleared conversation on a clean tree", () => {
-  const CLEAN = "";
-  const DIRTY = " M app.py\n?? notes.txt";
-  const FAILED = null;
-  const body = (source, status) =>
-    startPackBody(
-      { ...scope, project: "hooktest" },
-      { session_id: "s1", ...(source ? { source } : {}) },
-      { env: {}, treeStatus: status },
-    );
-  const kept = body("compact", CLEAN);
-  for (const [source, status, block] of [
-    ["startup", CLEAN, "-"],
-    ["clear", CLEAN, "-"],
-    ["startup", DIRTY, "session:hooktest"],
-    ["startup", FAILED, "session:hooktest"],
-    ["resume", CLEAN, "session:hooktest"],
-    ["compact", CLEAN, "session:hooktest"],
-    [undefined, CLEAN, "session:hooktest"],
+/** The Stop hook's note for a tree where `git status --short --branch` printed
+ *  `status`, as the server serves it in the block `key`. */
+function servedNote(key, status) {
+  const note = buildSessionState({
+    goal: "finish the parser",
+    git: parseGitStatus(status),
+    lastText: "The parser reads both forms.",
+    writtenAt: "2026-09-24T13:17:00.000Z",
+  });
+  return `<working-memory block="${key}">${note.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</working-memory>`;
+}
+
+// Only a new or cleared conversation compares its branch with the bookmark's,
+// and only a name a checkout can be on is compared.
+test("the pack's own bookmark names its branch; a state without one, an escaped name and another project's name none", () => {
+  const named = (status, key = "session:hooktest") =>
+    bookmarkBranch({ rendered: `<working_memory>\n${servedNote(key, status)}\n</working_memory>` }, "hooktest");
+  for (const [status, branch] of [
+    ["## feat/parser...origin/feat/parser [ahead 1]\n M app.py\n?? notes.txt", "feat/parser"],
+    ["## main", "main"],
+    ["## HEAD (no branch)", ""],
+    ["## No commits yet on main\n?? app.py", ""],
+    ["## fix/a<b", ""],
+    [" M app.py", ""],
+    ["", ""],
   ]) {
-    const b = body(source, status);
-    assert.equal(b.session_block, block, `${source} ${JSON.stringify(status)}`);
-    // Nothing else in the request differs.
-    assert.deepEqual({ ...b, session_block: "" }, { ...kept, session_block: "" });
+    assert.equal(named(status), branch, JSON.stringify(status));
   }
-  // The hook reads the tree only where its answer decides, and a tree nobody read keeps the bookmark.
+  assert.equal(named("## main", "session:other"), "");
+  for (const none of [null, {}, { rendered: "<pinned>Deploys go out on Tuesdays.</pinned>" }]) {
+    assert.equal(bookmarkBranch(none, "hooktest"), "");
+  }
   assert.deepEqual(
     ["startup", "clear", "resume", "compact", undefined].map((source) => opensConversation({ source })),
     [true, true, false, false, false],
   );
-  assert.equal(startPackBody(scope, { source: "startup" }, { env: {} }).session_block, "session:loom");
+});
+
+test("the pack asked again without the bookmark differs in that field alone", () => {
+  const body = (bookmark) =>
+    startPackBody({ ...scope, project: "hooktest" }, { session_id: "s1", source: "startup" }, { env: {}, bookmark });
+  assert.equal(body(true).session_block, "session:hooktest");
+  assert.equal(body(false).session_block, "-");
+  assert.deepEqual({ ...body(false), session_block: "" }, { ...body(true), session_block: "" });
 });
 
 const CODE = '# Loom code index: acme/app @ main; pass namespace "code-app" on loom_code_* calls.';
@@ -510,44 +522,60 @@ test("a session outside any checkout still hears why no index was looked up; onl
 });
 
 // The server serves the named project's `session:*` block and none for "-".
-test("a new session on a clean tree hears no bookmark; a dirty tree, a compaction and a resume keep theirs", async (t) => {
+test("a new session on another branch than its bookmark names hears no bookmark; its own branch, a compaction and a resume keep it", async (t) => {
   const { home, dir } = checkout(t);
   const key = blockKeyFor(path.basename(dir));
-  const NOTE = `<working-memory block="${key}">goal: finish the parser</working-memory>`;
+  const here = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
   const PINNED = "<pinned>Deploys go out on Tuesdays.</pinned>";
+  let note = servedNote(key, "## feat/parser...origin/feat/parser\n M app.py");
+  let answers = true;
   const loom = await fakeLoom({
-    pack: (body) => ({ rendered: [body.session_block === key ? NOTE : "", PINNED].filter(Boolean).join("\n") }),
+    pack: (body) =>
+      body.session_block === "-" && !answers
+        ? null
+        : { rendered: [body.session_block === key ? note : "", PINNED].filter(Boolean).join("\n") },
   });
   t.after(loom.close);
   // Memory mode: the primer's memory parts alone, with no code lookup to wait for.
   const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
   const start = async (source, opts = {}) => {
+    const sent = loom.packs.length;
     const out = noIds(await startSession(loom.url, dir, home, { env: MEMORY, ...opts, source }));
-    return { out, block: loom.packs.at(-1).session_block };
+    return { out, blocks: loom.packs.slice(sent).map((body) => body.session_block) };
   };
   const kept = await start("compact");
-  assert.equal(kept.block, key);
-  assert.ok(kept.out.includes(`${NOTE}\n${PINNED}`));
+  assert.deepEqual(kept.blocks, [key]);
+  assert.ok(kept.out.includes(`${note}\n${PINNED}`));
   for (const source of ["resume", undefined]) assert.deepEqual(await start(source), kept, String(source));
-  // The clean tree: the primer without the bookmark, and nothing in its place.
+  // Another branch: the pack is asked again, and its primer has nothing in the note's place.
   for (const source of ["startup", "clear"]) {
     const fresh = await start(source);
-    assert.equal(fresh.block, "-", source);
-    assert.equal(fresh.out, kept.out.replace(`${NOTE}\n`, ""), source);
+    assert.deepEqual(fresh.blocks, [key, "-"], source);
+    assert.equal(fresh.out, kept.out.replace(`${note}\n`, ""), source);
   }
-  assert.equal((await start("startup", { client: "codex", env: { LOOM_MODE: "memory" } })).block, "-");
-  // Uncommitted work is the tree the bookmark describes.
-  fs.writeFileSync(path.join(dir, "notes.txt"), "draft\n");
-  assert.deepEqual(await start("startup"), kept);
+  assert.deepEqual((await start("startup", { client: "codex", env: { LOOM_MODE: "memory" } })).blocks, [key, "-"]);
+  // The second answer fails: the first stands.
+  answers = false;
+  assert.deepEqual(await start("startup"), { out: kept.out, blocks: [key, "-"] });
+  // The note's own branch, with nothing uncommitted: one request, and the note.
+  note = servedNote(key, `## ${here}`);
+  const own = await start("startup");
+  assert.deepEqual(own.blocks, [key]);
+  assert.ok(own.out.includes(`${note}\n${PINNED}`));
 });
 
-test("a new session where git reads no tree keeps the bookmark", async (t) => {
+test("a new session outside any checkout keeps a bookmark that names a branch", async (t) => {
   const { home, dir } = checkout(t, null);
-  const loom = await fakeLoom();
+  const key = blockKeyFor(path.basename(dir));
+  const loom = await fakeLoom({ pack: () => ({ rendered: servedNote(key, "## feat/parser") }) });
   t.after(loom.close);
   await startSession(loom.url, dir, home, {
-    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" },
+    // A checkout above the temporary folder does not answer for it.
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", GIT_CEILING_DIRECTORIES: path.dirname(dir) },
     source: "startup",
   });
-  assert.equal(loom.packs.at(-1).session_block, blockKeyFor(path.basename(dir)));
+  assert.deepEqual(
+    loom.packs.map((body) => body.session_block),
+    [key],
+  );
 });
