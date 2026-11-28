@@ -181,6 +181,7 @@ async def key_lock_for(
 
 
 __all__ = [
+    "KeyBusy",
     "KeyWriteLocks",
     "LeaseBusy",
     "LeaseLost",
