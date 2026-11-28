@@ -84,7 +84,7 @@ class SearchMixin(CodeRepoBase):
             "{tokens:Array(String)}, {idfs:Array(Float32)}))"
         )
         scope_sql, scope_params = _scope_sql(scope)
-        rows = await self._ch.query_all(
+        return await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
@@ -111,7 +111,6 @@ class SearchMixin(CodeRepoBase):
                 **scope_params,
             },
         )
-        return rows
 
     async def definition_chunks(
         self,
