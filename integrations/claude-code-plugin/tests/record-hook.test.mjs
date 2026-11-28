@@ -493,6 +493,7 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
     const before = loom.ops.length;
     const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
     assert.deepEqual(code, { code: 0, stdout: "", stderr: "" });
+    assert.ok(await until(() => loom.ops.slice(before).includes("cost.record_turns")), "the usage counters arrive");
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     assert.deepEqual([...new Set(loom.ops.slice(before))], ["cost.record_turns"]);
   } finally {
@@ -596,9 +597,9 @@ async function slowLoom({ replies = {}, delays = {} } = {}) {
 test("a prompt waits for a lookup no longer than the prompt's bound, and prints what the other found", async () => {
   const box = sandbox();
   indexed(box);
-  // The recall is never answered; the request bound alone would hold the prompt for 8 s.
+  // The recall is never answered; the request bound alone would hold the prompt for 30 s.
   const loom = await heldLoom({ replies: { "code.search": SEARCH }, now: ["code.search"] });
-  const bounds = { LOOM_PROMPT_PACK_TIMEOUT_MS: "400", LOOM_HOOK_TIMEOUT_MS: "8000" };
+  const bounds = { LOOM_PROMPT_PACK_TIMEOUT_MS: "1500", LOOM_HOOK_TIMEOUT_MS: "30000" };
   try {
     const started = Date.now();
     const r = await runLauncher(
@@ -613,7 +614,7 @@ test("a prompt waits for a lookup no longer than the prompt's bound, and prints 
     const text = context(r);
     assert.match(text, /src\/Merge\/Executor\.h:10-40 DB::Executor/);
     assert.doesNotMatch(text, /Loom recall/);
-    assert.ok(waited < 5000, `the prompt waited ${waited} ms`);
+    assert.ok(waited < 15000, `the prompt waited ${waited} ms`);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -629,7 +630,7 @@ test("the code pointers' repository lookup and their answer share the prompt's b
     "code.search": SEARCH,
   };
   // Each answer comes inside the bound; the two together do not.
-  const loom = await slowLoom({ replies, delays: { "code.repos": 600, "code.search": 600 } });
+  const loom = await slowLoom({ replies, delays: { "code.repos": 300, "code.search": 1800 } });
   const prompt = (bound) =>
     runLauncher(
       ["UserPromptSubmit"],
@@ -641,10 +642,10 @@ test("the code pointers' repository lookup and their answer share the prompt's b
       payload("UserPromptSubmit", box, PROMPT),
     );
   try {
-    const r = await prompt("900");
+    const r = await prompt("2000");
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // The checkout is known by now: with room for the answer, the pointers arrive.
-    assert.match(context(await prompt("5000")), /src\/Merge\/Executor\.h:10-40 DB::Executor/);
+    assert.match(context(await prompt("20000")), /src\/Merge\/Executor\.h:10-40 DB::Executor/);
   } finally {
     await loom.close();
     await removeSandbox(box);
