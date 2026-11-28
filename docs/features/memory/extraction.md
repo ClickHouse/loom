@@ -135,27 +135,35 @@ passed after the change: `pytest tests/test_parse.py -q`.
 A session capture holds what the user and the assistant said and no tool call, so whether
 the session edited a file and which command ran its tests is read from the session's tool
 observations (`observe.record`, which the plugins send after each tool call), in the order
-they were recorded. The record is written only when they show an edit and, after the last
+of the calls. The record is written only when they show an edit and, after the last
 edit, a test run whose latest output holds the summary a runner closes a clean run with:
 `2 passed`, unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`. A
 line a runner prints for one test, file or package (`ok 1 - adds`, `PASS src/a.test.js`,
 `ok  pkg/a 0.2s`) is not one, since a failure may follow it. `test result: ok` and
 `3 passing`, which a failure may follow too, count only when the stored output was not
-cut. A session gets no record, and its extraction prompt is the one above, unchanged,
-when:
+cut. In an output that was cut, the summary is read only after the last cut: one ahead
+of it may be an earlier command's (`pytest a && pytest b`). A session gets no record,
+and its extraction prompt is the one above, unchanged, when:
 
 - it edited nothing, its last test run failed, or it sent no observations;
 - the summary of its last run is not in the stored output (the plugins store the first
-  800 characters of a command's output);
+  800 characters of a command's output, and the server the start and the end of a longer
+  one);
 - its runner prints no closing summary for the run (`go test` prints one line per
   package).
 
-Only an edit made through an edit tool counts as one. A file changed through the shell
+Only an edit made through an edit tool counts as one, for the file the tool was given
+(the first file of a patch that changes several). A file changed through the shell
 (`sed -i`, `git apply`, `git checkout`) is not seen: a session that edits only that way
 gets no record, and after a shell change that follows the last passing run the record
-still says the tests passed. Two tool calls recorded in the same second are read in the
-order they were written until `observe.crystallize` queues them, and in no known order
-after it.
+still says the tests passed.
+
+The calls are ordered by the time the client saw each one (`observed_at`), in whole
+seconds, and by their arrival when the client sends no time. Two calls of the same second
+are read in the order they were written until `observe.crystallize` queues them, and in
+no known order after it. An observation that never arrived is not known to be missing:
+when it is the failing run after the last passing one, the record still says the tests
+passed.
 
 For a session that qualifies, the extraction call is asked for one fact tagged
 `fix-record`: the cause in the code as it was before the edits, then "Fixed in" and each
@@ -173,7 +181,7 @@ without a model:
   tags when it has none): a record of the same change has the same key in every session,
   and the same name in another file or repository has another;
 - its last sentence lists up to three test commands that passed after the last edit, as
-  the session ran them.
+  the session ran them. Nothing checks that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
 among the capture's facts as an ordinary one, since the extractor was told to state it
@@ -181,7 +189,8 @@ nowhere else.
 
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. A capture whose only fact is the record
-makes no verifier call. The record is written through `memory.bulk_set` like every
+makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
+trajectory replay, is judged like every fact. The record is written through `memory.bulk_set` like every
 extracted fact, with the capture's actor and source class. A record whose key another
 session holds is settled there as any
 [key two sessions share](../../architecture/memory-architecture.md#same-key-another-session):

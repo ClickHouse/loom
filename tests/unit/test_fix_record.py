@@ -6,19 +6,25 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.memory.app import fix_records, pipeline, pipeline_state
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_bulk import MemorySetFromMessagesInput
+from server.memory.api.models_observe import ObserveRecordInput
+from server.memory.app import extraction_queue, fix_records, observe, pipeline, pipeline_state
 from server.memory.app.extract.prompts import _extraction_base_prompt
 from server.memory.app.extract.sweep import slim_sweep_system_prompt
+from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
 from server.memory.domain import durable_facts, fact_quality, fix_record
 from server.memory.domain.extraction_prompts import (
     _CODING_SESSION_SYSTEM_PROMPT,
     _FIX_RECORD_RULES,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.llm_fake import ScriptedLLM
 
 # The read itself: the unit suite replaces it with a session that made no tool call.
@@ -130,6 +136,23 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "cargo test || true",
             ),
         ],
+        # The first command's summary is ahead of the cut, the second one's result past it.
+        [
+            _edit(),
+            _run(
+                "..\n2 passed in 0.03s\nF\n=== FAILURES ===\n"
+                + "E   assert 1 == 2\n" * 60
+                + "1 failed in 0.10s",
+                "pytest tests/a.py -q && pytest tests/b.py -q",
+            ),
+        ],
+        [
+            _edit(),
+            _run(
+                "Ran 3 tests in 0.01s\n\nOK\n" + "." * 900 + "\nFAILED (failures=1)",
+                "python -m unittest tests.a; python -m unittest tests.b",
+            ),
+        ],
         # a step kept without its content names no file
         [{"kind": "file_edit", "narrative": "[file_edit] tool=x", "file_paths": []}, _run(_PASS)],
     ],
@@ -157,6 +180,50 @@ def test_the_closing_summary_of_a_clean_run_is_a_pass(stdout: str, command: str)
     assert fix_record.session_activity([_edit(), _run(stdout, command)]) == fix_record.Activity(
         edited=(_FILE,), commands=(command,)
     )
+
+
+def test_an_output_the_server_cut_is_read_for_its_summary_after_the_cut() -> None:
+    """The server keeps the start and the end of an output it cuts: the summary that
+    closes the last command is in the end."""
+    command = "pytest tests/a.py -q && pytest tests/b.py -q"
+
+    def stored(output: str) -> dict[str, Any]:
+        narrative = observe._build_narrative(
+            tool_name="shell",
+            kind="command_run",
+            tool_input=command,
+            tool_output=output,
+            error=None,
+        )
+        assert "chars elided]" in narrative and "2 passed in 0.03s" in narrative
+        return {"kind": "command_run", "narrative": narrative}
+
+    first = "..\n2 passed in 0.03s\n" + "." * 900
+    steps = [_edit(), stored(first + "\n900 passed in 4.1s")]
+    assert fix_record.session_activity(steps) == fix_record.Activity((_FILE,), (command,))
+    # Nothing after the cut closes the run, or what does is a failure.
+    assert fix_record.session_activity([_edit(), stored(first + "\n" + "." * 300)]) is None
+    failing = [_edit(), stored(first + "\n1 failed, 899 passed in 4.1s")]
+    assert fix_record.session_activity(failing) is None
+
+
+def test_the_edited_file_is_the_one_the_tool_was_given() -> None:
+    # `observe.record` also lists the paths an edit's text quotes.
+    quoting = {**_edit(), "file_paths": [_FILE, "http/request.py"]}
+    activity = fix_record.session_activity([quoting, _run(_PASS)])
+    assert activity is not None and activity.edited == (_FILE,)
+    # A tool that names its file under another key: the first path, the caller's own.
+    patch = {
+        "kind": "file_edit",
+        "narrative": '[file_edit] tool=apply_patch\ninput: {"input":"*** Begin Patch"}',
+        "file_paths": ["http/parse.py", "http/request.py"],
+    }
+    activity = fix_record.session_activity([patch, _run(_PASS)])
+    assert activity is not None and activity.edited == ("http/parse.py",)
+    # A record that names only a quoted file is not this session's.
+    quoted = "`a` in http/request.py dropped a row. Fixed in `a` in http/request.py."
+    _, dropped = fix_record.settle([_record(quoted)], activity)
+    assert [f["_fix_record"] for f in dropped] == ["names no edited file"]
 
 
 def test_the_record_gets_its_key_its_files_and_the_commands_that_passed() -> None:
@@ -385,24 +452,37 @@ async def test_a_capture_that_names_no_session_reads_no_observations(
     assert [f["value"] for f in state.extracted_facts] == [_WRONG]
 
 
+def _row(value: Any, version: int, created: int, called: int | None = None) -> SimpleNamespace:
+    """A stored step: the second it arrived in, and the one its client saw the call in."""
+    at = datetime(2024, 1, 1, 0, 0, created)
+    return SimpleNamespace(
+        value=value,
+        version=version,
+        created_at=at,
+        valid_at=None if called is None else at.replace(second=called),
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Newest first, as the list reads them, and one row that is not a step. The
+        # edit was rewritten since (`observe.crystallize`), so its version is the latest.
+        [_row(_run(_PASS), 3, 9), _row("a string", 2, 5), _row(_edit(), 7, 5)]
+        + [_row(_run("1 failed"), 1, 5)],
+        # The failing run was called before the edit and arrived after the passing one.
+        [_row(_run("1 failed"), 4, 12, 4), _row(_run(_PASS), 3, 10, 9), _row(_edit(), 2, 6, 5)],
+    ],
+)
 @pytest.mark.asyncio
-async def test_the_activity_is_read_from_the_sessions_own_observations_in_write_order(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_the_activity_is_read_from_the_sessions_own_observations_in_call_order(
+    monkeypatch: pytest.MonkeyPatch, rows: list[SimpleNamespace]
 ) -> None:
     asked: dict[str, Any] = {}
 
     async def _rows(identity: Any, **kw: Any) -> list[SimpleNamespace]:
         asked.update(kw, identity=identity)
-        # Newest first, as the list reads them, and one row that is not a step. The
-        # edit was rewritten since (`observe.crystallize`), so its version is the latest.
-        return [
-            SimpleNamespace(value=_run(_PASS), version=3, created_at=datetime(2024, 1, 1, 0, 0, 9)),
-            SimpleNamespace(value="a string", version=2, created_at=datetime(2024, 1, 1, 0, 0, 5)),
-            SimpleNamespace(value=_edit(), version=7, created_at=datetime(2024, 1, 1, 0, 0, 5)),
-            SimpleNamespace(
-                value=_run("1 failed"), version=1, created_at=datetime(2024, 1, 1, 0, 0, 5)
-            ),
-        ]
+        return rows
 
     monkeypatch.setattr(fix_records, "session_steps", _SESSION_STEPS)
     monkeypatch.setattr(fix_records.memory_repo, "list_by_namespace", _rows)
@@ -472,3 +552,105 @@ async def test_the_verifier_is_not_shown_the_record(monkeypatch: pytest.MonkeyPa
     state = await pipeline._REGISTRY["loom.verify_durable"](state, {})
     assert state.extracted_facts == [_record()] and len(llm.calls) == 1
     assert "Tests were run." in llm.calls[0].user and "Fixed in" not in llm.calls[0].user
+    # A trajectory replay settles no record: a fact it tags as one is judged like any.
+    replay = _capture()
+    replay.extra_tags = ["repo:r1"]
+    replay.extraction_instructions = TRAJECTORY_EXTRACTION_INSTRUCTIONS
+    replay.extracted_facts = [_record()]
+    llm.replies.append(json.dumps(verdicts))
+    replay = await pipeline._REGISTRY["loom.verify_durable"](replay, {})
+    assert replay.extracted_facts == [] and "Fixed in" in llm.calls[1].user
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_replayed_capture_reads_the_observations_its_session_stored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both bodies as a plugin sends them, neither naming a user: each tool call stored
+    by `observe.record` in the real table, and the session's deferred capture run by
+    the queue's replay, which reads them under its own identity and read scope."""
+    import server.identity.app.namespace_ontology as ontology
+    import server.memory.app.extract.handler as handler
+    from server.memory.app import extraction_policy
+
+    ch = KeptCH(tmp_path, ddl("memory"))
+
+    async def _insert(rows: list[dict[str, Any]], **_: Any) -> None:
+        await ch.insert("loom.memory", [dict(r) for r in rows])
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _no_rows(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    async def _no_policy(org: str, namespace: str) -> str:
+        return ""
+
+    async def _no_ontology(org: str, namespace: str) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(observe, "insert_memory_versions", _insert)
+    monkeypatch.setattr(observe, "get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.find_match", _none)
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr(fix_records, "session_steps", _SESSION_STEPS)
+    who = {"org": "o", "namespace": "n", "agent": "claude-code"}
+
+    def call(
+        tool: str, asked: dict[str, Any], shown: dict[str, Any], second: int, session: str = "s-1"
+    ) -> ObserveRecordInput:
+        return ObserveRecordInput(
+            **who,
+            session_id=session,
+            tool_name=tool,
+            tool_input=json.dumps(asked),
+            tool_output=json.dumps(shown),
+            file_paths=[asked["file_path"]] if "file_path" in asked else [],
+            observed_at=f"2024-01-01T10:00:{second:02d}.250Z",
+        )
+
+    edit = call(
+        "Edit",
+        {"file_path": _FILE, "old_string": "return None", "new_string": "return ()  # http/a.py"},
+        {"filePath": _FILE},
+        3,
+    )
+    failed = call("Bash", {"command": _RUN}, {"stdout": "F.\n1 failed, 1 passed in 0.04s"}, 1)
+    passed = call("Bash", {"command": _RUN}, {"stdout": _PASS, "stderr": ""}, 5)
+    later = call("Bash", {"command": _RUN}, {"stdout": "F\n1 failed in 0.02s"}, 9, "s-2")
+    # They arrive in another order than the calls were made in, beside another session's.
+    stored = [await observe.handle_observe_record(sent) for sent in (edit, passed, later, failed)]
+    # The edit's text quotes a path, which the stored step lists beside the edited one.
+    assert stored[0].file_paths == [_FILE, "http/a.py"]
+
+    seen: list[Any] = []
+
+    async def _pipeline(steps: Any, state: pipeline_state.WorkflowState) -> Any:
+        seen.append((state.user_id, await fix_records.activity_of(state)))
+        return state
+
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    monkeypatch.setattr(extraction_policy, "effective", _no_policy)
+    monkeypatch.setattr(pipeline, "run_pipeline", _pipeline)
+    monkeypatch.setattr(ontology, "load_namespace_ontology", _no_ontology)
+    monkeypatch.setattr(handler, "_write_source_evidence", _no_rows)
+    for write in ("_link_written_memories_to_evidence", "write_memory_chunks"):
+        monkeypatch.setattr(handler, write, _none)
+    monkeypatch.setattr(handler, "_write_session_summary", _none)
+    capture = MemorySetFromMessagesInput(
+        **who,
+        session_id="s-1",
+        messages=[
+            {"role": "user", "content": "An empty header value crashes request construction."},
+            {"role": "assistant", "content": _CAUSE + " All tests pass."},
+        ],
+        extra_tags=["source:claude-code", "repo:r1"],
+        defer=True,
+    )
+    payload, _, _ = extraction_queue.payload_for(
+        capture, scope=WHOLE_NAMESPACE, enqueued_by="process:sa:t:writer"
+    )
+    await extraction_queue.replay_row({"org": "o", "namespace": "n", "payload": payload})
+    assert seen == [("-", _ACTIVITY)]

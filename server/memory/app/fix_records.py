@@ -22,7 +22,7 @@ _MAX_STEPS = 400
 
 async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
     """The stored values of the latest tool observations of the capture's session, in
-    the order its tool calls were recorded."""
+    the order of its tool calls."""
     session_id = str(state.session_id)
     rows = await memory_repo.list_by_namespace(
         memory_repo.Identity(
@@ -38,11 +38,14 @@ async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
         limit=_MAX_STEPS,
         exclude_high_sensitivity=True,
     )
-    # `created_at` is when the step was recorded, in whole seconds, and a rewrite of the
-    # row keeps it. The version orders the steps of one second as they were written
-    # until `observe.crystallize` rewrites them, each with a new version: after it the
-    # order of two steps of one second is not known.
-    in_order = sorted(rows, key=lambda r: (r.created_at, r.version))
+    # `valid_at` is when the client saw the tool call (`observed_at`), which is the order
+    # of the calls: a client sends each step from a process of its own, so two steps can
+    # arrive in the other order. A step the client did not date is placed by
+    # `created_at`, when it arrived. Both are whole seconds, and a rewrite of the row
+    # keeps both. The version orders the steps of one second as they were written until
+    # `observe.crystallize` rewrites them, each with a new version: after it the order
+    # of two steps of one second is not known.
+    in_order = sorted(rows, key=lambda r: (r.valid_at or r.created_at, r.created_at, r.version))
     return [r.value for r in in_order if isinstance(r.value, dict)]
 
 

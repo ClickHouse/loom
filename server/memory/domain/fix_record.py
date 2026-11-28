@@ -11,10 +11,11 @@ The record is written only for a session whose observations show an edit and, af
 last edit, a test run that passed. The extractor is then asked for one fact that states
 the cause and names the changed definitions beside their files, which is what the code
 link pass links a memory by; `settle` keeps at most one, checks it against the edits,
-keys it by the definitions it names and ends it with the commands that passed. A record
-it leaves out stays as its cause, an ordinary fact. A run whose result the observation
-does not show (its output was cut before the summary) counts as no pass: a record that
-claims a pass nobody saw costs the next session more than a missing one.
+keys it by the definitions it names and ends it with the commands that passed (nothing
+checks that those tests exercise the changed definitions). A record it leaves out stays
+as its cause, an ordinary fact. A run whose result the observation does not show (its
+output was cut before the summary) counts as no pass: a record that claims a pass nobody
+saw costs the next session more than a missing one.
 """
 
 from __future__ import annotations
@@ -59,7 +60,9 @@ _PASSED = re.compile(
 # A summary a failure may still follow (one per test binary, a passing count ahead of
 # the failing one): a pass only in an output stored whole.
 _PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
-# Where a client or the server cut an output it stored.
+# Where a client or the server cut an output it stored. A client keeps the start alone,
+# the server the start and the end: a closing summary is read only after the last cut,
+# since one before it may be an earlier command's (`pytest a && pytest b`).
 _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 _FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
@@ -115,8 +118,9 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     output = "\n".join(text for text in streams if text) or payload
     if _FAILED.search(output):
         return command, False
-    whole = not _CUT.search(output)
-    passed = _PASSED.search(output) or (whole and _PASSED_SO_FAR.search(output))
+    cuts = list(_CUT.finditer(output))
+    closing = output[cuts[-1].end() :] if cuts else output
+    passed = _PASSED.search(closing) or (not cuts and _PASSED_SO_FAR.search(output))
     return command, True if passed else None
 
 
@@ -131,7 +135,10 @@ def session_activity(steps: Sequence[Mapping[str, Any]]) -> Activity | None:
         # An edit names its file; a step kept without its content names none.
         if str(step.get("kind") or "") == "file_edit" and paths:
             last_edit = i
-            edited.update(dict.fromkeys(paths))
+            # The file the tool was given, else the first path of the step: the ones
+            # after it may be paths the edited text only quotes.
+            asked = _INPUT.search(str(step.get("narrative") or ""))
+            edited[(_json_string(asked[1], "file_path") if asked else "") or paths[0]] = None
     runs = [run for step in steps[last_edit + 1 :] if (run := _test_run(step))]
     if not edited or not runs or runs[-1][1] is not True:
         return None

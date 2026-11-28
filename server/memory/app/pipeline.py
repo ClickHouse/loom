@@ -784,18 +784,23 @@ async def _step_verify_durable(
     config: dict[str, Any],
 ) -> WorkflowState:
     """The durability verifier over a coding capture's
-    remaining facts but its fix record. Drops a fact every verifier model calls
-    non-durable, folds same-claim paraphrases into the most complete member, and drops
-    a fact a stored memory already states, reinforcing that memory.
+    remaining facts but a session capture's fix record. Drops a fact every verifier
+    model calls non-durable, folds same-claim paraphrases into the most complete
+    member, and drops a fact a stored memory already states, reinforcing that memory.
     `state.skipped_unverified` counts the drops. Fails open."""
     del config
     from server.memory.domain import fix_record
 
     # The fix record is not the verifier's to judge: it reports an edit, which the
     # verifier's rules drop, and the session's tool calls are what vouch for it. A
-    # capture that holds nothing else makes no verifier call.
-    held = [f for f in state.extracted_facts or [] if fix_record.is_fix_record(f)]
-    facts = [f for f in state.extracted_facts or [] if not fix_record.is_fix_record(f)]
+    # capture that holds nothing else makes no verifier call. Only a session capture
+    # has one (`fix_records.settle`): the tag on any other capture's fact vouches for
+    # nothing.
+    settled = _is_session_capture(state)
+    held = [f for f in state.extracted_facts or [] if settled and fix_record.is_fix_record(f)]
+    facts = [
+        f for f in state.extracted_facts or [] if not (settled and fix_record.is_fix_record(f))
+    ]
     if not facts or not _is_coding_capture(state):
         return state
     clients = _verify_clients(state)
