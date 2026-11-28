@@ -383,7 +383,11 @@ def _packed_bare(tmp_path: Path, *, packed: bool = True) -> Path:
     _commit(source, "main.py")
     bare = tmp_path / "repo.git"
     local = "--no-local" if packed else "--local"
-    git(tmp_path, "clone", "-q", "--bare", local, "source", "repo.git")
+    git(
+        tmp_path,
+        *("clone", "-q", "-c", "gc.auto=0", "-c", "maintenance.auto=false"),
+        *("--bare", local, "source", "repo.git"),
+    )
     return bare
 
 
