@@ -185,10 +185,9 @@ async def _attach_enclosing_neighbours(
     paths = list(dict.fromkeys(str(a["path"]) for a in anchors))
     names = [n for n in dict.fromkeys(str(a.get("symbol") or "") for a in anchors) if n]
 
-    # anchors whose callers read came back full: callers past its rows were not read
-    callers_cut: set[str] = set()
-
-    async def edges(direction: str) -> list[dict[str, Any]]:
+    async def edges(direction: str) -> tuple[list[dict[str, Any]], set[str]]:
+        """(rows, the anchors whose read came back full: edges past its rows were not
+        read)."""
         # headroom per anchor for the rows the tier collapse and the
         # external / plumbing filters below drop (callees lose more);
         # the SQL order (tier, confidence) decides which survive the cap
@@ -203,12 +202,10 @@ async def _attach_enclosing_neighbours(
             min_confidence=_NEIGHBOUR_MIN_CONFIDENCE,
             per_match=per_match,
         )
-        if direction == "callers":
-            read = Counter(str(r["to_symbol_id"]) for r in rows)
-            callers_cut.update(
-                anchor_of[sid] for sid, n in read.items() if n >= per_match and sid in anchor_of
-            )
-        return _prefer_scip_edges(rows)
+        match_col = "from_symbol_id" if direction == "callees" else "to_symbol_id"
+        read = Counter(str(r[match_col]) for r in rows)
+        full = {anchor_of[sid] for sid, n in read.items() if n >= per_match and sid in anchor_of}
+        return _prefer_scip_edges(rows), full
 
     async def citing_docs() -> list[dict[str, Any]]:
         # The documents whose sections cite the anchor: `reads` edges written by the
@@ -228,16 +225,16 @@ async def _attach_enclosing_neighbours(
         return [r for r in rows if is_doc_path(str(r.get("path") or ""))]
 
     with code_span("enclosing.neighbours", results=len(anchors), depth=k) as sp:
-        callers, callees, docs, tmap, misses, scip_paths = await asyncio.gather(
+        callers_read, (callees, _), docs, tmap, misses, scip_paths = await asyncio.gather(
             _soft(edges("callers"), None),
-            _soft(edges("callees"), []),
+            _soft(edges("callees"), ([], set())),
             _soft(citing_docs(), []),
             _soft(repo.test_map_for(org, ns, paths, limit=len(paths) * k * 2), []),
             _soft(repo.call_misses_for_names(org, ns, names), {}),
             _scip_coverage(repo, org, ns, paths, anchors),
         )
-        if callers is None:  # the read failed: no anchor's callers are known
-            callers, callers_cut = [], set(anchor_name)
+        # a failed callers read: no anchor's callers are known
+        callers, callers_cut = callers_read if callers_read is not None else ([], set(anchor_name))
         span_attrs(sp, edges=len(callers) + len(callees), rows=len(tmap), docs=len(docs))
 
     def fold(

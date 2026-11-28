@@ -262,16 +262,18 @@ class CodeSymbolOutput(BaseModel):
     # the read found no line. A line is {path, line, text, scope, scope_start_line,
     # scope_end_line, kind}, path/line ordered, the definition span(s) excluded; `kind`
     # is a lexical label of the LINE — `code`, `comment`, `include` — not of the use.
-    # The block, for one definition, is {count, files, top, truncated, epistemic} or
-    # {count_floor, skipped: "hub", epistemic}; `uses_tokens` is what it cost out of
-    # token_budget (0 and off the wire when no block was built).
+    # The block, for one definition, is {count, files, top, truncated, epistemic}, with a
+    # `note` when its read did not answer, or {count_floor, skipped: "hub", epistemic};
+    # `uses_tokens` is what it cost out of token_budget (0 and off the wire when no block
+    # was built).
     uses: list[dict[str, Any]] | dict[str, Any] | None = None
     # True when `uses_limit` shortened the list or the token cap withheld `uses_brief`.
     uses_truncated: bool = False
-    # Why a requested `uses` is off the wire: `several_definitions` (`uses_brief` lists
-    # the uses of one definition), `read_failed` or `unsearchable_name` (a one-character
-    # or lambda name). A block the token cap withheld is `uses_truncated`; "" and off
-    # the wire when a read answered or none was asked for.
+    # Why a requested `uses` is off the wire beside a resolved definition:
+    # `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed`
+    # or `unsearchable_name` (a one-character or lambda name). A block the token cap
+    # withheld is `uses_truncated`; "" and off the wire when a read answered, none was
+    # asked for, or no definition resolved (the empty `definitions` says so).
     uses_skipped: str = ""
     # Estimated tokens the compact `uses` block cost out of `token_budget`.
     uses_tokens: int = 0

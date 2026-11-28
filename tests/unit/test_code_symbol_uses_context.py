@@ -596,6 +596,23 @@ def test_a_type_brings_its_mentions_not_the_call_graph():
     assert repo.scope.langs == ("cpp",) and "ci/**" in repo.scope.exclude_globs
 
 
+def test_a_types_unread_mentions_are_not_a_read_that_found_none():
+    class _Down(_FakeRepo):
+        async def grep_chunks(self, org, ns, pattern, **kw):
+            raise RuntimeError("chunks table unavailable")
+
+    # the base repo's read answers and finds no line
+    found_none = _run(_FakeRepo(TYPE_ROW, edges=[], misses=[]), name="ChunkBuffer").uses
+    assert found_none["count"] == 0 and "note" not in found_none
+    failed = _run(_Down(TYPE_ROW, edges=[], misses=[]), name="ChunkBuffer")
+    assert failed.definitions and failed.uses == {**found_none, "note": "uses read failed"}
+    # a one-character name is not searched
+    one_letter = [{**TYPE_ROW[0], "qualified_name": "DB::T", "name": "T"}]
+    repo = _FakeRepo(one_letter, edges=[], misses=[])
+    assert _run(repo, name="T").uses == {**found_none, "note": "name is not searched"}
+    assert "grep_chunks" not in _ops(repo)
+
+
 def test_route_names_the_block():
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import outline

@@ -607,7 +607,7 @@ Before editing, read source, tests and notes.
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 | `uses` | `list[dict[str, Any]] \| dict[str, Any] \| None` | The lines mentioning the symbol's bare name for `uses: true`, or the compact block of `uses_brief`; off the wire when no uses read answered, so an empty list says the read found no line. |
 | `uses_truncated` | `bool` | True when `uses_limit` shortened the list or the token cap withheld `uses_brief`. |
-| `uses_skipped` | `str` | Why a requested `uses` is off the wire: `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed` or `unsearchable_name` (a one-character or lambda name). |
+| `uses_skipped` | `str` | Why a requested `uses` is off the wire beside a resolved definition: `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed` or `unsearchable_name` (a one-character or lambda name). |
 | `uses_tokens` | `int` | Estimated tokens the compact `uses` block cost out of `token_budget`. |
 | `picked_by` | `str` | Which context key ranked the definitions when `near_paths` / `pr_number` was given — same_file \| same_dir \| co_change \| path_distance \| none. "" and off the wire when no context was given. |
 | `resolved_by` | `str` | Edit context reports `file_clues` or `repository_clues` for literal matches, and `file_argument` or `repository_argument` for recovery from a missing call expression. |
@@ -1674,7 +1674,7 @@ Find an exact definition by name or path:line.
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 | `uses` | `list[dict[str, Any]] \| dict[str, Any] \| None` | The lines mentioning the symbol's bare name for `uses: true`, or the compact block of `uses_brief`; off the wire when no uses read answered, so an empty list says the read found no line. |
 | `uses_truncated` | `bool` | True when `uses_limit` shortened the list or the token cap withheld `uses_brief`. |
-| `uses_skipped` | `str` | Why a requested `uses` is off the wire: `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed` or `unsearchable_name` (a one-character or lambda name). |
+| `uses_skipped` | `str` | Why a requested `uses` is off the wire beside a resolved definition: `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed` or `unsearchable_name` (a one-character or lambda name). |
 | `uses_tokens` | `int` | Estimated tokens the compact `uses` block cost out of `token_budget`. |
 | `picked_by` | `str` | Which context key ranked the definitions when `near_paths` / `pr_number` was given — same_file \| same_dir \| co_change \| path_distance \| none. "" and off the wire when no context was given. |
 | `resolved_by` | `str` | Edit context reports `file_clues` or `repository_clues` for literal matches, and `file_argument` or `repository_argument` for recovery from a missing call expression. |

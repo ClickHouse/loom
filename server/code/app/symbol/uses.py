@@ -153,18 +153,16 @@ async def _symbol_uses(
 
 async def _mention_leg(
     repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]] | None, bool, str]:
     """The compact block's read for a TYPE: the `uses` grep for the name's mentions,
     fetched for the top of the block only and scoped to the definition's language with the
     noise directories excluded. The chunk read is path-ordered, so an unscoped small fetch
-    of `Settings` would return `ci/*.py` and a README first."""
+    of `Settings` would return `ci/*.py` and a README first. Returns what `_symbol_uses`
+    does: no list and the reason when the read did not answer."""
     langs = [
         lang
         for lang in {lang_for_path(str(r.get("path") or "")) for r in rows}
         if lang in LANG_EXTENSIONS
     ]
     scope = build_scope(langs=langs, exclude_globs=list(_uses_brief.MENTION_EXCLUDE_GLOBS))
-    lines, truncated, _skipped = await _symbol_uses(
-        repo, org, ns, rows, limit=2 * _uses_brief.TOP_N, scope=scope
-    )
-    return lines or [], truncated
+    return await _symbol_uses(repo, org, ns, rows, limit=2 * _uses_brief.TOP_N, scope=scope)
