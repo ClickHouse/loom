@@ -5914,6 +5914,30 @@ async def test_a_line_search_git_cannot_finish_is_not_made_again_over_the_range(
     assert searched == [["a line of one definition"]]
 
 
+@pytest.mark.asyncio
+async def test_a_range_is_read_whole_or_not_by_the_limit_it_is_asked_with(monkeypatch) -> None:
+    # five files changed: too wide under a limit of two, read whole under a limit of
+    # five, and the first answer is not kept for the second
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        }
+    )
+    files, _ = _renaming_world(monkeypatch, commits)
+    assert await files.turnover("c0", "c1", limit=2) is None
+    whole = await files.turnover("c0", "c1", limit=5)
+    assert whole is not None
+    assert [d.name for side in whole.new for d in side.defs if side.path == "pkg/b.py"] == [
+        "warm_up"
+    ]
+    # asked again under each limit, the range is neither read nor counted again
+    assert await files.turnover("c0", "c1", limit=2) is None
+    assert await files.turnover("c0", "c1", limit=5) is whole
+    assert files.wide_ranges == 1
+
+
 # `_LONG_ROWS` under another name with each of its three longest lines edited: nearly
 # its text, and no line a search for them finds
 _REWRITTEN_ROWS = (
