@@ -1697,7 +1697,7 @@ async def test_the_link_pass_revises_a_memorys_text_after_a_rename_on_a_one_bran
     await _index(TRUNK, repo, c1, [path])
     text, pinned_text = "`fetch_rows` drops empty rows", "`fetch_rows` needs an open connection"
     prose_text = "fetch_rows reads a batch from the connection"
-    tagged_text = "`fetch_rows` is called once per page"
+    tagged_text = "`fetch_rows` runs once per page"
     mid = await _remember(TRUNK, "fetch-rows", text)
     pinned = await _remember(TRUNK, "fetch-rows-pinned", pinned_text, pinned=True)
     prose = await _remember(TRUNK, "fetch-rows-prose", prose_text, files=[path])
