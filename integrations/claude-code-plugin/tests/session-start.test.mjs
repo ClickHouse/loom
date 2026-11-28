@@ -25,6 +25,7 @@ import {
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { readCache, writeCache } from "../lib/repo-scope.mjs";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -354,13 +355,18 @@ const TAG_OWN = String.raw`Save memory about this repository with tags: \["repo:
 const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "code-x" on loom_code_\* calls\.`;
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
- *  removed after the test; `slug` null leaves a folder outside any checkout. */
-function checkout(t, slug = "x/y") {
+ *  removed after the test; `slug` null leaves a folder outside any checkout.
+ *  The checkout is set up for `mode` (its instruction files hold that mode's
+ *  block); `mode` null leaves it without one. */
+function checkout(t, slug = "x/y", mode = "both") {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
+    for (const name of mode ? ["CLAUDE.md", "AGENTS.md"] : []) {
+      fs.writeFileSync(path.join(dir, name), `${instructionBlock(mode)}\n`);
+    }
   }
   t.after(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -397,29 +403,29 @@ test("the Claude Code plugin's session in an indexed checkout hears one line; an
 
 test("a session in one mode asks for and hears that plane's parts alone", async (t) => {
   // A home and a server of its own each: the hook caches a server's answers under its home.
-  const sent = async (env) => {
-    const { home, dir } = checkout(t);
+  const sent = async (env, mode) => {
+    const { home, dir } = checkout(t, "x/y", mode);
     const loom = await fakeLoom();
     t.after(loom.close);
     const out = await startSession(loom.url, dir, home, { env });
     return { out, ops: [...new Set(loom.ops)].filter((op) => op !== "health").sort() };
   };
   // Code: the checkout's namespace, no memory tag, and no memory request.
-  const code = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" });
+  const code = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }, "code");
   assert.match(code.out, new RegExp(`^${SCOPE_OWN}\n$`));
   assert.deepEqual(code.ops, ["code.index_status", "code.repos"]);
   // Memory: the tag for what it saves, no code line, and no code request.
-  const memory = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" });
+  const memory = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" }, "memory");
   assert.match(memory.out, new RegExp(`^# Loom memory primer: ${TAG_OWN}\n$`));
   assert.deepEqual(memory.ops, ["collection.list", "context.pack", "task.counts"]);
   // Both: the union of the two.
   const both = await sent(PLUGIN);
   assert.deepEqual(both.ops, [...code.ops, ...memory.ops].sort());
   // A wiring with no install option names its mode in LOOM_MODE; the option outranks it.
-  const codex = await sent({ LOOM_MODE: "code" });
+  const codex = await sent({ LOOM_MODE: "code" }, "code");
   assert.deepEqual(codex.ops, code.ops);
   assert.doesNotMatch(codex.out, /memory primer|records this conversation/);
-  const option = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", LOOM_MODE: "code" });
+  const option = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", LOOM_MODE: "code" }, "memory");
   assert.deepEqual(option.ops, memory.ops);
 });
 
@@ -451,6 +457,38 @@ test("the plugin's session whose helper read a cached miss, and sent no header, 
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
   assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`));
   assert.equal(readCache(dir, Date.now(), home).indexed, true);
+});
+
+test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {
+  const { home, dir } = checkout(t, "x/y", null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's tools here; the loom-setup skill writes it\. Tell the user once\.`;
+  const first = await startSession(loom.url, dir, home, { env: PLUGIN });
+  assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
+  const second = await startSession(loom.url, dir, home, { env: PLUGIN });
+  assert.match(second, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), "said once");
+  assert.deepEqual(fs.readdirSync(dir), [".git"]);
+  // Codex reads AGENTS.md; a block for another mode is named as one to update.
+  const codex = checkout(t, "x/y", "code");
+  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.match(
+    out,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block for another mode or an older plugin; the loom-setup skill updates it\. Tell the user once\.\n/,
+  );
+});
+
+test("a code-only install in a checkout no index holds is not asked to set it up", async (t) => {
+  const { home, dir } = checkout(t, "z/w", null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" };
+  assert.match(
+    await startSession(loom.url, dir, home, { env }),
+    /^# Loom code index: z\/w is not an indexed repository\.\n$/,
+  );
+  // The same checkout with the memory plane on has something to set up.
+  assert.match(await startSession(loom.url, dir, home, { env: PLUGIN }), /^Loom: [^\n]*has no Loom instruction block/);
 });
 
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {

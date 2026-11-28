@@ -69,6 +69,10 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 [Codex setup](https://loom.clickhouse.com/docs/features/integrations/codex/) (a `[mcp_servers.loom]` override in
 `~/.codex/config.toml`, or `loom install --client codex`).
 
+Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
+writes a short block into `AGENTS.md` naming the Loom call to make first.
+Without that block the agent rarely calls Loom's tools.
+
 ## What differs from the Claude Code build
 
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                   |
@@ -88,12 +92,13 @@ once, in the [Claude Code plugin README](https://github.com/ClickHouse/loom/tree
 
 ## Skills
 
-`skills/` carries the same seven skills as the Claude Code plugin:
+`skills/` carries the same eight skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
-session brief, on request only), `loom-status` (why Loom is quiet) and
+session brief, on request only), `loom-setup` (write the instruction block
+into the repository's `AGENTS.md`), `loom-status` (why Loom is quiet) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
 name (`$loom-memory`) or let the description trigger it.
 

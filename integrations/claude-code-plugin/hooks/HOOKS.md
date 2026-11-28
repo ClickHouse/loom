@@ -266,6 +266,13 @@ record: the run and its usage counters.
   writes one when asked. The names and descriptions are their creators'
   words, so the list sits inside the recalled-data block. Silent with no
   collection, or when the server does not answer.
+- **loom-session-start, setup line.** In a checkout whose instruction file
+  (CLAUDE.md; AGENTS.md under Codex, or where CLAUDE.md imports it) lacks
+  the block the `loom-setup` skill writes for the install's mode, one
+  `Loom:` line says so and names the skill, at most once a day for each
+  checkout (a marker among the tmp state files, which the daily sweep
+  removes). In every mode, except a `code` install in a checkout no index
+  holds. The hook reads the file and never writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts

@@ -32,7 +32,7 @@ revise / read / delete, the working-memory scratchpad, `context.pack`, the
 eight code tools, the ranged read and the pre-edit context, the duplicate
 check, bisect candidates, PR check and blast
 radius, `loom_search`, `loom_activate`, `loom_op`), about 6k
-tokens per `tools/list` in the plugin's compact shapes, of which a session loads two code tools up front; every other op runs through `loom_op {op, arguments}`. The
+tokens per `tools/list` in the plugin's compact shapes, of which a session loads four tools up front (the pre-edit read, the literal search, and the two calls the instruction block names: `loom_code_search` and `loom_context_pack`); every other op runs through `loom_op {op, arguments}`. The
 `mode` plugin setting narrows the listing to one plane ([modes](#modes)). A session that wants another roster, such as the tracker plane, mounts a second MCP entry on it (`?toolset=tracker`). See
 [MCP clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
@@ -302,6 +302,15 @@ URL falls back to `$LOOM_BASE_URL`, then `http://localhost:7777`, and the token 
 stored by Claude Code (keychain where available) and reaches the hooks as an
 environment variable ([where the token is read](#where-the-token-is-read)).
 
+Then set Loom up in each repository: run `/loom:loom-setup` in a session
+there. It writes a short block into the repository's `CLAUDE.md` naming the
+Loom call to make first for the install's [mode](#modes) (`AGENTS.md` where
+`CLAUDE.md` imports it), and `/loom:loom-setup --remove` takes it out. Without
+that block the agent rarely calls Loom's tools: it follows its project's
+instruction file, not a tool listing. A session in a checkout without the
+block says so in one line, once a day, and `/loom:loom-status` reports it. No
+hook writes to the repository.
+
 Already installed? Hooks land with the plugin version, not with the server:
 a client installed before a hook was added keeps posting from the hooks it
 has and never sees the new one. Update after a server deploy that mentions a
@@ -539,7 +548,7 @@ saving is 82%.
 
 ## Skills
 
-Seven skills ship with the plugin and load on their triggers:
+Eight skills ship with the plugin and load on their triggers:
 
 | Skill                      | Trigger                                                                                                                                                                                  | What it settles                                                                                                                                                                                                                                                              |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -548,6 +557,7 @@ Seven skills ship with the plugin and load on their triggers:
 | `improve-loom-for-my-repo` | end of a session in which loom's code tools missed                                                                                                                                       | turns this session's transcript into reproducible findings for the maintainers                                                                                                                                                                                               |
 | `loom-status`              | a loom tool answers "unauthenticated" or empty for something the user says was saved; the primer did not appear; "is loom working?"; a hook says it found no Node                        | read-only checks in order — the hook runtime (`ensure-node.sh --check`), the packaged client check (`bin/loom-client-status.mjs`: server, token, where the token came from, auth, writer grant, stranded captures), plugin and MCP registration — and the one cause and fix  |
 | `loom-optimize`            | "optimize my loom namespace", "audit memory", "my memory search is bad"; a mentor hint naming rows to rework                                                                             | runs `namespace.audit`, writes a plan the owner approves, reworks rows with `memory.move` so every old key stays readable through a redirect; retires nothing                                                                                                                |
+| `loom-setup`               | only an explicit "set Loom up in this repository" or "remove the Loom block"; a line saying the block is missing is not a request                                                        | writes, updates or removes the instruction block in the repository's `CLAUDE.md` (`bin/loom-setup.mjs`), which names the Loom call to make first for the install's mode                                                                                                      |
 | `loom-session`             | only an explicit "save this session", "hand this off", "resume", "where was I on this branch"; a brief the primer mentions is not a request                                              | loads a session brief with what moved in the checkout since it was saved (`bin/loom-brief.mjs get`), or saves one the agent writes from its own context — goal, status, decisions and why, dead ends, done, next steps, files, rules, pointers                               |
 | `loom-mentor`              | a hint (a result's `hint`, or a "Loom mentor" line) names a plane or op you do not know how to use; "what can loom do", "am I using loom well" (a hint that names its op needs no skill) | the situation → plane → op table for every plane (code index, tracker record, documents, records, working memory, offload, graph, runs, decisions, procedures, duplicates, conflicts, bisect), what each hint code means and what to do, and `mentor.brief` for the evidence |
 
@@ -560,7 +570,7 @@ Precedence when more than one skill fits: `loom-mentor` only routes, and the
 skill it routes to owns the detail — `loom-memory` the shape of a write,
 `loom-code` code questions, `loom-optimize` reworking stored rows (after an
 audit and the owner's approval), `loom-status` client failures. `loom-session`
-runs only on the user's explicit ask, and `improve-loom-for-my-repo` only on
+and `loom-setup` run only on the user's explicit ask, and `improve-loom-for-my-repo` only on
 misses this session hit in an indexed repository. Each skill names ops by
 their dotted name; an op the tool list does not show runs through `loom_op`.
 

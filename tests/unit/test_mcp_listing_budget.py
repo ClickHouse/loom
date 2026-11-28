@@ -611,10 +611,21 @@ def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
     assert {"loom_search", "loom_memory_set", "loom_op"} <= names - code_only
     compact = {t["name"]: t for t in _listing("coding", False, "compact")}
     upfront = [t for t in bound if t.get("_meta", {}).get("anthropic/alwaysLoad")]
-    assert {t["name"] for t in upfront} == {"loom_code_edit_context", "loom_code_grep"}
-    assert _tok(upfront) <= 700
+    # the pre-edit read and the literal search, and the two calls the plugin's
+    # instruction block names as a task's first (lib/agent-instructions.mjs)
+    assert {t["name"] for t in upfront} == {
+        "loom_code_edit_context",
+        "loom_code_grep",
+        "loom_code_search",
+        "loom_context_pack",
+    }
+    assert _tok(upfront) <= 1500
     for tool in bound:
-        if tool["name"] != "loom_code_grep":
+        if tool["name"] in {"loom_code_search", "loom_context_pack"}:
+            # the compact shape, loaded up front on this connection alone
+            shape = {k: v for k, v in tool.items() if k != "_meta"}
+            assert shape == compact[tool["name"]], tool["name"]
+        elif tool["name"] != "loom_code_grep":
             assert tool == compact[tool["name"]], tool["name"]
     # grep keeps `namespace`, which the session's start names for the checkout, and
     # leaves out what `path_globs` expresses and the several-repository presence check
@@ -658,7 +669,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
         mode: {n for n, t in tools.items() if t.get("_meta", {}).get("anthropic/alwaysLoad")}
         for mode, tools in listed.items()
     }
-    assert upfront == {"memory": set(), "code": {"loom_code_edit_context", "loom_code_grep"}}
+    assert upfront == {
+        "memory": {"loom_context_pack"},
+        "code": {"loom_code_edit_context", "loom_code_grep", "loom_code_search"},
+    }
     # the counts the plugin's README and its integration page state are the builder's
     from server.core.paths import REPO_ROOT
 

@@ -16,6 +16,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
@@ -63,7 +64,8 @@ async function stub() {
   };
 }
 
-function sandbox() {
+/** A checkout set up for `mode`: its instruction files hold that mode's block. */
+function sandbox(mode) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
   const tmp = path.join(dir, "tmp");
@@ -76,6 +78,7 @@ function sandbox() {
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
   fs.writeFileSync(path.join(cwd, "tests", "test_app.py"), "def test_f0():\n    assert True\n");
+  for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(cwd, name), `${instructionBlock(mode)}\n`);
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", "https://github.com/example/app.git");
@@ -132,7 +135,7 @@ async function settled(box, server, timeoutMs = 45000) {
 export async function runSession({ mode, plugin = PLUGIN, env: extra = {} } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const server = await stub();
-  const box = sandbox();
+  const box = sandbox(mode ?? extra.LOOM_MODE);
   const sid = `mode-${process.pid}-${Date.now()}`;
   const env = hostEnv({
     PATH: process.env.PATH,

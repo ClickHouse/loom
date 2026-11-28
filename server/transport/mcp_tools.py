@@ -534,6 +534,10 @@ def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
         names = {"code.edit_context", "code.grep"}
+        if profile in PLUGIN_SCHEMA_PROFILES:
+            # The calls the plugin's instruction block names as a task's first: an
+            # agent skips a call whose schema it has to load before it can make it.
+            return names | {"code.search", "context.pack"}
         return names if compact_shapes(profile) else names | {"code.symbol"}
     return {"code.search", "code.symbol", "code.grep", "search.query", LOOM_OP_TOOL_NAME}
 

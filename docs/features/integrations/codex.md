@@ -132,16 +132,22 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-status` and `improve-loom-for-my-repo`, described in
+`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
 [claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
 name (`$loom-status`) or let its description trigger it.
 
-## AGENTS.md without the plugin
+## AGENTS.md
 
-With the plugin, the skills above carry the contract and `AGENTS.md` needs none. Codex
-without the plugin reads the block in [agent instructions](agent-instructions.md) from
-`AGENTS.md` at the repository root: the block names that repository's namespaces, so
-it does not belong in the global `~/.codex/AGENTS.md`.
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
+writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
+the repository root; without that block the agent rarely calls Loom's tools. The mode is
+`LOOM_MODE`'s (`both` when unset), `$loom-setup --remove` takes the block out, and the
+`loom-status` skill warns when a checkout has none.
+
+Codex without the plugin reads the longer block in
+[agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that
+block names the repository's namespaces, so it does not belong in the global
+`~/.codex/AGENTS.md`.
 
 ## Headless
 

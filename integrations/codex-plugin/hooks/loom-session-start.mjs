@@ -26,6 +26,7 @@ import {
   gitToplevel,
   hookClient,
   planeEnabled,
+  pluginMode,
   probeHealth,
   postBounded,
   readStdinJson,
@@ -56,7 +57,8 @@ import {
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { checkoutRemotes, lookupIndexedRepo } from "../lib/repo-scope.mjs";
+import { cachedUnindexed, checkoutRemotes, lookupIndexedRepo } from "../lib/repo-scope.mjs";
+import { setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
@@ -144,10 +146,18 @@ async function main() {
   ]);
 
   // A user-scope MCP entry duplicating this plugin's mount.
-  const dup = hookClient() === "claude-code" ? duplicateNotice({ serverUrl }) : "";
+  const client = hookClient();
+  const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
+  // A checkout whose instruction file lacks the block that makes the agent
+  // call Loom. Not for a code-only install in a checkout with no index.
+  const dir = checkoutDir(payload);
+  const setup =
+    ["claude-code", "codex"].includes(client) && !(pluginMode() === "code" && cachedUnindexed(dir))
+      ? setupNotice(gitToplevel(dir), { client, mode: pluginMode() })
+      : "";
   process.stdout.write(
     renderPrimer({
-      notices: [firstSessionNotice, versionLine, dup, optionNotice],
+      notices: [firstSessionNotice, versionLine, dup, optionNotice, setup],
       project: scope.project,
       // The tag is for a memory save: a session that lists no memory tool is not told it.
       repo: memory ? scope.repo : null,
