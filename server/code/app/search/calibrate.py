@@ -102,6 +102,8 @@ def _calibrate(
         no_match_reason=(
             "no strong match in the code index — use grep on the working tree instead"
         ),
+        # not `retrieval_confidence`, which reads the best cosine alone and can be 1.0 here
+        low_confidence_reason="the abstain score is too low",
     )
     _apply_voting_leg_outcomes(result, card_stats, concept_stats, card_gate=card_gate)
     if result.abstain and result.abstain_reason and result.abstain_code != "off_domain":

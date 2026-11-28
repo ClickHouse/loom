@@ -333,6 +333,8 @@ def test_abstention_is_decided_on_the_fused_list_not_on_the_confidence() -> None
     assert weak.abstain and weak.abstain_code == "low_calibrated_confidence"
     assert (weak.retrieval_confidence, weak.retrieval_risk) == (1.0, "abstain")
     assert "top_similarity=0.40, margin=0.00, route_agreement=0.33" in weak.abstain_reason
+    # the reason names the score that decided, not the confidence that reads 1.0 beside it
+    assert weak.abstain_reason.startswith("the abstain score is too low for a grounded answer: ")
     # the legs agree on the best row: the same cosine is not an abstain
     agreed = _search(_agreeing(0.40), _Embedder(), **scale)
     assert not agreed.abstain
