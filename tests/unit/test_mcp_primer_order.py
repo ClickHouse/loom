@@ -180,9 +180,13 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     assert len(compact) < len(full)
     assert "repository bound to this connection" in rules
     assert "`loom_code_edit_context`" in rules
-    edit_read = "If the editor needs a local read first, start with one line near the edit."
-    assert edit_read in rules
-    assert edit_read in _split(full)[0]
+    # what an edit needs in context; every request of the connection carries these bytes
+    for text, following in ((rules, "Use `loom_code_search`"), (_split(full)[0], "Inspect a")):
+        pre_edit = text[text.index("Before editing, ") : text.index(following)]
+        assert pre_edit.endswith(
+            "; read a definition if replies omit its signature, docstring or edit lines. "
+        )
+        assert len(pre_edit.encode()) <= 156
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` to read known line ranges together" in rules
     assert "unindexed paths" in rules

@@ -330,9 +330,9 @@ request only the missing information.
 
 Check that indexed evidence applies to the target revision. Use local
 tools for uncommitted or unindexed code, edits, test execution and Git. Fall back
-locally when Loom abstains or cannot supply the missing evidence. If the
-editor requires a local read before using the exact source already in
-context, start with one line near the edit.
+locally when Loom abstains or cannot supply the missing evidence. Before
+editing a definition, read it if the evidence in context omits its
+signature, docstring or the lines to edit.
 
 Check a linked lesson's code_state before reusing it. Recheck changed,
 unresolved or missing links against the current source. When the earlier
