@@ -145,6 +145,11 @@ async function afterRead(payload, token) {
   if (!unseen.length) return;
 
   const scope = resolveScope(cwd);
+  // An empty answer is also an answer for this session, unless the request
+  // may have lacked a repository id (repoLookupUnanswered). Read where the
+  // request's ids are: another hook's repository lookup can be answered while
+  // this request waits, and the entry it writes says nothing about this request.
+  const emptyCounts = !repoLookupUnanswered(root);
   const entry = readCache(root);
   const repoIds = checkoutRepoIds(scope, cwd);
   const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
@@ -153,10 +158,7 @@ async function afterRead(payload, token) {
       lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, post: postBounded, bound }),
     ),
   );
-  // An empty answer is also an answer for this session, unless the request
-  // may have lacked a repository id (repoLookupUnanswered). An unanswered
-  // file stays unseen: its next read, or its edit, asks again.
-  const emptyCounts = !repoLookupUnanswered(root);
+  // An unanswered file stays unseen: its next read, or its edit, asks again.
   const answered = unseen.filter((_, i) => answers[i] || (answers[i] === "" && emptyCounts));
   remember(
     payload.session_id,
@@ -185,6 +187,8 @@ async function beforeEdit(payload, token) {
   const root = gitToplevel(cwd);
   const rel = relativeForLookup(root, file, cwd);
   const scope = resolveScope(cwd);
+  // Read where the request's ids are, not after the answer (as in afterRead).
+  const emptyCounts = !repoLookupUnanswered(root);
   // The checkout's cached repo entry (the shunt's and the
   // primer's, never a lookup here) names the repository's primary code
   // namespace; its team file rules ride the same one request.
@@ -201,7 +205,7 @@ async function beforeEdit(payload, token) {
   // An empty answer is also an answer for this session, unless the request
   // may have lacked a repository id: the file's next edit or read asks again.
   if (rendered === null) remember(payload.session_id, [unanswered]);
-  else if (rendered || !repoLookupUnanswered(root)) remember(payload.session_id, [key]);
+  else if (rendered || emptyCounts) remember(payload.session_id, [key]);
 
   return rendered ? contextPayload(rendered, { rel, teamNamespace: teamRulesNamespace(entry, scope) }) : undefined;
 }

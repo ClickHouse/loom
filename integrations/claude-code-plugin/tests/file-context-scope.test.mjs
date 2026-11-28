@@ -39,15 +39,19 @@ function folder(base, name, remote) {
 
 /** A fake Loom holding `rows` ({path, tags}) in the caller's namespace: a row
  *  is served when the request's tag list is empty or shares a tag with it.
- *  `bodies` lists the memory.for_file requests. */
-async function loom(rows) {
+ *  `bodies` lists the memory.for_file requests; `beforeAnswer` runs when one
+ *  has arrived and is not answered yet. */
+async function loom(rows, beforeAnswer = () => {}) {
   const bodies = [];
   const srv = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const body = raw ? JSON.parse(raw) : {};
-      if (req.url === "/v1/memory.for_file") bodies.push(body);
+      if (req.url === "/v1/memory.for_file") {
+        bodies.push(body);
+        beforeAnswer();
+      }
       const tags = body.tags || [];
       const hits = rows.filter((r) => r.path === body.path && (!tags.length || tags.some((t) => r.tags.includes(t))));
       const rendered = hits.length ? `Loom: 1 memory anchored to ${body.path} — read before editing:\n- k: v` : "";
@@ -266,6 +270,33 @@ test("a fork whose parent only the server names is asked about again once a repo
       );
     } finally {
       srv.close();
+    }
+  });
+});
+
+test("a repository lookup answered while a file's request waits does not make its empty answer count", async () => {
+  await withDirs(async (base, tmp) => {
+    const fork = folder(base, "app", FORK);
+    const matched = { indexed: true, repo: "acme/app", matchedVia: "fork_of" };
+    const cases = [
+      ["PostToolUse", read(fork)],
+      ["PreToolUse", edit(fork)],
+    ];
+    for (const [i, [event, payload]] of cases.entries()) {
+      // Another hook's lookup is answered after this request was sent and before its answer.
+      const srv = await loom([{ path: "README.md", tags: [tagOf(ACME)] }], () => cacheEntry(fork, tmp, matched));
+      try {
+        const call = { ...payload, session_id: `w${i}` };
+        cacheEntry(fork, tmp, UNANSWERED);
+        assert.equal(await hook(fork, tmp, srv.url, event, call), "", "the request carried the fork's id alone");
+        assert.match(await hook(fork, tmp, srv.url, event, call), /anchored to README\.md/, "asked again");
+        assert.deepEqual(
+          srv.bodies.map((b) => b.tags),
+          [[tagOf(FORK)], [tagOf(ACME), tagOf(FORK)]],
+        );
+      } finally {
+        srv.close();
+      }
     }
   });
 });
