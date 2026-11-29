@@ -1838,7 +1838,7 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `frames` | `list[dict[str, Any]]` | One entry per recognized frame, trace order: {frame, qualified_name, path, line, symbol_id, resolved}. |
+| `frames` | `list[dict[str, Any]]` | One entry per recognized frame, trace order: {frame, qualified_name, path, line, symbol_id, resolved}; `frame` is the frame as read (a Python frame as `dir/file.py:N in name`), the other fields its definition's. |
 | `definitions` | `list[CodeUnit]` | The resolved definitions, whole units within `token_budget`. |
 | `tokens_returned` | `int` | Estimated tokens of `definitions`. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

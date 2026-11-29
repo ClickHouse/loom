@@ -404,6 +404,25 @@ def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
     assert text_outside_python_traces(plain, python_frames(plain.splitlines())) is plain
 
 
+def test_a_numbered_line_is_a_notebooks_source_only_printed_deeper_than_its_frame() -> None:
+    from server.code.app.symbol.trace import python_frames, text_outside_python_traces
+
+    # a notebook pads its numbered lines under the frame: the frame takes them, and its
+    # source is the line of the arrow
+    first = _python(_NOTEBOOK_TRACE)[0]
+    assert (first["code"], first["lines"]) == ("ax.apply_aspect(locator(ax, None))", (1, 4))
+    # a line that starts with a number at the frame's own depth is the reporter's text:
+    # it ends the frame and stays in the text the name lookup reads
+    frame = 'File "/v/pkg/query.py", line 65, in combine\n    return rhs\n'
+    report = frame + "3 calls of bulk_update() fail\n"
+    frames = python_frames(report.splitlines())
+    assert [(f["code"], f["lines"]) for f in frames] == [("return rhs", (0, 1))]
+    assert text_outside_python_traces(report, frames) == "3 calls of bulk_update() fail"
+    # printed deeper than the frame it is a numbered source line, not the frame's source
+    padded = python_frames((frame + "    66 return lhs\n").splitlines())
+    assert [(f["code"], f["lines"]) for f in padded] == [("return rhs", (0, 2))]
+
+
 def test_a_python_traceback_over_the_cap_keeps_its_innermost_frames() -> None:
     trace = "".join(f'  File "/v/pkg/m.py", line {i}, in f{i}\n    go()\n' for i in range(20))
     assert [f["function"] for f in _parse_trace_frames(trace, 3)] == ["f17", "f18", "f19"]

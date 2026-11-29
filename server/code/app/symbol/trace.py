@@ -53,7 +53,13 @@ _PY_FRAME_RES = (
 )
 _PY_TRACE_HEAD = "Traceback (most recent call last)"
 _PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d{1,9})\s(.*)")
-_PY_CONTEXT_RE = re.compile(r"\s*(?:-+>\s*)?\d+(?:\s|$)|\s*[~^]+\s*$")
+# Lines under a frame that are not its source. At any depth, an arrow line the pattern
+# above does not read (no source after its number) and the interpreter's `^^^` marks.
+# A notebook's numbered source line only when printed deeper than its frame, as a
+# notebook pads it: a line that starts with a number at the frame's own depth is the
+# reporter's text.
+_PY_MARKS_RE = re.compile(r"\s*-+>\s*\d+(?:\s|$)|\s*[~^]+\s*$")
+_PY_NUMBERED_RE = re.compile(r"\s*\d+(?:\s|$)")
 # The line that closes a traceback, by its shape: a word and a colon (the exception's
 # class and its message) or a word alone, after the `E` a test runner prints before it.
 _PY_RAISED_RE = re.compile(r"(?:E\s+)?[A-Za-z_][\w.]*(?::|\s*$)")
@@ -96,11 +102,12 @@ def _python_frame(lines: list[str], at: int, trace: int) -> dict[str, Any] | Non
     line, code, end = int(found.group(2) or 0), "", at
     for below in lines[at + 1 : at + 16]:
         arrow = _PY_ARROW_RE.match(below)
+        deeper = _indent(below) > _indent(lines[at])
         if arrow:
             line, code = line or int(arrow.group(1)), arrow.group(2).strip()
-        elif _PY_CONTEXT_RE.match(below):
-            pass  # a numbered source line of a notebook, or the interpreter's `^^^` marks
-        elif _indent(below) > _indent(lines[at]) and not _is_python_frame(below):
+        elif _PY_MARKS_RE.match(below) or (deeper and _PY_NUMBERED_RE.match(below)):
+            pass  # the interpreter's `^^^` marks, or a numbered source line of a notebook
+        elif deeper and not _is_python_frame(below):
             code = code or below.strip()  # the source, printed deeper than its frame
         else:
             break
@@ -199,11 +206,9 @@ def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
     """`text` without the lines of its Python tracebacks: each header, each of `frames`
     with the source printed under it, and the line that closes a traceback: the first
     line within three under a frame, when it has the shape of `_PY_RAISED_RE`. It goes
-    whole, the exception's message with its class: in 826 bug reports a name the
-    message spells is a function the fix changes in 2 of the 44 messages that spell
-    one, and its definition would take a place from the ranking. Prose of that shape
-    under a traceback pasted without its exception line goes too: none of the 115
-    lines taken from those reports is prose. `text` itself when `frames` is empty."""
+    whole, the exception's message with its class, and so does prose of that shape
+    under a traceback pasted without its exception line. `text` itself when `frames`
+    is empty."""
     if not frames:
         return text
     taken: set[int] = set()

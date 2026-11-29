@@ -228,8 +228,9 @@ class CodeTraceInput(_CodeIdentity):
 
 
 class CodeTraceOutput(BaseModel):
-    # One entry per recognized frame, trace order: {frame, qualified_name,
-    # path, line, symbol_id, resolved}.
+    # One entry per recognized frame, trace order: {frame, qualified_name, path, line,
+    # symbol_id, resolved}; `frame` is the frame as read (a Python frame as
+    # `dir/file.py:N in name`), the other fields its definition's.
     frames: list[dict[str, Any]]
     # The resolved definitions, whole units within `token_budget`.
     definitions: list[CodeUnit]
