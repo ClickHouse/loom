@@ -170,6 +170,10 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.edges_for_symbols(
         ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
     )
+    # The annotation's callee read: the callees the namespace defines, ahead of the cap
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", per_match=24, own_first=True
+    )
     await repo.live_edges_to_symbols(
         ORG,
         NS,
