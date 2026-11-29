@@ -178,19 +178,20 @@ plugin when:
 
 Without the list, the session's changes are its edit-tool calls among its tool
 observations, each for the file the tool was given (the first file of a patch that
-changes several), and its test runs are the ones after the last such call. A call on a
-file the session created after its last test run is not one of them: a script that
-packages the patch, a note or an output file, inside the checkout or outside it. No test
-that passed loaded such a file, so writing it leaves the last passing run in place, and
-the record cannot name it. The server reads the creation from the tool's result (Claude
-Code's `Write` answers `create` for a file that was not there). Any other call counts as
-a change: one whose result does not say that it created the file, one on a file that was
-there, one on a file created before the last run.
+changes several), and its test runs are the ones after the last such call. Such a call
+does not count as a change when the file was created after the session's last test run
+of any kind: a script that packages the patch, a note or an output file, inside the
+checkout or outside it. No test run loaded such a file, so writing it leaves the last
+passing run in place, and a record that names it is left out. The server reads the
+creation from the tool's result: Claude Code's `Write` answers `create` for a file that
+was not there, and for an empty one that was. Any other call counts as a change: one
+whose result does not say that it created the file, one on a file that held text, one on
+a file created before the last run.
 
 A file changed through the shell is then not seen: a session that edits only that way
 gets no record, and after a shell change that follows the last passing run the record
-still says the tests passed. It says so too when a file of code is created after that
-run.
+still says the tests passed. It says so too when a file of code is created, or an empty
+one filled, after that run; the record then names neither.
 
 **What ran its tests.** The test runs are read from the session's tool observations
 (`observe.record`, which the plugins send after each tool call), in the order of the
@@ -262,6 +263,8 @@ without a model:
 - it names a file the session changed (from a plugin's list, one that is not a test) and
   at least one definition in backticks, and holds no code fence and no line that starts
   with `-` or `+`;
+- in a capture without `changed_files`, it names no file the session created after its
+  last test run;
 - its `files` are the paths its own text names, so the
   [code link pass](../../use-cases/memory-linked-to-code.md) links it to the definitions
   in them, follows their renames and marks it when they change
