@@ -307,6 +307,8 @@ class Emitter:
                     go_type = f"Optional[{go_type[1:]}]"
                 elif go_type != _RAW:
                     go_type = f"*{go_type}"
+            elif field.get("x-loom-go-omit-blank"):
+                tag += ",omitempty"
             fields.append(f'{name} {go_type} `json:"{tag}"`')
         return "struct {\n" + "\n".join(fields) + "\n}"
 
@@ -356,6 +358,15 @@ def build_sources() -> tuple[str, str]:
         key = _ref_key(roots[model, mode]["$ref"])
         if mode == "serialization":
             key = responses[key]
+        elif op == "memory.history":
+            # Scoped history has no server agent default. Omit a blank agent so
+            # validation refuses the missing identity instead of reading empty-agent rows.
+            definition = definitions[key]
+            props = definition["properties"]
+            definitions[key] = {
+                **definition,
+                "properties": {**props, "agent": {**props["agent"], "x-loom-go-omit-blank": True}},
+            }
         if name in public:
             raise ValueError(f"duplicate Go op type {name} for {op}")
         public[name] = key

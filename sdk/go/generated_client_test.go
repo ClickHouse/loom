@@ -85,6 +85,26 @@ func TestGroupedMethodOmitsBlankOptionalIdentity(t *testing.T) {
 	assertBody(t, rec, map[string]any{"org": ""})
 }
 
+func TestMemoryHistoryLetsServerValidateMissingAgent(t *testing.T) {
+	for _, agent := range []string{"", "writer"} {
+		srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+		c := New(Config{BaseURL: srv.URL, Org: "acme", Namespace: "support"})
+		_, err := c.Memory.History(context.Background(), "plan", WithInput(MemoryHistoryInput{
+			Agent: agent, SessionID: Ptr("session-1"),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"org": "acme", "namespace": "support", "memory_key": "plan", "session_id": "session-1",
+		}
+		if agent != "" {
+			want["agent"] = agent
+		}
+		assertBody(t, rec, want)
+	}
+}
+
 func TestExtractionPolicyDoesNotDefaultTargetNamespace(t *testing.T) {
 	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
 	c := newClient(srv)
