@@ -2515,8 +2515,8 @@ class KnowledgeSettings(BaseModel):
     # credential, spends embedding calls on every changed document and model calls
     # mining it for decisions.
     knowledge_source_sync_enabled: bool = False
-    # Off refuses knowledge.source.add and knowledge.source.rotate (SELF_SERVICE_OFF), so no
-    # member's credential reaches the pods; the other source operations still answer.
+    # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
+    # is separate: it stays on for each provider whose connect_*_client_id is set.
     knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
