@@ -35,6 +35,7 @@ from server.clients.github import (
 # Forgejo caps a page at its own MAX_RESPONSE_ITEMS (50 by default), so a larger value
 # would change nothing.
 _PAGE_SIZE = 50  # not a setting: the server's own cap
+_ATTEMPTS = 3  # reads of one page, while the list moves under the walk
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -123,6 +124,60 @@ def _merged_into(pr: dict[str, Any], base: str) -> datetime | None:
     return merged
 
 
+async def _closed_page(repo: str, token: str, page: int) -> tuple[list[dict[str, Any]], bool]:
+    return await _get_page(
+        f"{repo}/pulls",
+        token,
+        {"state": "closed", "sort": "recentupdate", "limit": _PAGE_SIZE, "page": page},
+    )
+
+
+def _is_past(prs: list[dict[str, Any]], since: datetime | None) -> bool:
+    """No PR on this page was updated after `since` (an empty page is past it)."""
+    first = _parse_dt(prs[0].get("updated_at")) if prs else None
+    return not prs or (since is not None and first is not None and first <= since)
+
+
+async def _last_page_after(
+    repo: str, token: str, since: datetime | None, pages: dict[int, list[dict[str, Any]]]
+) -> int:
+    """The highest page that holds a PR updated after `since` (0: none), by galloping
+    and then bisecting: the list is newest update first, so the pages are in order.
+    Leaves every page it read, and the one below the answer, in `pages`."""
+    lo, hi = 0, 1
+    while True:
+        pages[hi], more = await _closed_page(repo, token, hi)
+        if _is_past(pages[hi], since):
+            break
+        if not more:  # the last page still holds PRs after `since`
+            lo, hi = hi, hi + 1
+            pages[hi] = []
+            break
+        lo, hi = hi, hi * 2
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        pages[mid], _ = await _closed_page(repo, token, mid)
+        lo, hi = (lo, mid) if _is_past(pages[mid], since) else (mid, hi)
+    return lo
+
+
+async def _verified_page(
+    repo: str, token: str, page: int, below: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """`page` and the page below it (older), read so that no PR slipped across the edge
+    between them: the page below, read again after this one, matches the earlier read
+    `below`. A PR updated meanwhile pushes the one at this page's end onto the page
+    below, where neither read has it; the second read of that page has it. None when
+    the list keeps moving."""
+    for _ in range(_ATTEMPTS):
+        rows, _ = await _closed_page(repo, token, page)
+        again, _ = await _closed_page(repo, token, page + 1)
+        if [p.get("number") for p in again] == [p.get("number") for p in below]:
+            return rows, again
+        below = again
+    return None
+
+
 async def merged_prs_since(
     repo: str,
     token: str,
@@ -132,40 +187,56 @@ async def merged_prs_since(
     base: str = "",
 ) -> list[MergedPR]:
     """PRs merged into `base` and updated after `since`, with files, oldest-updated
-    first: closed PRs newest update first (`sort=recentupdate`) down to the first one
-    at or before `since`, then the oldest `max_prs` of those merged into `base`, plus
-    any updated in the same second as the last of them. The walk reads down to
-    `since` and keeps that tie, so the newest `updated_at` returned is a cursor that
-    no page-count cut and no tie leaves behind: the list has no branch filter, and a
-    walk cut at a page count could stop behind other branches' PRs. The paging is an
-    offset into a list that can change between two requests and has no `since`
-    filter, so a PR reopened while one walk is reading pages can be missed by that
-    walk; a later run reads it once it is closed again."""
-    found: list[tuple[datetime, dict[str, Any], datetime]] = []
-    page = 1
-    while True:
-        prs, more = await _get_page(
-            f"{repo}/pulls",
-            token,
-            {"state": "closed", "sort": "recentupdate", "limit": _PAGE_SIZE, "page": page},
-        )
-        for pr in prs:
-            updated = _parse_dt(pr.get("updated_at"))
-            if since is not None and updated is not None and updated <= since:
-                more = False
+    first. The list is closed PRs newest update first (`sort=recentupdate`) with no
+    branch filter and no `since`, so this finds the page that holds `since`, then reads
+    upward from it, oldest first, until it has `max_prs` PRs (plus any updated in the
+    same second as the last of them) or reaches the newest page. A page counts only
+    once the page below it, read again, is unchanged, and a PR updated in the newest
+    second read waits for the next page. So the newest `updated_at` returned is a
+    cursor that no PR reopened, updated or tied at a page edge hides behind, and a
+    request that fails after some pages returns the PRs they settled: the next pass
+    reads on from there."""
+    pages: dict[int, list[dict[str, Any]]] = {}
+    found: dict[int, tuple[datetime, dict[str, Any], datetime]] = {}
+    edge: datetime | None = None  # PRs updated at or after it may have peers on the next page
+    failure: GitHubError | None = None
+
+    def settled() -> list[tuple[datetime, dict[str, Any], datetime]]:
+        rows = sorted(found.values(), key=lambda f: (f[0], f[1]["number"]))
+        return [f for f in rows if edge is None or f[0] < edge]
+
+    try:
+        last = await _last_page_after(repo, token, since, pages)
+        below = pages.get(last + 1, [])
+        for page in range(last, 0, -1):
+            verified = await _verified_page(repo, token, page, below)
+            if verified is None:
                 break
-            merged = _merged_into(pr, base)
-            if merged is not None:
-                found.append((updated or merged, pr, merged))
-        if not more:
-            break
-        page += 1
-    found.sort(key=lambda f: f[0])
-    if len(found) > max_prs:
+            rows, below = verified[0], verified[1]
+            for pr in [*below, *rows]:
+                updated = _parse_dt(pr.get("updated_at"))
+                if since is not None and updated is not None and updated <= since:
+                    continue
+                merged = _merged_into(pr, base)
+                if merged is not None:
+                    found[int(pr["number"])] = (updated or merged, pr, merged)
+            if page == 1:
+                edge = None
+            elif rows:
+                edge = _parse_dt(rows[0].get("updated_at"))
+            if len(settled()) >= max_prs:
+                break
+            below = rows
+    except GitHubError as e:  # a rate limit included: keep what the settled pages gave
+        failure = e
+    out = settled()
+    if failure is not None and not out:
+        raise failure
+    if len(out) > max_prs:
         # Keep the PRs updated in the same second as the last one kept: the cursor is
         # that second, and the next pass skips every PR at or before it.
-        found = [f for f in found if f[0] <= found[max_prs - 1][0]]
-    return [await _hydrate_pr(repo, token, pr, m, u) for u, pr, m in found]
+        out = [f for f in out if f[0] <= out[max_prs - 1][0]]
+    return [await _hydrate_pr(repo, token, pr, m, u) for u, pr, m in out]
 
 
 async def merged_prs_back_to(

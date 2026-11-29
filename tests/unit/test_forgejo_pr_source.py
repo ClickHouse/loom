@@ -9,6 +9,7 @@ the client maps them onto the GitHub client's `MergedPR`, so the worker writes t
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -132,13 +133,16 @@ def test_pr_web_url_per_host() -> None:
 
 def _replay(routes: dict[str, Any], calls: list[httpx.Request]) -> httpx.AsyncClient:
     """A client answering each path from `routes` (a page of a list as `path?page=N`,
-    else the bare path): a body (200), or (status, body, headers)."""
+    else the bare path): a body (200), or (status, body, headers). A page of the PR list
+    that `routes` lacks is empty, as past the end of a list on a server."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         key = request.url.path.removeprefix("/api/v1/repos/acme/widgets")
         page = request.url.params.get("page", "1")
         answer = routes.get(f"{key}?page={page}", routes.get(key))
+        if answer is None and key == "/pulls":
+            answer = []
         if answer is None:
             return httpx.Response(404, json={"message": "The target couldn't be found."})
         if isinstance(answer, tuple):
@@ -184,7 +188,14 @@ async def test_merged_prs_since_filters_the_base_branch_and_reads_files_in_utc()
     assert first.headers["Authorization"] == "token tok"
     assert first.url.params["sort"] == "recentupdate" and first.url.params["state"] == "closed"
     assert "base" not in first.url.params, "the API has no base filter: filtered here"
-    assert [c.url.params.get("page") for c in calls if c.url.path.endswith("/pulls")] == ["1", "2"]
+    # One page holds every PR: the walk finds it, reads it, and reads the page below it
+    # again to confirm nothing moved across their edge.
+    assert [c.url.params.get("page") for c in calls if c.url.path.endswith("/pulls")] == [
+        "1",
+        "2",
+        "1",
+        "2",
+    ]
 
     calls.clear()
     with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
@@ -195,7 +206,7 @@ async def test_merged_prs_since_filters_the_base_branch_and_reads_files_in_utc()
 @pytest.mark.asyncio
 async def test_merged_prs_since_stops_at_the_cursor() -> None:
     pulls = FIXTURE["pulls_closed_recentupdate"]
-    routes = {"/pulls": pulls, "/pulls/2231/files": FIXTURE["pull_files"]}
+    routes = {"/pulls?page=1": pulls, "/pulls/2231/files": FIXTURE["pull_files"]}
     since = datetime(2026, 11, 26, 13, 0, 0)  # after 2277's update, UTC
     with patch.object(forgejo, "get_client", return_value=_replay(routes, [])):
         prs = await forgejo.merged_prs_since(API, "tok", since, max_prs=50, base="next")
@@ -548,3 +559,85 @@ async def test_a_tie_at_the_pr_budget_is_read_with_the_rest_of_its_second() -> N
         seen += [p.number for p in prs]
         cursor = max(p.updated_at for p in prs)
     assert sorted(seen) == [9001, 9002, 9003]
+
+
+def _live(
+    rows: list[dict[str, Any]],
+    size: int,
+    after: dict[tuple[int, int], Callable[[], None]] | None = None,
+    outage_from: int | None = None,
+) -> httpx.AsyncClient:
+    """`/pulls` as a server whose list changes between two requests: `rows` newest update
+    first, `size` to a page. `after[(page, n)]` runs once the n-th request for `page` is
+    answered; every list request from the `outage_from`-th on is a 429. Files are empty."""
+    asked: dict[int, int] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, json=[])
+        page = int(request.url.params["page"])
+        n = asked[page] = asked.get(page, 0) + 1
+        if outage_from is not None and sum(asked.values()) >= outage_from:
+            return httpx.Response(429, json={}, headers={"Retry-After": "30"})
+        headers = _next_link("/pulls", page + 1) if page * size < len(rows) else {}
+        response = httpx.Response(200, json=rows[(page - 1) * size : page * size], headers=headers)
+        if (hook := (after or {}).get((page, n))) is not None:
+            hook()
+        return response
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+async def _passes(client: httpx.AsyncClient, cursor: datetime, count: int) -> list[list[int]]:
+    """`count` passes of the worker's walk, each from the cursor the last one left."""
+    out: list[list[int]] = []
+    for _ in range(count):
+        with patch.object(forgejo, "get_client", return_value=client):
+            prs = await forgejo.merged_prs_since(API, "tok", cursor, max_prs=50, base="next")
+        out.append([p.number for p in prs])
+        cursor = max([p.updated_at for p in prs], default=cursor)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_during_a_pass_does_not_hide_a_pr_from_the_next_pass() -> None:
+    # Two PRs a page, newest update first: 4, 3 (closed unmerged), 2, 1. Reopening 3
+    # right after the first page is read moves 2 up onto that page, so a walk that
+    # trusted its pages would return 1 and 4, save 4 as the cursor, and never reach 2.
+    rows = [
+        _pr(4, "2026-11-20T00:40:00Z"),
+        {**_pr(3, "2026-11-20T00:30:00Z"), "merged": False, "merged_at": None},
+        _pr(2, "2026-11-20T00:20:00Z"),
+        _pr(1, "2026-11-20T00:10:00Z"),
+    ]
+    client = _live(rows, 2, after={(1, 1): lambda: rows.pop(1)})
+    passes = await _passes(client, datetime(2026, 11, 20), 2)
+    assert sorted(n for p in passes for n in p) == [1, 2, 4]
+
+
+@pytest.mark.asyncio
+async def test_a_pr_updated_during_a_pass_does_not_hide_the_one_it_pushes_down() -> None:
+    # Five PRs, two a page. Once page 3 is read, a newer PR is added at the top: PR 2
+    # moves from page 2 onto page 3, which the walk already read. Reading page 3 again
+    # after page 2 shows the move, and the walk keeps 2.
+    rows = [_pr(n, f"2026-11-20T00:{n}0:00Z") for n in (5, 4, 3, 2, 1)]
+    newer = _pr(6, "2026-11-20T01:00:00Z")
+    client = _live(rows, 2, after={(3, 2): lambda: rows.insert(0, newer)})
+    (numbers,) = await _passes(client, datetime(2026, 11, 20), 1)
+    assert sorted(numbers) == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_mid_walk_keeps_what_the_settled_pages_gave() -> None:
+    # 64 PRs, two a page, all after the cursor; the server refuses every list request
+    # from the 20th on. The walk starts at the oldest PRs, so the pages it settled are
+    # returned and the cursor moves up to them; the next pass goes on from there.
+    rows = [_pr(n, f"2026-11-20T{n // 60:02d}:{n % 60:02d}:00Z") for n in range(64, 0, -1)]
+    cursor = datetime(2026, 11, 19)
+    with patch.object(forgejo, "get_client", return_value=_live(rows, 2, outage_from=20)):
+        prs = await forgejo.merged_prs_since(API, "tok", cursor, max_prs=50, base="next")
+    got = [p.number for p in prs]
+    assert got and got == list(range(1, len(got) + 1))
+    cursor = max(p.updated_at for p in prs)
+    (more,) = await _passes(_live(rows, 2), cursor, 1)
+    assert more[0] == len(got) + 1
