@@ -35,9 +35,20 @@ _CLAUDE_CODE_PROBE = {
     "linux": "~/.claude/settings.json",
     "win32": "%USERPROFILE%\\.claude\\settings.json",
 }
+# Kiro's IDE and CLI read one user-level file; its entry is the default `mcpServers`
+# shape (`url` + `headers`). The token mint's table has no row for it.
+_KIRO_CONFIG = {
+    "darwin": "~/.kiro/settings/mcp.json",
+    "linux": "~/.kiro/settings/mcp.json",
+    "win32": "%USERPROFILE%\\.kiro\\settings\\mcp.json",
+}
 # Per-client config file: the token mint's table, so its `clients` and `loom install`
 # name the same files.
-_INSTALL_CLIENTS: dict[str, dict[str, str]] = {**CONFIG_PATHS, "claude-code": _CLAUDE_CODE_PROBE}
+_INSTALL_CLIENTS: dict[str, dict[str, str]] = {
+    **CONFIG_PATHS,
+    "claude-code": _CLAUDE_CODE_PROBE,
+    "kiro": _KIRO_CONFIG,
+}
 
 
 def _resolve_install_path(client: str) -> Path:

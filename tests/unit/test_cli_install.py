@@ -213,6 +213,34 @@ def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyP
     )
 
 
+def test_kiro_entry_goes_under_mcp_servers_in_its_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kiro's IDE and CLI read `~/.kiro/settings/mcp.json`: a remote server is
+    `url` + `headers` under `mcpServers`, and the file's other servers stay."""
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    cfg = tmp_path / ".kiro" / "settings" / "mcp.json"
+    assert cli._resolve_install_path("kiro") == cfg
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"mcpServers": {"git": {"command": "uvx"}}}))
+    p = argparse.ArgumentParser()
+    cli._add_install_flags(p)
+    args = p.parse_args(
+        ["--client", "kiro", "--server-url", "https://h", "--token", "T", "--toolset", "coding"]
+    )
+    assert cli._cmd_install(args) == 0
+    assert json.loads(cfg.read_text())["mcpServers"] == {
+        "git": {"command": "uvx"},
+        "loom": {
+            "url": "https://h/mcp?toolset=coding",
+            "headers": {"Authorization": "Bearer T"},
+        },
+    }
+
+
 def test_plugin_mcp_json_mounts_the_coding_toolset() -> None:
     """The coding-agent plugin's own MCP block: the coding
        toolset on the URL, a localhost default when LOOM_BASE_URL is unset, and the

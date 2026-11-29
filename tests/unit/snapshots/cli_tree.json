@@ -15549,7 +15549,8 @@
         "windsurf",
         "zed",
         "gemini",
-        "opencode"
+        "opencode",
+        "kiro"
        ],
        "nargs": "+",
        "type": null,
