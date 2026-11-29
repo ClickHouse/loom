@@ -804,18 +804,22 @@ memory's links from the new text before it writes and stores them with it:
 - A path whose file the indexed trunk still has is edited only where the text writes it
   as the address of a definition that left that file: `name in path`, `name (path)`,
   `name (in path)`, `name (defined in path)`, `name (declared in path)`, `In path, name`
-  or `path:name`. The name is one written as code, each of the two in backticks or not;
+  where `In` opens the sentence or the list item, or `path:name`. The name is one written
+  as code, each of the two in backticks or not;
   after `path:` no edit reaches the name, so it must be a spelling the definition still
   has where it is (`path:Reader.get` only while the method is still `Reader`'s). Every
   whole mention of the path must be such an address of a definition the memory is linked
   to, and those definitions must all be in one other file. The memory must hold nothing
-  else in the old file: none of its links is there, and the file defines none of their
-  old names any more and no other name the text writes as code. The path then follows the
-  definition as one the trunk no longer has. A path written on its own, in a list of
-  files, after `see` or in one backticked span with the name (`` `path:name` ``) may be
-  about the file, and so may one that also places a definition still in that file
-  (`` `OtherTest` and `test_unicode_logging` in path ``): the memory keeps its text
-  (`old_name_remains`, `quoted_or_literal`).
+  else in the old file: none of its links is there, the file defines none of their old
+  names any more, and every other name the text writes as code, however short, is a
+  definition of another file on the indexed trunk. The path then follows the definition
+  as one the trunk no longer has. A path written on its own, in a list of files, after
+  `see`, after an `in` inside the sentence (`the fixtures live in path, name uses them`)
+  or in one backticked span with the name (`` `path:name` ``) may be about the file. So
+  may one in a text that writes another name as code which may be code of that file: a
+  definition the file still has (`` `OtherTest` and `test_unicode_logging` in path ``),
+  or a name the index holds no definition for (a constant, a parameter, a name of a
+  library). The memory keeps its text (`old_name_remains`, `quoted_or_literal`).
 - An entry of `files` that names the old path is swapped for the path the link is at,
   once the indexed trunk no longer has that file or the text gives the path as an address
   that is edited. `memory.set` lists the paths a text spells, so the entry and the text
@@ -890,11 +894,12 @@ text says. A sentence ends after `.`, `!` or `?` and a space (not after a one-le
 abbreviation such as `e.g.`), at a blank line and before a list item; a line break alone
 does not end one. The words that mark a sentence as being about the name are English, and
 `call` or `calls` is not one: it is read as calling the code. A word or a date inside an
-edited name or path marks nothing, nor does one inside a name written as code that the
-edit leaves, when that name is dotted or names a definition on the indexed trunk: the
-module `legacy` in `pkg.legacy.match` is part of the name. Any other word in backticks is
-read as the prose is: `` `abc1234` ``, `` `v2` `` and `` `deprecated` `` withhold as the
-same words without backticks do. The finding reads the 2,000 memories whose `moved` link
+edited name or path marks nothing, nor does one inside a dotted name written as code that
+the edit leaves and that names a definition on the indexed trunk: the module `legacy` in
+`pkg.legacy.match` is part of the name. Any other word in backticks is read as the prose
+is, also one that a definition on the trunk bears: `` `abc1234` ``, `` `v2.x` ``,
+`` `name` `` and `` `deprecated` `` withhold as the same words without backticks do. The
+finding reads the 2,000 memories whose `moved` link
 was last checked (of those under `keys` when given), in the repositories the caller may
 read, and no high-sensitivity memory; a link whose code also changed is listed under
 `code_links_stale`. Neither the memory's key, tags, entities and concepts nor a line

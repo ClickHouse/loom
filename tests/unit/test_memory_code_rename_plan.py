@@ -245,29 +245,57 @@ def test_a_cue_inside_a_name_the_edit_leaves_does_not_withhold() -> None:
     assert _plan(text, gone=(was,), files=[was], **kw).reason == "about_naming"
 
 
+# a file renamed with its class, the old one kept or gone: where the link is
+READ_WAS, READ_NOW = "src/io/reader.py", "src/io/read.py"
+READ = _link(READ_NOW, "src.io.read::Reader::get", was=(READ_WAS, "src.io.reader::Reader::get"))
+READ_DEFS = [_d(READ_NOW, "src.io.read::Reader::get")]
+FLAGS = "src/io/flags.py"
+
+
 @pytest.mark.parametrize(
-    ("text", "word", "reason"),
+    ("text", "bearer", "reason"),
     [
         ("Since `abc1234`, `Reader.get` in `src/io/reader.py` retries.", "abc1234", "dated_claim"),
         ("As of `v2`, `Reader.get` in `src/io/reader.py` retries twice.", "v2", "dated_claim"),
         ("`Reader.get` in `src/io/reader.py` is `deprecated`.", "deprecated", "about_naming"),
+        (
+            "The `name` of `Reader.get` in `src/io/reader.py` is fixed.",
+            "Flags::name",
+            "about_naming",
+        ),
     ],
 )
-def test_a_backticked_word_that_names_no_code_is_a_cue_like_any_other(
-    text: str, word: str, reason: str
+def test_a_backticked_word_is_a_cue_like_any_other_whatever_the_trunk_defines(
+    text: str, bearer: str, reason: str
 ) -> None:
     """A commit hash, a version tag or a word in backticks is an identifier by its
     shape only: beside an edit it marks the sentence as the same word of the prose
-    does, for a file the head no longer has and for one the definition left."""
-    was, now = "src/io/reader.py", "src/io/read.py"
-    link = _link(now, "src.io.read::Reader::get", was=(was, "src.io.reader::Reader::get"))
-    kw: dict[str, Any] = {"links": [link], "files": [was], "keeps_links": True}
-    defs = [_d(now, "src.io.read::Reader::get")]
-    for gone in ((was,), ()):
-        assert _plan(text, defs=defs, gone=gone, **kw).reason == reason, gone
-    # the same word as the name of a definition on the trunk is code, and marks nothing
-    named = [*defs, _d("src/io/flags.py", f"src.io.flags::{word}")]
-    assert _revised(text, defs=named, gone=(was,), **kw) == text.replace(was, now)
+    does. So does a word some definition on the trunk bears: `name`, `before` and
+    `deprecated` are common names of code."""
+    kw: dict[str, Any] = {"links": [READ], "files": [READ_WAS], "keeps_links": True}
+    assert _plan(text, defs=READ_DEFS, gone=(READ_WAS,), **kw).reason == reason
+    # the file is still there: a word the index has no definition for may name code of it
+    assert _plan(text, defs=READ_DEFS, **kw).reason == "old_name_remains"
+    # a definition of another file bears the word: the path is edited, the word marks
+    named = [*READ_DEFS, _d(FLAGS, f"src.io.flags::{bearer}")]
+    for gone in ((READ_WAS,), ()):
+        assert _plan(text, defs=named, gone=gone, **kw).reason == reason, gone
+
+
+def test_a_dotted_name_hides_a_cue_only_where_it_names_a_definition() -> None:
+    kw: dict[str, Any] = {"links": [READ], "files": [READ_WAS], "keeps_links": True}
+    gone = (READ_WAS,)
+    # `v2.x` has the shape of a dotted name, and a definition called `x` does not make it one
+    text = "As of `v2.x`, `Reader.get` in `src/io/reader.py` retries."
+    for defs in (READ_DEFS, [*READ_DEFS, _d(FLAGS, "src.io.flags::x")]):
+        assert _plan(text, defs=defs, gone=gone, **kw).reason == "dated_claim"
+    # the method `Flags.name` is part of a name, as the module `legacy` of `pkg.legacy.match`
+    text = "`Reader.get` in `src/io/reader.py` reads `Flags.name` first."
+    named = [*READ_DEFS, _d(FLAGS, "src.io.flags::Flags::name")]
+    for left in (gone, ()):
+        assert _revised(text, defs=named, gone=left, **kw) == text.replace(READ_WAS, READ_NOW)
+    # the trunk has no such method: the word is read as the prose is
+    assert _plan(text, defs=READ_DEFS, gone=gone, **kw).reason == "about_naming"
 
 
 def test_a_plain_word_or_a_part_of_a_longer_name_is_not_an_occurrence() -> None:
@@ -608,6 +636,8 @@ LEFT_DEFS = [_d(LEFT_NOW, "tornado.test.log_test::LogTest::test_unicode_logging"
         "`test_unicode_logging` (`tornado/test/options_test.py`) is slow.",
         "In tornado/test/options_test.py, `test_unicode_logging` is slow.",
         "In tornado/test/options_test.py, `self.test_unicode_logging()` is slow.",
+        "Lesson.\n\n- In tornado/test/options_test.py, `test_unicode_logging` is slow.",
+        "The suite is long. In `tornado/test/options_test.py`, `test_unicode_logging` is slow.",
         "`test_unicode_logging` (declared in tornado/test/options_test.py) is slow.",
         "LogTest.test_unicode_logging() (`tornado/test/options_test.py`) is slow.",
         "Lesson.\n\n- `LogTest.test_unicode_logging` in tornado/test/options_test.py is slow.",
@@ -660,6 +690,16 @@ def test_a_renamed_definition_takes_its_new_name_and_file_in_one_revision() -> N
         (
             "`test_unicode_logging` in `tornado/test/options_test.py` is slow; "
             "tornado/test/options_test.py is long.",
+            "old_name_remains",
+        ),
+        # an `in` that places something else: only a sentence that opens with In gives
+        # the path to the name after it
+        (
+            "The fixtures live in tornado/test/options_test.py, `test_unicode_logging` uses them.",
+            "old_name_remains",
+        ),
+        (
+            "Note that in tornado/test/options_test.py, `test_unicode_logging` is slow.",
             "old_name_remains",
         ),
         # given to a name that is not the definition's
@@ -720,6 +760,28 @@ def test_a_path_that_is_also_the_address_of_code_still_in_the_kept_file_withhold
     elsewhere = _d("tornado/test/web_test.py", "tornado.test.web_test::OtherTest")
     planned = _plan(text, defs=[*LEFT_DEFS, elsewhere], **kw)
     assert revised(text, planned.edits) == text.replace(LEFT_WAS, LEFT_NOW)
+    # a name the index has no definition for may be one of the kept file: a constant, a
+    # name of another repository, a method the parser did not read
+    assert _plan(text, defs=LEFT_DEFS, **kw).reason == "old_name_remains"
+    for name in ("get", "MAX_ROWS"):
+        text = f"`{name}` and `test_unicode_logging` in `tornado/test/options_test.py` are slow."
+        assert _plan(text, defs=LEFT_DEFS, **kw).reason == "old_name_remains", name
+    # and a short name the kept file defines is one of it like any other
+    kept = _d(LEFT_WAS, "tornado.test.options_test::OptionsTest::get")
+    text = "`get` and `test_unicode_logging` in `tornado/test/options_test.py` are slow."
+    assert _plan(text, defs=[*LEFT_DEFS, kept], **kw).reason == "old_name_remains"
+
+
+def test_a_backticked_path_with_no_directory_is_the_path_and_not_a_name() -> None:
+    """`conftest.py` in backticks has the shape of a dotted name. It is the path the
+    text gives the definition, not a name of code the index does not know."""
+    was, now = "conftest.py", "tests/test_funcs.py"
+    link = _link(now, "tests.test_funcs::make_reader", was=(was, "conftest::make_reader"))
+    defs = [_d(now, link["qualified_name"])]
+    text = "`make_reader` (defined in `conftest.py`) builds the cache key."
+    planned = _plan(text, links=[link], defs=defs, files=[was], keeps_links=True)
+    assert revised(text, planned.edits) == text.replace(was, now)
+    assert planned.files == (now,)
 
 
 def test_a_name_after_its_path_and_a_colon_must_still_spell_the_definition() -> None:
@@ -1358,6 +1420,56 @@ async def test_the_revision_follows_a_definition_out_of_a_file_the_head_still_ha
     apart = "`test_unicode_logging` is slow; see tornado/test/options_test.py."
     assert not await _revise(writer, apart, link=LEFT, files=[LEFT_WAS])
     assert writer["written"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_index_is_asked_for_every_name_written_as_code_however_short(
+    writer: dict,
+) -> None:
+    """The linker reads no bare name under four characters. The plan asks the index for
+    it all the same: `get` may be a definition the old file keeps."""
+    text = "`get` and `test_unicode_logging` in `tornado/test/options_test.py` are slow."
+    kept = _d(LEFT_WAS, "tornado.test.options_test::OptionsTest::get")
+    writer["defs"] = [*LEFT_DEFS, kept]
+    assert not await _revise(writer, text, link=LEFT, files=[LEFT_WAS])
+    assert "get" in writer["names"]
+    # a name the index has no definition for may be one of that file too
+    writer["defs"] = LEFT_DEFS
+    constant = text.replace("`get`", "`MAX_ROWS`")
+    for unknown in (text, constant):
+        assert not await _revise(writer, unknown, link=LEFT, files=[LEFT_WAS])
+    assert "MAX_ROWS" in writer["names"] and writer["written"] == []
+    # defined in another file only: the path follows the definition that left
+    writer["defs"] = [*LEFT_DEFS, _d("tornado/web.py", "tornado.web::RequestHandler::get")]
+    assert await _revise(writer, text, link=LEFT, files=[LEFT_WAS])
+    assert writer["written"][0]["value"] == text.replace(LEFT_WAS, LEFT_NOW)
+
+
+@pytest.mark.asyncio
+async def test_the_link_pass_reads_a_backticked_cue_whatever_the_index_answers(
+    writer: dict,
+) -> None:
+    """`v2` and `name` are asked of the index like any name written as code, and a
+    definition that bears the word does not make the sentence one about code."""
+    writer["defs"] = [
+        *READ_DEFS,
+        _d(FLAGS, "src.io.flags::v2"),
+        _d(FLAGS, "src.io.flags::x"),
+        _d(FLAGS, "src.io.flags::Flags::name"),
+    ]
+    writer["gone"] = (READ_WAS,)
+    for word, text in (
+        ("v2", "As of `v2`, `Reader.get` in `src/io/reader.py` retries twice."),
+        ("x", "As of `v2.x`, `Reader.get` in `src/io/reader.py` retries."),
+        ("name", "The `name` of `Reader.get` in `src/io/reader.py` is fixed."),
+    ):
+        assert not await _revise(writer, text, link=READ, files=[READ_WAS]), text
+        assert word in writer["names"]
+    assert writer["written"] == []
+    # a dotted name of a definition is a name of code, cue or not
+    text = "`Reader.get` in `src/io/reader.py` reads `Flags.name` first."
+    assert await _revise(writer, text, link=READ, files=[READ_WAS])
+    assert writer["written"][0]["value"] == text.replace(READ_WAS, READ_NOW)
 
 
 @pytest.mark.asyncio

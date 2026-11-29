@@ -98,13 +98,15 @@ _SENTENCE_END = re.compile(
 )
 _JOIN = re.compile(r"::|\.")
 # how a text joins a name to the path that follows it as its file: `name` in `path`,
-# `name` (in `path`), `name` (defined in `path`), `name` (`path`); group 1 is the bracket
+# `name` (in `path`), `name` (defined in `path`), `name` (declared in `path`),
+# `name` (`path`); group 1 is the bracket
 _IN_FILE = re.compile(
     r"(?:\(\))?`?(?:\s+in\s+|\s*(\()\s*(?:(?:(?:defined|declared)\s+)?in\s+)?)`?", re.IGNORECASE
 )
 _CLOSED = re.compile(r"`?\s*\)")
-# and to the path before it: In `path`, `name`
-_IN = re.compile(r"(?<!\w)in\s+`?$", re.IGNORECASE)
+# and to the path before it, where the sentence opens with it (a list item's marker
+# apart): In `path`, `name`. An `in` further on places what stands before it.
+_IN = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])[ \t]+)?in\s+`?", re.IGNORECASE)
 _THEN_NAME = re.compile(r"`?,\s+`?")
 # the ordinal the index gives the second and later definitions of one name in a scope
 _ORDINAL = re.compile(r"(?<=[^:.])#\d+(?=$|::|\.)")
@@ -180,7 +182,8 @@ def plan(
 
     `memory` is its head (`files`, `memory_key`, `tags`, the columns that date it) and
     `links` the links made from it as it is now. `by_name` holds the index's definitions
-    at the head under every bare name the text mentions and every old and new name;
+    at the head under every bare name the text mentions or writes as code and every old
+    and new name;
     `gone` the old paths the head no longer has; `rules` the fingerprint rules in force.
     An old path the text writes only as the address of definitions that left it, and
     where the memory holds nothing else, is edited as a gone one is (`_vacated`). Which
@@ -212,8 +215,9 @@ def plan(
             if kept and _has_another_heir(a, m, by_name):
                 why.add("old_name_still_defined")
     addresses = _addresses(text, moves, spans)
+    naming = _naming(spans, by_name)
     held = {str(a["path"]) for a in links}
-    left = {*gone, *_vacated(moves, addresses, spans, by_name, held)}
+    left = {*gone, *_vacated(moves, addresses, spans, by_name, naming, held)}
     files = _refiled(listed, moves, left) if keeps_links else listed
     for m in moves:
         alive = m.was_path not in left
@@ -223,9 +227,9 @@ def plan(
             why |= _renamed(text, m, moves, spans, quoted, by_name, files, housed, edits)
         if m.was_path != m.path:
             why |= _repathed(text, m, quoted, files, alive, edits)
-    why |= _old_modules(text, moves, list(edits), spans, quoted, by_name)
+    why |= _old_modules(text, moves, list(edits), [(s.start, s.end) for s, _ in naming], quoted)
     if edits:
-        why |= _about(text, memory, edits.values(), spans, by_name)
+        why |= _about(text, memory, edits.values(), naming)
         why |= _unlinked(revised(text, list(edits.values())), links, by_name, files)
     elif why <= _UNWRITTEN:
         return Plan(reason=UNNAMED)
@@ -424,10 +428,12 @@ def _whole_path(path: str) -> re.Pattern[str]:
 def _address(text: str, path: str, went: Sequence[_Move], spans: Sequence[Span]) -> _Address:
     """How `text` writes `path`, the old path of the definition links `went`. The path
     is the address of a name where the text joins the two: `name` in `path`, `name`
-    (`path`), `name` (defined in `path`), In `path`, `name`, the name written as code
-    and spelling an old definition of `went`; or `path:name`, where no edit reaches
-    the name, so it must spell that definition where it is now as well. Any other
-    mention of the path (alone, in a list, after `see`) may be about the file."""
+    (`path`), `name` (in `path`), `name` (defined in `path`), `name` (declared in
+    `path`), In `path`, `name` at the start of a sentence, the name written as code and
+    spelling an old definition of `went`; or `path:name`, where no edit reaches the
+    name, so it must spell that definition where it is now as well. Any other mention
+    of the path (alone, in a list, after `see`, after an `in` that places something
+    else) may be about the file."""
     mine = [s for s in spans if any(names_symbol(s.name, _plain(m.was_name), path) for m in went)]
     after_colon = _held_spellings(went)
     names: set[tuple[int, int]] = set()
@@ -435,7 +441,7 @@ def _address(text: str, path: str, went: Sequence[_Move], spans: Sequence[Span])
     for o in _whole_path(path).finditer(text):
         found += 1
         closed = _CLOSED.match(text, o.end()) is not None
-        led = _IN.search(text, 0, o.start()) is not None
+        led = _IN.fullmatch(text, _sentence_start(text, o.start()), o.start()) is not None
         mates = [
             s
             for s in mine
@@ -477,17 +483,31 @@ def _vacated(
     addresses: Mapping[str, _Address],
     spans: Sequence[Span],
     by_name: Mapping[str, Sequence[Definition]],
+    naming: Sequence[tuple[Span, list[Definition]]],
     held: Collection[str],
 ) -> set[str]:
     """The old paths of `moves` that the text writes only as the address of definitions
     that left them (`addresses`), all for one other file, while the memory holds nothing
-    else at that path: no link is there (`held`, the paths its links are at), and at
-    the head the file defines none of their old bare names and no other name the text
-    writes as code. The text names such a path for the definition and not for the file,
-    so the path follows the definition as one the head no longer has: it is edited, and
-    the link pass swaps its entry of `files`."""
-    out = set()
-    taken = {*held, *(d.path for _, named in _naming(spans, by_name) for d in named)}
+    else at that path: no link is there (`held`, the paths its links are at), at the
+    head the file defines none of their old bare names, and every other name the text
+    writes as code names a definition of another file (`naming`). The text names such a
+    path for the definition and not for the file, so the path follows the definition as
+    one the head no longer has: it is edited, and the link pass swaps its entry of
+    `files`. A name written as code that the index has no definition for (a constant,
+    a name of another repository) may be one of that file: no path follows. A
+    backticked path with no directory (`conftest.py`) reads as a name and is the path."""
+    out: set[str] = set()
+    old = [m for m in moves if m.name]
+    known = {(s.start, s.end) for s, _ in naming}
+    paths = {p for m in moves for p in (m.was_path, m.path)}
+    if any(
+        (s.start, s.end) not in known
+        and s.name not in paths
+        and not any(names_symbol(s.name, _plain(m.was_name), m.was_path) for m in old)
+        for s in spans
+    ):
+        return out
+    taken = {*held, *(d.path for _, named in naming for d in named)}
     for path in {m.was_path for m in moves if m.was_path != m.path} - taken:
         went = [m for m in moves if m.was_path == path]
         named = {bare_name(m.was_name) for m in went}
@@ -571,17 +591,15 @@ def _old_modules(
     text: str,
     moves: Sequence[_Move],
     edited: Sequence[tuple[int, int]],
-    spans: Sequence[Span],
+    held: Sequence[tuple[int, int]],
     quoted: Sequence[tuple[int, int]],
-    by_name: Mapping[str, Sequence[Definition]],
 ) -> set[str]:
     """Why a module a definition of `moves` left withholds the memory: `text` writes it,
     over more than one segment, outside the `edited` spans (an import, a sentence about
     the place), so the revised text would name both places. One segment is as often a
     word of the prose, and a name written as code that names a definition at the head
-    (another one still in that module) holds as it is."""
+    (`held`: another one still in that module) holds as it is."""
     why: set[str] = set()
-    held = [(s.start, s.end) for s, _ in _naming(spans, by_name)]
     for m in moves:
         left = _modules(m.was_path, m.was_name) - _modules(m.path, m.name) if m.name else set()
         for module in (x for x in left if "." in x):
@@ -651,30 +669,35 @@ def _in_labels(memory: Mapping[str, Any], m: _Move, alive: bool) -> set[str]:
     return {"named_in_key_or_tags"} if any(rx.search(t) for rx in held for t in labels) else set()
 
 
+def _sentence_start(text: str, at: int) -> int:
+    """Where the sentence of `text` that holds position `at` starts."""
+    return max((b.end() for b in _SENTENCE_END.finditer(text, 0, at)), default=0)
+
+
 def _sentence(text: str, at: int) -> str:
     """The sentence of `text` that holds position `at`."""
-    start = max((b.end() for b in _SENTENCE_END.finditer(text, 0, at)), default=0)
     end = _SENTENCE_END.search(text, at)
-    return text[start : end.start() if end else len(text)]
+    return text[_sentence_start(text, at) : end.start() if end else len(text)]
 
 
 def _about(
     text: str,
     memory: Mapping[str, Any],
     edits: Collection[Edit],
-    spans: Sequence[Span],
-    by_name: Mapping[str, Sequence[Definition]],
+    naming: Sequence[tuple[Span, list[Definition]]],
 ) -> set[str]:
     """The reasons the sentences `edits` change, or the memory's own dates, withhold
     them: a claim about a point in time, or about the name itself, is right as it is.
-    `spans` are the names the text writes as code."""
+    `naming` are the names the text writes as code that name a definition at the head."""
     why: set[str] = set()
     if any(memory.get(column) for column in _DATES):
         why.add("dated_claim")
-    # without the names of code themselves, edited or not: a path under `v2/` dates
-    # nothing, and a module called `legacy` says nothing about the name. A backticked
-    # word that names no code (a commit hash, `v2`, `deprecated`) is read as prose.
-    code = [s for s in spans if _JOIN.search(s.name)] + [s for s, _ in _naming(spans, by_name)]
+    # without the names of code themselves: the edited ones, and a dotted one the edit
+    # leaves that names a definition. A path under `v2/` dates nothing, and the module
+    # `legacy` of `pkg.legacy.match` says nothing about the name. Any other backticked
+    # word is read as prose: a commit hash, `v2.x`, and a `name` or `deprecated` whatever
+    # definition bears that word.
+    code = [s for s, _ in naming if _JOIN.search(s.name)]
     names = {(e.start, e.end) for e in edits} | {(s.start, s.end) for s in code}
     rest = revised(text, [Edit(a, b, "", " " * (b - a)) for a, b in names])
     for sentence in {_sentence(rest, e.start) for e in edits}:
