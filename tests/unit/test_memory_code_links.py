@@ -290,6 +290,43 @@ async def test_a_memory_due_for_a_followed_rename_has_its_text_revised_under_eve
 
 
 @pytest.mark.asyncio
+async def test_a_changed_link_elsewhere_than_its_text_says_has_the_text_revised_first(
+    world, monkeypatch
+) -> None:
+    asked: list[str] = []
+
+    async def revise(org, head, links):
+        asked.append(head["mid"])
+        return head["mid"] == "followed"
+
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        # each written against `a.old`, but `edited`: against the name it is at
+        return [
+            a
+            | {"anchored_path": "a.py"}
+            | {"anchored_name": a["qualified_name"] if a["memory_id"] == "edited" else "a.old"}
+            for a in await reads(org, ids)
+        ]
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    for m in ("followed", "prose", "edited", "lost"):
+        world.rows[m] = _row(m)
+    world.states.update(followed=["changed"], prose=["changed"], edited=["changed"])
+    world.states["lost"] = ["unresolved"]
+    result = await _apply()
+    # never for a link edited where it is, nor for one not found
+    assert asked == ["followed", "prose"] and result.renamed == 1
+    # written: its links were made again by the revision, none is written here. Withheld,
+    # or nothing to revise: the mark goes, as under any policy but `revise`
+    assert _cleared(world) == ["edited", "lost", "prose"]
+    assert {r["memory_id"] for r in world.cleared} == {"edited", "lost", "prose"}
+    assert world.judged == []
+
+
+@pytest.mark.asyncio
 async def test_a_recheck_in_a_callers_request_revises_no_text_and_leaves_it_due(
     world, monkeypatch
 ) -> None:
@@ -3739,6 +3776,41 @@ async def test_a_link_that_reads_moved_is_due_for_its_memorys_text(monkeypatch) 
         ("m.py", "m::g", "moved", 1),
         ("n.py", "", "moved", 1),
         ("m.py", "m::f", "fresh", 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_definition_followed_with_its_text_changed_is_due_for_its_memorys_text(
+    monkeypatch,
+) -> None:
+    """Under any policy, as a `moved` link is: its memory's text names the old place
+    whatever the body did. One edited where it is stays the `revise` policy's alone, and
+    a file link is never kept under a revised text."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4, "path": "m.py"}
+    at |= {"body_hash": "h1", "checked_hash": "h1", "anchored_path": "m.py"}
+    symbol = _full(at | {"qualified_name": "m::f", "anchored_name": "m::f"})
+    file = _full(at | {"qualified_name": ""})
+
+    def changed(path: str, name: str, **kw: Any) -> Link:
+        return Link(path, name, "h1", "changed", changed_since="c2", checked_hash="h2", **kw)
+
+    moves = [
+        code_link_recheck.Move(symbol, changed("m.py", "m::g")),  # renamed with an edit
+        code_link_recheck.Move(symbol, changed("n.py", "n::f")),  # moved with an edit
+        code_link_recheck.Move(symbol, changed("m.py", "m::K::f", carried=True)),
+        code_link_recheck.Move(symbol, changed("m.py", "m::f")),  # edited where it is
+        code_link_recheck.Move(file, changed("n.py", "")),
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    live = [r for r in written if r["tombstoned_at"] is None]
+    assert [(r["path"], r["qualified_name"], r["policy_due"]) for r in live] == [
+        ("m.py", "m::g", 1),
+        ("n.py", "n::f", 1),
+        ("m.py", "m::K::f", 1),
+        ("m.py", "m::f", 0),
+        ("n.py", "", 0),
     ]
 
 

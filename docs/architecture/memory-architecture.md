@@ -1202,8 +1202,8 @@ through a key the user wrote there. A `definition` never joins a cluster.
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
-renamed or moved with its code unchanged, the pass swaps the old name or path for the
-new one in the memory's text, where the plan of
+renamed or moved, with its code unchanged or edited, the pass swaps the old name or path
+for the new one in the memory's text and in its `files`, where the plan of
 `server/memory/domain/code_rename.py` offers the edit, the row is `active`, no person
 pinned, locked or verified the memory, no principal attested its text, the row is held
 in the repository's own code namespace, and the repository is indexed on one branch. A
@@ -1224,6 +1224,11 @@ queue a peer, is refused and the text stays. A revision that fails, or whose mod
 is held for the memory's writer, leaves the memory due and stamps its links as checked,
 so the pass reads the other due memories first. `memory.history` keeps the text it
 replaced ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+The pass then links the memory again from the revised text. A link to a definition whose
+text changed is not made again, which would read `fresh` against the code as it is now:
+it is written under the revised text with the baseline, the `changed` state and the
+`changed_since` it had, so the name in the text and the state of the code are kept
+apart.
 
 A worker leg that catches its own failure calls `pass_context.note_failure`, so the
 supervisor counts it. A worker that declares `owned_tables` runs its first pass at boot

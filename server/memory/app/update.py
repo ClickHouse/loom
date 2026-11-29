@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -172,11 +173,18 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
 
 
 async def revise_as_pipeline(
-    org: str, namespace: str, memory_id: str, value: str, *, if_match_sha256: str
+    org: str,
+    namespace: str,
+    memory_id: str,
+    value: str,
+    *,
+    if_match_sha256: str,
+    files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write for a pipeline of Loom's own that read the row and its
     namespace itself, so no caller is authorized: `value` over the head that hashes
-    `if_match_sha256` (409 PRECONDITION_FAILED once it moved), the row's cap kept.
+    `if_match_sha256` (409 PRECONDITION_FAILED once it moved), the row's cap kept, and
+    `files` in place of the row's when given (a caller's revision keeps them).
     Nobody asked for the revision, so it is refused (409) over a head someone stands
     behind or that is not `active` (`_refuse_stood_behind`), and it changes this row
     alone: it is refused (409) where a caller's would mark the row a duplicate, flag or
@@ -198,7 +206,7 @@ async def revise_as_pipeline(
         char_limit=existing.char_limit,  # None would drop the row's cap
     )
     return await _update_live_row(
-        input, existing, get_client(), op="memory.update_by_id", pipeline=True
+        input, existing, get_client(), op="memory.update_by_id", pipeline=True, files=files
     )
 
 
@@ -674,7 +682,13 @@ async def _update_post_write(
 
 
 async def _update_live_row(
-    input: Any, existing: MemoryRow, ch: Any, *, op: str, pipeline: bool = False
+    input: Any,
+    existing: MemoryRow,
+    ch: Any,
+    *,
+    op: str,
+    pipeline: bool = False,
+    files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise."""
@@ -702,7 +716,7 @@ async def _update_live_row(
             return MemoryUpdateByIdOutput(updated=False)
         if pipeline:
             _refuse_stood_behind(head)
-        return await _write_revision(input, head, ch, op=op, pipeline=pipeline)
+        return await _write_revision(input, head, ch, op=op, pipeline=pipeline, files=files)
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -947,13 +961,20 @@ async def _refuse_blacklisted(
 
 
 async def _write_revision(
-    input: Any, existing: MemoryRow, ch: Any, *, op: str, pipeline: bool = False
+    input: Any,
+    existing: MemoryRow,
+    ch: Any,
+    *,
+    op: str,
+    pipeline: bool = False,
+    files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update:
     lock, expiry/revive, hash precondition, char cap, blacklist, one new
     version row, its audit row, embedding refresh. `input` carries value / tags / concepts /
     if_match_sha256 / char_limit / revive (and, for memory.update, confidence). `pipeline`:
-    the revision is one nobody asked for (`revise_as_pipeline`)."""
+    the revision is one nobody asked for (`revise_as_pipeline`), which may give the
+    row's `files`; a caller's keeps them."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1030,6 +1051,7 @@ async def _write_revision(
         concepts=new_concepts,
         sensitivity=sensitivity,
         **({"expires_at": None} if input.revive else {}),
+        **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         # A new value is not the redacted one.
         **({"redacted_at": None, "redaction_reason": ""} if input.value is not None else {}),

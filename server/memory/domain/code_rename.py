@@ -11,6 +11,12 @@ path, and withholds the whole memory for the first of `REASONS` that applies. No
 here writes: the link pass applies the edits of a memory of the repository's code
 namespace that nobody holds (`server.memory.app.code_renames.revise`), and a principal
 applies any other's with memory.update and `if_match_sha256`.
+
+Where the definition is and whether its text changed are two facts. The link pass keeps
+a link to a definition whose text changed as it is under the revised text, and writes
+the revised `files`, so its plan (`keeps_links`) names the new place whatever the body
+did and the link still reads `changed`. Any other write makes the links again from the
+new text and keeps `files`: its plan revises a `moved` link only.
 """
 
 from __future__ import annotations
@@ -38,7 +44,7 @@ from server.core.hashing import served_content_sha256
 # Why a memory gets no edit, in the order `plan` reports them: the first that applies.
 REASONS = (
     "not_text",  # its value is not one string
-    "link_not_settled",  # a link is pending, changed, lost, or not on its baseline
+    "link_not_settled",  # a link is pending or lost, or changed and not kept by the writer
     "incomplete",  # the caps cut its links: not all of its code is known
     "overloaded",  # an old or new name is one of several definitions under its name
     "quoted_or_literal",  # an old name or path sits in a fenced block, a URL, a quoted
@@ -114,6 +120,8 @@ class Plan:
     # the hash memory.get serves for the text the edits are of: memory.update's
     # `if_match_sha256`
     sha256: str = ""
+    # the memory's `files` once revised, where the revision swaps an entry (`_refiled`)
+    files: tuple[str, ...] | None = None
 
 
 class _Move(NamedTuple):
@@ -153,6 +161,7 @@ def plan(
     *,
     gone: Collection[str] = (),
     rules: str,
+    keeps_links: bool = False,
 ) -> Plan:
     """The edits that make `text` (a memory's value; None when it is not a string) name
     its code where the code is now, or the reason none is offered.
@@ -162,18 +171,27 @@ def plan(
     at the head under every bare name the text mentions and every new name; `gone` the
     old paths the head no longer has; `rules` the fingerprint rules in force. Only a link
     in state `moved` on its baseline is revised, and only when every link is settled:
-    applying an edit makes the link pass link the memory again from its new text."""
+    applying an edit makes the link pass link the memory again from its new text, and a
+    link made again reads `fresh`. With `keeps_links` the write is the link pass's own,
+    which keeps a link to a definition whose text changed as it is and writes `files`:
+    that link is revised and settled too (`_kept`), and an entry of `files` that names a
+    gone old path is swapped for the new one (`_refiled`, the plan's `files`)."""
     if text is None:
         return Plan(reason="not_text")
     why: set[str] = set()
-    if not all(_settled(a, rules) for a in links):
+    if not all(_settled(a, rules) or _kept(a, rules, keeps_links) for a in links):
         why.add("link_not_settled")
     if not all(a["complete"] for a in links):
         why.add("incomplete")
-    files = [str(f) for f in memory.get("files") or []]
+    listed = [str(f) for f in memory.get("files") or []]
     spans, quoted = code_spans(text)
     edits: dict[tuple[int, int], Edit] = {}
-    moves = [m for a in links if a["state"] == "moved" and (m := _move(a))]
+    moves = [
+        m
+        for a in links
+        if (a["state"] == "moved" or _kept(a, rules, keeps_links)) and (m := _move(a))
+    ]
+    files = _refiled(listed, moves, gone) if keeps_links else listed
     for m in moves:
         alive = m.was_path not in gone
         why |= _in_labels(memory, m, alive)
@@ -190,7 +208,11 @@ def plan(
     for reason in REASONS:
         if reason in why:
             return Plan(reason=reason)
-    return Plan(edits=tuple(sorted(edits.values())), sha256=served_content_sha256(text))
+    return Plan(
+        edits=tuple(sorted(edits.values())),
+        sha256=served_content_sha256(text),
+        files=tuple(files) if files != listed else None,
+    )
 
 
 def _settled(link: Mapping[str, Any], rules: str) -> bool:
@@ -202,6 +224,35 @@ def _settled(link: Mapping[str, Any], rules: str) -> bool:
         and link["body_hash"] == link["checked_hash"]
         and link["fingerprint_version"] == rules
     )
+
+
+def _kept(link: Mapping[str, Any], rules: str, keeps_links: bool) -> bool:
+    """The link is at a definition whose text changed since its memory was written (its
+    renamed class carried it, or its own text was edited), hashed under the rules in
+    force, and the writer keeps it under the revised text (`keeps_links`): its baseline
+    and its state stay, so naming where it is hides no change. A link to a file is made
+    again from the names the text cites: a changed one is not kept."""
+    return (
+        keeps_links
+        and link["state"] == "changed"
+        and bool(link["qualified_name"])
+        and link["fingerprint_version"] == rules
+    )
+
+
+def _refiled(files: Sequence[str], moves: Sequence[_Move], gone: Collection[str]) -> list[str]:
+    """`files` with each entry that names an old path of `moves` the head no longer has
+    (`gone`) naming the path those links are at now. An entry whose links went to more
+    than one file stays as it is, and withholds the memory (`named_in_files`)."""
+    out = []
+    for f in files:
+        to = {
+            m.path
+            for m in moves
+            if m.was_path in gone and path_matches(m.was_path, f) and not path_matches(m.path, f)
+        }
+        out.append(to.pop() if len(to) == 1 else f)
+    return list(dict.fromkeys(out))
 
 
 def _move(link: Mapping[str, Any]) -> _Move | None:

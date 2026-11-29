@@ -1,6 +1,7 @@
 """The edits that bring a memory's text up to a rename its link followed: which
 spellings are edited, which withhold the whole memory and why, what the listing
-namespace.validate reads returns, and which memories the link pass revises itself."""
+namespace.validate reads returns, which memories the link pass revises itself, and
+what it keeps of a link whose code changed."""
 
 from __future__ import annotations
 
@@ -43,11 +44,15 @@ def _link(path: str, qn: str, *, was: tuple[str, str] | None = None, **fields: A
         "body_hash": "h1",
         "checked_hash": "h1",
         "fingerprint_version": RULES,
+        "anchored_commit": "c0",
         "anchored_path": was_path,
         "anchored_name": was_name,
+        "baseline_commit": "",
+        "changed_since": "",
         "former": [],
         "code_namespace": "code",
         "suggestion": "",
+        "version": 7,
     }
     return row | fields
 
@@ -66,8 +71,15 @@ def _plan(
     by_name: dict[str, list[Definition]] = defaultdict(list)
     for d in [_d(PATH, NEW)] if defs is None else defs:
         by_name[d.name].append(d)
+    keeps_links = bool(memory.pop("keeps_links", False))
     return plan(
-        text, memory, [RENAMED] if links is None else links, by_name, gone=gone, rules=RULES
+        text,
+        memory,
+        [RENAMED] if links is None else links,
+        by_name,
+        gone=gone,
+        rules=RULES,
+        keeps_links=keeps_links,
     )
 
 
@@ -293,6 +305,79 @@ def test_an_edit_that_would_drop_another_link_withholds() -> None:
 def test_a_link_that_is_not_settled_or_was_cut_withholds(fields: dict, reason: str) -> None:
     other = _link("src/io/writer.py", "src.io.writer::Writer::flush") | fields
     assert _plan("`read_rows` retries.", links=[RENAMED, other]).reason == reason
+
+
+# a rename with an edit, and a method its renamed class carried: at the new name, `changed`
+EDITED = RENAMED | {"state": "changed", "checked_hash": "h2", "changed_since": "c1"}
+CARRIED = RENAMED | {"state": "changed", "carried": 1, "changed_since": "c1"}
+
+
+@pytest.mark.parametrize("link", [EDITED, CARRIED])
+def test_a_changed_link_is_revised_only_by_the_writer_that_keeps_it(link: dict) -> None:
+    """Where the definition is and whether its text changed are two facts: the link pass
+    keeps the link as it is, so it names the new place; any other write makes the link
+    again, which would read `fresh`, so its plan withholds."""
+    text = "`Reader.read_rows` retries twice."
+    # no `moved` link names anything old: nothing is offered, and nothing listed
+    assert _plan(text, links=[link]).reason == "no_code_token"
+    assert _revised(text, links=[link], keeps_links=True) == "`Reader.fetch_rows` retries twice."
+    # a link edited where it is withholds nothing from the one that moved
+    other = _link("src/io/writer.py", "src.io.writer::Writer::flush")
+    edited = other | {"state": "changed", "checked_hash": "h2"}
+    defs = [_d(PATH, NEW), _d("src/io/writer.py", "src.io.writer::Writer::flush")]
+    text = "`read_rows` retries and `Writer.flush` runs."
+    assert _plan(text, links=[RENAMED, edited], defs=defs).reason == "link_not_settled"
+    kept = _revised(text, links=[RENAMED, edited], defs=defs, keeps_links=True)
+    assert kept == "`fetch_rows` retries and `Writer.flush` runs."
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"state": "pending", "path": "", "qualified_name": "pkg.later"},
+        {"state": "unresolved"},
+        {"state": "missing"},
+        {"state": "changed", "fingerprint_version": "rules-0"},
+        # a link to a file is made again from the names the text cites
+        {"state": "changed", "path": "src/io/writer.py", "qualified_name": ""},
+    ],
+)
+def test_a_link_the_writer_cannot_keep_still_withholds(fields: dict) -> None:
+    other = _link("src/io/writer.py", "src.io.writer::Writer::flush") | fields
+    planned = _plan("`read_rows` retries.", links=[RENAMED, other], keeps_links=True)
+    assert planned.reason == "link_not_settled"
+
+
+def test_the_writer_that_keeps_links_swaps_a_gone_path_in_files() -> None:
+    was, now = "src/io/reader.py", "src/io/read.py"
+    link = _link(now, "src.io.read::Reader::get", was=(was, "src.io.reader::Reader::get"))
+    defs = [_d(now, "src.io.read::Reader::get")]
+    kw: dict[str, Any] = {"links": [link], "defs": defs, "gone": (was,), "files": [was]}
+    text = "`Reader.get` in `src/io/reader.py` retries."
+    # memory.update keeps `files`: a principal's edit would leave the old entry
+    assert _plan(text, **kw).reason == "named_in_files"
+    planned = _plan(text, keeps_links=True, **kw)
+    assert revised(text, planned.edits) == "`Reader.get` in `src/io/read.py` retries."
+    assert planned.files == (now,)
+    # nothing to swap: the plan names no `files`
+    assert _plan(text, keeps_links=True, **kw | {"files": []}).files is None
+    assert _plan(text, keeps_links=True, **kw | {"files": [now, "docs/io.md"]}).files is None
+    # an entry beside the new path already: once
+    both = _plan(text, keeps_links=True, **kw | {"files": [was, now]})
+    assert both.files == (now,)
+    # the old file is still there: the text may be about the file, and `files` holds
+    assert _plan(text, keeps_links=True, **kw | {"gone": ()}).reason == "old_name_remains"
+    # a file link follows its file: the entry that named it names it again
+    file_link = _link(now, "", was=(was, ""))
+    kw = {"links": [file_link], "defs": [], "gone": (was,), "files": [was]}
+    planned = _plan("`src/io/reader.py` holds the retry loop.", keeps_links=True, **kw)
+    assert planned.files == (now,) and planned.reason == ""
+    # two definitions of one gone file went to two files: the entry names neither
+    one = _link("src/a.py", "src.a::get", was=(was, "src.io.reader::get"))
+    two = _link("src/b.py", "src.b::put", was=(was, "src.io.reader::put"))
+    kw = {"links": [one, two], "defs": [_d("src/a.py", "src.a::get"), _d("src/b.py", "src.b::put")]}
+    text = "`reader.get` and `reader.put` share a lock."
+    assert _plan(text, gone=(was,), files=[was], keeps_links=True, **kw).reason == "named_in_files"
 
 
 def test_an_ordinal_name_withholds() -> None:
@@ -693,11 +778,19 @@ TEXT = "`read_rows` retries twice."
 @pytest.fixture
 def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`listing` with its repository indexed on one branch, `code`, and
-    memory.update_by_id's write captured: what it was called with, as whom and for whom."""
-    listing |= {"written": [], "branches": ["code"], "refusal": None}
+    memory.update_by_id's write captured: what it was called with, as whom and for whom.
+    The linker makes a `fresh` link at each place the memory was linked to (`linked`:
+    the memory it was asked to link), and `stored` holds the link rows written."""
+    listing |= {"written": [], "branches": ["code"], "refusal": None, "stored": [], "linked": []}
 
     async def revise_as_pipeline(
-        org: str, namespace: str, memory_id: str, value: str, *, if_match_sha256: str
+        org: str,
+        namespace: str,
+        memory_id: str,
+        value: str,
+        *,
+        if_match_sha256: str,
+        files: Any = None,
     ) -> MemoryUpdateByIdOutput:
         if listing["refusal"] is not None:
             raise listing["refusal"]
@@ -706,16 +799,31 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "at": (org, namespace, memory_id),
                 "value": value,
                 "if_match": if_match_sha256,
+                "files": files,
                 "actor": app_provenance.writer_actor(),
                 "for": customer.attribution(),
             }
         )
-        return MemoryUpdateByIdOutput(updated=True)
+        return MemoryUpdateByIdOutput(updated=True, content_sha256="revised")
+
+    async def link_each(org: str, cns: str, memories: list, existing: dict, files: Any) -> Any:
+        (memory,) = memories
+        listing["linked"].append(memory)
+        made = [
+            a | {"state": "fresh", "inputs_hash": memory["inputs"], "former": [], "version": 99}
+            for a in existing[memory["mid"]]
+        ]
+        return made, [], listing.get("unparsed", [])
+
+    async def insert(rows: list) -> None:
+        listing["stored"] += rows
 
     def repos() -> list[SimpleNamespace]:
         return [SimpleNamespace(org="o", repo="acme/x", namespace=ns) for ns in listing["branches"]]
 
     monkeypatch.setattr(update, "revise_as_pipeline", revise_as_pipeline)
+    monkeypatch.setattr(code_renames.code_links, "link_each", link_each)
+    monkeypatch.setattr(code_renames.store, "insert", insert)
     monkeypatch.setattr(code_renames, "configured_repos", repos)
     monkeypatch.setattr(
         code_renames,
@@ -749,6 +857,86 @@ async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> Non
     assert written["actor"] == code_renames.ACTOR
     assert (written["for"].org, written["for"].namespace) == ("o", "code")
     assert (written["for"].subject, written["for"].user_id) == ("alice", "u1")
+    # `files` stay the row's own, and the memory is linked again as the revision left it
+    assert written["files"] is None
+    (memory,) = writer["linked"]
+    assert json.loads(memory["value"]) == "`fetch_rows` retries twice."
+    assert memory["sha"] == "revised" and memory["inputs"] != "inputs"
+    (link,) = writer["stored"]
+    assert (link["state"], link["inputs_hash"]) == ("fresh", memory["inputs"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", [EDITED, CARRIED])
+async def test_a_changed_link_keeps_its_baseline_under_the_revised_text(
+    writer: dict, link: dict
+) -> None:
+    """The text takes the new name and the link still says the code changed: made again
+    from the new text it would read `fresh` against the code as it is now."""
+    text = "`Reader.read_rows` retries twice."
+    assert await _revise(writer, text, link=link | {"former": [_former(PATH, OLD)]})
+    assert writer["written"][0]["value"] == "`Reader.fetch_rows` retries twice."
+    (memory,) = writer["linked"]
+    (kept,) = writer["stored"]
+    assert (kept["path"], kept["qualified_name"]) == (PATH, NEW)
+    assert (kept["state"], kept["changed_since"]) == ("changed", "c1")
+    assert (kept["body_hash"], kept["checked_hash"]) == (link["body_hash"], link["checked_hash"])
+    assert (kept["carried"], kept["inputs_hash"]) == (link["carried"], memory["inputs"])
+    # one version above the row read: a recheck made since wins
+    assert kept["version"] == link["version"] + 1 and kept["tombstoned_at"] is None
+    # the baseline is still the text the memory was written against
+    assert (kept["anchored_commit"], kept["anchored_name"]) == ("c0", OLD)
+    # the text says where the link is now: nothing is relocated, nothing left to plan
+    assert written_as(kept) == (PATH, NEW)
+    assert kept["former"][0] | {"hash": "h1"} == {
+        "path": PATH,
+        "name": NEW,
+        "hash": "h1",
+        "baseline_commit": "c0",
+        "baseline_path": PATH,
+        "baseline_name": OLD,
+    }
+    revised_head = {"sha": "revised", "namespace": "code"}
+    again = kept | {"inputs_hash": "inputs", "memory_id": "m1"}
+    assert not await _revise(
+        writer, "`Reader.fetch_rows` retries twice.", link=again, **revised_head
+    )
+    assert len(writer["written"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_changed_link_edited_where_it_is_stays_changed_beside_a_rename(
+    writer: dict,
+) -> None:
+    edited = _link("src/io/writer.py", "src.io.writer::Writer::flush")
+    edited |= {"state": "changed", "checked_hash": "h2", "memory_id": "m1", "inputs_hash": "inputs"}
+    renamed = RENAMED | {"memory_id": "m1", "inputs_hash": "inputs"}
+    writer["defs"] = [_d(PATH, NEW), _d("src/io/writer.py", "src.io.writer::Writer::flush")]
+    head = _head("m1", "`read_rows` retries and `Writer.flush` runs.", namespace="code")
+    assert await code_renames.revise("o", head, [renamed, edited])
+    states = {a["qualified_name"]: (a["state"], a["former"]) for a in writer["stored"]}
+    assert states == {NEW: ("fresh", []), "src.io.writer::Writer::flush": ("changed", [])}
+
+
+@pytest.mark.asyncio
+async def test_the_revision_swaps_a_gone_path_in_files(writer: dict) -> None:
+    was, now = "src/io/reader.py", "src/io/read.py"
+    link = _link(now, "src.io.read::Reader::get", was=(was, "src.io.reader::Reader::get"))
+    writer["defs"], writer["gone"] = [_d(now, "src.io.read::Reader::get")], (was,)
+    text = "`Reader.get` in `src/io/reader.py` retries."
+    assert await _revise(writer, text, link=link, files=[was, "docs/io.md"])
+    (written,) = writer["written"]
+    assert written["value"] == "`Reader.get` in `src/io/read.py` retries."
+    assert written["files"] == (now, "docs/io.md")
+    # linked again from the text and the files it now holds
+    assert writer["linked"][0]["files"] == [now, "docs/io.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_memory_whose_file_does_not_parse_is_left_to_the_queue(writer: dict) -> None:
+    writer["unparsed"] = [({"mid": "m1"}, PATH)]
+    assert await _revise(writer, link=EDITED)
+    assert len(writer["written"]) == 1 and writer["stored"] == []
 
 
 @pytest.mark.asyncio

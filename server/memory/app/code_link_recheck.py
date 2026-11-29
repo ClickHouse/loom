@@ -947,9 +947,12 @@ async def _write_moves(moves: list[Move], head: str) -> None:
                 suggestion=a["suggestion"] if corrected else "",
                 judged_hash=a["judged_hash"] if corrected else "",
                 # due for the judge (never a file link: `revise` judges definitions), or
-                # for its memory's text to be brought up to where the link now is
+                # for its memory's text to be brought up to where the link now is: a
+                # `moved` link, and a definition's that lands elsewhere with its text
+                # changed
                 policy_due=int(
                     link.state == "moved"
+                    or (link.state == "changed" and relinked and bool(link.qualified_name))
                     or (
                         link.state == "changed"
                         and bool(link.qualified_name)

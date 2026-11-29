@@ -1,7 +1,7 @@
 """What the link pass does with the memories a change left due: a memory whose link
-followed a rename has its text brought up to it where that is certain
-(`code_renames.revise`), and under the namespace's `revise` policy the judge is asked
-whether a changed claim still holds."""
+followed a rename or move, with its code as it was or changed, has its text brought up
+to it where that is certain (`code_renames.revise`), and under the namespace's `revise`
+policy the judge is asked whether a changed claim still holds."""
 
 from __future__ import annotations
 
@@ -57,10 +57,11 @@ async def apply_policies(
 ) -> None:
     """Run the policy of each memory a change in `cns` left due and clear the marks it
     settled; what fails or is past the judgement budget stays due. A memory due for a
-    link that followed a rename has its text revised first (`code_renames.revise`): once
-    written, its links are of its old text and the link pass makes them again; a
-    revision that fails or is held stays due behind the rest (`_behind`). An org whose
-    model calls are switched off is left as it is: its links stay due, nothing written."""
+    link that sits elsewhere than its text says (`_followed`) has its text revised
+    first (`code_renames.revise`), which makes its links again from the new text and
+    keeps those to changed definitions, still due for the judge; a revision that fails
+    or is held stays due behind the rest (`_behind`). An org whose model calls are
+    switched off is left as it is: its links stay due, nothing written."""
     if await customer.switched_off(org):
         return
     # a page a few times the budget: what is left over is read by the next pass
@@ -88,7 +89,7 @@ async def apply_policies(
                 a for a in links[mid] if a["inputs_hash"] == want and a["code_namespace"] == cns
             ]
             out: _Revised | None = _Revised()
-            if any(a["state"] == "moved" and a["policy_due"] for a in mine):
+            if any(a["policy_due"] and _followed(a) for a in mine):
                 if not budget.revises:
                     continue  # the link worker's: every mark of the memory stays
                 # planned over every link made from the memory as it is, waiting names too
@@ -102,7 +103,7 @@ async def apply_policies(
                     raise  # counted with the memory's other failures, below
                 if written:
                     result.renamed += 1
-                    continue  # its links are of its old text: the link pass makes them again
+                    continue  # linked again from its new text: read by the next pass
             if mine:
                 policy = code_change.policy_of(policies.get(str(row["namespace"]), ""))
                 spent = budget.judgements
@@ -116,6 +117,14 @@ async def apply_policies(
         except Exception as e:  # noqa: BLE001 — one memory's failure never stops the pass
             result.errors.append(f"policy {org}/{mid}: {e}")
     await store.insert(rows)
+
+
+def _followed(link: LinkRow) -> bool:
+    """The link followed its code to another path or name than its memory's text was
+    written against: `moved`, or `changed` there."""
+    return link["state"] == "moved" or (
+        link["state"] == "changed" and code_change.relocation(link) is not None
+    )
 
 
 def _behind(links: list[LinkRow]) -> list[LinkRow]:
