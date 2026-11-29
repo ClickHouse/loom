@@ -2194,6 +2194,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   total?: number | null;
+  proposals?: number | null;
   keys?: string[] | null;
 }
 

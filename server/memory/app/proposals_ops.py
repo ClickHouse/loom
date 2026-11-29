@@ -17,6 +17,7 @@ from server.memory.api.models_proposals import (
     MemoryProposalsInput,
     MemoryProposalsOutput,
 )
+from server.memory.app.conflicts_ops import forget_review_counts
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -155,6 +156,8 @@ async def handle_memory_proposal_decide(
         reason=input.reason,
         approved_sha256=input.approved_sha256,
     )
+    # The Review queue badge counts the proposals: its cached counts are stale now.
+    forget_review_counts(input.org, input.namespace)
     return MemoryProposalDecideOutput(
         decided=sum(1 for r in results if r.decided),
         results=[

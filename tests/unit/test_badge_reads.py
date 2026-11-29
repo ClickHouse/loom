@@ -1,8 +1,9 @@
 """The two sidebar badge reads do not scan.
 
-A badge needs a number, not rows: `conflicts.list(count_only)` answers it
-from one FINAL count with no value column, cached 60 s per namespace and
-dropped by a resolve. `agents.connected` looks back 30 days for
+A badge needs numbers, not rows: `conflicts.list(count_only)` answers the
+conflicted and pending proposal counts from one FINAL read with no value
+column, cached 60 s per namespace and dropped by a resolve or a proposal
+decision. `agents.connected` looks back 30 days for
 `first_seen` instead of scanning the org's whole event history."""
 
 from __future__ import annotations
@@ -20,9 +21,9 @@ class _FakeConflictsRepo:
         self.counts = 0
         self.lists = 0
 
-    async def count_conflicted(self, org: str, namespace: str, scope: Any = None) -> int:
+    async def count_review(self, org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
         self.counts += 1
-        return 4
+        return 4, 2
 
     async def list_conflicted(self, org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         self.lists += 1
@@ -46,7 +47,7 @@ async def test_count_only_answers_the_number_from_one_cached_count(
     from server.memory.store import conflicts as conflicts_repo
 
     fake = _FakeConflictsRepo()
-    monkeypatch.setattr(conflicts_repo, "count_conflicted", fake.count_conflicted)
+    monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
     monkeypatch.setattr(conflicts_repo, "list_conflicted", fake.list_conflicted)
 
     out1 = await conflicts_mod.handle_conflicts_list(
@@ -55,19 +56,17 @@ async def test_count_only_answers_the_number_from_one_cached_count(
     out2 = await conflicts_mod.handle_conflicts_list(
         ConflictsListInput(org="acme", namespace="team", count_only=True)
     )
-    assert (
-        (out1.total, out2.total) == (4, 4) and out1.rows == [] and out1.next_before_version is None
-    )
+    assert (out1.total, out1.proposals) == (out2.total, out2.proposals) == (4, 2)
+    assert out1.rows == [] and out1.next_before_version is None
     assert fake.counts == 1, "one count per namespace per minute serves every badge tick"
     assert fake.lists == 0, "no row (and no value column) is read for a number"
 
-    # another namespace is its own count; a resolve drops the cached one
+    # another namespace is its own count; a decision drops the cached one
     await conflicts_mod.handle_conflicts_list(
         ConflictsListInput(org="acme", namespace="other", count_only=True)
     )
     assert fake.counts == 2
-    for key in [k for k in conflicts_mod._count_cache if k[:2] == ("acme", "team")]:
-        conflicts_mod._count_cache.pop(key)
+    conflicts_mod.forget_review_counts("acme", "team")
     await conflicts_mod.handle_conflicts_list(
         ConflictsListInput(org="acme", namespace="team", count_only=True)
     )
@@ -82,7 +81,7 @@ async def test_a_fresh_count_skips_the_cache_and_refills_it(
     from server.memory.store import conflicts as conflicts_repo
 
     fake = _FakeConflictsRepo()
-    monkeypatch.setattr(conflicts_repo, "count_conflicted", fake.count_conflicted)
+    monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
     cached = ConflictsListInput(org="acme", namespace="team", count_only=True)
     fresh = ConflictsListInput(org="acme", namespace="team", count_only=True, fresh=True)
     await conflicts_mod.handle_conflicts_list(cached)
@@ -102,21 +101,57 @@ async def test_the_listing_path_is_unchanged_without_count_only(
     from server.memory.store import conflicts as conflicts_repo
 
     fake = _FakeConflictsRepo()
-    monkeypatch.setattr(conflicts_repo, "count_conflicted", fake.count_conflicted)
+    monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
     monkeypatch.setattr(conflicts_repo, "list_conflicted", fake.list_conflicted)
     out = await conflicts_mod.handle_conflicts_list(
         ConflictsListInput(org="acme", namespace="team")
     )
-    assert out.rows == [] and out.total is None and fake.lists == 1 and fake.counts == 0
+    assert out.rows == [] and out.total is None and out.proposals is None
+    assert fake.lists == 1 and fake.counts == 0
 
 
-def test_count_conflicted_reads_no_value_column() -> None:
+@pytest.mark.asyncio
+async def test_a_proposal_decision_drops_the_namespaces_cached_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.api.models_proposals import MemoryProposalDecideInput
+    from server.memory.app import proposals as proposals_mod
+    from server.memory.app import proposals_ops
+    from server.memory.store import conflicts as conflicts_repo
+
+    fake = _FakeConflictsRepo()
+    monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+
+    async def _decide(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(proposals_mod, "decide", _decide)
+    count = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    await conflicts_mod.handle_conflicts_list(count)
+    await conflicts_mod.handle_conflicts_list(
+        ConflictsListInput(org="acme", namespace="other", count_only=True)
+    )
+    await proposals_ops.handle_memory_proposal_decide(
+        MemoryProposalDecideInput(
+            org="acme", namespace="team", memory_keys=["k"], decision="reject"
+        )
+    )
+    await conflicts_mod.handle_conflicts_list(count)
+    assert fake.counts == 3, "the decided namespace counts again"
+    await conflicts_mod.handle_conflicts_list(
+        ConflictsListInput(org="acme", namespace="other", count_only=True)
+    )
+    assert fake.counts == 3, "another namespace keeps its cached counts"
+
+
+def test_count_review_reads_no_value_column() -> None:
     import inspect
 
     from server.memory.store import conflicts as conflicts_repo
 
-    src = inspect.getsource(conflicts_repo.count_conflicted)
-    assert "count()" in src and "FINAL" in src
+    src = inspect.getsource(conflicts_repo.count_review)
+    assert "countIf(" in src and "FINAL" in src
     assert "value" not in src.split('"""')[3], "the count statement selects no value column"
 
 

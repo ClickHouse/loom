@@ -8528,6 +8528,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
+    proposals: NotRequired[Optional[int]]
     keys: NotRequired[Optional[list[str]]]
 
 

@@ -5415,6 +5415,11 @@ fn conflicts_list() {
         "conflicts.list:total"
     );
     assert_eq!(
+        encoded["proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:proposals"
+    );
+    assert_eq!(
         encoded["keys"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:keys"

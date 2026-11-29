@@ -34,7 +34,7 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-_count_cache: dict[tuple[str, str, ReadFilters], tuple[float, int]] = {}
+_count_cache: dict[tuple[str, str, ReadFilters], tuple[float, tuple[int, int]]] = {}
 
 
 def reset_conflicts_count_cache() -> None:
@@ -42,20 +42,28 @@ def reset_conflicts_count_cache() -> None:
     _count_cache.clear()
 
 
-async def _conflicted_count_cached(
+def forget_review_counts(org: str, namespace: str) -> None:
+    """Drop the namespace's cached badge counts, one per read scope, after a decision."""
+    for key in [k for k in _count_cache if k[:2] == (org, namespace)]:
+        _count_cache.pop(key, None)
+
+
+async def _review_counts_cached(
     repo: Any, org: str, namespace: str, scope: ReadFilters, *, fresh: bool = False
-) -> int:
-    """The count, from this replica's cache unless `fresh`; a count read fresh refreshes it."""
+) -> tuple[int, int]:
+    """The conflicted and pending counts, from this replica's cache unless `fresh`; a count
+    read fresh refreshes it."""
     key = (org, namespace, scope)
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
         return hit[1]
-    n = int(await repo.count_conflicted(org, namespace, scope=scope))
+    conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
+    counts = (int(conflicted), int(proposed))
     if len(_count_cache) > 1024:
         _count_cache.clear()
-    _count_cache[key] = (now, n)
-    return n
+    _count_cache[key] = (now, counts)
+    return counts
 
 
 async def handle_conflicts_list(
@@ -70,13 +78,14 @@ async def handle_conflicts_list(
         keys = await conflicts_repo.conflicted_keys(input.org, input.namespace, scope=scope)
         return ConflictsListOutput(rows=[], keys=keys)
     if input.count_only:
-        # The sidebar badge wants a number every minute from every open tab. One count per
+        # The sidebar badge wants its numbers every minute from every open tab. One count per
         # (org, namespace) per `memory_conflicts_count_ttl_s` serves them all, and the count
         # reads no value column — reading the rows costs ~33 MB per tick on a large namespace.
-        total = await _conflicted_count_cached(
+        # The same read counts the pending proposals, so the Review queue badge is one request.
+        total, proposals = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh
         )
-        return ConflictsListOutput(rows=[], total=total)
+        return ConflictsListOutput(rows=[], total=total, proposals=proposals)
     rows = await conflicts_repo.list_conflicted(
         input.org,
         input.namespace,
@@ -325,13 +334,12 @@ async def handle_conflicts_resolve(
         if peers:
             await _allow_pairs(input, peers, now=now, by=by, reason=reason or audit_note)
 
-    # The badge's cached counts (one per read scope) are stale now.
-    for key in [k for k in _count_cache if k[:2] == (input.org, input.namespace)]:
-        _count_cache.pop(key, None)
+    # The badge's cached counts are stale now.
+    forget_review_counts(input.org, input.namespace)
     total: int | None = None
     try:
         with sequential_reads():  # the count must see the writes above
-            total = await _conflicted_count_cached(
+            total, _ = await _review_counts_cached(
                 conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
             )
     except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
