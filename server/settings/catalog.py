@@ -2745,6 +2745,11 @@ class McpSettings(BaseModel):
     # hides both when off. On, an upload is accepted, on every transport, only for a
     # namespace that has a repository entry.
     mcp_code_upload_tools: bool = False
+    # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`
+    # extension) to a client that declares it, each on a connection that lists the tool
+    # the skill routes to; never on the Claude Code plugin's connection. Off: the
+    # extension is not declared and `skills/list` and `skills/get` are unknown methods.
+    mcp_skills_enabled: bool = True
 
 
 # ===== Memory =================================================================

@@ -1075,6 +1075,7 @@ The MCP transport: tool listing, lean results, session runs.
 | `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S` | `float` | `2.0` |  | A rate-limited tool call waits out its Retry-After once and re-checks before returning RATE_LIMITED (MCP clients don't retry). This is the longest Retry-After, seconds, that one retry waits out; a longer hint is refused at once, and 0 refuses every limited call at once. |
 | `LOOM_MCP_CODE_TOOLS` | `bool` | `False` |  | List code.* tools on the MCP surface (core toolset union). Off = code ops are HTTP/SDK-only. |
 | `LOOM_MCP_CODE_UPLOAD_TOOLS` | `bool` | `False` |  | Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP, which hides both when off. On, an upload is accepted, on every transport, only for a namespace that has a repository entry. |
+| `LOOM_MCP_SKILLS_ENABLED` | `bool` | `True` |  | Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on the Claude Code plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods. |
 
 ## Memory
 

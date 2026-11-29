@@ -29,7 +29,7 @@ a bare ClickHouse service is a complete deployment). They fall into three groups
 | claude.ai, ChatGPT, Copilot Studio, Replit Agent, Lovable, v0, n8n, Dify, Zapier, Make and other hosted services                                                                                     | a custom connector to a Loom the service can reach                                               | [hosted builders and chat apps](mcp-clients.md#hosted-builders-and-chat-apps)                                    |
 | Cline CLI (experimental)                                                                                                                                                                             | hooks: session primer, prompt recall, a file's memories on a read                                | `integrations/cline/`: [README](../../../integrations/cline/README.md)                                           |
 | Cursor                                                                                                                                                                                               | MCP tools, skills (untested plugin) + `sessionEnd` capture hook                                  | `.cursor-plugin/`, `integrations/cursor/`: [cursor.md](cursor.md)                                                |
-| Any Agent-Skills client                                                                                                                                                                              | the `loom` and `loom-code` skills, no hooks                                                      | `skills/loom/`, `skills/loom-code/`: [below](#coding-agents)                                                     |
+| Any Agent-Skills client, or a chat client that takes uploaded skills                                                                                                                                 | the `loom`, `loom-memory`, `loom-code` and `loom-status` skills, no hooks                        | `skills/`: [standalone-skills.md](standalone-skills.md)                                                          |
 | Aider, Continue (no longer actively maintained), OpenCode, JetBrains AI                                                                                                                              | transcript capture template                                                                      | `integrations/generic/`: [below](#transcript-capture-hooks)                                                      |
 | Agents that only use shell grep                                                                                                                                                                      | the grep shim                                                                                    | `integrations/grep-shim/`: [grep-shim.md](grep-shim.md)                                                          |
 | LangChain, LlamaIndex, OpenAI Agents SDK, CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK, Claude API memory tool, Pydantic AI, DSPy, Mastra, AI SDK, LangGraph, Strands Agents, Pipecat | SDK retrievers, memory adapters and tools                                                        | `loom.integrations.*` in Python, `@clickhouse/loom/integrations/*` in TypeScript: [frameworks.md](frameworks.md) |
@@ -54,9 +54,12 @@ a bare ClickHouse service is a complete deployment). They fall into three groups
   `claude -p`, `codex exec`, Kiro CLI): [headless bots](../../guides/headless-bots.md#3-connect-the-runtime).
 - The Cline CLI's hooks (experimental): the session primer, prompt recall and a file's memories on a read,
   through the Claude Code plugin's scripts: [`integrations/cline/`](../../../integrations/cline/README.md).
-- The `loom` and `loom-code` skills alone, no hooks: `npx skills add ClickHouse/loom --skill loom loom-code`,
+- Skills alone, no hooks: the `loom-memory`, `loom-code` and `loom-status` skills in a skills folder or as
+  an uploaded zip ([skills without the plugin](standalone-skills.md), which also says which of these
+  routes fits which client), `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`,
   or `claude plugin install loom-code-skill@loom`. Install either the `loom` plugin or
-  `loom-code-skill`, not both; the plugin already ships `loom-code`, and its other skills cover what `loom` says.
+  `loom-code-skill`, not both: the plugin already ships those three skills, and its other skills cover
+  what `loom` says.
 
 ## Transcript capture hooks
 
