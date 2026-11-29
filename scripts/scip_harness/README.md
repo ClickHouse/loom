@@ -91,8 +91,8 @@ constructor inside the library template, so scip-clang records only a type
 reference at the template argument. The converter reads the source line
 under that reference (`--source-root`, default: the index's `project_root`,
 i.e. the checkout the harness ran in) and emits a `calls` edge to each known
-constructor overload of `T`. A `--full` run claims the `ctor_calls` feature
-in the delta; the server records it in `code_index_state` and `code.callers`
+constructor overload of `T`. A `--full` run that skipped no document claims the `ctor_calls`
+feature in the delta; the server records it in `code_index_state` and `code.callers`
 stops labelling a constructor's empty answer `ctor_edges_absent` for that
 namespace. Per-merge deltas emit the edges for their files but make no
 namespace-wide claim — run `--full` once to make it.

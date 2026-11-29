@@ -1327,7 +1327,8 @@ class DeltaStream:
                 "skipped_failed": len(self._skips.labels),
             },
         }
-        if self._claims_ctor_calls:
+        # a skipped document may hold a factory call: an incomplete run makes no claim
+        if self._claims_ctor_calls and not skipped:
             out["features"] = [CTOR_CALLS_FEATURE]
         # 2 lists skipped files: a server that applies version 1 only refuses it instead of
         # applying it without their stale marks. Last, since a document that fails to

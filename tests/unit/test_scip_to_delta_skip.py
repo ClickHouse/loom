@@ -16,7 +16,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_scip_to_delta_cli import _CONVERTER, _add_doc, _fn, _pb
+from tests.unit.test_scip_to_delta_cli import (
+    _CONVERTER,
+    _FACTORY_SRC,
+    _add_doc,
+    _factory_index,
+    _fn,
+    _pb,
+)
 
 _MARK = b"ZZBADUTF8ZZ"
 _LIB = _CONVERTER.parent / "lib.sh"
@@ -173,3 +180,32 @@ def test_a_window_lists_only_its_own_failed_documents(tmp_path: Path) -> None:
     assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
     assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
     assert delta["delta_version"] == 1
+
+
+def test_a_full_run_that_skipped_a_document_does_not_claim_constructor_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ctor_calls` says every factory constructor call of the namespace is in the delta.
+    Here the only factory caller is the document that fails: with no edge from it and the
+    claim set, `code.callers` would read the empty answer as exact."""
+    index = _factory_index(tmp_path, "cxx")
+    pb_index = _pb().Index()
+    pb_index.ParseFromString(index.read_bytes())
+    _add_doc(pb_index, "src/ok.cpp", [(_fn("f", "aa"), 0)], [])
+    index.write_bytes(pb_index.SerializeToString())
+    root = tmp_path / "checkout"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "a.cpp").write_text(_FACTORY_SRC)
+    conv = _converter()
+    real = conv._convert_document
+
+    def convert_document(doc, run):
+        if doc.relative_path == "src/a.cpp":
+            raise KeyError("boom")
+        return real(doc, run)
+
+    monkeypatch.setattr(conv, "_convert_document", convert_document)
+    delta = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert delta["skipped_files"] == ["src/a.cpp"]
+    assert delta["stats"]["factory_ctor_edges"] == 0
+    assert "features" not in delta
