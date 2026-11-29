@@ -359,10 +359,12 @@ def test_python_frames_carry_file_function_line_and_printed_source() -> None:
 
 
 def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
-    from server.code.app.symbol.trace import text_outside_python_traces
+    from server.code.app.symbol.trace import python_frames, text_outside_python_traces
 
-    left = text_outside_python_traces(_PY_TRACE, _parse_trace_frames(_PY_TRACE, 40))
-    assert left.splitlines() == [
+    def outside(text: str) -> list[str]:
+        return text_outside_python_traces(text, python_frames(text.splitlines())).splitlines()
+
+    assert outside(_PY_TRACE) == [
         "It fails on save:",
         "",
         "",
@@ -371,32 +373,69 @@ def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
         "",
         "What should `Query.combine` do here?",
     ]
+    # a frame printed twice (recursion) leaves no line behind, and the closing line is
+    # the exception's class whatever its name ends with
+    frame = '  File "/v/pkg/a.py", line 2, in walk\n    return walk(node.next)\n'
+    assert outside(f"{frame}{frame}pkg.errors.ImproperlyConfigured: no settings\nwhy?") == ["why?"]
+    assert outside(f"{frame}KeyboardInterrupt\nwhy?") == ["why?"]
     plain = "DB::A::f() failed at src/A.cpp:12"
-    assert text_outside_python_traces(plain, _parse_trace_frames(plain, 40)) is plain
+    assert text_outside_python_traces(plain, python_frames(plain.splitlines())) is plain
 
 
-def test_code_trace_resolves_a_python_frame_by_path_tail_name_and_line() -> None:
+def test_a_python_traceback_over_the_cap_keeps_its_innermost_frames() -> None:
+    trace = "".join(f'  File "/v/pkg/m.py", line {i}, in f{i}\n    go()\n' for i in range(20))
+    assert [f["function"] for f in _parse_trace_frames(trace, 3)] == ["f17", "f18", "f19"]
+    # a file and line too long to be one is no frame, not a shorter line number
+    assert _parse_trace_frames("at src/A.cpp:12345678901", 3) == []
+
+
+def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
     import asyncio
 
-    from server.code.app.symbol.trace import _resolve_frame, python_frame_paths
+    from server.code.app.symbol.trace import _resolve_frames, python_frame_paths
 
     def sym(name: str, start: int, end: int) -> dict:
-        return {"name": name, "start_line": start, "end_line": end}
+        return {
+            "name": name,
+            "qualified_name": f"pkg.query::Query::{name}",
+            "path": "src/pkg/query.py",
+            "start_line": start,
+            "end_line": end,
+            "symbol_id": f"{name}:{start}",
+        }
 
     class _Repo:
+        calls = 0
+
         async def live_symbols_for_paths(self, org, ns, paths, tier):
-            assert paths == python_frame_paths("/venv/site-packages/pkg/query.py")
-            rows = [sym("combine", 60, 70), sym("_merge", 100, 130)]
-            return {
-                p: (rows if p == "src/pkg/query.py" and tier == "treesitter" else []) for p in paths
-            }
+            _Repo.calls += 1
+            assert paths == sorted(python_frame_paths("/venv/site-packages/pkg/query.py"))
+            rows = [sym("combine", 60, 70), sym("alias", 80, 82), sym("alias", 83, 90)]
+            return {"src/pkg/query.py": rows} if tier == "treesitter" else {}
 
-    def resolve(function: str, line: int) -> dict | None:
-        frame = {"kind": "function", "path": "/venv/site-packages/pkg/query.py"}
-        return asyncio.run(
-            _resolve_frame(_Repo(), "o", "n", {**frame, "function": function, "line": line})
-        )  # type: ignore[arg-type]
+    def frame(function: str, line: int) -> dict:
+        path = "/venv/site-packages/pkg/query.py"
+        return {
+            "frame": f"{function}:{line}",
+            "kind": "function",
+            "path": path,
+            "function": function,
+            "line": line,
+        }
 
-    assert resolve("Query.combine", 65) == sym("combine", 60, 70)
-    # the line is of the reporter's version: a definition of another name around it is no answer
-    assert resolve("combine", 120) is None
+    frames = [
+        frame("Query.combine", 500),
+        frame("alias", 85),
+        frame("alias", 500),
+        frame("gone", 65),
+    ]
+    out, _units = asyncio.run(_resolve_frames(_Repo(), "o", "n", frames))  # type: ignore[arg-type]
+    # the only definition of a name is the frame's whatever line the reporter's version
+    # printed; among several the line chooses, and a line in none names nothing
+    assert [(e["resolved"], e.get("symbol_id")) for e in out] == [
+        (True, "combine:60"),
+        (True, "alias:83"),
+        (False, None),
+        (False, None),
+    ]
+    assert _Repo.calls == 2  # one read a tier for every frame

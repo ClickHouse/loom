@@ -17,6 +17,7 @@ import pytest
 
 from server.code.app import search as cs
 from server.code.app.search.definitions import (
+    _MAX_FRAMES,
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
     _held_definitions,
@@ -474,7 +475,8 @@ _CHUNKS = [
     _fn("src/pkg/query.py", "pkg.query::Query::combine", 60, 70, "return self._merge(other)"),
     _fn("src/pkg/query.py", "pkg.query::RawQuery::combine", 80, 95, "return rhs"),
     _fn("src/pkg/query.py", "pkg.query::Query::_merge", 100, 110),
-    _fn("src/pkg/query.py", "pkg.query::Query::_merge", 111, 130),  # a long function's second chunk
+    # a long function's second chunk
+    _fn("src/pkg/query.py", "pkg.query::Query::_merge", 111, 130, "# … continued from def _merge"),
     _fn("src/pkg/tree.py", "pkg.tree::Node::add", 1, 9),
     _fn("src/pkg/tree.py", "pkg.tree::Q::combine", 20, 29),
 ]
@@ -553,12 +555,27 @@ def test_a_name_the_file_defines_twice_needs_the_class_the_source_line_or_the_li
 def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:
     chunks = [
         _fn("pkg/query.py", "pkg.query::Query::alias", 10, 12),
-        _fn("pkg/query.py", "pkg.query::Query::alias", 14, 30),
-        _fn("pkg/query.py", "pkg.query::Query::alias", 31, 40),  # the setter's second chunk
+        # the setter starts on the next line, and is long enough for a second chunk
+        _fn("pkg/query.py", "pkg.query::Query::alias", 13, 30),
+        _fn("pkg/query.py", "pkg.query::Query::alias", 31, 40, "# … continued from def alias"),
     ]
     report = 'File "/venv/site-packages/pkg/query.py", line 35, in alias\n    self._alias = value\n'
     rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
-    assert [row["start_line"] for row in rows] == [14]
+    assert [row["start_line"] for row in rows] == [13]
+
+
+def test_the_frames_looked_up_are_bounded_from_the_innermost_of_the_first_traceback() -> None:
+    def frames(n: int) -> str:
+        return "Traceback (most recent call last):\n" + "".join(
+            f'  File "/v/pkg/m.py", line {i}, in f{i}\n    go()\n' for i in range(n)
+        )
+
+    traces, _ = _traces(frames(_MAX_FRAMES + 6) + frames(3))
+    # the first traceback's innermost frames fill the bound; the second is not read
+    assert [len(trace) for trace in traces] == [_MAX_FRAMES]
+    assert traces[0][0]["function"] == f"f{_MAX_FRAMES + 5}"
+    traces, _ = _traces(frames(_MAX_FRAMES - 2) + frames(3))
+    assert [len(trace) for trace in traces] == [_MAX_FRAMES - 2, 2]
 
 
 def test_every_frame_of_a_traceback_is_read_however_deep_the_repository_frame_is() -> None:
@@ -582,31 +599,43 @@ def test_a_frame_on_a_test_path_is_served_only_when_the_query_asks_for_tests() -
     ]
 
 
-class _Framed(_Named):
-    """The leg's reads for `_REPORT`: its frames' chunks and the symbols of `_SYMBOLS`."""
+class _Framed:
+    """The leg's reads for `_REPORT`, over `_CHUNKS`."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, fail: str = "") -> None:
+        self.fail = fail
         self.paths: list[str] = []
         self.names: list[str] = []
+        self.spelled: list[str] = []
 
-    async def function_chunks_in_files(self, org, ns, model, paths, names, *, scope):
+    async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+        if self.fail == "frame":
+            raise RuntimeError("read failed")
         self.paths, self.names = paths, names
         return _CHUNKS
 
     async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        if self.fail == "name":
+            raise RuntimeError("read failed")
         self.spelled = names
-        return await super().symbols_named(org, ns, names, qualified=qualified, per_name=per_name)
+        return [
+            {
+                "name": c["scope"].rsplit("::", 1)[-1],
+                "qualified_name": c["scope"],
+                "path": c["path"],
+            }
+            for c in _CHUNKS
+            if c["scope"].rsplit("::", 1)[-1] in names and not c["content"].startswith("# …")
+        ]
 
     async def definition_chunks(self, org, ns, model, definitions, *, scope):
-        # the chunks of `_CHUNKS`, under the symbol table's paths: one id for one chunk
-        rows = [{**c, "path": c["path"].removeprefix("src/")} for c in _CHUNKS]
-        return [c for c in rows if (c["path"], c["scope"]) in definitions]
+        return [c for c in _CHUNKS if (c["path"], c["scope"]) in definitions]
 
 
-def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> None:
+def _framed_leg(repo: _Framed) -> tuple[list[str], dict[str, int]]:
     from server.code.app.search.definitions import _definition_leg
 
-    repo, work = _Framed(), {}
+    work: dict[str, int] = {}
     rows = asyncio.run(
         _definition_leg(
             repo,  # type: ignore[arg-type]
@@ -620,12 +649,18 @@ def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> 
             scope=None,
         )
     )
+    return [row["scope"] for row in rows], work
+
+
+def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> None:
+    repo = _Framed()
+    served, work = _framed_leg(repo)
     # two frames, then the definitions of the name the prose spells that no frame
-    # served, up to three places: `combine` names Query.combine, a frame's, and Q.combine
-    assert [row["scope"] for row in rows] == [
+    # served, up to three places: `combine` has three, one of them a frame's
+    assert served == [
         "pkg.query::Query::_merge",
         "pkg.query::Query::combine",
-        "pkg.tree::Q::combine",
+        "pkg.query::RawQuery::combine",
     ]
     assert work == {"frame_definitions": 2, "named_definitions": 1}
     # the frames are read by the tails of their paths and their bare names
@@ -633,6 +668,20 @@ def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> 
     assert set(repo.names) == {"raw_decode", "_merge", "combine", "send", "add"}
     # the name is read from the prose: no frame function, no exception class
     assert repo.spelled == ["combine"]
+
+
+def test_one_lookup_failing_leaves_the_other_served() -> None:
+    assert _framed_leg(_Framed(fail="name")) == (
+        ["pkg.query::Query::_merge", "pkg.query::Query::combine"],
+        {"frame_definitions": 2},
+    )
+    served, work = _framed_leg(_Framed(fail="frame"))
+    assert work == {"named_definitions": 3}
+    assert sorted(served) == [
+        "pkg.query::Query::combine",
+        "pkg.query::RawQuery::combine",
+        "pkg.tree::Q::combine",
+    ]
 
 
 def _unit(cid: str, score: float) -> CodeUnit:

@@ -15,8 +15,8 @@ from typing import Any
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
-    _parse_trace_frames,
     python_frame_paths,
+    python_frames,
     text_outside_python_traces,
 )
 from server.code.domain.idents import spelled_names
@@ -40,8 +40,12 @@ _MAX_PLACES = _MAX_DEFINITIONS_PER_NAME
 # frames inside the repository: 32% of the innermost ones name a definition the fix
 # changes, 14% of the next, under 9% of any deeper one (141 bug reports with such a frame).
 _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
-# Python frames looked up for one query, the first traceback's innermost ones first.
+# Python frames looked up for one query, the first traceback's innermost ones first,
+# and the chunks one read returns for them.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
+_MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
+# How a Python chunk after the first of a long definition starts (`chunker.py`).
+_CONTINUED = "# … continued from "
 
 
 def named_definitions(
@@ -98,10 +102,10 @@ def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
     """The Python tracebacks of `query`, each from its innermost frame out, at most
     `_MAX_FRAMES` frames in all, and the query without their lines. A frame of module
     level, a lambda or a comprehension names no definition."""
-    frames = _parse_trace_frames(query, len(query))  # every frame: the innermost are last
+    frames = python_frames(query.splitlines())
     by_trace: dict[int, list[dict[str, Any]]] = {}
     for f in frames:
-        if f["kind"] == "function" and not f["function"].startswith("<"):
+        if not f["function"].startswith("<"):
             by_trace.setdefault(f["trace"], []).append(f)
     traces: list[list[dict[str, Any]]] = []
     room = _MAX_FRAMES
@@ -116,20 +120,19 @@ def _definitions_by_span(
     chunks: list[dict[str, Any]], asks_tests: bool
 ) -> dict[tuple[str, str, int], list[dict[str, Any]]]:
     """The chunks of each definition, keyed by path, qualified name and first line. A
-    long function is several chunks whose lines continue; two definitions of one
-    qualified name in a file (a property and its setter) are apart. The path gate is
-    the name lookup's."""
+    long function is several chunks, each after the first marked as a continuation;
+    two definitions of one qualified name in a file (a property and its setter) are
+    apart. The path gate is the name lookup's."""
     out: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
-    last: dict[tuple[str, str], tuple[str, str, int]] = {}
+    key = ("", "", 0)
     for row in sorted(
         chunks, key=lambda r: (str(r["path"]), str(r["scope"]), int(r["start_line"]))
     ):
         path, scope = str(row["path"]), str(row["scope"])
         if not asks_tests and _noise_path(path):
             continue
-        key = last.get((path, scope))
-        if key is None or int(row["start_line"]) > int(out[key][-1]["end_line"]) + 1:
-            key = last[(path, scope)] = (path, scope, int(row["start_line"]))
+        if key[:2] != (path, scope) or not str(row["content"]).startswith(_CONTINUED):
+            key = (path, scope, int(row["start_line"]))
         out.setdefault(key, []).append(row)
     return out
 
@@ -192,8 +195,11 @@ async def _frame_leg(
         model,
         [p for f in frames for p in python_frame_paths(f["path"]) if p.startswith(path_prefix)],
         [f["function"].rpartition(".")[2] for f in frames],
+        limit=_MAX_FRAME_CHUNKS,
         scope=scope,
     )
+    if len(chunks) >= _MAX_FRAME_CHUNKS:  # in path order: a late file's function is cut
+        logger.warning("code.search frame lookup read its bound of %d chunks", len(chunks))
     return frame_definitions(traces, chunks, asks_tests=asks_tests)
 
 
@@ -230,13 +236,13 @@ async def _name_leg(
     return next((hit for hit in hits if hit), [])
 
 
-async def _or_nothing(read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """The rows of one of the leg's two lookups, none when it fails: each adds to an
     answer and neither gates the other."""
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
-        logger.warning("code.search definition leg failed: %s", e)
+        logger.warning("code.search definition leg failed (%s lookup): %s", lookup, e)
         return []
 
 
@@ -267,6 +273,7 @@ async def _definition_leg(
     with code_span("search.definition_leg") as sp:
         frames, named = await asyncio.gather(
             _or_nothing(
+                "frame",
                 _frame_leg(
                     repo,
                     org,
@@ -276,9 +283,10 @@ async def _definition_leg(
                     asks_tests=asks_tests,
                     path_prefix=path_prefix,
                     scope=scope,
-                )
+                ),
             ),
             _or_nothing(
+                "name",
                 _name_leg(
                     repo,
                     org,
@@ -288,7 +296,7 @@ async def _definition_leg(
                     asks_tests=asks_tests,
                     path_prefix=path_prefix,
                     scope=scope,
-                )
+                ),
             ),
         )
         seen = {str(row["chunk_id"]) for row in frames}

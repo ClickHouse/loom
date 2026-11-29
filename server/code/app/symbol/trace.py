@@ -36,7 +36,7 @@ _TRACE_SYMBOL_RE = re.compile(
 # A path is read from the start of its first directory only, so a long
 # path costs one pass, not one per directory.
 _TRACE_FILELINE_RE = re.compile(
-    r"(?<![\w.+-])(?<![\w.+-]/)((?:[\w.+-]+/)+[\w.+-]+\.(?:cpp|cc|cxx|c|h|hpp|hh|proto))[:(](\d{1,9})"
+    r"(?<![\w.+-])(?<![\w.+-]/)((?:[\w.+-]+/)+[\w.+-]+\.(?:cpp|cc|cxx|c|h|hpp|hh|proto))[:(](\d{1,9})(?!\d)"
 )
 
 
@@ -51,11 +51,11 @@ _PY_FRAME_RES = (
     re.compile(rf"\s*({_PY_PATH}):(\d{{1,9}}): in ([\w.<>]+)"),
     re.compile(rf"\s*({_PY_PATH})() in ([\w.<>]+)\("),
 )
-_MAX_PATH_PARTS = 8  # directories of a printed path tried as the indexed path
 _PY_TRACE_HEAD = "Traceback (most recent call last)"
 _PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d{1,9})\s(.*)")
 _PY_CONTEXT_RE = re.compile(r"\s*(?:-+>\s*)?\d+(?:\s|$)|\s*[~^]+\s*$")
-_PY_RAISED_RE = re.compile(r"[A-Za-z_][\w.]*(?:Error|Exception|Warning)\b")
+# The line that closes a traceback: the exception's class, with its message or alone.
+_PY_RAISED_RE = re.compile(r"[A-Za-z_][\w.]*(?::|\s*$)")
 
 
 def _is_python_frame(line: str) -> re.Match[str] | None:
@@ -70,7 +70,7 @@ def python_frame_paths(path: str) -> list[str]:
     copy prints `…/site-packages/pkg/mod.py` for the repository's `pkg/mod.py`,
     `src/pkg/mod.py` or `lib/pkg/mod.py`."""
     parts = [part for part in re.split(r"[\\/]", path) if part]
-    tails = ["/".join(parts[-n:]) for n in range(min(len(parts), _MAX_PATH_PARTS), 1, -1)]
+    tails = ["/".join(parts[-n:]) for n in range(len(parts), 1, -1)]
     return [root + tail for tail in tails for root in ("", "src/", "lib/")]
 
 
@@ -106,24 +106,36 @@ def _python_frame(lines: list[str], at: int, trace: int) -> dict[str, Any] | Non
     }
 
 
+def python_frames(lines: list[str]) -> list[dict[str, Any]]:
+    """Every Python frame of the text, in the order printed, a repeated frame included.
+    Each carries its file, its function, the source line printed under it, the lines it
+    takes and the count of traceback headers above it, which is the same for the
+    frames of one traceback."""
+    frames: list[dict[str, Any]] = []
+    trace, until = 0, -1
+    for at, line in enumerate(lines):
+        if _PY_TRACE_HEAD in line:
+            trace += 1
+        frame = _python_frame(lines, at, trace) if at > until else None
+        if frame is not None:
+            until = frame["lines"][1]
+            frames.append(frame)
+    return frames
+
+
 def _parse_trace_frames(trace: str, max_frames: int) -> list[dict[str, Any]]:
     """Ordered, deduped frames: {'frame', 'kind': 'symbol'|'file'|'function'}. Trace
-    order is preserved — it IS the diagnostic artifact. A Python frame ('function')
-    carries its file, its function, the source line printed under it and the count of
-    traceback headers above it, which is the same for the frames of one traceback."""
+    order is preserved — it IS the diagnostic artifact. A Python traceback prints its
+    innermost frame last, so a text with a Python frame ('function') keeps its last
+    `max_frames` frames and any other keeps its first."""
     frames: list[dict[str, Any]] = []
     seen: set[str] = set()
     lines = trace.splitlines()
-    python_trace, python_until = 0, -1
+    python = {f["lines"][0]: f for f in python_frames(lines)}
     for at, line in enumerate(lines):
-        if _PY_TRACE_HEAD in line:
-            python_trace += 1
-        python = _python_frame(lines, at, python_trace) if at > python_until else None
-        if python is not None:
-            python_until = python["lines"][1]
-            if python["frame"] not in seen:
-                seen.add(python["frame"])
-                frames.append(python)
+        if at in python and python[at]["frame"] not in seen:
+            seen.add(python[at]["frame"])
+            frames.append(python[at])
         for m in _TRACE_SYMBOL_RE.finditer(line):
             name = m.group(1)
             # skip stdlib / abseil / boost frames: they resolve to nothing and pad the
@@ -141,20 +153,20 @@ def _parse_trace_frames(trace: str, max_frames: int) -> list[dict[str, Any]]:
                 frames.append(
                     {"frame": key, "kind": "file", "path": m.group(1), "line": int(m.group(2))}
                 )
-        if len(frames) >= max_frames:
+        if len(frames) >= max_frames and not python:
             break
-    return frames[:max_frames]
+    return frames[-max_frames:] if python else frames[:max_frames]
 
 
 def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
-    """`text` without the lines of its Python tracebacks: each header, each frame with
-    the source printed under it, and the exception line that closes a traceback. `text`
-    itself when `frames` holds no Python frame."""
+    """`text` without the lines of its Python tracebacks: each header, each of `frames`
+    with the source printed under it, and the exception line that closes a traceback.
+    `text` itself when `frames` is empty."""
+    if not frames:
+        return text
     taken: set[int] = set()
     lines = text.splitlines()
     for f in frames:
-        if f["kind"] != "function":
-            continue
         first, last = f["lines"]
         taken.update(range(first, last + 1))
         closing = next(
@@ -162,8 +174,6 @@ def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
         )
         if closing >= 0 and _PY_RAISED_RE.match(lines[closing]):
             taken.add(closing)
-    if not taken:
-        return text
     return "\n".join(
         line for n, line in enumerate(lines) if n not in taken and _PY_TRACE_HEAD not in line
     )
@@ -237,8 +247,6 @@ async def _resolve_frame(
             # namespace (tier-dependent); retry with it stripped.
             rows = await repo.symbols_by_name(org, ns, f["frame"].split("::", 1)[1], limit=5)
         return rows[0] if rows else None
-    if f["kind"] == "function":
-        return await _resolve_python_frame(repo, org, ns, f)
     # Trace paths are often build-absolute; anchor at the repo-relative tail the index knows.
     path = f["path"]
     if "src/" in path and not path.startswith("src/"):
@@ -250,19 +258,17 @@ async def _resolve_frame(
     return None
 
 
-async def _resolve_python_frame(
-    repo: CodeRepo, org: str, ns: str, f: dict[str, Any]
+def _resolve_python_frame(
+    f: dict[str, Any], by_tier: list[dict[str, list[dict[str, Any]]]]
 ) -> dict[str, Any] | None:
-    """The definition of the frame's function name that holds its line, in the longest
-    indexed path the printed path ends with. The line is of the reporter's version, so
-    a definition of another name around it is no answer."""
+    """The definition of the frame's function name in the longest indexed path the
+    printed path ends with, compiler tier first. The line is of the reporter's version:
+    it chooses only among several definitions of the name, by the one that holds it."""
     name = f["function"].rpartition(".")[2]
-    paths = python_frame_paths(f["path"])
-    for tier in ("scip", "treesitter"):
-        by_path = await repo.live_symbols_for_paths(org, ns, paths, tier)
-        for path in paths:
+    for by_path in by_tier:
+        for path in python_frame_paths(f["path"]):
             named = [r for r in by_path.get(path, []) if str(r["name"]) == name]
-            hit = _innermost(named, f["line"])
+            hit = named[0] if len(named) == 1 else _innermost(named, f["line"])
             if hit is not None:
                 return hit
     return None
@@ -276,7 +282,21 @@ async def _resolve_frames(
     frames hit it."""
     from server.code.domain.units import unit_from_symbol
 
-    rows = await asyncio.gather(*(_resolve_frame(repo, org, ns, f) for f in frames))
+    # the Python frames' files, one read a tier for all of them
+    paths = sorted(
+        {p for f in frames if f["kind"] == "function" for p in python_frame_paths(f["path"])}
+    )
+    by_tier = [
+        await repo.live_symbols_for_paths(org, ns, paths, tier) if paths else {}
+        for tier in ("scip", "treesitter")
+    ]
+
+    async def resolve(f: dict[str, Any]) -> dict[str, Any] | None:
+        if f["kind"] == "function":
+            return _resolve_python_frame(f, by_tier)
+        return await _resolve_frame(repo, org, ns, f)
+
+    rows = await asyncio.gather(*(resolve(f) for f in frames))
     out_frames: list[dict[str, Any]] = []
     units: list[Any] = []
     seen_defs: set[str] = set()

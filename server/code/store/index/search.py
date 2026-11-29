@@ -29,10 +29,6 @@ def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any
     return sorted(rows, key=order)
 
 
-# Chunks one read returns for the functions a report's stack frames name.
-_FRAME_CHUNKS = 400
-
-
 class SearchMixin(CodeRepoBase):
     """code.search legs, corpus statistics and outcome signals."""
 
@@ -168,9 +164,10 @@ class SearchMixin(CodeRepoBase):
         paths: list[str],
         names: list[str],
         *,
+        limit: int,
         scope: SearchScope | None = None,
     ) -> list[dict[str, Any]]:
-        """Every chunk of the functions in `paths` whose own name is one of `names`, in
+        """At most `limit` chunks of the functions in `paths` whose own name is one of `names`, in
         the shape `unit_from_chunk` reads, a function's chunks in line order. A stack
         frame prints a file and a bare function name, so the name is matched on the
         last part of a chunk's `scope` and the caller picks the file and the class. A
@@ -198,7 +195,7 @@ class SearchMixin(CodeRepoBase):
                 "model": model,
                 "paths": sorted(set(paths)),
                 "names": sorted(set(names)),
-                "limit": _FRAME_CHUNKS,
+                "limit": limit,
                 **scope_params,
             },
         )
