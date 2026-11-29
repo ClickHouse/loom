@@ -41812,6 +41812,21 @@ impl Message {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangedFile {
+    pub path: String,
+    pub modified_at: String,
+}
+impl ChangedFile {
+    pub fn new(path: impl Into<String>, modified_at: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            modified_at: modified_at.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum MemorySetFromMessagesInputRecordSchemaValue {
@@ -41891,6 +41906,12 @@ pub struct MemorySetFromMessagesInput {
         deserialize_with = "present_value"
     )]
     pub session_values: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub changed_files: Option<Option<Vec<ChangedFile>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -41991,6 +42012,7 @@ impl MemorySetFromMessagesInput {
             extra_tags: None,
             recalled_keys: None,
             session_values: None,
+            changed_files: None,
             max_tokens: None,
             judge_extraction: None,
             record_schema: None,
@@ -42047,6 +42069,14 @@ impl MemorySetFromMessagesInput {
         session_values: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.session_values = Some(session_values.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn changed_files(mut self, changed_files: Vec<ChangedFile>) -> Self {
+        self.changed_files = Some(Some(changed_files));
+        self
+    }
+    pub fn changed_files_null(mut self) -> Self {
+        self.changed_files = Some(None);
         self
     }
     pub fn max_tokens(mut self, max_tokens: impl Into<Integer>) -> Self {
