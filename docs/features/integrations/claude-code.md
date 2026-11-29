@@ -676,7 +676,8 @@ that knows its outcome calls `run.complete` itself.
   prompt the two lookups (the code pointers and the recall), after a tool call the file's
   memory, the mentor hint, the blast radius and the tests line, at Stop the three gates.
   Each script's text is unchanged and on a line of its own; gates that hold the same stop
-  give one block. A script that throws has no answer, and the others keep theirs. Before
+  give one block. A script that throws, or is still running when the wait for its answer
+  is over, has no answer, and the others keep theirs. Before
   a tool call the host starts the one script wired for the tool.
 - At SessionEnd the launcher runs the scripts itself (the last turns, the run's close,
   session memory, the session brief) and returns when they have, in about half a second.

@@ -1072,13 +1072,22 @@ let shared = null;
  * sharing starts with the call: a scope the caller resolves before it
  * awaits the result is the one the scripts get. `payload` is `raw` as a
  * caller that read it already parsed it (`parsePayload`).
+ *
+ * `waits` is given by a caller that prints the answers: how long (ms) each
+ * script's answer is waited for, by its place in `urls`, a second short of
+ * the process's exit for a script with no wait of its own. A script still
+ * running by then has no answer, and the others keep theirs. Without
+ * `waits` every main runs to its end, or to the exit.
  */
-export async function runHooksTogether(raw, urls, payload) {
+export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
-  scheduleExit(0, 2 * requestTimeoutMs() + 10000);
+  const exitMs = 2 * requestTimeoutMs() + 10000;
+  scheduleExit(0, exitMs);
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
-  for (const url of urls) {
+  for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
+    // The exit prints nothing: the answers that have come are printed before it.
+    shared.waitMs = waits && (waits[i] || exitMs - 1000);
     try {
       await import(url);
     } catch (e) {
@@ -1086,13 +1095,19 @@ export async function runHooksTogether(raw, urls, payload) {
       reportSwallowed(e, shared.script);
     }
   }
-  const run = async ({ main, script }) => {
+  const run = async ({ main, script, waitMs }) => {
+    let timer;
+    const late = new Promise((_, reject) => {
+      if (waitMs) timer = setTimeout(() => reject(new Error(`no answer within ${waitMs} ms`)), waitMs);
+    });
     try {
-      return await main();
+      return await Promise.race([main(), late]);
     } catch (e) {
-      // Swallowed, as runHookMain does: a script that throws has no answer.
+      // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);
       return undefined;
+    } finally {
+      clearTimeout(timer);
     }
   };
   const answers = await Promise.all(shared.mains.map(run));
@@ -1121,7 +1136,7 @@ function reportSwallowed(e, script) {
  */
 export function runHookMain(main) {
   if (shared) {
-    shared.mains.push({ main, script: shared.script });
+    shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
     return;
   }
   Promise.resolve()

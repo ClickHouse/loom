@@ -82,8 +82,8 @@ const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 // A read's result is held for its lookups: stdin, git and the request each
 // have a bound of their own. Started as a hook of its own, the script ends
-// its process by this whatever hangs; in the launcher the launcher's own
-// bound does (`runHooksTogether`).
+// its process by this whatever hangs; in the launcher its answer is waited
+// for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const STATE = "file-context";
 

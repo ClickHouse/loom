@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
+import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,7 +86,10 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   // After a read the file context adds the file's memory to the tool result:
   // the reads the shunt judges.
   const shunt = manifest.hooks.PreToolUse.find((g) => g.hooks.some((h) => h.args[0].endsWith("loom-code-shunt.mjs")));
-  assert.equal(WAITED.PostToolUse.find((row) => row.script === "loom-file-context").tools, shunt.matcher);
+  const fileContext = WAITED.PostToolUse.find((row) => row.script === "loom-file-context");
+  assert.equal(fileContext.tools, shunt.matcher);
+  // The launcher waits for its answer as long as the script, started alone, holds a read's result.
+  assert.equal(fileContext.waitMs, 2 * READ_LOOKUP_TIMEOUT_MS);
   assert.deepEqual(after("Bash", "both"), ["loom-file-context", "loom-test-gate"]);
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);

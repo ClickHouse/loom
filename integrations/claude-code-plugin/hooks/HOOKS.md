@@ -63,7 +63,10 @@ is JSON on stdin.
   call's tool whose plane the install's mode runs (**Modes**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
-  others keep theirs. Before it starts the detached process at a prompt it
+  others keep theirs. So does one still running when the wait for its answer
+  is over: a second before the launcher's own exit (twice the request bound
+  plus ten seconds), and two seconds for the file context after a read.
+  Before it starts the detached process at a prompt it
   writes the run's begin to the session's run state (**loom-run**, below),
   with the checkout lookup the scripts share. Before a tool call the host
   starts the one script wired for the tool, the shunt or the file context.
@@ -343,8 +346,9 @@ record: the run and its usage counters.
   server did not answer: the request then lacks the id of a fork's parent
   that only the server names, so the file's next read or edit asks again.
   A read's lookups are bounded: at most three files per call, asked side by
-  side and given up after 1 s (started as a hook of its own, the script ends
-  its process by 2 s whatever hangs);
+  side and given up after 1 s (the result is held no longer than 2 s
+  whatever hangs: the script ends its process by then, and the launcher
+  stops waiting for its answer);
   40 per session; and none after three the server did not answer. A file
   past those bounds, or whose lookup was not answered, stays unseen, so its
   next read or its edit asks. The block's size is the server's: rows other
