@@ -897,13 +897,16 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
     assert fix_record.session_activity(
         [_edit(), _run("60 passed in 0.12s", script)]
     ) == fix_record.Activity(edited=(_FILE,), commands=(ran,))
-    # Of a line that holds the cut, the part before it is listed when it names the runner.
-    one_line = (
-        "cd repo && pytest tests/test_a.py tests/test_b.py…[900 chars elided]tests/test_z.py -q"
-    )
-    assert fix_record.session_activity([_edit(), _run(_PASS, one_line)]) == fix_record.Activity(
-        edited=(_FILE,), commands=("cd repo && pytest tests/test_a.py tests/test_b.py",)
-    )
+    # Of a line that holds the cut, the whole words before it are listed when they name
+    # the runner: the cut fell inside the last one, or after a space.
+    for start in ("tests/test_a.py tests/test_b.p", "tests/test_a.py "):
+        one_line = f"cd repo && pytest {start}…[900 chars elided]tests/test_z.py -q"
+        assert fix_record.session_activity([_edit(), _run(_PASS, one_line)]) == fix_record.Activity(
+            edited=(_FILE,), commands=("cd repo && pytest tests/test_a.py",)
+        )
+    # A cut inside the runner's name leaves no command to list.
+    inside = "cd repo && pyte…[900 chars elided]tests/test_z.py -q"
+    assert fix_record.session_activity([_edit(), _run(_PASS, inside)]) is None
     # A run known by its summary alone has no such part: its cut line is not listed.
     unnamed = "bin/test sympy/solvers…[900 chars elided]sympy/core 2>&1 | tail -5"
     assert fix_record.session_activity([_edit(), _run(_SYMPY_END, unnamed)]) is None
@@ -931,8 +934,20 @@ def test_the_checkouts_changed_files_are_the_sessions_change_whatever_wrote_them
     assert fix_record.session_activity(steps) is None
     changed = _changed(("src/a.py", 5.2), ("tests/test_a.py", 3.0))
     assert fix_record.session_activity(steps, changed) == fix_record.Activity(
-        edited=("src/a.py", "tests/test_a.py"), commands=("pytest tests/test_a.py -q",)
+        edited=("src/a.py",), commands=("pytest tests/test_a.py -q",)
     )
+
+
+def test_a_file_the_test_run_wrote_does_not_bear_out_a_record_of_a_test_file() -> None:
+    """A session that changed only a test, whose run left a file git does not ignore."""
+    steps = [_at(_edit("/work/repo/tests/test_parse.py"), 3), _at(_run(_PASS), 5)]
+    changed = _changed(("tests/test_parse.py", 3.0), (".coverage", 5.0))
+    activity = fix_record.session_activity(steps, changed)
+    assert activity == fix_record.Activity(edited=(".coverage",), commands=(_RUN,))
+    value = f"{_WRONG} Fixed in `test_empty_header` in tests/test_parse.py."
+    kept, dropped = fix_record.settle([_record(value)], activity)
+    assert [d["_fix_record"] for d in dropped] == ["names no edited file"]
+    assert [f["value"] for f in kept] == [_WRONG]
 
 
 @pytest.mark.parametrize(
@@ -960,14 +975,13 @@ def test_no_activity_when_the_checkout_shows_no_tested_change(
 
 
 def test_an_edit_that_left_no_file_changed_does_not_end_the_tested_change() -> None:
-    """A test file changed for the run and put back after it, and a note written
-    outside the checkout: neither is among the checkout's changed files."""
+    """A test file changed for the run and put back after it is not among the
+    checkout's changed files."""
     steps = [
         _at(_edit(), 2),
         _at(_edit("/work/repo/tests/test_parse.py"), 3),
         _at(_run(_PASS), 5),
         _at(_edit("/work/repo/tests/test_parse.py"), 7),
-        _at(_edit("/work/notes/summary.md"), 8),
     ]
     assert fix_record.session_activity(steps) is None
     activity = fix_record.session_activity(steps, _changed(("http/parse.py", 2.0)))
@@ -1024,7 +1038,7 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
 
     monkeypatch.setattr(fix_records, "session_steps", _steps)
     assert await fix_records.activity_of(state) == fix_record.Activity(
-        edited=("src/a.py", "tests/test_a.py"), commands=(_RUN,)
+        edited=("src/a.py",), commands=(_RUN,)
     )
     # A capture that reports none is read by its edit tool's calls, and one whose time
     # cannot be read writes no record.

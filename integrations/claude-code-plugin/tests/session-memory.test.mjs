@@ -561,7 +561,7 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
   });
   // The session began a minute ago; its edit tool wrote `edited`.
   const began = new Date(Date.now() - 60_000).toISOString();
-  const sent = async (session_id, edited) => {
+  const sent = async (session_id, edited, later = []) => {
     const transcript = path.join(tmp, `${session_id}.jsonl`);
     const reply = [
       { type: "text", text: "Fixed: parse_header returns an empty tuple." },
@@ -570,6 +570,7 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
     const rows = [
       { type: "user", timestamp: began, message: { role: "user", content: "Fix the crash on an empty header." } },
       { type: "assistant", timestamp: began, message: { role: "assistant", content: reply } },
+      ...later,
     ];
     fs.writeFileSync(transcript, rows.map((o) => JSON.stringify(o)).join("\n") + "\n");
     const hook = fileURLToPath(new URL("../hooks/loom-session-memory.mjs", import.meta.url));
@@ -591,6 +592,21 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
     const outside = await sent("s-outside", path.join(tmp, "elsewhere.py"));
     assert.equal(outside.messages.length, 2);
     assert.equal("changed_files" in outside, false);
+    // A transcript longer than the hook reads: its tail shows neither when the
+    // session began nor the edit above, so the capture goes without the field.
+    const at = new Date(Date.now() + 1000).toISOString();
+    const output = [{ type: "tool_result", tool_use_id: "t2", content: "x".repeat(8 * 1024 * 1024) }];
+    const long = await sent("s-long", path.join(dir, "src/a.py"), [
+      { type: "user", timestamp: at, message: { role: "user", content: output } },
+      { type: "user", timestamp: at, message: { role: "user", content: "Run the tests once more." } },
+      {
+        type: "assistant",
+        timestamp: at,
+        message: { role: "assistant", content: [{ type: "text", text: "5 passed in 0.2s." }] },
+      },
+    ]);
+    assert.equal(long.messages.length, 2);
+    assert.equal("changed_files" in long, false);
   } finally {
     server.close();
     // The flusher removes its job once the post is answered.

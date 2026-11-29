@@ -145,14 +145,17 @@ the untracked files git does not ignore, without the ones last written before th
 session. Paths and times are sent, never content. From that list:
 
 - one of the files must not be a test (a `tests/` or `spec/` directory, a test-named
-  file);
+  file), and the record must name one of those. A file a test run itself wrote and git
+  does not ignore (`.coverage`, a report) is one of them, so a session that changed
+  nothing else but tests is asked for a record, and one that names only a test file is
+  left out;
 - the session's test runs are the ones seen no earlier than the second the last of the
   files was written, so a run seen in the same second as the last write counts as after
   it;
 - which tool wrote a file does not matter: an edit tool, `sed -i`, a here-document,
   `git apply`;
 - an edit that left no file changed does not count: a test file changed for a run and
-  put back after it, a note written outside the checkout;
+  put back after it;
 - a file that a pull, a merge, a rebase or a branch switch rewrote during the session
   counts as changed by it;
 - a file of another repository inside the checkout (a submodule, a nested clone, a linked
@@ -164,10 +167,13 @@ plugin when:
 
 - the session's folder is not a checkout, no commit is older than the session, or a git
   call fails;
+- the session's transcript is longer than 8 MB: the plugin reads its last 8 MB, which
+  show neither when the session began nor every edit-tool call;
 - a changed file was deleted, or more than 50 files changed;
 - another repository's folder inside the checkout was itself written during the session;
-- an edit tool wrote a file the list would leave out: one outside the checkout, one git
-  ignores, or one of another repository inside it. The plugins read the edit-tool calls
+- an edit tool wrote a file the list would leave out: one outside the checkout (a plan
+  or a note under the home folder), one git ignores, or one of another repository inside
+  it. The plugins read the edit-tool calls
   from a Claude Code transcript, so a Codex session's list is sent without this check.
 
 Without the list, the session's changes are its edit-tool
@@ -229,8 +235,9 @@ changed definition in backticks beside its file. The record is then checked and 
 without a model:
 
 - at most one per session, the last one the extractor wrote;
-- it names a file the session changed and at least one definition in backticks, and holds
-  no code fence and no line that starts with `-` or `+`;
+- it names a file the session changed (from a plugin's list, one that is not a test) and
+  at least one definition in backticks, and holds no code fence and no line that starts
+  with `-` or `+`;
 - its `files` are the paths its own text names, so the
   [code link pass](../../use-cases/memory-linked-to-code.md) links it to the definitions
   in them, follows their renames and marks it when they change
@@ -247,8 +254,9 @@ without a model:
   text counts as a run and is not listed: a session whose only passing run is one gets
   no record. A run known by its summary alone is listed by all its lines outside such
   text. The plugins keep both ends of a command longer than 800 characters. Of a line
-  that holds the cut, the part before it is listed when it names the runner, and nothing
-  of it otherwise. Nothing checks that those tests exercise the changed definitions.
+  that holds the cut, the whole words before it are listed when they name the runner
+  (the cut may fall inside the last word), and nothing of it otherwise. Nothing checks
+  that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
 among the capture's facts as an ordinary one, since the extractor was told to state it

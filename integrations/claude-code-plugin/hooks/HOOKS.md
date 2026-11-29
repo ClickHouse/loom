@@ -588,7 +588,9 @@ record: the run and its usage counters.
   pull, a merge, a rebase or a branch switch rewrote during the session is
   among them. That is at most four git calls of at most a second each. The
   list is left out, and the server reads the session's edit-tool calls
-  instead, when the session's folder is no checkout, no commit is older than
+  instead, when the transcript is longer than the 8 MB the hook reads (its
+  tail shows neither when the session began nor every edit-tool call), the
+  session's folder is no checkout, no commit is older than
   the session, a git call fails, a changed file is deleted, more than 50
   files changed, another repository's folder inside the checkout (a
   submodule, a nested clone, a linked worktree) was written during the

@@ -186,7 +186,8 @@ function scrubbedEnds(value, max, head = 0, token = resolveToken()) {
   const text = (v) => redactHead(JSON.stringify(v), max, token);
   const written = (v) => JSON.stringify(v).slice(1, -1);
   const strings = Object.keys(safe && !Array.isArray(safe) ? safe : {}).filter((k) => typeof safe[k] === "string");
-  if (text(safe).length <= max || !strings.length) return truncate(text(safe), max);
+  // The JSON's own length: `text` returns only the start of a long one.
+  if (JSON.stringify(safe).length <= max || !strings.length) return truncate(text(safe), max);
   // Shortest first: each takes what it needs of an equal share of the room left.
   strings.sort((a, b) => written(safe[a]).length - written(safe[b]).length);
   let room = max - text({ ...safe, ...Object.fromEntries(strings.map((k) => [k, ""])) }).length;

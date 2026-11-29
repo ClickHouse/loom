@@ -130,8 +130,8 @@ class Change:
 class Activity:
     """What a session's tool calls show of a change its tests passed on."""
 
-    # the files it changed: as the client names them in the checkout, else the paths
-    # its edits name, as the tool was given them
+    # the files it changed: the ones that are no test, as the client names them in the
+    # checkout, else the paths its edits name, as the tool was given them
     edited: tuple[str, ...]
     # the test commands that passed after the last edit, oldest first
     commands: tuple[str, ...]
@@ -182,8 +182,9 @@ def _listed(command: str, named: bool = True) -> str:
     the text of a here-document. What a command writes into a file is code, which a
     record does not hold. '' when no line outside such text names a runner. A run known
     by its summary alone (not `named`) has no such line, and is listed by all of them.
-    Of a line the client cut, the part before the cut is listed when it names the
-    runner (a command with more test ids than the client stores); the rest of it, and
+    Of a line the client cut, the whole words before the cut are listed when they name
+    the runner (a command with more test ids than the client stores): the cut may fall
+    inside the last word, which is then no path that was run. The rest of the line, and
     a cut line of a run known by its summary alone, is not the command that ran."""
     lines: list[str] = []
     until = ""  # the word that ends the here-document being passed over
@@ -193,8 +194,10 @@ def _listed(command: str, named: bool = True) -> str:
             continue
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
-        whole = _CUT.split(line, maxsplit=1)[0]
-        if _TEST_RUNNER.search(whole) if named else whole == line:
+        whole, *cut = _CUT.split(line, maxsplit=1)
+        if cut and not whole[-1:].isspace():
+            whole = whole[: whole.rfind(" ") + 1]
+        if _TEST_RUNNER.search(whole) if named else not cut:
             lines.append(whole)
     return " ".join(" ".join(lines).split())
 
@@ -270,7 +273,9 @@ def session_activity(
 
     `changed` is what the client found changed in the checkout when the session ended:
     the session then needs a file among them that is not a test, and its runs are the
-    ones seen no earlier than the second the last of them was written. Which tool wrote
+    ones seen no earlier than the second the last of them was written. Its edited files
+    are the ones that are no test: a record that names only a test file is not borne out
+    by a file the test run itself wrote (`.coverage`, a report). Which tool wrote
     a file does not matter, and neither does an edit that left no file changed (a test
     file put back as it was). A run seen in the second of the last write counts as
     after it. Without `changed` (None: the client reported nothing) the session's
@@ -279,8 +284,7 @@ def session_activity(
         edited, last_edit = _edits(steps)
         after = steps[last_edit + 1 :]
     else:
-        code = [c for c in changed if not is_test_path(c.path)]
-        edited = dict.fromkeys(c.path for c in changed) if code else {}
+        edited = dict.fromkeys(c.path for c in changed if not is_test_path(c.path))
         last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
         after = [step for step in steps if (at := step.get("at")) and at >= last]
     runs = [run for step in after if (run := _test_run(step))]

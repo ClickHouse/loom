@@ -264,6 +264,16 @@ test("the cut sends no more than before and leaves a short text and other tools'
   assert.ok(both.length <= 800);
   assert.match(JSON.parse(both).stdout, /^…\[5000 chars elided\]\n2 passed in 0\.03s$/);
   assert.match(JSON.parse(both).stderr, /^…\[4990 chars elided\]\nwarning: w$/);
+  // Strings short enough to be redacted whole, in an answer whose JSON is not:
+  // two streams of 9,000 characters, and one of 17,000 whose line feeds cost two.
+  const wide = JSON.parse(
+    ran({ stdout: "z".repeat(9000) + "\n2 passed in 0.03s", stderr: "e".repeat(9000) + "\nwarning: w" }).tool_output,
+  );
+  assert.match(wide.stdout, /^…\[9000 chars elided\]\n2 passed in 0\.03s$/);
+  assert.match(wide.stderr, /^…\[9000 chars elided\]\nwarning: w$/);
+  const lines = ran({ stdout: ".....\n".repeat(2830) + "2 passed in 0.03s", stderr: "" }).tool_output;
+  assert.ok(lines.length <= 800);
+  assert.match(JSON.parse(lines).stdout, /^…\[\d+ chars elided\]\n(?:\.{5}\n)+2 passed in 0\.03s$/);
   // The mark counts from the whole output, however much of it was read.
   const long = ran("y".repeat(100_000) + "\n2 passed in 0.03s").tool_output;
   assert.equal(long, "…[100000 chars elided]\n2 passed in 0.03s");

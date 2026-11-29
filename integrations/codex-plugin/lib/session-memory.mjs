@@ -93,13 +93,13 @@ export function changedFiles(cwd, since, edited = []) {
     : "";
   if (known === null || kept.some((rel) => !known.split("\0").includes(rel))) return null;
   const base = (ask(["rev-list", "-1", `--before=${Math.floor(since / 1000)}`, "HEAD"]) || "").trim();
-  const lists = base
-    ? [ask(["diff", "--name-only", "-z", base]), ask(["ls-files", "-z", "--others", "--exclude-standard"])]
-    : [null];
-  if (lists.includes(null)) return null;
+  // The untracked files are asked for only once the changed ones are known.
+  const tracked = base ? ask(["diff", "--name-only", "-z", base]) : null;
+  const untracked = tracked === null ? null : ask(["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (untracked === null) return null;
   const token = resolveToken();
   const out = [];
-  for (const rel of new Set(lists.flatMap((names) => names.split("\0").filter(Boolean)))) {
+  for (const rel of new Set(`${tracked}\0${untracked}`.split("\0").filter(Boolean))) {
     let file;
     try {
       file = statSync(join(root, rel));
