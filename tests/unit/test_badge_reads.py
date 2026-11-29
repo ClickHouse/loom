@@ -131,6 +131,47 @@ async def test_an_overtaken_count_does_not_put_its_old_number_back(
 
 
 @pytest.mark.asyncio
+async def test_a_decision_elsewhere_lets_a_fresh_count_replace_the_cached_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    pending = 1
+    reads = 0
+    held_read, release = asyncio.Event(), asyncio.Event()
+
+    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+        nonlocal reads
+        reads += 1
+        seen = pending
+        if reads == 2:  # the queue's fresh count reads zero, then stalls
+            held_read.set()
+            await release.wait()
+        return 0, seen
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    badge = ConflictsListInput(org="acme", namespace="b", count_only=True)
+    assert (await conflicts_mod.handle_conflicts_list(badge)).proposals == 1
+    pending = 0  # another replica rejects the proposal
+    fresh = asyncio.create_task(
+        conflicts_mod.handle_conflicts_list(badge.model_copy(update={"fresh": True}))
+    )
+    await held_read.wait()
+    conflicts_mod.forget_review_counts("acme", "a")
+    release.set()
+    assert (await fresh).proposals == 0
+    assert (await conflicts_mod.handle_conflicts_list(badge)).proposals == 0
+    assert reads == 2, "a decision in another namespace leaves the fresh zero to be cached"
+
+
+def test_the_drop_marks_stay_bounded() -> None:
+    for n in range(1100):
+        conflicts_mod.forget_review_counts("acme", f"ns-{n}")
+    assert len(conflicts_mod._counts_dropped_at) <= 1024
+
+
+@pytest.mark.asyncio
 async def test_a_fresh_count_reads_with_sequential_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

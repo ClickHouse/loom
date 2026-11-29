@@ -39,22 +39,25 @@ log = logging.getLogger(__name__)
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
 _count_cache: dict[tuple[str, str, ReadFilters], tuple[float, int, tuple[int, int]]] = {}
-# A read whose ticket is at or below this started before a drop and caches nothing.
-_counts_dropped_at = 0
+# A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
+_counts_dropped_at: dict[tuple[str, str], int] = {}
+_counts_reset_at = 0
 
 
 def reset_conflicts_count_cache() -> None:
     """Tests, and a resolve that must be seen at once."""
-    global _counts_dropped_at
-    _counts_dropped_at = next(_count_tickets)
+    global _counts_reset_at
+    _counts_reset_at = next(_count_tickets)
+    _counts_dropped_at.clear()
     _count_cache.clear()
 
 
 def forget_review_counts(org: str, namespace: str) -> None:
     """Drop the namespace's cached badge counts, one per read scope, after a decision. A count
-    read before the decision that returns after it is not cached."""
-    global _counts_dropped_at
-    _counts_dropped_at = next(_count_tickets)
+    of that namespace read before the decision that returns after it is not cached."""
+    if len(_counts_dropped_at) >= 1024:
+        reset_conflicts_count_cache()  # empties the cache too, so no refused read leaves a count
+    _counts_dropped_at[(org, namespace)] = next(_count_tickets)
     for key in [k for k in _count_cache if k[:2] == (org, namespace)]:
         _count_cache.pop(key, None)
 
@@ -75,7 +78,8 @@ async def _review_counts_cached(
         conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
     counts = (int(conflicted), int(proposed))
     hit = _count_cache.get(key)
-    if ticket <= _counts_dropped_at or (hit is not None and hit[1] > ticket):
+    dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
+    if ticket <= dropped or (hit is not None and hit[1] > ticket):
         return counts  # a decision came after this read began, or a newer read is cached
     if len(_count_cache) > 1024:
         _count_cache.clear()
