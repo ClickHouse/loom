@@ -173,6 +173,41 @@ async def _guidance_indexed_heads(org: str, namespaces: list[str]) -> dict[str, 
         return {}
 
 
+def _current(a: LinkRow, proof: tuple[str, set[str]], kept: Mapping[tuple[str, str], bool]) -> bool:
+    """Whether link `a` is current at the checkpoint: checked there, or covered by a pass
+    under the repository lease at a commit in the checkpoint's history (a rewound branch
+    drops the rest); a row an older build wrote carries neither, so it waits for a pass."""
+    head, owed = proof
+    return a["path"] not in owed and (
+        a["checked_commit"] == head
+        or bool(a["covered"] and kept[a["code_namespace"], a["checked_commit"]])
+    )
+
+
+async def _on_history(
+    org: str, coverage: Mapping[str, Any], links: Sequence[LinkRow]
+) -> dict[tuple[str, str], bool]:
+    """(repository, commit) -> whether a covered link's commit is in the checkpoint's
+    history; False when git cannot tell."""
+    pairs = {
+        (a["code_namespace"], a["checked_commit"])
+        for a in links
+        if a["covered"]
+        and isinstance(proof := coverage.get(a["code_namespace"]), tuple)
+        and a["checked_commit"] != proof[0]
+    }
+
+    async def one(cns: str, commit: str) -> bool:
+        try:
+            return await code.descends(org, cns, commit, coverage[cns][0])
+        except Exception as e:  # noqa: BLE001 — a failed git read must not fail the search
+            log.debug("Guidance link history unavailable: %s", type(e).__name__)
+            return False
+
+    done = await asyncio.gather(*(one(*p) for p in sorted(pairs)))
+    return dict(zip(sorted(pairs), done, strict=True))
+
+
 async def _confirm(
     org: str,
     positive: dict[tuple[str, str], list[tuple[int, str]]],
@@ -232,6 +267,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         key = (link["memory_id"], link["namespace"], link["code_namespace"], link["inputs_hash"])
         by_revision[key].append(link)
     positive: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
+    kept = await _on_history(org, coverage, links)
     for index, key in candidates.items():
         rows_for_hit = by_revision.get(key, [])
         state = guidance_link_state(rows_for_hit, readable)
@@ -239,17 +275,9 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
             proof = coverage.get(key[2])
             if not isinstance(proof, tuple):
                 continue
-            checked_head, owed = proof
-            # A link is current at the checkpoint when it was checked there or a pass
-            # under the repository lease covered it; a row an older build wrote carries
-            # neither, so it waits for the next pass.
-            if not checked_head or any(
-                link["path"] in owed
-                or (link["checked_commit"] != checked_head and not link["covered"])
-                for link in rows_for_hit
-            ):
+            if not proof[0] or not all(_current(a, proof, kept) for a in rows_for_hit):
                 continue
-            positive[key[2], checked_head].append((index, state))
+            positive[key[2], proof[0]].append((index, state))
         else:
             states[index] = state
     with sequential_reads():

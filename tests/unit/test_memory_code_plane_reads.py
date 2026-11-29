@@ -334,6 +334,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     unparsed = ""
     covered = 0
     at_head = False
+    on_history = True
     complete_during_read = False
 
     async def readable(org, namespaces):
@@ -361,6 +362,10 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     async def link_cursor(name):
         return unparsed
 
+    async def descends(org, ns, ancestor, descendant):
+        return on_history
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
     monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(code_link_reads.store, "for_memories", links)
@@ -386,6 +391,10 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     assert await code_link_reads.guidance_code_states("o", [row]) == [
         "unknown" if state == "pending" else state
     ]
+    # a covered row from a tip the branch was rewound past is no longer on its history
+    on_history = False
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    on_history = True
     covered = 0
     at_head = True
     assert await code_link_reads.guidance_code_states("o", [row]) == [
@@ -469,6 +478,9 @@ async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_read
     async def link_cursor(name):
         return ""
 
+    async def descends(org, ns, ancestor, descendant):
+        return True
+
     async def all_state_many(pairs):
         return {
             ("o", "code-a"): {
@@ -476,6 +488,8 @@ async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_read
                 "git_head": {"value": head},
             }
         }
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
 
     monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)

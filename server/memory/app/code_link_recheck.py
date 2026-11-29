@@ -316,8 +316,7 @@ async def _recheck_rows(
             org, cns, by_path, paths_now, changed, head, files, still, failed
         )
         await _write_moves(await _current_moves(org, moves), head)
-        if cover and not (commit and commit != head and await files.is_ancestor(head, commit)):
-            # a link checked at or after `head` is not rechecked, so not covered here
+        if cover:
             moved = {id(m.row) for m in moves}
             await _write_covered(
                 org,

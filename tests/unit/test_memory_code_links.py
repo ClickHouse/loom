@@ -7204,7 +7204,7 @@ async def test_a_link_dropped_while_the_catch_up_rechecked_it_stays_dropped(monk
 
 
 @pytest.mark.asyncio
-async def test_a_link_checked_after_the_head_is_not_covered_back_to_it(monkeypatch) -> None:
+async def test_a_link_checked_past_the_head_is_rechecked_and_covered_at_it(monkeypatch) -> None:
     written: list[Any] = []
 
     async def recheck_paths(*args):
@@ -7221,24 +7221,20 @@ async def test_a_link_checked_after_the_head_is_not_covered_back_to_it(monkeypat
 
     class Files:
         async def range(self, a, b):
-            return None
-
-        async def is_ancestor(self, a, b):
-            return (a, b) == ("h1", "h2")  # head is an ancestor of the link's commit
+            return None  # git cannot tell: the row is compared at the head
 
     monkeypatch.setattr(code_link_recheck, "_recheck_paths", recheck_paths)
     monkeypatch.setattr(code_link_recheck, "_current_moves", current)
     monkeypatch.setattr(code_link_recheck, "_write_moves", write_moves)
     monkeypatch.setattr(code_link_recheck, "_write_covered", write_covered)
     ahead = _full({"memory_id": "a", "checked_commit": "h2"})
-    behind = _full({"memory_id": "b", "checked_commit": "h0"})
     await code_link_recheck._recheck_rows(
         "o",
         "code-a",
         "h1",
         Files(),
         code_link_pass.PassResult(),
-        [ahead, behind],
+        [ahead],
         cover=True,  # type: ignore[arg-type]
     )
-    assert [a["memory_id"] for a in written] == ["b"]
+    assert [a["memory_id"] for a in written] == ["a"]

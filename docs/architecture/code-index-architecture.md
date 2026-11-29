@@ -763,9 +763,10 @@ at the head, from its own checked commit, and writes it covered. It reads a page
 cursor, which it clears after the last page. A lost link keeps its commit and is
 rechecked once. A link on a file that does not parse stays uncovered and is retried.
 
-The read side trusts a link only if it is checked at the checked head or covered. Any
-other row, such as a late insert from the previous build, reads as unknown until the
-next pass covers it. The checkpoint and the links are read together under
+The read side trusts a link only if it is checked at the checked head or covered at a
+commit in the checked head's history. Any other row, such as a late insert from the
+previous build or a covered row from a tip the branch was rewound past, reads as unknown
+until the next pass covers it. The checkpoint and the links are read together under
 `sequential_reads()`, so a lagging replica cannot show an old link against a newer
 checkpoint.
 
