@@ -1,9 +1,13 @@
 import re
+from pathlib import Path
 
+import pytest
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 from pydantic.json_schema import models_json_schema
 
-from scripts.codegen.sdk_go_gen import WireSchema, build_source
+from scripts.codegen import sdk_go_gen
+from scripts.codegen.common import GeneratedFile
+from scripts.codegen.sdk_go_gen import WireSchema, build_source, build_sources
 from server.memory.api.models_crud import MemoryGetOutput
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.api.models import TrackerSimilarInput
@@ -89,3 +93,26 @@ def test_static_factory_default_change_changes_generated_bytes(monkeypatch) -> N
     finally:
         TrackerSimilarInput.model_rebuild(force=True)
     assert before != after
+
+
+def test_generated_client_binds_each_registered_operation_once() -> None:
+    _, client = build_sources()
+    routes = re.findall(r'callOperation\[\w+\]\(s\.client, ctx, "([^"]+)", in\)', client)
+    assert sorted(routes) == sorted(OPERATIONS_BY_NAME)
+
+
+def test_check_reports_stale_client_without_rewriting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wire = tmp_path / "models.gen.go"
+    client = tmp_path / "client.gen.go"
+    monkeypatch.setattr(sdk_go_gen, "TARGET", GeneratedFile(wire, sdk_go_gen.COMMAND))
+    monkeypatch.setattr(sdk_go_gen, "CLIENT_TARGET", GeneratedFile(client, sdk_go_gen.COMMAND))
+    monkeypatch.setattr(sdk_go_gen, "_format", lambda source: source)
+    assert sdk_go_gen.main([]) == 0
+    wire_bytes = wire.read_bytes()
+    stale_client = client.read_bytes() + b"// stale\n"
+    client.write_bytes(stale_client)
+    assert sdk_go_gen.main(["--check"]) == 1
+    assert wire.read_bytes() == wire_bytes
+    assert client.read_bytes() == stale_client
