@@ -2,7 +2,7 @@
 (path noise, stem affinity, embedded identifiers, file coherence, the fan-in
 prior, the settings-catalogue penalty), the chunk-kind prior, the outcome boost
 and the personal tie-break. Each multiplies a relevance score by a bounded
-factor, except the kind prior's functions-first order of a long question; none
+factor, except the `functions_first` kind prior's order of a long question; none
 decides abstention."""
 
 from __future__ import annotations
@@ -340,26 +340,17 @@ def _apply_fusion_signals(
 #     "function that ...", "method ..."): the asker named a kind; that kind
 #     gets x(1 + _STRUCTURAL_KIND_BOOST) and the table is not applied — the
 #     two would otherwise stack on functions and cancel on classes.
-# A long question (see _is_long) under a table is ranked functions first, without the
-# bound: the fix of a report most often edits a function, and a class skeleton or a
-# module-level chunk that repeats the report's words scores above that function by more
-# than a bounded factor takes back. Only the other kinds of a file a language parser
-# cuts into functions are moved, behind the functions of the first page (see
-# _functions_first): a unit of a line-chunked file (see _line_chunked) has no function
-# of its own file to follow, so it keeps the table's score, as in a namespace whose main
-# language has no parser. A kind word or the name of a file in a pasted report is where
-# the fault showed, not what is asked for: the file gate does not apply to it, and the
-# phrasing rule reads its opening only. Two things turn the rule off:
-#   - its opening asks for tests (the gate above) or for documentation: the bounded
-#     table stays, and the prose penalty is already off for it;
-#   - the search has a reranker to call: it reads the first units of the ranking and
-#     orders them itself, so the skeletons among them stay in its reach. The question
-#     then takes the path of a shorter one, as it does under the `structural` table,
-#     and that path stays when the call is skipped under a budget, cut or fails open.
 # Tables: "default" is the design's table; "flat" halves every distance from 1.0; "structural" is
-# the identity table with only the phrasing rule. The deployment setting chooses
-# the table; CodeSearchInput.kind_prior overrides it per request. The kind Enum8 is
-# already selected by both legs: no SQL change, zero extra bytes.
+# the identity table with only the phrasing rule; "functions_first" has flat's factors
+# and ranks a long question (see _is_long) functions first, without the bound (see
+# _functions_first). Two things turn that rule off:
+#   - the question's opening asks for tests (the gate above) or for documentation: the
+#     bounded table stays;
+#   - the search has a reranker to call, which orders the first units itself: the
+#     question takes the path of a shorter one, and keeps it when that call is then
+#     skipped under a budget, cut or fails open.
+# The deployment setting chooses the table; CodeSearchInput.kind_prior overrides it per
+# request. The kind Enum8 is already selected by both legs: no SQL change, zero extra bytes.
 _KIND_PRIOR_TABLES: dict[str, dict[str, float]] = {
     "default": {
         "function": 1.0,
@@ -377,6 +368,8 @@ _KIND_PRIOR_TABLES: dict[str, dict[str, float]] = {
     },
     "structural": {},
 }
+# a table of its own: `_apply_kind_prior` tells the tables apart by identity
+_KIND_PRIOR_TABLES["functions_first"] = dict(_KIND_PRIOR_TABLES["flat"])
 
 
 _STRUCTURAL_KIND_BOOST = 0.15  # x1.15 on the kind the query names
@@ -424,23 +417,21 @@ def query_names_file(query: str) -> bool:
     return bool(_FILE_MENTION_RE.search(query))
 
 
-# The language tags of a path whose units are not moved behind the functions: SQL, a
-# config file, a document, a style sheet, and "" for a language with no parser (Kotlin,
-# Swift, C#, Ruby, PHP) or a file with no extension. No language parser cuts these into
-# functions. A CMake file carries the config tag and is the exception: its lane cuts
-# functions and macros into function chunks, and its target outlines keep the table's
-# score among them.
-_LINE_CHUNKED_LANGS = frozenset({"", "sql", "config", "doc", "css"})
+# The language tags of a path whose units keep the table's score under functions first.
+# No file of these holds a function chunk for its other units to follow, except a CMake
+# file, which carries the config tag. "" is a language with no parser or a file with no
+# extension.
+_KEEPS_TABLE_SCORE_LANGS = frozenset(
+    {"", "sql", "config", "doc", "css", "prisma", "flatbuffers", "angular_template"}
+)
 
 
-def _line_chunked(path: str) -> bool:
-    """True when a unit of `path` is not moved behind the functions (see
-    `_LINE_CHUNKED_LANGS`). Most such files are line windows of kind `other`; a
-    Markdown file is cut by its sections and a manifest by its documents. A `.tfvars`
-    file is one too: the HCL lane cuts blocks, and a file of values has none. The
-    extension is all that is read."""
+def _keeps_table_score(path: str) -> bool:
+    """True when a unit of `path` is not moved behind the functions: its language is one
+    of `_KEEPS_TABLE_SCORE_LANGS`, or it is a file of Terraform values (`.tfvars`), which
+    holds none of the blocks the HCL lane cuts. The extension is all that is read."""
     lang = lang_for_path(path) or detect_by_extension(path)
-    return lang in _LINE_CHUNKED_LANGS or path.lower().endswith(".tfvars")
+    return lang in _KEEPS_TABLE_SCORE_LANGS or path.lower().endswith(".tfvars")
 
 
 def structural_kind(tokens: Iterable[str]) -> str:
@@ -473,23 +464,23 @@ def _functions_first(
     ranked: list[CodeUnit], table: dict[str, float]
 ) -> tuple[list[CodeUnit], bool]:
     """The table's order with the other kinds of a parsed file moved behind the
-    functions of the first page, and whether there was one to move: none when the
-    ranking holds no function, or nothing but functions and units of line-chunked files
-    (see `_line_chunked`), which keep the table's score among the functions. The moved
-    units share one factor that puts the best of them at the score of the lowest
-    function among the first `_FUNCTIONS_FIRST_DEPTH` units (the first function when
-    they hold none), and none is rounded above it: they follow those functions and are
-    served among the ones that score below. A later stage that sorts by score keeps
-    each of those functions it does not scale down ahead of them: per-file saturation
-    leaves a file's best function there and can put its later ones, which it multiplies
-    by the decay, behind them."""
+    functions among its first `_FUNCTIONS_FIRST_DEPTH` units, and whether there was one
+    to move. None is moved when those units hold no function, which says the answer is
+    not one, or when the ranking holds nothing but functions and units that keep the
+    table's score (see `_keeps_table_score`). The moved units share one factor that puts
+    the best of them at the score of the lowest of those functions, and none is rounded
+    above it: they follow those functions and are served among the ones that score
+    below. A unit that keeps the table's score and sat between the best moved unit and
+    that function is then served ahead of the moved units it scored below. A later
+    stage that sorts by score keeps each of those functions it does not scale down
+    ahead of the moved units: per-file saturation leaves a file's best function there
+    and can put its later ones, which it multiplies by the decay, behind them."""
     by_table = _by_table(ranked, table)
-    stays = [u.kind == "function" or _line_chunked(u.path) for u in by_table]
-    functions = [u.score for u in by_table if u.kind == "function"]
-    if not functions or all(stays):
+    head = [u.score for u in by_table[:_FUNCTIONS_FIRST_DEPTH] if u.kind == "function"]
+    stays = [u.kind == "function" or _keeps_table_score(u.path) for u in by_table]
+    if not head or all(stays):
         return by_table, False
-    head = sum(u.kind == "function" for u in by_table[:_FUNCTIONS_FIRST_DEPTH])
-    low = functions[max(head, 1) - 1]
+    low = head[-1]
     behind = [u for u, stay in zip(by_table, stays, strict=True) if not stay]
     scale = min(1.0, low / behind[0].score) if behind[0].score > 0 else 1.0
     out = [u for u, stay in zip(by_table, stays, strict=True) if stay]
@@ -503,16 +494,16 @@ def _apply_kind_prior(
 ) -> tuple[list[CodeUnit], str]:
     """Multiply each unit's score by the table's factor for its kind (or by
     1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort; a long
-    question under a table is ranked functions first instead, unless a reranker is to
-    read the ranking (`reranked`) or its opening asks for documentation. Returns the
-    reordered list and the score_explanation fragment, which names functions first when
-    the ranking held a unit to move behind a function."""
+    question under the `functions_first` table is ranked functions first instead, unless
+    a reranker is to read the ranking (`reranked`) or its opening asks for
+    documentation. Returns the reordered list and the score_explanation fragment, which
+    ends `:moved` when the ranking held a unit to move behind a function."""
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
     tokens = code_tokens(query)  # read once: the length, both intents and the kind word
     intent = _intent_lexemes(tokens)
-    report = bool(table) and not reranked and _is_long(tokens)
+    report = table is _KIND_PRIOR_TABLES["functions_first"] and not reranked and _is_long(tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"
@@ -520,7 +511,7 @@ def _apply_kind_prior(
         return ranked, f"kind_prior={label}:skip_test_intent"
     if functions_first:
         out, moved = _functions_first(ranked, table)
-        return out, f"kind_prior={label}:functions_first" if moved else f"kind_prior={label}"
+        return out, f"kind_prior={label}:moved" if moved else f"kind_prior={label}"
     # a report's kind word past its opening is where the fault showed
     named = structural_kind(intent if report else tokens)
     if named:

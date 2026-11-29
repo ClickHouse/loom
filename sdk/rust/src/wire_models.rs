@@ -14409,6 +14409,8 @@ pub enum CodeSearchInputKindPrior {
     Flat,
     #[serde(rename = "structural")]
     Structural,
+    #[serde(rename = "functions_first")]
+    FunctionsFirst,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

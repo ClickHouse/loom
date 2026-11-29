@@ -1547,7 +1547,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
 | `bodies` | `Literal['auto', 'none'] \| None` | `None` | Source response mode: auto includes source, none returns pointers. |
-| `kind_prior` | `Literal['off', 'default', 'flat', 'structural'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "off" disables. |
+| `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
 | `fresh` | `bool` | `False` | true = bypass the served-response memo and compute. |

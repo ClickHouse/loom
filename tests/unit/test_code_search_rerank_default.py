@@ -118,7 +118,7 @@ def test_none_turns_the_default_off() -> None:
     assert calls == [] and "rerank_default" not in res.retrieval_work
 
 
-def test_a_report_is_ranked_functions_first_unless_a_reranker_reads_it() -> None:
+def test_the_functions_first_table_ranks_a_report_unless_a_reranker_reads_it() -> None:
     skeleton = {"chunk_id": "C1", "path": "src/a.cpp", **_UNIT, "kind": "class_skeleton"}
 
     class _Skeleton(_Repo):
@@ -157,16 +157,18 @@ def test_a_report_is_ranked_functions_first_unless_a_reranker_reads_it() -> None
                 cs.search(_Skeleton(), "o", "n", query=report, top_k=5, embedder=_Embedder(), **kw)
             )
 
-    # both legs found the class skeleton: it leads the fusion, and the report's page
-    # serves the functions before it
+    # both legs found the class skeleton: it leads the fusion and the deployment's table
     res = search()
-    assert [u.unit_id for u in res.units] == ["V1", "V2", "C1"] and read == []
-    assert "kind_prior=flat:functions_first" in res.score_explanation
-    # a request's reranker reads the bounded order, the skeleton among its units
-    res = search(rerank_endpoint="builtin:cohere")
-    assert read == [["C1", "V1", "V2"]]
+    assert [u.unit_id for u in res.units] == ["C1", "V1", "V2"]
     assert "kind_prior=flat," in res.score_explanation + ","
-    assert "functions_first" not in res.score_explanation
+    # the request's table serves the functions of the report before it
+    res = search(kind_prior="functions_first")
+    assert [u.unit_id for u in res.units] == ["V1", "V2", "C1"] and read == []
+    assert "kind_prior=functions_first:moved" in res.score_explanation
+    # a request's reranker reads the bounded order, the skeleton among its units
+    res = search(kind_prior="functions_first", rerank_endpoint="builtin:cohere")
+    assert read == [["C1", "V1", "V2"]]
+    assert "kind_prior=functions_first," in res.score_explanation + ","
 
 
 def test_the_plan_names_the_reranker_the_stage_calls() -> None:

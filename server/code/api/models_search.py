@@ -104,8 +104,9 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
         "Omit to use the deployment default.",
     )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
-    # "flat" pick a table, "structural" applies only the phrasing rule, "off" disables.
-    kind_prior: Literal["off", "default", "flat", "structural"] | None = Field(
+    # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"
+    # is flat's table with an issue body ranked functions first, "off" disables.
+    kind_prior: Literal["off", "default", "flat", "structural", "functions_first"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
     # Only PRs merged strictly before this instant may vote — the time-travel

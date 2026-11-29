@@ -104,8 +104,8 @@ async def _rank_units(
     # ---- chunk-kind prior (default `flat`): the implementing
     # unit outranks the header that mentions it. Multiplicative, bounded to [0.6, 1.15],
     # skipped when the query names a file or asks about tests; structural phrasing ("the
-    # class that ...") prefers the named kind. A long question is ranked functions first,
-    # unless the rerank seam below has a reranker to call.
+    # class that ...") prefers the named kind. Under `functions_first` a long question is
+    # ranked functions first, unless the rerank seam below has a reranker to call.
     rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose)
     kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
