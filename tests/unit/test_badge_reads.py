@@ -8,6 +8,7 @@ decision. `agents.connected` looks back 30 days for
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -91,6 +92,42 @@ async def test_a_fresh_count_skips_the_cache_and_refills_it(
     # The badge's next tick takes the count the fresh read stored.
     await conflicts_mod.handle_conflicts_list(cached)
     assert fake.counts == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decided", [True, False], ids=["after-a-decision", "after-a-refresh"])
+async def test_an_overtaken_count_does_not_put_its_old_number_back(
+    monkeypatch: pytest.MonkeyPatch, decided: bool
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    pending = 1
+    reads = 0
+    held_read, release = asyncio.Event(), asyncio.Event()
+
+    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+        nonlocal reads
+        reads += 1
+        seen = pending
+        if reads == 1:  # the badge's tick reads one pending proposal, then stalls
+            held_read.set()
+            await release.wait()
+        return 0, seen
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    held = asyncio.create_task(conflicts_mod.handle_conflicts_list(badge))
+    await held_read.wait()
+    pending = 0  # the proposal is rejected
+    if decided:
+        conflicts_mod.forget_review_counts("acme", "team")
+    fresh = await conflicts_mod.handle_conflicts_list(badge.model_copy(update={"fresh": True}))
+    assert fresh.proposals == 0
+    release.set()
+    assert (await held).proposals == 1, "the stalled read still answers its own caller"
+    assert (await conflicts_mod.handle_conflicts_list(badge)).proposals == 0
+    assert reads == 2, "the next tick takes the fresh zero from the cache"
 
 
 @pytest.mark.asyncio
