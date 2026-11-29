@@ -78,10 +78,16 @@ Set `Org`, `Namespace`, and `Agent` in `loom.Config` to supply caller identity.
 Management methods such as `client.Collection.Delete(ctx, "col-runbooks")`
 require an explicit target namespace. `client.Memory.Update` searches
 across agents in the namespace unless you set `MemoryUpdateInput.Agent`.
+`client.Memory.Clear` uses only the selectors in `MemoryClearInput`.
+Pass `NamespaceRollbackInput.Namespace` explicitly when applying a rollback
+with `DryRun: loom.Ptr(false)`.
 For optional fields, pass a helper such as
 `loom.WithPackTokenBudget(800)` or `loom.WithInput(loom.ContextPackInput{Mode: loom.Ptr("debug")})`.
 `loom.Ptr(false)` sends `false`; an unset field lets the server apply its default.
 For optional nullable fields, use `loom.Some(value)` or `loom.Null[T]()`.
+
+To restore a snapshot, use `snapshot.NamespaceSnapshotPayload` from
+`client.Namespace.Snapshot` as `loom.NamespaceRestoreInput.Payload`.
 
 The [runbook example](examples/runbook/main.go) writes a knowledge document,
 updates a working memory block, and builds a context pack. Set `LOOM_BASE_URL`,

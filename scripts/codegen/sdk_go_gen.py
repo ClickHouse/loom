@@ -81,8 +81,10 @@ _NO_IDENTITY_DEFAULTS = {
     **dict.fromkeys(
         _EXPLICIT_NAMESPACE_OPS | _POLICY_NAMESPACE_OPS | {"collection.create"}, {"namespace"}
     ),
+    "memory.clear": {"agent"},  # A clear selector must come from the caller.
     "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
 }
+_SNAPSHOT_KEY = "NamespaceSnapshotOutput"
 # conflicts.list reads and compares the memory row's ClickHouse UInt64 version.
 _UINT64_FIELDS = {
     "ConflictsListInput": "before_version",
@@ -218,6 +220,16 @@ def _http_responses(
             target = key + _HTTP_SUFFIX
             if target in definitions:
                 raise ValueError(f"duplicate Go response schema {target}")
+        if key == _SNAPSHOT_KEY:
+            if target == key or props.keys() & _HTTP_FIELDS.keys():
+                raise ValueError("Go snapshot payload must be shared and exclude HTTP feedback")
+            definitions[target] = {
+                "type": "object",
+                "properties": _HTTP_FIELDS,
+                "x-loom-go-embedded-payload": key,
+            }
+            keys[key] = target
+            continue
         definitions[target] = {**schema, "properties": {**_HTTP_FIELDS, **props}}
         keys[key] = target
     return keys
@@ -230,7 +242,7 @@ class Emitter:
         self.names: dict[str, str] = {}
         used = {*public, "Optional", "Null", "Some"}
         for key in sorted(defs):
-            name = _name(key)
+            name = "NamespaceSnapshotPayload" if key == _SNAPSHOT_KEY else _name(key)
             if key.endswith(_HTTP_SUFFIX):
                 op_name = _name(key.removesuffix(_HTTP_SUFFIX))
                 if public.get(op_name) == key:
@@ -291,6 +303,8 @@ class Emitter:
 
         required = set(schema.get("required", ()))
         fields = []
+        if payload := schema.get("x-loom-go-embedded-payload"):
+            fields.append(self.names[payload])
         used = set()
         for key, field in props.items():
             name = _name(key)
@@ -513,6 +527,13 @@ def _client_methods(
         body.append(
             f'if err := requirePolicyNamespace("{op}", in.Scope, in.Namespace); err != nil {{\n'
             "return nil, err\n}"
+        )
+    elif op == "namespace.rollback":
+        doc += "\n// Applying a rollback requires an explicit namespace."
+        body.append(
+            "if in.DryRun != nil && !*in.DryRun {\n"
+            f'if err := requireNamedNamespace("{op}", in.Namespace); err != nil {{\n'
+            "return nil, err\n}\n}"
         )
 
     for field in sorted(defaults & properties.keys()):

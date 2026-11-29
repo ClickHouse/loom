@@ -2156,9 +2156,6 @@ type ModelMemoryGetOutput = wire.ModelMemoryGetOutput
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
 type ModelNamespaceGuideGetOutput = wire.ModelNamespaceGuideGetOutput
 
-// ModelNamespaceSnapshotOutput is a model used by Loom operations.
-type ModelNamespaceSnapshotOutput = wire.ModelNamespaceSnapshotOutput
-
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding = wire.NamespaceAuditFinding
 
@@ -2311,6 +2308,9 @@ type NamespaceSnapshotInput = wire.NamespaceSnapshotInput
 
 // NamespaceSnapshotOutput is the response from namespace.snapshot.
 type NamespaceSnapshotOutput = wire.NamespaceSnapshotOutput
+
+// NamespaceSnapshotPayload is a model used by Loom operations.
+type NamespaceSnapshotPayload = wire.NamespaceSnapshotPayload
 
 // NamespaceSummaryInput is the request to namespace.summary.
 type NamespaceSummaryInput = wire.NamespaceSummaryInput
@@ -6050,9 +6050,6 @@ func (s MemoryService) BulkSet(ctx context.Context, in MemoryBulkSetInput) (*Mem
 func (s MemoryService) Clear(ctx context.Context, confirmSubject string, opts ...Option[MemoryClearInput]) (*MemoryClearOutput, error) {
 	in := applyOptions(opts)
 	in.ConfirmSubject = confirmSubject
-	if len(in.Agent) == 0 && s.client.identity.Agent != "" {
-		in.Agent = Some(s.client.identity.Agent)
-	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -7351,9 +7348,15 @@ func (s NamespaceService) Restore(ctx context.Context, in NamespaceRestoreInput)
 
 // Rollback calls namespace.rollback.
 // Use WithInput to supply additional request fields.
+// Applying a rollback requires an explicit namespace.
 func (s NamespaceService) Rollback(ctx context.Context, asOf string, opts ...Option[NamespaceRollbackInput]) (*NamespaceRollbackOutput, error) {
 	in := applyOptions(opts)
 	in.AsOf = asOf
+	if in.DryRun != nil && !*in.DryRun {
+		if err := requireNamedNamespace("namespace.rollback", in.Namespace); err != nil {
+			return nil, err
+		}
+	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

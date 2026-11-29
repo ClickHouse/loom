@@ -66,6 +66,73 @@ func TestMemoryUpdateUsesOnlyAnExplicitAgentFilter(t *testing.T) {
 	}
 }
 
+func TestMemoryClearDoesNotDefaultAgentSelector(t *testing.T) {
+	ctx := context.Background()
+	t.Run("user across agents", func(t *testing.T) {
+		srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+		if _, err := newClient(srv).Memory.Clear(ctx, "user-42",
+			WithInput(MemoryClearInput{UserID: Some("user-42")})); err != nil {
+			t.Fatal(err)
+		}
+		assertBody(t, rec, map[string]any{
+			"org": "acme", "namespace": "support", "confirm_subject": "user-42", "user_id": "user-42",
+		})
+	})
+	t.Run("no selector", func(t *testing.T) {
+		srv, rec := fakeServer(t, http.StatusBadRequest, `{"detail":{"code":"MISSING_SCOPE"}}`, nil)
+		_, err := newClient(srv).Memory.Clear(ctx, "assistant")
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "MISSING_SCOPE" {
+			t.Fatalf("error = %v, want MISSING_SCOPE", err)
+		}
+		assertBody(t, rec, map[string]any{
+			"org": "acme", "namespace": "support", "confirm_subject": "assistant",
+		})
+	})
+	t.Run("explicit agent", func(t *testing.T) {
+		srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+		if _, err := newClient(srv).Memory.Clear(ctx, "writer",
+			WithInput(MemoryClearInput{Agent: Some("writer")})); err != nil {
+			t.Fatal(err)
+		}
+		assertBody(t, rec, map[string]any{
+			"org": "acme", "namespace": "support", "confirm_subject": "writer", "agent": "writer",
+		})
+	})
+}
+
+func TestNamespaceRollbackRequiresExplicitApplyTarget(t *testing.T) {
+	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+	c := newClient(srv)
+	ctx := context.Background()
+	const asOf = "2026-01-01T00:00:00Z"
+	for _, target := range []string{"", " \t", "-", "*"} {
+		_, err := c.Namespace.Rollback(ctx, asOf,
+			WithInput(NamespaceRollbackInput{Namespace: target, DryRun: Ptr(false)}))
+		if err == nil || rec.path != "" {
+			t.Fatalf("rollback %q: error = %v, request = %v", target, err, rec.body)
+		}
+	}
+	for _, dryRun := range []*bool{nil, Ptr(true)} {
+		if _, err := c.Namespace.Rollback(ctx, asOf,
+			WithInput(NamespaceRollbackInput{DryRun: dryRun})); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"org": "acme", "namespace": "support", "as_of": asOf}
+		if dryRun != nil {
+			want["dry_run"] = true
+		}
+		assertBody(t, rec, want)
+	}
+	if _, err := c.Namespace.Rollback(ctx, asOf,
+		WithInput(NamespaceRollbackInput{Namespace: "ops", DryRun: Ptr(false)})); err != nil {
+		t.Fatal(err)
+	}
+	assertBody(t, rec, map[string]any{
+		"org": "acme", "namespace": "ops", "as_of": asOf, "dry_run": false,
+	})
+}
+
 func TestGroupedMethodKeepsRequiredIdentityForServerValidation(t *testing.T) {
 	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
 	_, err := New(Config{BaseURL: srv.URL, Namespace: "support"}).
