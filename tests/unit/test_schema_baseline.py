@@ -171,8 +171,8 @@ def test_the_journal_files() -> None:
         "113_oauth_verified_email.sql",
         "114_memory_proposal_review.sql",
         "115_memory_refusals.sql",
-        "116_memory_code_link_inserted_at.sql",
         "117_code_term_df_unchanged_refresh.sql",
+        "118_memory_code_link_inserted_at.sql",
     ]
 
 
