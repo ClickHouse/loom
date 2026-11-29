@@ -226,6 +226,8 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 # the pipe hands the first run's status to `tail`, so `&&` stops nothing
                 "pytest tests/a.py 2>&1 | tail -20 && pytest tests/b.py -q",
                 "for t in tests/a.py tests/b.py; do pytest $t -q; done",
+                "{ for t in tests/a.py tests/b.py; do pytest $t -q; done; } 2>&1 | tail -5",
+                "(for t in tests/a.py tests/b.py; do pytest $t -q; done) | tail -5",
                 'bash -lc "pytest tests/a.py -q; pytest tests/b.py -q"',
                 # no runner is named: either part may be the run
                 "bin/test sympy/core; bin/test sympy/solvers",

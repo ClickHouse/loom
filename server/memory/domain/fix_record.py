@@ -97,8 +97,9 @@ _READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
 # parts of the command.
 _HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
-# A part that opens a loop, whose body runs once for each of its items.
-_LOOP = re.compile(r"\s*(?:for|while|until)\s")
+# A part that opens a loop, whose body runs once for each of its items, with the group
+# it may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`).
+_LOOP = re.compile(r"\s*(?:[{(]\s*)*(?:for|while|until)\s")
 # The summary a runner closes a clean run with. A line it prints for one test, file or
 # package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
 # may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.
