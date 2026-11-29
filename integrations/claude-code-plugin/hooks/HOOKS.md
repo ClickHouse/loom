@@ -516,8 +516,16 @@ record: the run and its usage counters.
   tool result: the commands of the tests the index links to the file
   (failing those, up to four tests that call other definitions of the
   file) that the checkout has, or the file's own command when it is a
-  test. A file with no such test gets the changed definitions the index
-  links no test to. A file is asked about at its first change only, so a function
+  test. The first line of a session that gives a source file's tests a
+  command ends by saying what they are: existing tests the index links to
+  the file, so behaviour they cover needs no separate script. The words are
+  the same every time, so no later line repeats them. That is the index's
+  view, not what the repository's contributors run, and it says nothing of
+  the change itself: a test that fails without a fix is often not written
+  yet. A changed test's line, a line that names tests by path alone and a
+  line that names no test carry no such sentence.
+  A file with no such test gets the changed definitions the index links no
+  test to. A file is asked about at its first change only, so a function
   changed later in it is not named; one the server gave no answer for is
   asked about once more. A test is named once per session, and not when
   the call's own command runs it in this checkout as a whole command
