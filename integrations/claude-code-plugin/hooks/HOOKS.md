@@ -285,7 +285,7 @@ record: the run and its usage counters.
   primer is the same line. A file that holds the block, current or
   outdated, sends no such header and keeps the three code schemas loaded.
   The header needs a server that reads it: an older one loads the three in
-  every project. The
+  every project. An entry in memory mode sends none. The
   tag is one short instruction to save memory about the repository with it:
   the server adds the tag to a save only on a bound connection, and the hook
   cannot see whether the helper sent the header, so the model is told to pass
@@ -557,12 +557,9 @@ record: the run and its usage counters.
   stop is held. A runner is one of the programs the README lists, or the
   repository's own, started and not read: a script named `runtests`,
   `run_tests` or `run-tests`, or `bin/test`, as the command's first word or
-  handed to an interpreter, and a package's test function called from
-  `python -c`. A session whose every runner command was answered that the
-  runner is not installed (`runnerMissing`: `No module named pytest`,
-  `pytest: command not found`, in an answer of at most 2,000 characters)
-  has nothing to run and is not held; one runner that started keeps the
-  rule. With no transcript the default holds no stop.
+  handed to an interpreter, and a package's test function called inside
+  the quotes of a `python -c` script. With no transcript the default holds
+  no stop.
   With LOOM_TEST_GATE=block nothing is printed at edit time, and a Claude
   Code stop passes only when its transcript already answers the ask to run
   the named tests (`runAnswered` in lib/test-gate.mjs); a Codex rollout

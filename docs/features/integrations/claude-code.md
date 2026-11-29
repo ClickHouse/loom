@@ -629,7 +629,7 @@ sends:
   the root or under `.claude/`, or the `AGENTS.md` it imports) holds no
   [instruction block](#the-instruction-block). The server then marks no tool schema to
   load up front. A file that holds the block, current or from an older plugin, sends no
-  such header.
+  such header, and neither does an entry in memory mode.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. A GitHub fork with no index of its own resolves to its
@@ -820,10 +820,8 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
   written after the run holds nothing. The gate reads that command for a runner's name only. Which tests ran and how they went cannot be read
   reliably from shell commands, so that judgement stays with the agent and with CI. A
   repository's own runner counts when the command starts it, as in
-  `python tests/runtests.py app.tests` or `bin/test pkg/core`. A session whose every
-  runner command was answered that the runner is not installed (`No module named pytest`)
-  has nothing to run and is not held. The plugin README lists the runners under
-  **Stops that pass**.
+  `python tests/runtests.py app.tests` or `bin/test pkg/core`. The plugin README lists
+  the runners under **Stops that pass**.
 
 To hold the stop until the named tests ran on the final tree, set `LOOM_TEST_GATE=block`
 in the environment Claude Code starts in. The gate then prints nothing at edit time, and

@@ -220,6 +220,8 @@ test("the plugin's entry asks for its tool schemas on demand in a project whose 
     {},
   );
   assert.deepEqual(loadingHeader(repo, {}), {});
+  // A memory-mode entry lists no code tool and loads none up front, so it asks for nothing.
+  assert.deepEqual(loadingHeader(repo, plugin(repo, "memory")), {});
   for (const dir of ["", "${CLAUDE_PROJECT_DIR}"]) assert.deepEqual(loadingHeader(dir, plugin(dir)), {}, dir);
   // The helper, run as Claude Code runs it, sends the header beside the bearer.
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off", ...plugin(repo) }).parsed, {

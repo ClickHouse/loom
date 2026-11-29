@@ -23,8 +23,7 @@
 // `lastCodeChange` in lib/test-gate.mjs): the stop is held for a session
 // that ran no test since its last code change, and nothing is asked of the
 // server for one that ran some. A documentation file changed after the run
-// holds nothing, and neither does a session whose every runner was answered
-// as not installed (`runnerMissing`): it has nothing to run.
+// holds nothing.
 //
 // With LOOM_TEST_GATE=block nothing is named at edit time, and the stop
 // passes only when a Claude Code transcript shows the named tests ran on the
@@ -71,7 +70,6 @@ import {
   newestChange,
   renderGate,
   runAnswered,
-  runnerMissing,
   sessionScope,
   sessionStart,
   testedSince,
@@ -142,9 +140,8 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  // The default holds the stop of a session whose transcript shows no test run since its last code change,
-  // unless every runner it started was answered as not installed.
-  if (MODE === "advise" && (!transcript || testedSince(rows, lastCodeChange(root, changed)) || runnerMissing(rows))) {
+  // The default holds the stop of a session whose transcript shows no test run since its last code change.
+  if (MODE === "advise" && (!transcript || testedSince(rows, lastCodeChange(root, changed)))) {
     scheduleExit(0);
     return;
   }

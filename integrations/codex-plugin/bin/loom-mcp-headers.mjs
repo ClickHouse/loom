@@ -28,7 +28,8 @@
 // front and its startup text asks for no first call; the tools stay listed
 // for the client's tool search. A checkout with the block (`/loom:loom-setup`
 // writes it) sends no such header and keeps the schemas the block's call
-// needs loaded.
+// needs loaded. An entry in memory mode sends none and reads no file: its
+// listing holds no code tool and loads none up front.
 //
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
@@ -84,15 +85,25 @@ export function entryMode(env = process.env) {
   return pluginMode(named ? { CLAUDE_PLUGIN_OPTION_MODE: named[1] } : env);
 }
 
+// The checkout root of a directory, asked of git once: the scope lookup and
+// the loading header read the same one.
+const roots = new Map();
+function checkoutRoot(dir) {
+  if (!roots.has(dir)) roots.set(dir, gitToplevel(dir));
+  return roots.get(dir);
+}
+
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's plugin entry in a
  *  project whose instruction file holds no Loom block, {} otherwise: for an
- *  entry on another profile (Codex's, a hand-wired one), a directory that is
- *  not absolute, and a file that holds a block, current or outdated. The
- *  file is the checkout's, or the directory's own outside a checkout. */
+ *  entry on another profile (Codex's, a hand-wired one) or in memory mode, a
+ *  directory that is not absolute, and a file that holds a block, current or
+ *  outdated. The file is the checkout's, or the directory's own outside a
+ *  checkout. */
 export function loadingHeader(dir = process.cwd(), env = process.env) {
   const url = String(env.CLAUDE_CODE_MCP_SERVER_URL || "").split("#")[0];
-  if (!/[?&]schema_profile=plugin(?:&|$)/.test(url) || !isAbsolute(dir)) return {};
-  const { state } = instructionStatus(gitToplevel(dir) || dir, "claude-code");
+  const plugin = /[?&]schema_profile=plugin(?:&|$)/.test(url) && entryMode(env) !== "memory";
+  if (!plugin || !isAbsolute(dir)) return {};
+  const { state } = instructionStatus(checkoutRoot(dir) || dir, "claude-code");
   return state === "missing" ? { "X-Loom-Tool-Loading": "on-demand" } : {};
 }
 
@@ -105,7 +116,7 @@ export async function checkoutScope(dir = process.cwd(), { env = process.env, to
   if (entryMode(env) === "memory" || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return null;
   // Only an absolute directory: git would read "" or a relative one (an
   // unsubstituted `${CLAUDE_PROJECT_DIR}`) against the helper's own directory.
-  const root = isAbsolute(dir) ? gitToplevel(dir) : "";
+  const root = isAbsolute(dir) ? checkoutRoot(dir) : "";
   const key = scopeKey(root, env);
   if (!key || !token) return null;
   const cached = readCache(key);
