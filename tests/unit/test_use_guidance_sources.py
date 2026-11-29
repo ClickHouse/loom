@@ -35,12 +35,23 @@ async def test_changed_source_requires_current_access_and_unambiguous_identity(m
 
 @pytest.mark.asyncio
 async def test_a_narrowed_caller_gets_recheck_source_for_a_readable_changed_source(monkeypatch):
+    from server.identity.domain.read_scope import (
+        ReadFilters,
+        read_filters_bound,
+        request_read_narrowed,
+    )
+    from tests.unit.principals import acting_as, principal
+
+    gate = AsyncMock(return_value=True)
     monkeypatch.setattr(documents, "ordinary_live_source_uris", AsyncMock(return_value={"doc"}))
-    monkeypatch.setattr(source, "row_in_scope", AsyncMock(return_value=True))
-    monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: True)
+    monkeypatch.setattr(source, "row_in_scope", gate)
     row = {"tags": ["source-changed"], "source_resource_id": "knowledge:team/doc#intro"}
-    [state] = await source.guidance_source_states("org", [row])
+    auth = principal("viewer", org="org", namespaces=("team",))
+    with acting_as(auth), read_filters_bound(auth, ReadFilters("own_user", "u1", None)):
+        assert request_read_narrowed(auth)
+        [state] = await source.guidance_source_states("org", [row])
     assert state == "changed"
+    assert gate.await_args.args[:2] == ("org", "team")
     guidance = guidance_for_row(
         {"status": "active"}, source_state=state, code_state="not_applicable"
     )
