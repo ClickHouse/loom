@@ -154,7 +154,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
         return head
 
     async def write_revision(
-        input: Any, existing: Any, ch: Any, *, op: str, pipeline: bool = False
+        input: Any, existing: Any, ch: Any, *, op: str, pipeline: bool = False, files: Any = None
     ) -> str:
         written.append(existing)
         return "ok"

@@ -8,13 +8,13 @@ positions and the hash to apply them against, or the one reason none is offered.
 memory whose text names nothing old is not listed.
 
 The link pass applies a plan's edits as one revision (memory.update_by_id's write, on
-the planned text's hash) where the memory is held in the repository's own code
-namespace, nobody stands behind the text as it is and no other branch may still have
-the old name (`_revisable`), and the write lets it change that memory alone
+the planned text's hash and `files`) where the memory is held in the repository's own
+code namespace, nobody stands behind the text as it is and no other branch may still
+have the old name (`_revisable`), and the write lets it change that memory alone
 (`update.revise_as_pipeline`). Its own revision also names where a definition is whose
 text changed as it was renamed or moved: the pass keeps that link under the revised
-text (`_relink`), so the memory still reads `changed`. Every other memory keeps its text,
-and a principal applies its listed edits with memory.update and `if_match_sha256`.
+text (`_relinked`), so the memory still reads `changed`. Every other memory keeps its
+text, and a principal applies its listed edits with memory.update and `if_match_sha256`.
 """
 
 from __future__ import annotations
@@ -97,15 +97,18 @@ async def planned(
 async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bool:
     """Bring the text of memory `head` up to the renames its `links` followed, with
     their code as it was (`moved`) or changed, when its plan offers edits and it is
-    `_revisable`: one revision through memory.update_by_id's write, on the hash of the
-    text the edits were planned for, with the `files` the plan swaps. True when it was
-    written, its publication still pending included (`PublicationPending`: the text is
-    committed); its links are then made again from the revised text, those to
-    definitions whose text changed kept as they were (`_relink`). The write is the
-    reviser's own in the audit log (`ACTOR`), and the model calls it makes (the
-    embedding) are for the memory's writer. A revision the write refuses (`_REFUSED`)
-    leaves the text; any other failure raises, among them a model call held for the
-    writer (`customer.HOLDS`) and a key whose lock another write kept (`KeyBusy`)."""
+    `_revisable`: one revision through memory.update_by_id's write, over the text and
+    the `files` the edits were planned for, with the `files` the plan swaps. Its links
+    are made from the revised text before the write, those to definitions whose text
+    changed kept as they were (`_relinked`), and written once the text is committed: a
+    failure between the two stores is the insert's alone, and leaves the links to the
+    queue. True when the text was written, its publication still pending included
+    (`PublicationPending`: the text is committed). The write is the reviser's own in
+    the audit log (`ACTOR`), and the model calls it makes (the embedding) are for the
+    memory's writer. A memory naming a file that does not parse, and a revision the
+    write refuses (`_REFUSED`), keep the text; any other failure raises, among them a
+    model call held for the writer (`customer.HOLDS`) and a key whose lock another
+    write kept (`KeyBusy`)."""
     from server.memory.app import update
 
     current = code_link_reads.current(org, head, list(links))
@@ -117,14 +120,23 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
         return False
     memory: _Linked = (head, current)
     # planning is CPU work: off the loop
-    plan = await asyncio.to_thread(_plan, memory, await _index(org, [memory]), True)
+    plan = await asyncio.to_thread(_plan, memory, await _index(org, [memory]), keeps_links=True)
     if not plan.edits:
+        return False
+    revised = code_rename.revised(text, plan.edits)
+    read = [str(f) for f in head.get("files") or []]
+    now = {
+        "value": json.dumps(revised),
+        "sha": served_content_sha256(revised),
+        "files": read if plan.files is None else list(plan.files),
+    }
+    rows = await _relinked(org, head | now, current)
+    if rows is None:
         return False
     namespace, writer = str(head["namespace"]), subject_of(str(head.get("actor") or ""))
     attribution = customer.for_org(
         org, namespace=namespace, subject=writer, user_id=str(head.get("user_id") or "")
     )
-    revised = code_rename.revised(text, plan.edits)
     try:
         with attribution, pipeline_actor(ACTOR):
             out = await update.revise_as_pipeline(
@@ -133,6 +145,7 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
                 str(head["mid"]),
                 revised,
                 if_match_sha256=plan.sha256,
+                if_match_files=read,
                 files=plan.files,
             )
         written = out.updated
@@ -143,37 +156,38 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
             raise
         return False
     if written:
-        files = head.get("files") if plan.files is None else list(plan.files)
-        now = {"value": json.dumps(revised), "sha": served_content_sha256(revised), "files": files}
-        await _relink(org, head | now, current)
+        await store.insert(rows)
     return written
 
 
-async def _relink(org: str, revised: dict[str, Any], links: Sequence[LinkRow]) -> None:
-    """Make the links of `revised` (the memory as the revision left it) again from its
-    text, as the linker does after any write, so the queue finds it linked as it is. A
-    link to a definition whose text changed is not made again, which would read `fresh`
+async def _relinked(
+    org: str, revised: dict[str, Any], links: Sequence[LinkRow]
+) -> list[LinkRow] | None:
+    """The link rows of `revised` (the memory as the planned revision leaves it), made
+    from its text as the linker makes them after any write, so the queue finds it
+    linked as it is: its links, and the tombstones of those it no longer names. A link
+    to a definition whose text changed is not made again, which would read `fresh`
     against the code as it is now: it is written under the revised text with the
-    baseline, state and `changed_since` it had (`_kept`). `links` are those made from
-    the memory before the revision. A memory naming a file that does not parse is left
-    to the queue."""
+    baseline, state and `changed_since` it had (`_under_revised_text`). `links` are
+    those made from the memory as it is stored. None when the memory names a file that
+    does not parse: what it links to is not known."""
     cns = links[0]["code_namespace"]
     revised["inputs"] = code_link_reads.memory_inputs(revised, cns)
     made, gone, unparsed = await code_links.link_each(
         org, cns, [revised], {str(revised["mid"]): list(links)}, link_pass.RepoReads(org, cns)
     )
     if unparsed:
-        return
+        return None
     kept = {
-        (a["path"], a["qualified_name"]): _kept(a, revised["inputs"])
+        (a["path"], a["qualified_name"]): _under_revised_text(a, revised["inputs"])
         for a in links
         if a["state"] == "changed" and a["qualified_name"]
     }
     rows = [kept.get((r["path"], r["qualified_name"]), r) for r in made]
-    await store.insert(rows + store.tombstones(gone))
+    return rows + store.tombstones(gone)
 
 
-def _kept(link: LinkRow, inputs: str) -> LinkRow:
+def _under_revised_text(link: LinkRow, inputs: str) -> LinkRow:
     """`link`, to a definition whose text changed, under the inputs of its memory's
     revised text. One that sat elsewhere than the old text said names where it is as
     what the text was written against (`code_change.written_as`), with the baseline it
@@ -263,7 +277,10 @@ def _wanted(memories: Sequence[_Linked]) -> dict[str, tuple[set[str], set[str]]]
     return out
 
 
-def _plan(memory: _Linked, index: dict[str, _Index], keeps_links: bool = False) -> code_rename.Plan:
+def _plan(
+    memory: _Linked, index: dict[str, _Index], *, keeps_links: bool = False
+) -> code_rename.Plan:
+    """The plan of `memory`: a principal's, or with `keeps_links` the link pass's own."""
     head, links = memory
     by_name, gone = index[links[0]["code_namespace"]]
     text = link_pass.claim_of(head["value"])

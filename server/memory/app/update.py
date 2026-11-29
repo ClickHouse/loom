@@ -179,16 +179,18 @@ async def revise_as_pipeline(
     value: str,
     *,
     if_match_sha256: str,
+    if_match_files: Sequence[str],
     files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write for a pipeline of Loom's own that read the row and its
     namespace itself, so no caller is authorized: `value` over the head that hashes
-    `if_match_sha256` (409 PRECONDITION_FAILED once it moved), the row's cap kept, and
-    `files` in place of the row's when given (a caller's revision keeps them).
-    Nobody asked for the revision, so it is refused (409) over a head someone stands
-    behind or that is not `active` (`_refuse_stood_behind`), and it changes this row
-    alone: it is refused (409) where a caller's would mark the row a duplicate, flag or
-    retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
+    `if_match_sha256` and holds the files `if_match_files` (409 PRECONDITION_FAILED once
+    either moved: what the pipeline derived from them is of another head), the row's
+    cap kept, and `files` in place of the row's when given (a caller's revision keeps
+    them). Nobody asked for the revision, so it is refused (409) over a head someone
+    stands behind or that is not `active` (`_refuse_stood_behind`), and it changes this
+    row alone: it is refused (409) where a caller's would mark the row a duplicate, flag
+    or retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
     and it retires no same-key row. The version stays its writer's row and is never
     promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
     import server.memory.store as memory_repo
@@ -206,7 +208,13 @@ async def revise_as_pipeline(
         char_limit=existing.char_limit,  # None would drop the row's cap
     )
     return await _update_live_row(
-        input, existing, get_client(), op="memory.update_by_id", pipeline=True, files=files
+        input,
+        existing,
+        get_client(),
+        op="memory.update_by_id",
+        pipeline=True,
+        if_match_files=if_match_files,
+        files=files,
     )
 
 
@@ -617,6 +625,16 @@ def _refuse_stood_behind(head: MemoryRow) -> None:
         raise PreconditionFailedError("the memory is pinned, attested or not active")
 
 
+def _refuse_refiled(head: MemoryRow, read: Sequence[str]) -> None:
+    """A pipeline's revision is refused over the head read under the key's lock when its
+    `files` are not those the pipeline `read`. A write that keeps the text changes them
+    under the same content hash: what the pipeline made from them (the memory's code
+    links) would be of another head, and the `files` it gives would replace the
+    writer's."""
+    if sorted(str(f) for f in head.files or []) != sorted(read):
+        raise PreconditionFailedError("the memory's files changed")
+
+
 def _refuse_unsettled(conflict_result: Any, mark: datetime | None) -> None:
     """A pipeline's revision changes its own row alone. Refused before anything is
     written where a caller's would do more: a verdict other than `clear` marks the row
@@ -688,10 +706,12 @@ async def _update_live_row(
     *,
     op: str,
     pipeline: bool = False,
+    if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
-    pipeline's (always conditional) is refused there over a head it may not revise."""
+    pipeline's (always conditional) is refused there over a head it may not revise, or
+    whose `files` are not `if_match_files`."""
     if not input.if_match_sha256:
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
@@ -716,6 +736,7 @@ async def _update_live_row(
             return MemoryUpdateByIdOutput(updated=False)
         if pipeline:
             _refuse_stood_behind(head)
+            _refuse_refiled(head, if_match_files)
         return await _write_revision(input, head, ch, op=op, pipeline=pipeline, files=files)
 
 

@@ -170,14 +170,17 @@ def plan(
     `memory` is its head (`files`, `memory_key`, `tags`, the columns that date it) and
     `links` the links made from it as it is now. `by_name` holds the index's definitions
     at the head under every bare name the text mentions and every new name; `gone` the
-    old paths the head no longer has; `rules` the fingerprint rules in force. Only a link
-    in state `moved` on its baseline is revised, and only when every link is settled:
-    applying an edit makes the link pass link the memory again from its new text, and a
-    link made again reads `fresh`. With `keeps_links` the write is the link pass's own,
-    which keeps a link to a definition whose text changed as it is and writes `files`:
-    that link is revised and settled too (`_kept`) unless another definition may be the
-    one its memory is about (`_has_another_heir`), and an entry of `files` that names a
-    gone old path is swapped for the new one (`_refiled`, the plan's `files`)."""
+    old paths the head no longer has; `rules` the fingerprint rules in force. Which
+    links are revised depends on what the writer does with them, `keeps_links`:
+
+    - False, a principal's write: it makes every link again from the new text, where a
+      link reads `fresh`, and keeps `files`. A link in state `moved` is revised, when
+      every link is on its baseline (`_settled`).
+    - True, the link pass's own write: it also keeps a link to a definition whose text
+      changed as it is (`_kept`), and writes `files`. Such a link is revised as a
+      `moved` one is, unless another definition may be the one its memory is about
+      (`_has_another_heir`), and an entry of `files` that names a gone old path is
+      swapped for the new one (`_refiled`, the plan's `files`)."""
     if text is None:
         return Plan(reason="not_text")
     why: set[str] = set()

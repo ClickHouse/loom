@@ -995,8 +995,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     row's `files`, an existing column. N links the revised memory itself, and writes a
     `changed` link under the revised text with the baseline it had: rows of the link
     table as any other, under the inputs hash of the memory as it is, so N-1's linker
-    finds the memory linked and makes no link again. `renamed` is one more number in the
-    pass outcome. No gate holds the rollout.
+    finds the memory linked and makes no link again. Under the Postgres authority N
+    writes those rows also while the revision's publication is pending, and its policy
+    step leaves them until ClickHouse holds the head; an N-1 policy step that reads the
+    old head in that window drops them, and the linker then makes them `fresh`.
+    `renamed` is one more number in the pass outcome. No gate holds the rollout.
 
 ## What checks them
 

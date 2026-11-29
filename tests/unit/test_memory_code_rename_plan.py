@@ -810,8 +810,10 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`listing` with its repository indexed on one branch, `code`, and
     memory.update_by_id's write captured: what it was called with, as whom and for whom.
     The linker makes a `fresh` link at each place the memory was linked to (`linked`:
-    the memory it was asked to link), and `stored` holds the link rows written."""
+    the memory it was asked to link), `stored` holds the link rows written, and `steps`
+    what ran, in order."""
     listing |= {"written": [], "branches": ["code"], "refusal": None, "stored": [], "linked": []}
+    listing["steps"] = []
 
     async def revise_as_pipeline(
         org: str,
@@ -820,8 +822,10 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         value: str,
         *,
         if_match_sha256: str,
+        if_match_files: Any,
         files: Any = None,
     ) -> MemoryUpdateByIdOutput:
+        listing["steps"].append("write")
         if listing["refusal"] is not None:
             raise listing["refusal"]
         listing["written"].append(
@@ -829,6 +833,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "at": (org, namespace, memory_id),
                 "value": value,
                 "if_match": if_match_sha256,
+                "if_match_files": if_match_files,
                 "files": files,
                 "actor": app_provenance.writer_actor(),
                 "for": customer.attribution(),
@@ -838,6 +843,9 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def link_each(org: str, cns: str, memories: list, existing: dict, files: Any) -> Any:
         (memory,) = memories
+        listing["steps"].append("link")
+        if listing.get("unlinkable") is not None:
+            raise listing["unlinkable"]
         listing["linked"].append(memory)
         made = [
             a | {"state": "fresh", "inputs_hash": memory["inputs"], "former": [], "version": 99}
@@ -846,6 +854,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return made, [], listing.get("unparsed", [])
 
     async def insert(rows: list) -> None:
+        listing["steps"].append("insert")
         listing["stored"] += rows
 
     def repos() -> list[SimpleNamespace]:
@@ -875,6 +884,19 @@ async def _revise(world: dict[str, Any], text: Any = TEXT, **head: Any) -> bool:
     return await code_renames.revise("o", _head("m1", text, **{"namespace": "code"} | head), [link])
 
 
+def _read_back(world: dict[str, Any], link: dict) -> list[tuple[str, str]]:
+    """(state, inputs hash) of the memory's live links as the link table reads once
+    the rows written (`stored`) are merged over `link`: the newest version of each
+    place, tombstones left out."""
+    rows: dict[tuple[str, str], dict] = {}
+    for a in [link | {"inputs_hash": "inputs"}, *world["stored"]]:
+        place = (a["path"], a["qualified_name"])
+        if place not in rows or a["version"] >= rows[place]["version"]:
+            rows[place] = a
+    live = [a for a in rows.values() if a.get("tombstoned_at") is None]
+    return [(a["state"], a["inputs_hash"]) for a in live]
+
+
 @pytest.mark.asyncio
 async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> None:
     assert await _revise(writer, actor="human:alice", user_id="u1")
@@ -887,8 +909,10 @@ async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> Non
     assert written["actor"] == code_renames.ACTOR
     assert (written["for"].org, written["for"].namespace) == ("o", "code")
     assert (written["for"].subject, written["for"].user_id) == ("alice", "u1")
-    # `files` stay the row's own, and the memory is linked again as the revision left it
-    assert written["files"] is None
+    # `files` stay the row's own, which the write is conditional on with the text, and
+    # the memory is linked as the revision leaves it: before the write, stored after
+    assert (written["files"], written["if_match_files"]) == (None, [])
+    assert writer["steps"] == ["link", "write", "insert"]
     (memory,) = writer["linked"]
     assert json.loads(memory["value"]) == "`fetch_rows` retries twice."
     assert memory["sha"] == served_content_sha256("`fetch_rows` retries twice.")
@@ -978,15 +1002,31 @@ async def test_the_revision_swaps_a_gone_path_in_files(writer: dict) -> None:
     (written,) = writer["written"]
     assert written["value"] == "`Reader.get` in `src/io/read.py` retries."
     assert written["files"] == (now, "docs/io.md")
+    # over the files the plan read: a write that changed them since is not overwritten
+    assert written["if_match_files"] == [was, "docs/io.md"]
     # linked again from the text and the files it now holds
     assert writer["linked"][0]["files"] == [now, "docs/io.md"]
 
 
 @pytest.mark.asyncio
-async def test_a_memory_whose_file_does_not_parse_is_left_to_the_queue(writer: dict) -> None:
+async def test_a_memory_naming_a_file_that_does_not_parse_keeps_its_text(writer: dict) -> None:
+    """What the revised text links to is not known: written all the same, the queue
+    would make every link again, and the one whose code changed would read `fresh`."""
     writer["unparsed"] = [({"mid": "m1"}, PATH)]
-    assert await _revise(writer, link=EDITED)
-    assert len(writer["written"]) == 1 and writer["stored"] == []
+    assert not await _revise(writer, link=EDITED)
+    assert writer["steps"] == ["link"] and writer["written"] == []
+    assert _read_back(writer, EDITED) == [("changed", "inputs")]
+
+
+@pytest.mark.asyncio
+async def test_a_link_step_that_fails_raises_before_the_text_is_written(writer: dict) -> None:
+    """The index or the mirror is read before the write, so a failure there leaves the
+    memory as it was, due for the next pass: only the insert is between the stores."""
+    writer["unlinkable"] = BackendUnavailableError("clickhouse is away")
+    with pytest.raises(BackendUnavailableError):
+        await _revise(writer, link=EDITED)
+    assert writer["steps"] == ["link"] and writer["written"] == []
+    assert _read_back(writer, EDITED) == [("changed", "inputs")]
 
 
 @pytest.mark.asyncio
@@ -1082,7 +1122,10 @@ async def test_a_revision_the_write_refuses_leaves_the_text(
     writer: dict, refusal: Exception
 ) -> None:
     writer["refusal"] = refusal
-    assert not await _revise(writer)
+    assert not await _revise(writer, link=EDITED)
+    # the links made for the revised text are not written: those stored still hold
+    assert writer["steps"] == ["link", "write"]
+    assert _read_back(writer, EDITED) == [("changed", "inputs")]
 
 
 @pytest.mark.asyncio
@@ -1101,6 +1144,7 @@ async def test_a_revision_that_fails_raises_so_the_memory_stays_due(
     writer["refusal"] = failure
     with pytest.raises(type(failure)):
         await _revise(writer)
+    assert writer["stored"] == []
 
 
 @pytest.mark.asyncio
@@ -1109,10 +1153,10 @@ async def test_a_revision_committed_with_its_publication_pending_is_written(writ
     publishes its rows: the memory is revised, not failed and not to be written again."""
     writer["refusal"] = PublicationPending()
     assert await _revise(writer, link=EDITED)
-    # its links are made again all the same: left to the queue, the changed one would
+    # its links are written all the same: left to the queue, the changed one would
     # read `fresh`
-    (kept,) = writer["stored"]
-    assert (kept["state"], kept["inputs_hash"]) == ("changed", writer["linked"][0]["inputs"])
+    assert writer["steps"] == ["link", "write", "insert"]
+    assert _read_back(writer, EDITED) == [("changed", writer["linked"][0]["inputs"])]
 
 
 @pytest.mark.asyncio

@@ -11,12 +11,15 @@ from typing import Any
 
 from server.code.domain.anchor import Definition
 from server.code.domain.declaration import fingerprint_version
+from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
 from server.memory.app import code_link_judge, code_renames
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app.code_link_reads import (
     SERVED,
+    head_of,
     inputs_now,
 )
 from server.memory.domain import code_change
@@ -60,8 +63,10 @@ async def apply_policies(
     link that sits elsewhere than its text says (`_followed`) has its text revised
     first (`code_renames.revise`), which makes its links again from the new text and
     keeps those to changed definitions, still due for the judge; a revision that fails
-    or is held stays due behind the rest (`_behind`). An org whose model calls are
-    switched off is left as it is: its links stay due, nothing written."""
+    or is held stays due behind the rest (`_behind`). Links made from another text than
+    the head read are dropped, but those of a head committed and not yet published
+    (`_unpublished`), which wait for it. An org whose model calls are switched off is
+    left as it is: its links stay due, nothing written."""
     if await customer.switched_off(org):
         return
     # a page a few times the budget: what is left over is read by the next pass
@@ -84,7 +89,10 @@ async def apply_policies(
                 rows += store.tombstones(links[mid])  # the memory is gone: so are its links
                 continue
             want = inputs_now(org, row)
-            rows += store.tombstones([a for a in links[mid] if a["inputs_hash"] != want])
+            other = [a for a in links[mid] if a["inputs_hash"] != want]
+            if await _unpublished(org, row, other):
+                continue  # linked ahead of the head read: every mark of the memory stays
+            rows += store.tombstones(other)
             mine = [
                 a for a in links[mid] if a["inputs_hash"] == want and a["code_namespace"] == cns
             ]
@@ -117,6 +125,25 @@ async def apply_policies(
         except Exception as e:  # noqa: BLE001 — one memory's failure never stops the pass
             result.errors.append(f"policy {org}/{mid}: {e}")
     await store.insert(rows)
+
+
+async def _unpublished(org: str, row: dict[str, Any], links: list[LinkRow]) -> bool:
+    """Whether some of `links`, made from another text than `row` (the head ClickHouse
+    holds), are of the head the Postgres authority holds. A revision committed with its
+    publication pending is linked at once (`code_renames.revise`), before the delivery
+    worker publishes its row: those links are of the memory as it is, not of an older
+    text, and dropping them would have the queue make them again, `fresh`."""
+    if not links or not pg.enabled():
+        return False
+    import server.memory.store as memory_repo
+
+    head = await memory_repo.get_by_id(
+        str(row["mid"]), org=org, namespace=str(row["namespace"]), scope=WHOLE_NAMESPACE
+    )
+    if head is None:
+        return False
+    committed = inputs_now(org, head_of(head))
+    return any(a["inputs_hash"] == committed for a in links)
 
 
 def _followed(link: LinkRow) -> bool:

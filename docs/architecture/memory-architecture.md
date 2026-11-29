@@ -1214,7 +1214,9 @@ The revision goes through `memory.update_by_id`'s
 write (`update.revise_as_pipeline`) on the hash of the text it was planned for. A pin,
 an attestation and a status change leave that hash as it was, so the write checks them
 again on the head it reads under the key's lock and refuses a row someone stands behind
-or that is no longer `active`. It runs with that
+or that is no longer `active`. A write that changes `files` and keeps the text leaves
+the hash as it was too, so the revision is also refused over a head whose `files` are
+not those it was planned for. It runs with that
 write's blacklist check, conflict check, embedding, audit row and `memory.revised`
 event, and it closes the facts the old value stated, as any revision does. Nobody asked
 for it, so it changes that row alone: it is written only when the conflict check is
@@ -1224,12 +1226,19 @@ queue a peer, is refused and the text stays. A revision that fails, or whose mod
 is held for the memory's writer, leaves the memory due and stamps its links as checked,
 so the pass reads the other due memories first. `memory.history` keeps the text it
 replaced ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
-The pass then links the memory again from the revised text. A link to a definition whose
-text changed is not made again, which would read `fresh` against the code as it is now:
-it is written under the revised text with the baseline, the `changed` state and the
-`changed_since` it had, so the name in the text and the state of the code are kept
-apart. A `suggestion` judged for the old text is dropped and its link left due for the
-revised claim.
+The pass makes the memory's links from the revised text before it writes, and stores
+them once the text is committed. A memory that names a file that does not parse keeps
+its text, and a failure of the index or the mirror leaves the memory due with its text
+as it was. Only the insert of the link rows sits between the two stores: when it fails
+after the commit, the queue makes the memory's links again and they read `fresh`. A link
+to a definition whose text changed is not made again, which would read `fresh` against
+the code as it is now: it is written under the revised text with the baseline, the
+`changed` state and the `changed_since` it had, so the name in the text and the state of
+the code are kept apart. A `suggestion` judged for the old text is dropped and its link
+left due for the revised claim. Under the Postgres authority a revision whose
+publication is pending is linked all the same. The policy step drops the links of a due
+memory that were made from another text than the head ClickHouse holds, and leaves those
+made from the head the authority holds until ClickHouse holds it.
 
 A worker leg that catches its own failure calls `pass_context.note_failure`, so the
 supervisor counts it. A worker that declares `owned_tables` runs its first pass at boot

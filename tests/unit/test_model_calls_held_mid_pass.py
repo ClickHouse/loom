@@ -419,6 +419,8 @@ def test_a_held_link_judgement_leaves_the_link_due_with_no_backoff(monkeypatch, 
         "policy_due": 1,
         "path": "p.py",
         "fingerprint_version": 1,
+        "checked_hash": "h2",
+        "judged_hash": "",
     }
     result = SimpleNamespace(errors=[], suggested=0)
     out = asyncio.run(

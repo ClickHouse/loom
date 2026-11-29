@@ -781,8 +781,8 @@ unattested `external` row stays out of `memory.ask` synthesis. The `memory_code_
 pass outcome counts the memories revised as `renamed`. A recheck made inside a
 `code.refresh` call revises nothing and leaves the memory to the worker's next pass.
 
-The revision changes the name and the path and nothing else, and it links the memory
-again from its new text:
+The revision changes the name and the path and nothing else. The pass makes the
+memory's links from the new text before it writes and stores them with it:
 
 - A link whose code is as the memory was written against reads `fresh` at the new place.
 - A link to a definition whose text changed keeps the text it was written against, its
@@ -807,7 +807,8 @@ again from its new text:
 
 A `changed` link to a file is not kept this way: its state is of the lines that hold the
 names the text cites, and it is read again from the new text. A memory that holds one
-keeps its text.
+keeps its text. So does a memory that names a file the code index cannot parse on the
+indexed trunk: what its new text would link to is not known.
 
 Every other memory keeps its text. `namespace.validate` lists each memory whose text
 still names an old definition or path under the `info` finding `code_rename_edits`,
@@ -826,7 +827,9 @@ up again then and revised if nothing holds it any more. A memory whose link read
 `changed` at its new place is taken up when the link lands there, and again when it
 moves on; a recheck made inside a `code.refresh` call leaves it due until the worker's
 pass has read it. A link the judge already read against the code it is at is not judged
-again for that. Until then it stays listed, and a principal may apply the edit. The edits
+again for that. A link it was unsure about keeps no record of the verdict, so under the
+`revise` policy each later move of that link costs one more judgement, of the same claim
+and the same code when the text is withheld. Until then it stays listed, and a principal may apply the edit. The edits
 the report lists are for a `moved` link only. `memory.update` makes the links again from
 the new text, and a link made again reads `fresh`; it also keeps `files`. So a memory with a
 `changed` link beside the `moved` one, or with the old path in `files`, is listed with a

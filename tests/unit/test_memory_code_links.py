@@ -246,6 +246,50 @@ async def test_only_revise_judges_and_every_other_policy_just_clears_the_mark(wo
 
 
 @pytest.mark.asyncio
+async def test_links_of_a_head_committed_and_not_yet_published_wait_for_it(
+    world, monkeypatch
+) -> None:
+    """Under the Postgres authority a revision of the link pass's own is linked once it
+    is committed, before ClickHouse holds its row. A pass in that window reads the old
+    head: the links are of the memory as it is and stay as written, `changed` and due.
+    Dropped, the queue would make them again, and they would read `fresh`."""
+    committed = _row("pending", sha="s2")
+    reads = code_links.store.for_memories
+    asked: list[str] = []
+
+    async def for_memories(org, ids):
+        ahead = {"inputs_hash": _inputs(committed)}
+        return [a | (ahead if a["memory_id"] == "pending" else {}) for a in await reads(org, ids)]
+
+    async def get_by_id(memory_id, **kw):
+        asked.append(memory_id)
+        head = {"memory_id": memory_id, "content_sha256": "s2", "tags": [], "files": []}
+        return SimpleNamespace(namespace=kw["namespace"], user_id="-", **head)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_link_policy.pg, "enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    world.rows.update(pending=_row("pending"), older=_row("older"), current=_row("current"))
+    world.states.update(pending=["changed"], older=["changed"], current=["changed"])
+    world.stale.add("older")  # links made for a text neither store holds any more
+    world.policy["agent-a"] = code_change.REVISE
+    await _apply()
+    # the authority is read only for links of another text than ClickHouse's head
+    assert asked == ["pending", "older"]
+    assert [r for r in world.cleared if r["memory_id"] == "pending"] == []
+    dropped = [r for r in world.cleared if r["memory_id"] == "older"]
+    assert dropped and all(r["tombstoned_at"] is not None for r in dropped)
+    assert world.judged == ["current"]
+    # published: the links are of the head read, and the judge reads the revised claim
+    world.rows["pending"] = committed
+    world.judged.clear()
+    await _apply()
+    assert world.judged == ["pending", "current"]
+    (kept,) = [r for r in world.cleared if r["memory_id"] == "pending"]
+    assert (kept["state"], kept["tombstoned_at"]) == ("changed", None)
+
+
+@pytest.mark.asyncio
 async def test_a_memory_due_for_a_followed_rename_has_its_text_revised_under_every_policy(
     world, monkeypatch
 ) -> None:
