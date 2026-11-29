@@ -22,8 +22,9 @@ class ContextPackInput(_Identity):
     # procedures and runs sections, and the rows filed under no user in the stack and
     # working-memory sections.
     user_id: str = Field(default=SENTINEL)
-    # The session the pack reads for; "-" reads every session in the memories section,
-    # and the rows filed under no session in the stack and working-memory sections.
+    # The session that reads: its rows fill the stack and working-memory sections ("-":
+    # the rows under no session), and bound the memories, decisions and procedures
+    # sections only when `read_scope` is "own_session".
     session_id: str = Field(default=SENTINEL)
     query: str = Field(
         default="",

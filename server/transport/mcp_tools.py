@@ -532,16 +532,17 @@ def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
     if loads_on_demand(profile):
-        # Nothing in this plugin's checkout asks for a Loom call: no schema is read
-        # on every request of a session that may never make one.
+        # Nothing asks this plugin's session for a first Loom call: no schema is
+        # read on every request of a session that may never make one.
         return set()
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
         names = {"code.edit_context", "code.grep"}
         if profile in PLUGIN_SCHEMA_PROFILES:
-            # The call the plugin's instruction block names as a task's first code
-            # lookup: an agent skips a call whose schema it has to load to make it.
+            # A plugin connection that does not ask for on-demand loading may come
+            # from a project whose instruction block names the search as a task's
+            # first lookup: an agent skips a call whose schema it has to load.
             return names | {"code.search"}
         return names if compact_shapes(profile) else names | {"code.symbol"}
     return {"code.search", "code.symbol", "code.grep", "search.query", LOOM_OP_TOOL_NAME}

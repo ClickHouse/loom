@@ -619,6 +619,13 @@ def _plugin_connection(schema_profile: str | None) -> bool:
     return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
 
 
+# What a plugin connection's code tools are for. It names no tool to call first.
+_PLUGIN_CODE_SENTENCE = (
+    "Loom's code tools search and read unchanged indexed code and tests; use local tools "
+    "for edits, tests, Git and working-copy changes."
+)
+
+
 def _plugin_instructions(
     toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
 ) -> str:
@@ -627,17 +634,18 @@ def _plugin_instructions(
     them, the client's tool search names the deferred ones, and the plugin's hooks say
     the rest when it applies: the checkout's code namespace at session start, the Loom
     call in place of a local read they refuse, a file's memories before an edit and
-    recalled memories beside the prompt. A connection that lists one plane
-    (``schema_profile``, the URL's own value) gets that plane's sentence alone. A
-    connection that asks for its schemas on demand and is given none upfront
-    (`loads_on_demand`) gets no sentence about the code tools, so in code mode it
-    gets no text: nothing in its checkout asks for a Loom call, and the plugin's
-    skill listing and the tool names already say what the index is for."""
+    recalled memories beside the prompt. The text asks for no first call: the
+    plugin's prompt hook has searched the index with the prompt and put its pointers
+    beside it, so a call asked for here is one more request for what the session
+    holds. A connection that lists one plane (``schema_profile``, the URL's own
+    value) gets that plane's sentence alone. A connection that asks for its schemas
+    on demand and is given none upfront (`loads_on_demand`) gets no sentence about
+    the code tools, so in code mode it gets no text: the plugin's skill listing and
+    the tool names already say what the index is for."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
-    upfront = upfront_ops(toolset, schema_profile)
-    quiet = loads_on_demand(schema_profile) and not upfront
-    code = "" if quiet else _plugin_code_sentence(tool, upfront)
+    quiet = loads_on_demand(schema_profile) and not upfront_ops(toolset, schema_profile)
+    code = "" if quiet else _PLUGIN_CODE_SENTENCE
     if plane == "code":
         return name_ops_for_toolset(code, toolset, schema_profile)
     save = tool["memory.set"]
@@ -655,20 +663,6 @@ def _plugin_instructions(
             else " This token can read no namespace."
         )
     return name_ops_for_toolset(text, toolset, schema_profile)
-
-
-def _plugin_code_sentence(tool: dict[str, str | None], upfront: set[str]) -> str:
-    """A plugin connection's sentence about the code tools. It asks for a first call
-    only to a tool whose schema the listing loads upfront: a deferred one costs the
-    client a tool-search request before the call. With none loaded upfront it asks
-    for no first call."""
-    local = "local tools for edits, tests, Git and working-copy changes."
-    first = [
-        ref for name, ref in tool.items() if name.startswith("code.") and name in upfront and ref
-    ]
-    if not first:
-        return f"Loom's code tools search and read unchanged indexed code and tests; use {local}"
-    return f"Use {' or '.join(first)} first for unchanged indexed code and tests, {local}"
 
 
 def _coding_workspace_line(defaults: dict[str, Any] | None) -> str:

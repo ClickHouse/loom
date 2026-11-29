@@ -611,8 +611,8 @@ def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
     assert {"loom_search", "loom_memory_set", "loom_op"} <= names - code_only
     compact = {t["name"]: t for t in _listing("coding", False, "compact")}
     upfront = [t for t in bound if t.get("_meta", {}).get("anthropic/alwaysLoad")]
-    # the pre-edit read and the literal search, and the call the plugin's instruction
-    # block names as a task's first code lookup (lib/agent-instructions.mjs)
+    # the pre-edit read and the literal search, and the search a plugin that does not
+    # load on demand may be asked for first by its project's instruction block
     assert {t["name"] for t in upfront} == {
         "loom_code_edit_context",
         "loom_code_grep",

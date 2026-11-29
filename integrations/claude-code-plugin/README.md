@@ -25,14 +25,14 @@ rest of the routing; a server that does not know
 the profile answers with its default listing), and its `headersHelper`
 (`bin/loom-mcp-headers.mjs`) sends `Authorization: Bearer <token>` from
 `~/.loom/config.json`, then `~/.loom/token`
-([where the token is read](#where-the-token-is-read)). The helper also sends `X-Loom-Code-Scope: org/namespace` — the repository this checkout resolved to (the shunt's cache, else one bounded lookup) — and the server applies it to every `loom_code_*` call that names no namespace, so the model cannot land on the deployment's default repository by forgetting the primer's scope line. `LOOM_MCP_CODE_SCOPE=off` disables it. In a project whose instruction file holds no instruction block (`/loom:loom-setup` writes it, [Setup](#setup)), the helper also sends `X-Loom-Tool-Loading: on-demand`: nothing there asks the agent for a Loom call, so the server loads no tool schema up front and the session finds the tools through tool search. An entry in memory mode, which loads none up front, sends no such header.
+([where the token is read](#where-the-token-is-read)). The helper also sends `X-Loom-Code-Scope: org/namespace` — the repository this checkout resolved to (the shunt's cache, else one bounded lookup) — and the server applies it to every `loom_code_*` call that names no namespace, so the model cannot land on the deployment's default repository by forgetting the primer's scope line. `LOOM_MCP_CODE_SCOPE=off` disables it. The helper also sends `X-Loom-Tool-Loading: on-demand`: nothing asks the agent for a first Loom call, since the prompt hook brings the index's pointers with the prompt, so the server loads no tool schema up front and the session finds the tools through tool search. An entry in memory mode, which loads none up front, sends no such header.
 
 `coding` is the coding-agent toolset: 23 tools (save /
 revise / read / delete, the working-memory scratchpad, `context.pack`, the
 eight code tools, the ranged read and the pre-edit context, the duplicate
 check, bisect candidates, PR check and blast
 radius, `loom_search`, `loom_activate`, `loom_op`), about 6k
-tokens per `tools/list` in the plugin's compact shapes, of which a session in a project that holds the instruction block loads three code tools up front (the pre-edit read, the literal search, and `loom_code_search`, the call the block names) and a session in any other project loads none; every other op runs through `loom_op {op, arguments}`. The
+tokens per `tools/list` in the plugin's compact shapes, of which a session loads none up front; every other op runs through `loom_op {op, arguments}`. The
 `mode` plugin setting narrows the listing to one plane ([modes](#modes)). A session that wants another roster, such as the tracker plane, mounts a second MCP entry on it (`?toolset=tracker`). See
 [MCP clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
@@ -319,11 +319,11 @@ stored by Claude Code (keychain where available) and reaches the hooks as an
 environment variable ([where the token is read](#where-the-token-is-read)).
 
 Then set Loom up in each repository: run `/loom:loom-setup` in a session
-there. It writes a short block into the repository's `CLAUDE.md` naming
-`loom_code_search` as the first code lookup (`AGENTS.md` where `CLAUDE.md`
-imports it), and `/loom:loom-setup --remove` takes it out. Without that block
-the agent rarely searches the index: it follows its project's instruction
-file, not a tool listing. Memory needs no line, since the hooks put it in the
+there. It writes a short block into the repository's `CLAUDE.md` (`AGENTS.md`
+where `CLAUDE.md` imports it): Loom's pointers arrive with a prompt, and
+`loom_code_search` is for a task they do not cover. `/loom:loom-setup --remove`
+takes it out. Without that block the agent rarely searches the index: it
+follows its project's instruction file, not a tool listing. Memory needs no line, since the hooks put it in the
 session, so setup writes nothing in `memory` [mode](#modes) or in a checkout
 no index holds. A session in a checkout without the block says so in one
 line, once a day (`LOOM_SETUP_LINE=off` drops it), and `/loom:loom-status`
@@ -579,7 +579,7 @@ Eight skills ship with the plugin and load on their triggers:
 | `improve-loom-for-my-repo` | end of a session in which loom's code tools missed                                                                                                                                       | turns this session's transcript into reproducible findings for the maintainers                                                                                                                                                                                               |
 | `loom-status`              | a loom tool answers "unauthenticated" or empty for something the user says was saved; the primer did not appear; "is loom working?"; a hook says it found no Node                        | read-only checks in order — the hook runtime (`ensure-node.sh --check`), the packaged client check (`bin/loom-client-status.mjs`: server, token, where the token came from, auth, writer grant, stranded captures), plugin and MCP registration — and the one cause and fix  |
 | `loom-optimize`            | "optimize my loom namespace", "audit memory", "my memory search is bad"; a mentor hint naming rows to rework                                                                             | runs `namespace.audit`, writes a plan the owner approves, reworks rows with `memory.move` so every old key stays readable through a redirect; retires nothing                                                                                                                |
-| `loom-setup`               | only when the user runs `/loom:loom-setup` (Codex: an explicit "set Loom up in this repository" or "remove the Loom block"); a line saying the block is missing is not a request         | writes, updates or removes the instruction block in the repository's `CLAUDE.md` (`bin/loom-setup.mjs`), which names `loom_code_search` as the first code lookup                                                                                                             |
+| `loom-setup`               | only when the user runs `/loom:loom-setup` (Codex: an explicit "set Loom up in this repository" or "remove the Loom block"); a line saying the block is missing is not a request         | writes, updates or removes the instruction block in the repository's `CLAUDE.md` (`bin/loom-setup.mjs`), which says that Loom's pointers arrive with a prompt                                                                                                                |
 | `loom-session`             | only an explicit "save this session", "hand this off", "resume", "where was I on this branch"; a brief the primer mentions is not a request                                              | loads a session brief with what moved in the checkout since it was saved (`bin/loom-brief.mjs get`), or saves one the agent writes from its own context — goal, status, decisions and why, dead ends, done, next steps, files, rules, pointers                               |
 | `loom-mentor`              | a hint (a result's `hint`, or a "Loom mentor" line) names a plane or op you do not know how to use; "what can loom do", "am I using loom well" (a hint that names its op needs no skill) | the situation → plane → op table for every plane (code index, tracker record, documents, records, working memory, offload, graph, runs, decisions, procedures, duplicates, conflicts, bisect), what each hint code means and what to do, and `mentor.brief` for the evidence |
 

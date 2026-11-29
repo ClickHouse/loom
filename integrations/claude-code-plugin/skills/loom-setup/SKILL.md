@@ -4,19 +4,19 @@ description: >
   Use only when the user asks to set Loom up in this repository, or to add,
   update or remove Loom's instruction block. In Claude Code the user runs it
   as /loom:loom-setup; a line saying the block is missing is not a request.
-  Writes the short block that makes the agent search Loom's code index first
+  Writes the short block that says how Loom's code index reaches a session
   into CLAUDE.md (AGENTS.md under Codex). NOT for a Loom that is quiet for
   another reason (loom-status).
 disable-model-invocation: true
 ---
 
-# loom-setup — make this repository's agent search Loom's code index
+# loom-setup — write Loom's instruction block
 
 An agent follows its project's instruction file and rarely calls a tool on
 the strength of a tool listing. Setup writes one short block, between two
-markers, naming `loom_code_search` as the first code lookup. It changes
-nothing outside the markers, creates the file when there is none and calls
-no server.
+markers: Loom's pointers arrive with a prompt, and `loom_code_search` is
+for a task they miss. It changes nothing outside the markers, creates the
+file when there is none and calls no server.
 
 Run it from the repository; add `--remove` when the user asked to take the
 block out:

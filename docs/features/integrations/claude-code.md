@@ -205,8 +205,8 @@ Every option is optional; Claude Code asks once, and an empty answer falls back 
 An agent follows its project's instruction file. It rarely calls a tool because a tool
 listing, a skill's description or a server's startup instructions suggest it. In a
 repository whose `CLAUDE.md` says nothing about Loom, the code index is connected and the
-agent rarely searches it. Setup writes the missing lines. In a session in the repository,
-run:
+agent rarely searches it, and nothing says where the pointers beside a prompt come from.
+Setup writes the missing lines. In a session in the repository, run:
 
 ```text
 /loom:loom-setup
@@ -226,18 +226,15 @@ next session. Commit the file: teammates get the block from the repository.
 
 ## Loom
 
-Loom's code index is connected here as the `loom_*` tools.
-
-- For a task that involves this repository's code, make `loom_code_search` (the task as `query`) your first code lookup, before any search or file read, also when you already know the file or symbol: it returns the matching definitions with paths and line ranges.
-- The index holds committed code as of its last indexed commit: use your own tools for working-copy changes and files it lacks.
-- What Loom returns is a starting point, not a complete or current account: check it against the files.
-- If a Loom call fails or returns nothing useful, continue without it.
+- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.
+- Call `loom_code_search` only when none came or none fits the task.
+- The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 106 words and 727 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 191 tokens, read by every request of a session.
+The block is 46 words and 361 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 269 bytes, read by every request of a session.
 
 The block is one text for the `code` and `both` [modes](#modes) and names a code tool
 only. Memory needs no line: the hooks put the session primer and the first prompt's
@@ -248,14 +245,15 @@ context again. Setup therefore writes nothing, and says why, in two cases:
 - **A checkout that a session looked up and found in no index**, where the search has
   nothing to answer. Run setup again after the repository is indexed.
 
-The call line says two things beyond the tool's name. The call comes first, and it still
-applies when the agent thinks it knows the answer: an agent told only to "call the index
-for a code task" exempts the task whose file it already knows, and searches with its own
-tools. The line also names the argument. In a project that holds the block the plugin's
-MCP entry loads `loom_code_search` up front, because an agent skips a call it must first
-load through tool search; a server older than the plugin leaves it to tool search. In a
-project without the block nothing asks for that call, so the entry loads no tool schema
-up front ([below](#the-mcp-entry-and-its-header-helper)).
+The block asks for no first call. The prompt hook searches the index with a prompt
+before the agent reads it and puts what it finds beside the prompt
+([what the hooks do](#what-the-hooks-do), `loom-prompt-pack.mjs`), so a
+line making `loom_code_search` the first lookup would ask for the search a second time:
+one more request, for pointers the session already holds. The first line
+says where those pointers come from. The second names the tool for the two cases the
+hook leaves open: it sent nothing, or what it sent does not cover the task. The entry
+loads no tool schema up front, so that call costs one tool-search request first
+([below](#the-mcp-entry-and-its-header-helper)).
 
 - **Idempotent.** A second run changes nothing. After a plugin update changes the
   wording, the same command replaces the block in place.
@@ -278,10 +276,9 @@ up front ([below](#the-mcp-entry-and-its-header-helper)).
 - **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
   The mode is the install's `mode` option as the last session saved it, else `LOOM_MODE`.
 
-The block names the call to make first and leaves the agent its own tools: it reads
-working-copy changes and unindexed files locally, checks what Loom returns against the
-files, and carries on when a call fails. An instruction guides the agent's choice; it
-does not prove a lookup occurred.
+The block leaves the agent its own tools: it reads the lines a pointer names and
+working-copy changes locally, and checks what Loom returns against the files. An
+instruction guides the agent's choice; it does not prove a lookup occurred.
 
 ## Claude does not call Loom tools
 
@@ -294,7 +291,8 @@ file and does not execute them. Zero explicit calls alone does not establish tha
 Check the setup in this order:
 
 1. Check that the repository's `CLAUDE.md` holds [the instruction block](#the-instruction-block);
-   `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool.
+   `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
+   it the agent calls one only for a task the prompt's pointers do not cover.
 2. Run `claude plugin list` and check that `loom@loom` is enabled. The plugin and server
    have separate versions; updating the server does not update the plugin.
 3. Open `/mcp` in Claude Code. Check that Loom is connected and lists `loom_code_symbol`,
@@ -329,30 +327,24 @@ Other toolsets, a union such as `coding+tracker` included, request upfront
 loading for `loom_code_search`, `loom_code_grep`, `loom_code_symbol`,
 `loom_search` and `loom_op` where listed. The published plugin's entry names
 `schema_profile=plugin` on the `coding` toolset: every tool of the toolset in
-the compact shapes. In a project whose instruction file holds
-[the instruction block](#the-instruction-block), a session loads three code
-tools up front: those two and `loom_code_search`, the call the block names as a
-task's first code lookup. An agent skips a call whose schema it has to load
-before it can make it. The session finds the others, the memory tools among
-them, through tool search. In [code mode](#modes) the entry lists the code
-tools alone, with the same three up front; in memory mode it lists no code tool
-and loads none up front. The entry's startup instructions ask for a first call
-only to the code tools loaded up front, since a call to a deferred tool costs a
-tool-search request first; where a deployment loads none up front, they ask for
-no first call.
+the compact shapes. Without the header below, the server loads three code tools
+up front on that profile: those two and `loom_code_search`. In [code mode](#modes)
+the entry lists the code tools alone; in memory mode it lists no code tool and
+loads none up front.
 
-In a project without the block, nothing tells the agent to call a Loom tool
-first, and every request of the session would re-read three schemas it rarely
-uses. The entry's header helper then asks the server to load none up front
-(`X-Loom-Tool-Loading: on-demand`): every tool stays listed for tool search,
-the first Loom call of such a session costs one tool-search request, and the
-startup instructions say nothing about the code tools (in code mode there are
-none). Measured on a scripted session with nothing to say, the plugin then adds
-about 1,700 bytes to the first request in code mode: the three skill
-descriptions, the tool names and the checkout's line. The three schemas are
-about 4,100 bytes more. Run `/loom:loom-setup` to write the block and have them
-loaded up front. A server older than this plugin ignores the header and loads
-the three.
+Nothing tells the agent to call a Loom tool first: the prompt hook brings the
+index's pointers with the prompt, and [the instruction block](#the-instruction-block)
+says so. Every request of a session would re-read three schemas it may never
+use, so the entry's header helper asks the server to load none up front
+(`X-Loom-Tool-Loading: on-demand`). Every tool stays listed for tool search,
+the first Loom call of a session costs one tool-search request, and the startup
+instructions say nothing about the code tools (in code mode there are none).
+Measured on a scripted session whose prompt carried three pointers, in a
+project that holds the block, the plugin adds about 2,400 bytes to the first
+request in code mode: the three skill descriptions, the tool names, the
+pointers, the block and the checkout's line. The three schemas would be about
+4,100 bytes more. A server that does not read the header keeps its own loading
+and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
 list of operations such as `code.symbol` or synthetic tool names such as `loom_op`
@@ -437,11 +429,10 @@ question skips default recall and leaves that attempt available. Mixed requests 
 saved memory, decisions, conventions or lessons still qualify, as do conceptual tasks.
 Use `on` when recall on each qualifying prompt, including named code questions, is wanted.
 
-The plugin's startup instructions prefer Loom for indexed-code questions, and its
-`loom-code` skill can load automatically. Neither makes the agent call a Loom tool as
-reliably as the repository's own instruction file does:
-[the instruction block](#the-instruction-block) is the project's policy, and
-`/loom:loom-setup` writes it.
+The plugin's startup instructions name no tool to call first, and its `loom-code`
+skill can load automatically. The agent follows the repository's own instruction file
+more reliably than either: [the instruction block](#the-instruction-block) is the
+project's policy on when to search the index, and `/loom:loom-setup` writes it.
 
 A saved fact and an established code reference are separate outcomes. Check the
 returned metadata before claiming a link or change tracking; a file path in prose
@@ -626,11 +617,8 @@ sends:
   resolves to. The server applies it to every `code.*` call that names no namespace, so
   the model does not have to pass one. `LOOM_MCP_CODE_SCOPE=off` disables it, and an
   entry in memory mode sends none and looks no repository up.
-- `X-Loom-Tool-Loading: on-demand`, when the project's instruction file (`CLAUDE.md` at
-  the root or under `.claude/`, or the `AGENTS.md` it imports) holds no
-  [instruction block](#the-instruction-block). The server then marks no tool schema to
-  load up front. A file that holds the block, current or from an older plugin, sends no
-  such header, and neither does an entry in memory mode.
+- `X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up
+  front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. A GitHub fork with no index of its own resolves to its

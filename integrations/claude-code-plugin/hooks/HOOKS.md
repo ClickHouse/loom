@@ -276,18 +276,16 @@ record: the run and its usage counters.
   the checkout resolved to an indexed one, and its URL names the `coding`
   toolset, the `plugin` profile and the `mode` option. That profile's startup
   instructions say how to route a lookup, so the checkout is one line (the
-  code namespace, the fetch time of a stalled mirror, the memory tag). In a
-  project whose instruction file holds no Loom block (`instructionStatus` in
-  lib/agent-instructions.mjs: CLAUDE.md at the root or under `.claude/`, or
-  the AGENTS.md it imports) the helper also sends the header
-  `X-Loom-Tool-Loading: on-demand`. Nothing there asks the agent for a Loom
-  call, so the server marks no tool schema to load up front and its startup
-  instructions say nothing about the code tools (in code mode there are
-  none); every tool stays listed for the client's tool search, and the
-  primer is the same line. A file that holds the block, current or
-  outdated, sends no such header and keeps the three code schemas loaded.
-  The header needs a server that reads it: an older one loads the three in
-  every project. An entry in memory mode sends none. The
+  code namespace, the fetch time of a stalled mirror, the memory tag). The
+  helper also sends the header `X-Loom-Tool-Loading: on-demand`. Nothing
+  asks the agent for a first Loom call (loom-prompt-pack brings the index's
+  pointers with the prompt, and the instruction block says so), so the
+  server marks no tool schema to load up front and its startup instructions
+  say nothing about the code tools (in code mode there are none); every tool
+  stays listed for the client's tool search, and the first Loom call of a
+  session costs one tool-search request. The header needs a server that
+  reads it: an older one keeps its own loading and its own startup
+  instructions. An entry in memory mode sends none. The
   tag is one short instruction to save memory about the repository with it:
   the server adds the tag to a save only on a bound connection, and the hook
   cannot see whether the helper sent the header, so the model is told to pass

@@ -31,7 +31,7 @@ if (args.some((a) => a !== "--remove")) {
   process.stderr.write("usage: loom-setup.mjs [--remove]\n");
   process.exitCode = 2;
 } else if (reason) {
-  process.stdout.write(`loom: ${reason}, so there is no first call to name: nothing written\n`);
+  process.stdout.write(`loom: ${reason}: nothing written\n`);
 } else {
   try {
     const { file, action } = applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove });
