@@ -352,7 +352,8 @@ record: the run and its usage counters.
   whatever hangs: the script ends its process by then, and the launcher
   stops waiting for its answer);
   40 per session; and none after three the server did not answer. A file
-  past those bounds, or whose lookup was not answered, stays unseen, so its
+  past those bounds, whose lookup was not answered, or whose answer came
+  after the launcher stopped waiting for it, stays unseen, so its
   next read or its edit asks. The block's size is the server's: rows other
   than decisions and constraints within LOOM_FILE_CONTEXT_TOKENS (300), and
   decisions and constraints whole up to the server's

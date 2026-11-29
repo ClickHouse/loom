@@ -1090,8 +1090,10 @@ let shared = null;
  * `waits` is given by a caller that prints the answers: how long (ms) each
  * script's answer is waited for, by its place in `urls`, a second short of
  * the process's exit for a script with no wait of its own. A script still
- * running by then has no answer, and the others keep theirs. Without
- * `waits` every main runs to its end, or to the exit.
+ * running by then has no answer, and the others keep theirs. Each main is
+ * called with a signal that is aborted then: a main that records what its
+ * answer showed reads it, since it runs on while another holds the process.
+ * Without `waits` every main runs to its end, or to the exit.
  */
 export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
@@ -1110,12 +1112,17 @@ export async function runHooksTogether(raw, urls, payload, waits) {
     }
   }
   const run = async ({ main, script, waitMs }) => {
+    const wait = new AbortController();
     let timer;
     const late = new Promise((_, reject) => {
-      if (waitMs) timer = setTimeout(() => reject(new Error(`no answer within ${waitMs} ms`)), waitMs);
+      if (!waitMs) return;
+      timer = setTimeout(() => {
+        wait.abort();
+        reject(new Error(`no answer within ${waitMs} ms`));
+      }, waitMs);
     });
     try {
-      return await Promise.race([main(), late]);
+      return await Promise.race([main(wait.signal), late]);
     } catch (e) {
       // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);

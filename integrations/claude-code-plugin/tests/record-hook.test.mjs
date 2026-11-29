@@ -432,15 +432,16 @@ test("after a shell command one hook prints the file's memory and its tests line
   }
 });
 
-/** Environment in which a request for `op` does not end at its bound: what
- *  a script's own bounds do not cover. */
-function unboundedOp(box, op) {
+/** Environment in which a request for one of `ops` does not end at its
+ *  bound: what a script's own bounds do not cover. */
+function unboundedOp(box, ...ops) {
   const preload = path.join(box.dir, "unbounded-op.cjs");
   fs.writeFileSync(
     preload,
     `const real = globalThis.fetch;
+     const unbounded = ${JSON.stringify(ops.map((op) => `/v1/${op}`))};
      globalThis.fetch = (url, init) =>
-       real(url, String(url).endsWith(${JSON.stringify(`/v1/${op}`)}) ? { ...init, signal: undefined } : init);\n`,
+       real(url, unbounded.some((op) => String(url).endsWith(op)) ? { ...init, signal: undefined } : init);\n`,
   );
   return { NODE_OPTIONS: `--require ${preload}` };
 }
@@ -751,6 +752,35 @@ async function slowLoom({ replies = {}, delays = {} } = {}) {
     },
   };
 }
+
+test("a file whose memory comes after the hook stopped waiting for it is asked about again at its next read", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after the two seconds the hook waits for it, while
+  // the test gate still holds the process for its own answer.
+  const delays = { "memory.for_file": 2300, "code.test_gate": 2800 };
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE, "code.test_gate": TEST_GATE }, delays });
+  const read = payload("PostToolUse", box, { session_id: "late", tool_input: { command: "cat src/a.py" } });
+  try {
+    const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file", "code.test_gate"));
+    const late = await runLauncher(["PostToolUse"], hookEnv, read);
+    assert.equal(late.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
+    assert.match(context(late), /tests\/test_a\.py/);
+    assert.doesNotMatch(context(late), /f stays pure/);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    // The session was not shown the memory, so the file is not one it has seen.
+    delays["memory.for_file"] = 0;
+    const next = await runLauncher(["PostToolUse"], env(box, loom.url), read, {
+      script: path.join(root, "hooks", "loom-file-context.mjs"),
+    });
+    assert.equal(next.stderr, "");
+    assert.match(next.stdout, /f stays pure/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
 
 test("the recall has the request bound: one that answers after the pointers' bound still arrives", async () => {
   const box = sandbox();
