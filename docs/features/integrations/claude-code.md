@@ -524,8 +524,9 @@ file's token to localhost and the primer says so.
 (`LOOM_PROJECT_NAME` overrides it). With the default `LOOM_PROJECT_SCOPE=tag`, every
 project writes to one namespace and each row carries a `project:<name>` tag.
 `LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
-carry `repo:<id>`, a hash of the normalised `origin` URL (`LOOM_REPO_REMOTE` overrides
-the remote), and the file-context hook asks by the checkout's `repo:` tags (the
+carry `repo:<id>`, a hash of a remote's normalised URL: the remote the checkout's index
+matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOTE`
+overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
 file memory.

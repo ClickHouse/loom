@@ -260,7 +260,7 @@ const FOR_FILE_TAGS_MAX = 16;
 /** The ids a row written from this checkout can carry as `repo:<id>`: the scope's
  *  and each remote's. The scope's id is one remote's, and which one moves with
  *  the shared cache entry (resolveRemote: the indexed match while one is cached,
- *  else `upstream`, else `origin`), so a row carries the id of the moment it was
+ *  else `upstream`, else `origin`, else the first), so a row carries the id of the moment it was
  *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository. */
 export function checkoutRepoIds(scope, cwd) {
   if (!scope.repo) return [];

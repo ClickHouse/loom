@@ -12,9 +12,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkoutRepoIds, forFileBody } from "../lib/file-context.mjs";
-import { repoIdentity } from "../lib/loom-client.mjs";
+import { repoIdentity, resolveScope } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
 const ACME = "https://github.com/acme/app.git";
@@ -23,8 +23,8 @@ const FORK = "https://github.com/someone/app.git";
 const tagOf = (remote) => `repo:${repoIdentity(remote).id}`;
 
 /** A folder `<base>/<name>` holding README.md: a checkout with one commit when
- *  `remote` is not null (and that remote as `origin` when it is a URL). */
-function folder(base, name, remote) {
+ *  `remote` is not null (and that remote as `remoteName` when it is a URL). */
+function folder(base, name, remote, remoteName = "origin") {
   const dir = path.join(base, name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "README.md"), "# app\n");
@@ -33,7 +33,7 @@ function folder(base, name, remote) {
   git("init", "-q");
   git("add", ".");
   git("commit", "-qm", "c");
-  if (remote) git("remote", "add", "origin", remote);
+  if (remote) git("remote", "add", remoteName, remote);
   return dir;
 }
 
@@ -238,6 +238,59 @@ test("the repository id moving with the cached index match does not hide the che
           srv.close();
         }
       }
+    }
+  });
+});
+
+test("a checkout whose remotes are named neither origin nor upstream is asked for by its repository", async () => {
+  await withDirs(async (base, tmp) => {
+    const acme = folder(base, "one/app", ACME, "github");
+    const other = folder(base, "two/app", OTHER, "github");
+    // What a session in one/app writes: the scope's tags.
+    const written = withTmpdir(tmp, () => resolveScope(acme).tags);
+    assert.deepEqual(written, ["project:app", tagOf(ACME)]);
+    const srv = await loom([{ path: "README.md", tags: written }]);
+    try {
+      assert.match(await hook(acme, tmp, srv.url, "PreToolUse", edit(acme)), /anchored to README\.md/);
+      assert.equal(await hook(other, tmp, srv.url, "PreToolUse", edit(other)), "", "another repository's row");
+      assert.deepEqual(
+        srv.bodies.map((b) => b.tags),
+        [[tagOf(ACME)], [tagOf(OTHER)]],
+      );
+    } finally {
+      srv.close();
+    }
+    // With several such remotes the scope's is the first in `git remote` order,
+    // the order the index lookup tries them in, and the request names each.
+    execFileSync("git", ["remote", "add", "backup", FORK], { cwd: acme });
+    assert.deepEqual(
+      withTmpdir(tmp, () => resolveScope(acme).tags),
+      ["project:app", tagOf(FORK)],
+    );
+    const both = await loom([{ path: "README.md", tags: written }]);
+    try {
+      const call = { ...edit(acme), session_id: "two-remotes" };
+      assert.match(await hook(acme, tmp, both.url, "PreToolUse", call), /anchored to README\.md/);
+      assert.deepEqual(both.bodies[0].tags, [tagOf(FORK), tagOf(ACME)]);
+    } finally {
+      both.close();
+    }
+  });
+});
+
+test("a row written while the lookup of an index matched by another remote was unanswered is served once it answers", async () => {
+  await withDirs(async (base, tmp) => {
+    const dir = folder(base, "app", ACME, "github");
+    cacheEntry(dir, tmp, UNANSWERED);
+    const written = withTmpdir(tmp, () => resolveScope(dir).tags);
+    assert.deepEqual(written, ["project:app", tagOf(ACME)], "the repository's id in every cache state");
+    const srv = await loom([{ path: "README.md", tags: written }]);
+    try {
+      cacheEntry(dir, tmp, { indexed: true, repo: "acme/app", matchedVia: "remote:github" });
+      assert.match(await hook(dir, tmp, srv.url, "PreToolUse", edit(dir)), /anchored to README\.md/);
+      assert.deepEqual(srv.bodies[0].tags, [tagOf(ACME)]);
+    } finally {
+      srv.close();
     }
   });
 });
