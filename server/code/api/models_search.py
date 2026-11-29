@@ -279,7 +279,7 @@ class CodeSearchOutput(_LessonsOut):
     # query does not read as a bug report, the namespace is over its LLM cap, the
     # request's budget left the call no time, the call failed or its word had no
     # candidate to be about, several namespaces were searched), when the window served
-    # another unit first than the pick's first (a history anchor, `exclude_unit_ids`,
+    # another unit first than the pick handed on (a history anchor, `exclude_unit_ids`,
     # `min_fan_in`, `sort_by: "fan_in"`), and on a later page of a cursor.
     pick_confidence: Literal["", "high", "medium", "low"] = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and

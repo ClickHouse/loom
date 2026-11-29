@@ -710,9 +710,10 @@ word for how sure it is:
   its first pick is a definition the fix changes, `medium` when one of its picks
   probably is, `low` when probably none is. A caller that sends the results on only
   when the word is `high` sends fewer lists and fewer wrong ones. The word is of the
-  model's first pick served first: a reply whose first result is another unit (a
-  history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
-  `sort_by: "fan_in"`) carries none, and neither does a later page of a cursor.
+  ranking the pick handed on, its first pick first: a reply whose first result is
+  another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
+  `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later
+  page of a cursor.
 - **It is off unless the deployment names a model.** `LOOM_CODE_SEARCH_PICK_MODEL` is
   empty by default, and the request then gets the ranking as it is, as does a query
   that does not read as a bug report and an LLM-free read. The deployment's default

@@ -124,10 +124,10 @@ async def _order_window(
             work["saturation_moved"] = moved
             saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
 
-    # The listwise pick's word is of its first pick, the first unit handed in: a window
-    # that serves another unit first (an anchor, the seen-set, the fan-in floor or order)
-    # carries no word.
-    if result.pick_confidence and st.reranked and (not ranked or ranked[0].unit_id != first):
+    # The listwise pick's word is of the ranking it handed in, its first pick first: a
+    # window that serves another unit first (an anchor, the seen-set, the fan-in floor or
+    # order) carries no word.
+    if result.pick_confidence and (not ranked or ranked[0].unit_id != first):
         result.pick_confidence = ""
 
     # Cursor offsets must address the order used for the served page.

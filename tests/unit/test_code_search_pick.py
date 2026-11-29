@@ -183,6 +183,12 @@ def test_a_window_that_serves_another_unit_first_carries_no_word() -> None:
     # a later pick dropped: the first pick is still the first result
     result = _search(_picks(2, 1), rerank_endpoint="builtin:pick", exclude_unit_ids=["a2"])
     assert _page(result)[0] == "a3" and result.pick_confidence == "high"
+    # a word with no pick is of the ranking as the pick left it, first unit first
+    low = _picks(confidence="low")
+    result = _search(low, rerank_endpoint="builtin:pick", exclude_unit_ids=["a1"])
+    assert _page(result)[0] == "a2" and result.pick_confidence == ""
+    result = _search(low, rerank_endpoint="builtin:pick", exclude_unit_ids=["a2"])
+    assert _page(result)[0] == "a1" and result.pick_confidence == "low"
 
 
 def test_a_budget_shorter_than_a_model_call_skips_the_pick() -> None:
