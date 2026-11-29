@@ -594,8 +594,47 @@ async def test_count_only_counts_what_the_listing_would_list(monkeypatch):
     assert count_params["p"] == "lesson_" and count_params["tags"] == ["deploy"]
 
 
-def test_count_only_refuses_a_ready_filter_it_cannot_apply() -> None:
+async def test_count_only_refuses_a_ready_filter_in_the_handler(monkeypatch):
+    from server.core import errors
     from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
 
-    with pytest.raises(ValidationError, match="count_only"):
-        MemoryProposalsInput(org="o", namespace="n", count_only=True, only="ready")
+    def no_client():
+        raise AssertionError("the refusal reads nothing")
+
+    monkeypatch.setattr(proposals_ops, "get_client", no_client)
+    # The model takes the pair, so the transports run the grant check before this refusal.
+    inp = MemoryProposalsInput(org="o", namespace="n", count_only=True, only="ready")
+    with pytest.raises(errors.ValidationError, match="count_only"):
+        await proposals_ops.handle_memory_proposals(inp)
+
+
+def test_count_only_with_ready_is_refused_after_the_grant_check_on_both_transports(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.transport.mcp_call as mcp_call
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from server.transport import http as http_mod
+    from tests.unit.mcp_probe import serve_probe
+
+    tokens = serve_probe(monkeypatch)["tokens"]
+    op = OPERATIONS_BY_NAME["memory.proposals"]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    http = TestClient(app)
+
+    async def authorize(_op: Any, auth: Any, *_a: Any, **_k: Any) -> None:
+        if auth.subject == "intruder":
+            raise PermissionError("not a member")
+
+    monkeypatch.setattr(gates, "authorize", authorize)
+    body = {"org": "acme", "namespace": "team", "count_only": True, "only": "ready"}
+    for who, code in (("intruder", "AUTH_INSUFFICIENT"), ("alice", "VALIDATION_FAILED")):
+        r = http.post("/v1/memory.proposals", json=body, headers={"Authorization": f"Bearer {who}"})
+        assert r.json()["detail"]["code"] == code, r.text
+        params = {"name": op.mcp_tool_name, "arguments": dict(body)}
+        out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens[who]))
+        assert out["result"]["structuredContent"]["code"] == code, out

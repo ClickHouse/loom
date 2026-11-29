@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where
@@ -59,6 +60,9 @@ async def _pending_count(ch: Any, input: MemoryProposalsInput) -> int:
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
 
+    # Checked here, after the namespace grant, so a caller outside it is refused first.
+    if input.count_only and input.only:
+        raise ValidationError("count_only counts every pending proposal; leave `only` empty")
     ch = get_client()
     if input.count_only:
         return MemoryProposalsOutput(total=await _pending_count(ch, input))

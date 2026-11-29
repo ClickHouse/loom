@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from server.memory.domain.proposal_policy import ProposalPolicy
 
@@ -34,12 +34,6 @@ class MemoryProposalsInput(BaseModel):
     # Answer only `total`, the exact number of pending proposals that match prefix and
     # tags, with no proposal, graded count or policy read; default off.
     count_only: bool = False
-
-    @model_validator(mode="after")
-    def _count_has_no_verdict(self) -> MemoryProposalsInput:
-        if self.count_only and self.only:
-            raise ValueError("count_only counts every pending proposal; leave `only` empty")
-        return self
 
 
 class MemoryProposal(BaseModel):
