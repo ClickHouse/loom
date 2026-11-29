@@ -789,8 +789,9 @@ again from its new text:
   `changed` state and its `changed_since`. The memory's text names the right place, and
   every read still says its code changed since it was written. Whether the claim still
   holds is the `revise` policy's question: the link stays due for it, and the judge reads
-  the revised claim. The link names its own place as the one the text was written
-  against, so no read adds a `code moved` clause.
+  the revised claim. A `suggestion` the judge made for the text as it was is dropped,
+  since it spells the old name, and its link is due again. The link names its own place
+  as the one the text was written against, so no read adds a `code moved` clause.
 - A definition whose text changed as it was renamed was followed on a close text, or
   with its class, and not token for token. Its memory keeps its text
   (`old_name_still_defined`) when another definition on the indexed trunk bears the old
@@ -823,9 +824,11 @@ one). A memory it left, or one whose link already read `moved` under a build tha
 revises no text ([rule 67](../architecture/rolling-upgrades.md#the-rules)), is taken
 up again then and revised if nothing holds it any more. A memory whose link reads
 `changed` at its new place is taken up when the link lands there, and again when it
-moves on. Until then it stays listed, and a principal may apply the edit. The edits the
-report lists are for a `moved` link only. `memory.update` makes the links again from the
-new text, and a link made again reads `fresh`; it also keeps `files`. So a memory with a
+moves on; a recheck made inside a `code.refresh` call leaves it due until the worker's
+pass has read it. A link the judge already read against the code it is at is not judged
+again for that. Until then it stays listed, and a principal may apply the edit. The edits
+the report lists are for a `moved` link only. `memory.update` makes the links again from
+the new text, and a link made again reads `fresh`; it also keeps `files`. So a memory with a
 `changed` link beside the `moved` one, or with the old path in `files`, is listed with a
 reason (`link_not_settled`, `named_in_files`), and one whose only followed link reads
 `changed` is listed under `code_links_stale`. The report writes nothing: to apply an edit,
@@ -843,7 +846,7 @@ first of these reasons that applies:
 | Reason                   | The memory                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `not_text`               | has a value that is not one string.                                                                                                                                                                                                                                                                                                                                                                             |
-| `link_not_settled`       | has a link that is pending, `unresolved` or `missing`, a `changed` link to a file, or a link hashed under older fingerprint rules. In the report, also any `changed` link and one its renamed class carried: only the link pass keeps such a link as it is under the revised text.                                                                                                                             |
+| `link_not_settled`       | has a link that is pending, `unresolved` or `missing`, a `changed` link to a file, or a link hashed under older fingerprint rules. In the report, also any `changed` link and one its renamed class carried: only the link pass keeps such a link as it is under the revised text.                                                                                                                              |
 | `incomplete`             | names more code than the link caps keep.                                                                                                                                                                                                                                                                                                                                                                        |
 | `overloaded`             | is linked to a definition the index numbers among several of one name.                                                                                                                                                                                                                                                                                                                                          |
 | `quoted_or_literal`      | holds the old name or path in a fenced block, a URL, a quoted string or a backticked span that is more than one name.                                                                                                                                                                                                                                                                                           |

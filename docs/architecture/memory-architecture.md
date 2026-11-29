@@ -1228,7 +1228,8 @@ The pass then links the memory again from the revised text. A link to a definiti
 text changed is not made again, which would read `fresh` against the code as it is now:
 it is written under the revised text with the baseline, the `changed` state and the
 `changed_since` it had, so the name in the text and the state of the code are kept
-apart.
+apart. A `suggestion` judged for the old text is dropped and its link left due for the
+revised claim.
 
 A worker leg that catches its own failure calls `pass_context.note_failure`, so the
 supervisor counts it. A worker that declares `owned_tables` runs its first pass at boot

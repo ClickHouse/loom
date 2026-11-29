@@ -54,6 +54,8 @@ def _link(path: str, qn: str, *, was: tuple[str, str] | None = None, **fields: A
         "former": [],
         "code_namespace": "code",
         "suggestion": "",
+        "judged_hash": "",
+        "policy_due": 0,
         "version": 7,
     }
     return row | fields
@@ -931,6 +933,25 @@ async def test_a_changed_link_keeps_its_baseline_under_the_revised_text(
         writer, "`Reader.fetch_rows` retries twice.", link=again, **revised_head
     )
     assert len(writer["written"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_judgement_of_the_old_text_is_not_kept_under_the_revised_one(
+    writer: dict,
+) -> None:
+    """The suggestion corrects the claim as it was and spells the old name: the kept
+    link drops it and is due, so the `revise` policy reads the revised claim."""
+    judged = EDITED | {"suggestion": "`Reader.read_rows` retries once.", "judged_hash": "h2"}
+    judged |= {"policy_due": 0, "former": [_former(PATH, OLD)]}
+    assert await _revise(writer, "`Reader.read_rows` retries twice.", link=judged)
+    (kept,) = writer["stored"]
+    assert (kept["state"], kept["suggestion"], kept["judged_hash"]) == ("changed", "", "")
+    assert kept["policy_due"] == 1
+    # one never judged keeps its mark as it was
+    writer["stored"].clear()
+    unjudged = EDITED | {"policy_due": 0, "former": [_former(PATH, OLD)]}
+    assert await _revise(writer, "`Reader.read_rows` retries twice.", link=unjudged)
+    assert [a["policy_due"] for a in writer["stored"]] == [0]
 
 
 @pytest.mark.asyncio

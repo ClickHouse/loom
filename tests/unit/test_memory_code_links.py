@@ -328,6 +328,39 @@ async def test_a_changed_link_elsewhere_than_its_text_says_has_the_text_revised_
 
 
 @pytest.mark.asyncio
+async def test_a_link_judged_against_the_code_it_is_at_is_not_judged_again(
+    world, monkeypatch
+) -> None:
+    """A judged link that moved is due for its memory's text alone: where the text is
+    withheld, the claim and the code are those the judge has read."""
+
+    async def revise(org, head, links):
+        return False
+
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        judged = {"judged_hash": "h2", "suggestion": "the fix"}
+        return [
+            a
+            | {"checked_hash": "h2", "anchored_path": "a.py", "anchored_name": "a.old"}
+            | (judged if a["memory_id"] == "judged" else {})
+            for a in await reads(org, ids)
+        ]
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    for m in ("judged", "unjudged"):
+        world.rows[m] = _row(m)
+        world.policy["agent-a"] = code_change.REVISE
+    world.states.update(judged=["changed"], unjudged=["changed"])
+    await _apply()
+    assert world.judged == ["unjudged"]
+    kept = [r for r in world.cleared if r["memory_id"] == "judged"]
+    assert [(r["policy_due"], r["suggestion"]) for r in kept] == [(0, "the fix")]
+
+
+@pytest.mark.asyncio
 async def test_a_recheck_in_a_callers_request_revises_no_text_and_leaves_it_due(
     world, monkeypatch
 ) -> None:
@@ -3855,6 +3888,25 @@ async def test_a_definition_followed_with_its_text_changed_is_due_for_its_memory
         ("m.py", "m::f", 0),
         ("n.py", "", 0),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_changed_link_due_for_its_memorys_text_stays_due_when_rewritten(
+    monkeypatch,
+) -> None:
+    """A recheck in a caller's request leaves the mark to the link worker: the next one,
+    which rewrites the link where it is, keeps it under any policy."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4, "path": "m.py"}
+    at |= {"qualified_name": "m::g", "state": "changed", "body_hash": "h1", "checked_hash": "h2"}
+    shifted = Link("m.py", "m::g", "h1", "changed", changed_since="c1", checked_hash="h2")
+    moves = [
+        code_link_recheck.Move(_full(at | {"policy_due": 1}), shifted),
+        code_link_recheck.Move(_full(at | {"policy_due": 0}), shifted),  # read, and left
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    assert [r["policy_due"] for r in written] == [1, 0]
 
 
 @pytest.mark.asyncio
