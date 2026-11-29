@@ -698,6 +698,7 @@
  "mcp_schema_profile": "standard",
  "mcp_session_run_idle_seconds": 1800,
  "mcp_session_run_sweep_interval_seconds": 60,
+ "mcp_skills_enabled": true,
  "mcp_toolset": "core",
  "memory_ask_aggregational_window": 40,
  "memory_ask_bridge_completion_max": 48,

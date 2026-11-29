@@ -150,9 +150,9 @@ The block's last memory line stands for the end-of-task review; to spell it out,
 its questions from the [agent-integration
 guide](../../guides/agent-integration.md#7-follow-the-memory-skills-review) under the
 block. The skills carry the detail the block leaves out: the receipt fields, documents
-versus memories, the stop rules. The `loom` and `loom-code` skills can be installed
-beside the block for that detail ([coding agents](index.md#coding-agents)); `loom`
-covers the memory loop, the write shapes, the receipts and the end-of-task review. They
+versus memories, the stop rules. The `loom-memory` and `loom-code` skills can be installed
+beside the block for that detail ([skills without the plugin](standalone-skills.md)):
+`loom-memory` covers the write shapes, the receipts and the end-of-task review. They
 have no hooks, so they do not replace the block's two calls.
 
 ## Related
