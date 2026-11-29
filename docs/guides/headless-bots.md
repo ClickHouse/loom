@@ -188,12 +188,15 @@ for await (const message of query({
 
 **The token and the server.** The plugin's MCP entry takes the server from `LOOM_BASE_URL`
 in the environment the session starts in, else `http://localhost:7777`; it never reads
-`~/.loom/config.json`. The hooks read the token from `LOOM_API_KEY`, then
-`~/.loom/config.json`, then `~/.loom/token`; the header helper, which authenticates the
-tools, reads only the two files. So either run `loom init` (section 1) as the user the
-session runs as, which writes both files, or export `LOOM_BASE_URL` and `LOOM_API_KEY`:
-the session's first hook then saves the token and the URL to `~/.loom/config.json`, with
-mode 0600, for the header helper. A saved token is never replaced, so a runner that keeps
+`~/.loom/config.json`. So export `LOOM_BASE_URL` in every run, or set the plugin's
+`server_url` option (below): a bot that has only the files `loom init` wrote runs its
+hooks against the server saved there and sends its token to localhost from the tools. The
+hooks read the token from `LOOM_API_KEY`, then `~/.loom/config.json`, then
+`~/.loom/token`; the header helper, which authenticates the tools, reads only the two
+files. So the token comes from `loom init` (section 1), run as the user the session runs
+as, which writes both files, or from `LOOM_API_KEY`: the session's first hook then saves
+the token and the URL to `~/.loom/config.json`, with mode 0600, for the header helper. A
+saved token is never replaced, so a runner that keeps
 its home directory between bots keeps sending the first bot's token from the tools
 ([the MCP entry and its header helper](../features/integrations/claude-code.md#the-mcp-entry-and-its-header-helper)).
 
