@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import (
+    _order_window,
     _same_path_in_window,
     _saturate_files,
     _saturation_skip_reason,
@@ -301,8 +303,9 @@ def test_a_reranked_page_is_served_in_the_rerankers_order(monkeypatch: Any) -> N
     assert [u.unit_id for u in result.units] == ["a2", "a1", "a3", "b1"]
     assert [u.unit_id for u in result.pool] == ["a2", "a1", "a3", "b1"]
     assert result.units[0].score < result.units[1].score, "the scores are the fused ones"
-    assert result.retrieval_work["saturation_moved"] == 0
-    assert "saturation=0.5(below_reranked)" in result.score_explanation
+    # no unit is after the ones the reranker ordered: saturation has nothing to spread
+    assert "saturation_moved" not in result.retrieval_work
+    assert "saturation=skipped(reranked)" in result.score_explanation
 
 
 def test_units_after_the_reranked_ones_are_still_spread_across_files(monkeypatch: Any) -> None:
@@ -314,3 +317,89 @@ def test_units_after_the_reranked_ones_are_still_spread_across_files(monkeypatch
     result = _reranked(monkeypatch, "10")
     assert [u.unit_id for u in result.units] == ["a2", "a1", "b1", "a3"]
     assert result.retrieval_work["saturation_moved"] == 2
+    assert "saturation=0.5(below_reranked)" in result.score_explanation
+
+
+def _n(name: str, score: float, *, fan_in: int = 0, symbol: str = "") -> CodeUnit:
+    path = f"src/{name[0].upper()}.cpp"
+    return CodeUnit(unit_id=name, path=path, score=score, symbol=symbol or name, fan_in=fan_in)
+
+
+def _window(
+    monkeypatch: Any, ranked: list[CodeUnit], reranked: str, *, top_k: int, **kw: Any
+) -> tuple[list[str], _SearchState]:
+    """`ranked` through the stages after the ranking, for a reranker that ordered the
+    units named in `reranked`."""
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    st = _SearchState(
+        result=CodeSearchResult(route="hybrid"),
+        work={},
+        model="m",
+        scope=None,
+        constrained=False,
+        shape="hybrid",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        reranked=frozenset(reranked.split()),
+        history_units=kw.pop("history", []),
+    )
+    window = asyncio.run(
+        _order_window(
+            _Repo(),
+            "o",
+            "n",
+            st,
+            ranked,
+            query="how are parts merged",
+            top_k=top_k,
+            path_prefix="",
+            sort_by=kw.pop("sort_by", "score"),
+            min_fan_in=0,
+            exclude_unit_ids=None,
+        )
+    )
+    return [u.unit_id for u in window], st
+
+
+def test_the_fan_in_order_stands_up_to_the_last_reranked_unit(monkeypatch: Any) -> None:
+    # the reranker read a1, a2 and b1, and the caller's fan-in order scatters them
+    page = [
+        _n("a1", 0.9, fan_in=1),
+        _n("a2", 0.8, fan_in=5),
+        _n("b1", 0.7, fan_in=3),
+        _n("c1", 0.6, fan_in=9),
+        _n("a3", 0.5),
+        _n("d1", 0.4),
+    ]
+    ids, st = _window(monkeypatch, page, "a1 a2 b1", top_k=6, sort_by="fan_in")
+    # a1 is the last unit the reranker ordered; after it a3, A's third unit, decays below d1
+    assert ids == ["c1", "a2", "b1", "a1", "d1", "a3"]
+    assert st.fan_in_explain == "fan_in=0, sort_by=fan_in"
+    assert st.saturation_explain == "saturation=0.5(below_reranked)"
+
+
+def test_a_lifted_history_anchor_is_served_ahead_of_the_rerankers_order(monkeypatch: Any) -> None:
+    # the reranker put a2 ahead of a1; H is a file of the history section the page lacks
+    page = [_n("a2", 0.8), _n("a1", 0.9), _n("a3", 0.5), _n("b1", 0.4)]
+    ids, st = _window(monkeypatch, page, "a1 a2", top_k=4, history=[_n("h1", 0.0)])
+    assert ids == ["h1", "a2", "a1", "b1", "a3"]
+    assert st.history_section["anchored"] == [{"path": "src/H.cpp", "placed": "lifted"}]
+    assert st.saturation_explain == "saturation=0.5(below_reranked)"
+
+
+def test_a_page_with_no_unit_after_the_reranked_ones_skips_saturation(monkeypatch: Any) -> None:
+    # the reranker read five of six units, two of them chunks of one symbol: the
+    # diversity pass moves the second chunk behind b3, the unit the reranker never read
+    page = [
+        _n("a1", 0.9, symbol="A::f"),
+        _n("a2", 0.85, symbol="A::f"),
+        _n("b1", 0.8),
+        _n("b2", 0.7),
+        _n("c1", 0.6),
+        _n("b3", 0.5),
+    ]
+    ids, st = _window(monkeypatch, page, "a1 a2 b1 b2 c1", top_k=10)
+    assert ids == ["a1", "b1", "b2", "c1", "b3", "a2"]
+    assert st.saturation_explain == "saturation=skipped(reranked)"
+    assert "saturation_moved" not in st.work

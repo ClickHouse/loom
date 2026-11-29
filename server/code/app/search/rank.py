@@ -147,8 +147,8 @@ async def _rank_units(
 
     # ---- the named definitions, after every stage that orders the ranking: the priors
     # and the tie-break decide on a score gap, and a definition level with the first
-    # unit has none. One a reranker ordered stays where the reranker put it.
-    ranked = _place_definitions(ranked, held, st.definition_rows, st.reranked)
+    # unit has none. One a reranker read is served after the reranker's first unit too.
+    ranked = _place_definitions(ranked, held, st.definition_rows)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied

@@ -103,8 +103,9 @@ async def _order_window(
     # (10.6% of hybrid searches returned every hit from one file). The file's BEST unit
     # is never touched — coherence above lifted it, saturation only spreads the slots
     # behind it — so the top slot cannot move. Counted before the cut whether or not it
-    # runs, so an off arm still reports how often the window was saturable. What a
-    # reranker ordered keeps its place: the units after the last of them are spread.
+    # runs, so an off arm still reports how often the window was saturable. Every unit
+    # up to the last one a reranker ordered keeps the place the stages above gave it:
+    # the units after it are spread, and with none after it saturation is skipped.
     work["same_path_in_topk"] = _same_path_in_window(ranked, top_k)
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
@@ -112,12 +113,12 @@ async def _order_window(
         skip = _saturation_skip_reason(
             route=result.route, path_prefix=path_prefix, query=query, head=ranked[:top_k]
         )
+        fixed = 1 + max((i for i, u in enumerate(ranked) if u.unit_id in st.reranked), default=-1)
+        if not skip and fixed and fixed == len(ranked):
+            skip = "reranked"
         if skip:
             saturation_explain = f"saturation=skipped({skip})"
         else:
-            fixed = 1 + max(
-                (i for i, u in enumerate(ranked) if u.unit_id in st.reranked), default=-1
-            )
             ranked, moved = _saturate_files(ranked, decay, top_k, fixed)
             work["saturation_moved"] = moved
             saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
@@ -195,8 +196,9 @@ def _saturate_files(
     so equal scores keep fusion order). Multiplicative and only ever downward on a
     file's non-best units: relevance still decides (additive terms outgrew the usable
     score band), the best unit per file keeps the coherence lift, and the top slot never
-    moves. The first `fixed` units keep their place and their scores: a reranker
-    ordered them without changing a score, so a sort by score would undo its order.
+    moves. The first `fixed` units keep their place and their scores: they end at the
+    last unit a reranker ordered, and it changes no score, so a sort by score would undo
+    its order.
     Their files still count for the units after them. Returns the new order and how
     many of the top-k slots changed occupant."""
     seen: dict[str, int] = {}

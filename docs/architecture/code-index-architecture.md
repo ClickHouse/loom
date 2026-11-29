@@ -679,17 +679,22 @@ and continuation pages retain the final served order.
 
 A reranker (`rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT`) orders the
 units it reads and leaves their scores as they were, so the scores of a reranked page
-do not descend. The reply serves those units in the reranker's order:
+do not descend. The reply serves those units in the reranker's order, apart from the
+named definitions:
 
-- **The personal tie-break** runs before the reranker, on the fused order.
-- **A named definition** the reranker ordered stays where the reranker put it. One it
-  did not read is served directly after the first unit, as without a reranker.
+- **The personal tie-break** runs before the reranker, on the fused order, and stands
+  only for the units the reranker did not order. A swap it made on a reranked page
+  reads `user_tiebreak=before_rerank` in `score_explanation`.
+- **Named definitions** are served directly after the reranker's first unit, as they
+  are after the first unit without a reranker, whether or not the reranker read them.
 - **Per-file saturation** spreads only the units after the last one the reranker
   ordered, and counts the files of the units before them. `score_explanation` then
-  reads `saturation=<decay>(below_reranked)`.
+  reads `saturation=<decay>(below_reranked)`, or `saturation=skipped(reranked)` when no
+  unit is after it.
 
 History anchors and `sort_by: "fan_in"` apply after the reranker, as they do after
-every relevance stage.
+every relevance stage, and saturation leaves every unit up to the last one the
+reranker ordered where they put it.
 
 For a question about the implementation, ranking multiplies the score of a test,
 example, fuzzer or benchmark path by 0.35 and the score of a prose file by

@@ -335,21 +335,17 @@ def _held_definitions(rows: list[dict[str, Any]], ranked: list[CodeUnit]) -> lis
 
 
 def _place_definitions(
-    ranked: list[CodeUnit],
-    held: list[CodeUnit],
-    rows: list[dict[str, Any]],
-    reranked: frozenset[str] = frozenset(),
+    ranked: list[CodeUnit], held: list[CodeUnit], rows: list[dict[str, Any]]
 ) -> list[CodeUnit]:
     """Serve the named definitions directly after the first unit of `ranked`, at its
     score: those the ranking holds in its order, then `held`. A definition says what
     the query names, not what it asks about, so it is level with the best answer and
     never above it; one that is already first stays first. Run last in the ranking:
-    the priors, the outcome boost and the personal tie-break each order units by a
-    score gap, and would move a definition placed before them past the first unit. So
-    they order the ranking as they do without the leg, and a held definition is not
-    read by them. A definition among `reranked`, the units a reranker ordered, stays
-    where the reranker put it: it read that definition against the query."""
-    named = {str(row["chunk_id"]) for row in rows} - reranked
+    the priors, the outcome boost, the reranker and the personal tie-break each order
+    units by a score gap, and would move a definition placed before them past the
+    first unit. So they order the ranking as they do without the leg, and a held
+    definition is not read by them."""
+    named = {str(row["chunk_id"]) for row in rows}
     if not named or not ranked:
         return ranked
     top, rest = ranked[0], ranked[1:]
