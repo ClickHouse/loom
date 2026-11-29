@@ -8,8 +8,9 @@ retires nothing, and the pair goes to review (`auto_resolution.refuse_outranked`
 The order is the trust rank term's (`probation.TRUST_CLASS_SQL`): the source class,
 plus one unit for an attestation that binds the row's current content. A class this
 module does not know is below every known one. A `derived` row that would retire
-another counts no higher than the lowest class among its sources, and lowest when
-none is known, since an inference carries what it was inferred from.
+another counts no higher than the lowest class among the rows it was derived from,
+since an inference carries what it was inferred from; one with no recorded source
+counts as `derived`.
 """
 
 from __future__ import annotations
@@ -40,31 +41,31 @@ def class_standing(source_class: str | None) -> float:
     return CLASS_STANDING.get(str(source_class or ""), LOWEST)
 
 
-def _field(row: Any, name: str) -> Any:
+def field(row: Any, name: str) -> Any:
+    """A column of a `MemoryRow` or a row dict; None when the row has none."""
     return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
 
 
 def _attested(row: Any) -> bool:
     """Whether the row's attestation binds its current content: the stored hash, which
     every write path sets (a row without one is unattested)."""
-    current = live_sha256(_field(row, "content_sha256"), None)
-    return attests(_field(row, "verified_by"), _field(row, "verified_sha256"), current)
+    current = live_sha256(field(row, "content_sha256"), None)
+    return attests(field(row, "verified_by"), field(row, "verified_sha256"), current)
 
 
 def of_row(row: Any) -> float:
     """The standing of a row that would be retired (a `MemoryRow` or a row dict): its
     class term plus its attestation."""
-    return class_standing(_field(row, "source_class")) + (ATTESTED if _attested(row) else 0.0)
+    return class_standing(field(row, "source_class")) + (ATTESTED if _attested(row) else 0.0)
 
 
 def as_successor(row: Any, source_classes: Iterable[str] | None = None) -> float:
     """The standing of a row that would retire another. A `derived` row's class term is
-    the lowest among its own and `source_classes` (its sources' classes), and `LOWEST`
-    when it names none; any other row's is `of_row`."""
-    if str(_field(row, "source_class") or "") != DERIVED:
+    the lowest among its own and `source_classes` (the classes of the rows it was derived
+    from; an unreadable one is ''); any other row's is `of_row`."""
+    if str(field(row, "source_class") or "") != DERIVED:
         return of_row(row)
-    sources = [class_standing(c) for c in source_classes or ()]
-    term = min([class_standing(DERIVED), *sources]) if sources else LOWEST
+    term = min(class_standing(c) for c in (DERIVED, *(source_classes or ())))
     return term + (ATTESTED if _attested(row) else 0.0)
 
 

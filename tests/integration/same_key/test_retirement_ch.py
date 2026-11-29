@@ -170,6 +170,7 @@ async def test_a_retirement_a_later_write_overtook_is_not_reported(ch, org, monk
     # keeps the revision, so the retirement is neither reported nor mirrored.
     from server.memory import store as M
     from server.memory.app.auto_resolution import RetirementTracker
+    from server.memory.domain import standing
     from server.memory.store import lifecycle
 
     row = _row(org, "s2", "User lives in Paris", datetime(2023, 5, 1))
@@ -185,7 +186,8 @@ async def test_a_retirement_a_later_write_overtook_is_not_reported(ch, org, monk
         await insert(rows, ch=ch, **insert_options)
 
     monkeypatch.setattr(lifecycle, "insert_memory_versions", revision_first)
-    tracker = RetirementTracker()
+    # The winner stands as the row does, so only the race decides.
+    tracker = RetirementTracker(behind={str(row["memory_id"]): standing.of_row(row)})
     victims = [{**row, "superseded_by": "winner"}]
     n = await M.supersede_duplicates(
         org,
@@ -207,6 +209,7 @@ async def test_a_key_set_again_under_a_new_id_overtakes_the_retirement(
     # Deleted and set again after the retirement's read: a new memory_id at the key.
     from server.memory import store as M
     from server.memory.app.auto_resolution import RetirementTracker
+    from server.memory.domain import standing
     from server.memory.store import lifecycle
 
     row = _row(org, "s2", "User lives in Paris", datetime(2023, 5, 1))
@@ -218,7 +221,8 @@ async def test_a_key_set_again_under_a_new_id_overtakes_the_retirement(
         await insert(rows, ch=ch, **insert_options)
 
     monkeypatch.setattr(lifecycle, "insert_memory_versions", reset_first)
-    tracker = RetirementTracker()
+    # The winner stands as the row does, so only the race decides.
+    tracker = RetirementTracker(behind={str(row["memory_id"]): standing.of_row(row)})
     victims = [{**row, "superseded_by": "winner"}]
     n = await M.supersede_duplicates(
         org,

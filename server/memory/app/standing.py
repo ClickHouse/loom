@@ -1,7 +1,7 @@
 """The standing of the rows an automatic retirement would retire behind
 (`server.memory.domain.standing`): each is read, a `derived` one with the classes of the
-rows it was derived from. Fails closed: a row or a source that cannot be read counts
-lowest, so it retires nothing of a known class."""
+rows it was derived from. Fails closed: a row or a recorded source that cannot be read
+counts lowest, so it retires nothing of a known class."""
 
 from __future__ import annotations
 
@@ -29,7 +29,9 @@ async def _source_classes(
     """The classes behind a derived row: those its own earlier versions held and those of
     its `derived_from` rows, a derived source's read the same way. '' stands for a source
     that cannot be told: too many, followed past the bound, or not in the history."""
-    if memory_id in seen or len(seen) >= _MAX_FOLLOWED:
+    if memory_id in seen:
+        return []  # read once already
+    if len(seen) >= _MAX_FOLLOWED:
         return [""]
     seen.add(memory_id)
     sources = await memory_repo.derived_sources(
@@ -44,7 +46,7 @@ async def _source_classes(
         elif s["memory_id"] != memory_id:
             out += await _source_classes(
                 org, namespace, s["memory_id"], s["memory_key"], ch=ch, seen=seen
-            ) or [""]
+            )
     return out
 
 
@@ -53,13 +55,11 @@ async def as_successor(row: Any, *, org: str, namespace: str, ch: Any = None) ->
     read) as the row another would retire behind. Never raises."""
     if row is None:
         return standing.LOWEST
-    get = row.get if isinstance(row, Mapping) else lambda name: getattr(row, name, None)
-    if str(get("source_class") or "") != standing.DERIVED:
+    if str(standing.field(row, "source_class") or "") != standing.DERIVED:
         return standing.as_successor(row)
+    memory_id, memory_key = (str(standing.field(row, f)) for f in ("memory_id", "memory_key"))
     try:
-        classes = await _source_classes(
-            org, namespace, str(get("memory_id")), str(get("memory_key")), ch=ch, seen=set()
-        )
+        classes = await _source_classes(org, namespace, memory_id, memory_key, ch=ch, seen=set())
     except Exception as e:  # noqa: BLE001 — fails closed: unread sources count lowest
         log.warning("standing: a derived row's sources were not read: %s", error_summary(e))
         classes = [""]
@@ -79,13 +79,11 @@ async def behind(
     `source_class`), used in place of a read; any other successor is read
     read-your-writes. A victim that names no successor, or one that cannot be read, maps
     to the lowest standing. Never raises."""
-    held: dict[str, Any] = {}
-    for row in known:
-        get = (
-            row.get if isinstance(row, Mapping) else lambda name, row=row: getattr(row, name, None)
-        )
-        if get("source_class") is not None and get("memory_id"):
-            held[str(get("memory_id"))] = row
+    held = {
+        str(standing.field(row, "memory_id")): row
+        for row in known
+        if standing.field(row, "source_class") is not None and standing.field(row, "memory_id")
+    }
     successors = sorted({str(v.get("superseded_by") or "") for v in victims} - {""})
 
     async def one(memory_id: str) -> float:

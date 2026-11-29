@@ -3,7 +3,9 @@
 Each automatic path that retires rows (`status='superseded'`) records them once,
 after the retirement: one hash-only `memory.auto_supersede` audit row per
 `MAX_ENTRIES` rows, naming each row, the row it retired behind and the reason.
-`memory.restore` undoes one. See "Automatic retirements" in
+`memory.restore` undoes one. A row whose standing is above the row that would retire it
+is left live instead: the pair is flagged for review and the refusal recorded
+(`refuse_outranked`). See "Automatic retirements" in
 docs/features/memory/conflicts-and-refusal.md."""
 
 from __future__ import annotations
@@ -182,8 +184,7 @@ def kept_entry(
 ) -> dict[str, str]:
     """The record entry of one row left live (a dict or a `MemoryRow`): its id, key and
     identity, and the row that would have retired it. Never the value."""
-    get = row.get if isinstance(row, Mapping) else lambda name: getattr(row, name, None)
-    entry = {f: str(get(f) or "") for f in _KEPT_FIELDS}
+    entry = {f: str(standing.field(row, f) or "") for f in _KEPT_FIELDS}
     entry |= {"successor": successor, "successor_key": successor_key}
     return {k: v for k, v in entry.items() if v}
 

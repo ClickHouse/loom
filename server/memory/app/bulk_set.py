@@ -525,6 +525,19 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             res.next = set_next(res.conflict_verdict, res.peers)
 
 
+def _answer_conflict(state: _BulkWriteState, plan: BulkVerdictPlan, keys: set[str]) -> None:
+    """The entries of `keys` answer `conflict`, not `refines`: a peer each would have
+    retired was left live and flagged beside it, as `memory.set` answers."""
+    if not keys:
+        return
+    plan.refined = [k for k in plan.refined if k not in keys]
+    plan.conflicted += sorted(keys - set(plan.conflicted))
+    for res in state.results:
+        if res.conflict_verdict == "refines" and res.memory_key in keys:
+            res.conflict_verdict = "conflict"
+            res.next = set_next(res.conflict_verdict, res.peers)
+
+
 async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
     """Phase 10: the two core writes, the memory rows and their embedding rows. Under
     Postgres the batch is committed and published through the publication batch, then
@@ -950,7 +963,9 @@ async def _bulk_settle_verdicts(
 
         # One record per reason for the whole write, not one per verdict.
         refined_out: dict[str, list[dict[str, Any]]] = {}
+        held: set[str] = set()  # keys with a peer left live for its standing
         for new_id, new_key, refined in plan.refines:
+            refused: list[str] = []
             try:
                 await apply_refines(
                     org=input.org,
@@ -960,9 +975,13 @@ async def _bulk_settle_verdicts(
                     refined_peers=refined,
                     ch=ch,
                     record_into=refined_out,
+                    refused=refused,
                 )
             except Exception as e:  # noqa: BLE001 — the write stands
                 log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
+            if refused:
+                held.add(new_key)
+        _answer_conflict(state, plan, held)
         for reason, retired in refined_out.items():
             await record_or_owe(
                 org=input.org,

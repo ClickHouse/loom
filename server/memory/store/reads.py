@@ -264,7 +264,10 @@ _VERSION_CLASSES_SQL = """
         WHERE memory_id IN {ids:Array(UUID)}
         GROUP BY memory_id, source_class
         ORDER BY id, source_class
+        LIMIT {cap:UInt32}
         """
+# The classes one id's versions can hold: more than the six there are.
+_CLASSES_PER_ID = 8  # not a setting: the bound of the statement above
 
 
 async def derived_sources(
@@ -278,15 +281,18 @@ async def derived_sources(
 ) -> list[dict[str, str]]:
     """What a `derived` row was derived from, as [{memory_id, memory_key, source_class}]:
     one entry per class each of its `derived_from` rows ever held, and per class its own
-    earlier versions held (under its own id). A linked row the history does not hold
-    comes with an empty class. At most `limit` linked rows are read."""
+    versions held (under its own id). A row the history does not hold, the derived row
+    itself or a linked one, comes with an empty class. At most `limit` linked rows are
+    read."""
     ch = ch or _default_client()
     scope: dict[str, Any] = {"org": org, "ns": namespace}
     links = await ch.query_all(
         _DERIVED_LINKS_SQL, params=scope | {"key": memory_key, "mid": memory_id, "limit": limit}
     )
-    linked = [str(r["source_id"]) for r in links]
-    rows = await ch.query_all(_VERSION_CLASSES_SQL, params=scope | {"ids": [memory_id, *linked]})
+    ids = [memory_id, *(str(r["source_id"]) for r in links)]
+    rows = await ch.query_all(
+        _VERSION_CLASSES_SQL, params=scope | {"ids": ids, "cap": len(ids) * _CLASSES_PER_ID}
+    )
     out = [
         {
             "memory_id": str(r["id"]),
@@ -297,9 +303,7 @@ async def derived_sources(
     ]
     held = {r["memory_id"] for r in out}
     out += [
-        {"memory_id": mid, "memory_key": "", "source_class": ""}
-        for mid in linked
-        if mid not in held
+        {"memory_id": mid, "memory_key": "", "source_class": ""} for mid in ids if mid not in held
     ]
     return out
 
