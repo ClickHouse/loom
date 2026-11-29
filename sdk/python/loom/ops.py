@@ -6472,6 +6472,8 @@ class CodeUnit(TypedDict, total=False):
     score: NotRequired[float]
     recent_prs: NotRequired[list[dict[str, Any]]]
     examples: NotRequired[list[dict[str, Any]]]
+    tests: NotRequired[list[dict[str, Any]]]
+    test_link_state: NotRequired[str]
     lessons: NotRequired[list[dict[str, Any]]]
     lessons_unread: NotRequired[bool]
     churn: NotRequired[int]

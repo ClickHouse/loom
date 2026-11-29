@@ -124,6 +124,24 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     assert.equal(speaks([unit("function", path)]), true, path);
 });
 
+test("module-level code of held source counts when the prompt asks for tests", () => {
+  // The index chunks a pytest fixture and a CI definition written as assignments as
+  // module-level code, on paths that are not test paths.
+  const fixture = "which pytest fixture builds the temporary database";
+  const workflow = "which CI workflow runs the integration suite";
+  for (const kind of INTENT.test_intent_kinds) {
+    assert.equal(speaks([unit(kind, "conftest.py"), unit(kind, "src/app/conftest.py")], fixture), true, kind);
+    assert.equal(speaks([unit(kind, "ci/workflows/pull_request.py")], workflow), true, kind);
+    for (const path of INTENT.definition_source_paths) {
+      assert.equal(speaks([unit(kind, path)], fixture), true, path);
+      assert.equal(speaks([unit(kind, path)]), false, path);
+    }
+  }
+  // Leading comments and imports name no fixture, whatever the prompt asks for.
+  assert.equal(speaks([unit("file_header", "conftest.py")], fixture), false);
+  assert.equal(speaks([{ path: "conftest.py", start_line: 1 }], fixture), false);
+});
+
 test("the hook reads whether a query asks for tests as the index does", () => {
   assert.deepEqual([...TEST_WORDS].sort(), INTENT.test_words);
   assert.equal(LONG_QUERY_LEXEMES, INTENT.long_query_lexemes);

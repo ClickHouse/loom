@@ -3548,10 +3548,11 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     ]
 
     async def heads(org, ids):
+        text = {"value": '"`Reader.get` returns one"', "tags": []}
         return [
-            {"mid": "m1", "files": ["src/reader.py"]},
-            {"mid": "m2", "files": ["src/reader.py"]},
-            {"mid": "m3", "files": ["tests/fake.py"]},
+            {"mid": "m1", "files": ["src/reader.py"], **text},
+            {"mid": "m2", "files": ["src/reader.py"], **text},
+            {"mid": "m3", "files": ["tests/fake.py"], **text},
         ]
 
     main_thread = get_ident()
@@ -3579,6 +3580,47 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     )
     assert [m.link.path for m in moves] == ["src/reader.py", "src/reader.py", "tests/fake.py"]
     assert resolved == [("src/reader.py",), ("tests/fake.py",)]
+
+
+def test_the_definitions_a_fix_record_changed_wait_whatever_trunk_defines() -> None:
+    from server.code.domain.anchor import mentions
+
+    text = (
+        "`Request.__init__` in http/request.py indexed the result of `parse_header` in "
+        "http/parse.py without a None check. Fixed in `parse_header` in http/parse.py and "
+        "`test_empty_header`."
+    )
+    memory = {"value": json.dumps(text), "tags": ["fix-record", "code", "repo:r1"]}
+    by_name = {
+        "parse_header": [Definition("http/parse.py", "http.parse::parse_header", "parse_header")],
+        "__init__": [Definition("http/request.py", "http.request::Request::__init__", "__init__")],
+    }
+    files = ["http/request.py", "http/parse.py"]
+
+    def plan(memory: dict[str, Any], linked: list[Any]) -> tuple[list[tuple[str, str]], list[str]]:
+        links, waiting, complete = code_links._plan(
+            mentions(text),
+            by_name,
+            files,
+            dict(zip(files, files, strict=True)),
+            waits=code_links._waits(memory, linked),
+        )
+        assert complete
+        return [(d.path, d.qualified_name) for d in links], waiting
+
+    # Trunk defines `parse_header`, as it was before the session's change: it waits, a
+    # name trunk lacks waits though it is not qualified, and the file gets a link.
+    cause = ("http/request.py", "http.request::Request::__init__")
+    assert plan(memory, []) == (
+        [cause, ("http/parse.py", "")],
+        ["parse_header", "test_empty_header"],
+    )
+    # A record rewritten after its change landed is linked like any memory.
+    fixed = ("http/parse.py", "http.parse::parse_header")
+    linked = [_full({"path": fixed[0], "qualified_name": fixed[1]})]
+    assert plan(memory, linked) == ([cause, fixed], ["test_empty_header"])
+    # The same text without the record's tag links what trunk defines.
+    assert plan({**memory, "tags": ["code", "repo:r1"]}, []) == ([cause, fixed], [])
 
 
 _JSON_TESTS = (

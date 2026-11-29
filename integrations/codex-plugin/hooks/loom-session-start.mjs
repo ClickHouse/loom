@@ -27,7 +27,6 @@ import {
   gitToplevel,
   hookClient,
   planeEnabled,
-  pluginMode,
   probeHealth,
   postBounded,
   readStdinJson,
@@ -60,8 +59,8 @@ import {
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { checkoutRemotes, lookupIndexedRepo } from "../lib/repo-scope.mjs";
-import { noBlockReason, setupNotice } from "../lib/agent-instructions.mjs";
+import { checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
+import { setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
@@ -131,12 +130,12 @@ async function main() {
   // The primer's parts are independent bounded reads: run them side by side,
   // so a hung server costs the session one request bound, not one per part
   // (two where the pack is asked again: startPack).
-  const [versionLine, result, codeBlock, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
+  const [versionLine, result, codeIndex, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
     health,
     memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
-    code && envSwitch("LOOM_CODE_MAP", true) ? buildCodeBlock(scope, token, checkoutDir(payload)) : "",
+    code && envSwitch("LOOM_CODE_MAP", true) ? buildCodeBlock(scope, token, checkoutDir(payload)) : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     conversationTools ? recordingState(scope, token) : null,
@@ -147,12 +146,14 @@ async function main() {
   const client = hookClient();
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
-  // call the code index (LOOM_SETUP_LINE=false drops the line). Not where
-  // setup writes none: memory mode, a checkout with no index.
-  const dir = checkoutDir(payload);
+  // call the code index (LOOM_SETUP_LINE=false drops the line). Only where
+  // this session's own lookup found the checkout in an index, so the line
+  // stays out where setup writes no block and where the session cannot tell:
+  // memory mode and LOOM_CODE_MAP=false (no lookup), a checkout with no
+  // remote or in no index, a lookup the server did not answer.
   const setup =
-    ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && !noBlockReason(dir, pluginMode())
-      ? setupNotice(gitToplevel(dir), { client })
+    ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
+      ? setupNotice(gitToplevel(checkoutDir(payload)), { client })
       : "";
   process.stdout.write(
     renderPrimer({
@@ -161,7 +162,7 @@ async function main() {
       // The tag is for a memory save: a session that lists no memory tool is not told it.
       repo: memory ? scope.repo : null,
       rendered: result && typeof result.rendered === "string" ? result.rendered : "",
-      codeBlock,
+      codeBlock: codeIndex?.text || "",
       lines: [taskLine, briefsLine, collectionsText],
       recordingLine: conversationTools ? recordingPrimerLine(recording, scope.namespace) : "",
       ownEntry: ownsMcpEntry(),
@@ -268,6 +269,8 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
+/** The primer's code block as {text, indexed}: `indexed` is true when this
+ *  hook's lookup found the checkout in an index. */
 async function buildCodeBlock(scope, token, cwd) {
   const serverUrl = resolveServerUrl();
   // `cwd` is the payload's checkout (checkoutDir), never this process's own
@@ -283,10 +286,14 @@ async function buildCodeBlock(scope, token, cwd) {
   // for the checkout's remotes, and works outside any checkout.
   const remotes = checkoutRemotes(root);
   if (!remotes.length) {
-    return root
+    // No index can hold a checkout without a remote: the entry every other
+    // hook's lookup would write, so setup writes no block here either.
+    if (root) writeCache(root, { ts: Date.now(), indexed: false });
+    const text = root
       ? "# Loom code index: this checkout has no git remote, so no index was looked up.\n\n"
       : "# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>/<name> " +
-          "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
+        "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
+    return { text, indexed: false };
   }
   const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
   const { entry, status } = await lookupIndexedRepo(root, {
@@ -296,12 +303,18 @@ async function buildCodeBlock(scope, token, cwd) {
     timeoutMs: requestTimeoutMs(),
   });
   if (entry.unresolved) {
-    return (
+    const text =
       "# Loom code index: the repository lookup did not answer within the hook's bound; " +
-      "loom_code_* tools still work — pass namespace explicitly.\n\n"
-    );
+      "loom_code_* tools still work — pass namespace explicitly.\n\n";
+    return { text, indexed: false };
   }
-  if (!entry.indexed) return notIndexedLine(remotes);
+  if (!entry.indexed) return { text: notIndexedLine(remotes), indexed: false };
+  return { text: await indexedBlock(scope, token, { entry, status, remotes }), indexed: true };
+}
+
+/** The code block of a checkout the lookup found in an index. */
+async function indexedBlock(scope, token, { entry, status, remotes }) {
+  const serverUrl = resolveServerUrl();
   const hit = {
     org: entry.org,
     namespace: entry.namespace,

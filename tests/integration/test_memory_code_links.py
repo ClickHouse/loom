@@ -6,7 +6,8 @@ policy and the person's holds, resolves a name once it is merged, and serves the
 on code.symbol, memory.for_file, memory.get and memory.search, branch by branch. Loom
 writes a memory's text only to bring it up to a rename its link followed, where the
 memory is held in the repository's code namespace and the repository is indexed on one
-branch.
+branch. A coding session's fix record is written by its capture, and the definitions it
+changed are linked once trunk has the change.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -203,6 +204,36 @@ async def _set_policy(namespace: str, policy: str) -> None:
         )
         got = await handle_namespace_get(NamespaceGetInput(org=ORG, namespace=namespace))
         assert got.code_change_policy == policy
+    finally:
+        set_current_auth(None)
+
+
+async def _set_conflict_policy(namespace: str, policy: str) -> None:
+    """namespace.register as the namespace's owner, setting its conflict policy."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.app.namespace import handle_namespace_register
+    from server.operations.base import Role
+
+    set_current_auth(
+        AuthInfo(
+            subject="it@example.com",
+            org=ORG,
+            namespaces=(namespace,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+    try:
+        await handle_namespace_register(
+            NamespaceRegisterInput(
+                org=ORG,
+                namespace=namespace,
+                owner_email="it@example.com",
+                default_conflict_policy=policy,
+            )
+        )
     finally:
         set_current_auth(None)
 
@@ -4896,3 +4927,206 @@ async def test_a_manual_mcp_lesson_links_with_a_repo_tag(env, scoped, tag_kind) 
         assert links[0]["qualified_name"].replace("::", ".").endswith("Reader.read_rows")
     else:
         assert links == []
+
+
+_HEADER = """def parse_header(value):
+    if not value:
+        return None
+    return tuple(value.split(":"))
+"""
+_REQUEST = """from http.parse import parse_header
+
+
+class Request:
+    def __init__(self, raw):
+        self.header = parse_header(raw)[0]
+"""
+_HEADER_TEST = """from http.parse import parse_header
+
+
+def test_empty_header():
+    assert parse_header("") == ()
+"""
+_FIXED_IN = "Fixed in `parse_header` in http/parse.py and `test_empty_header`."
+_FIX = (
+    "`Request.__init__` in http/request.py indexed the result of `parse_header` in "
+    "http/parse.py without a None check, so a None from `parse_header` crashed request "
+    f"construction. {_FIXED_IN}"
+)
+_TESTED = "pytest tests/test_parse.py -q"
+
+
+async def _coding_session(monkeypatch, session: str, record: str) -> str:
+    """A coding session as a plugin sends it under a token that names no user: an edit
+    and a passing test run through observe.record, then the capture of its turns, which
+    a scripted extractor answers with `record` as the fix record. The id of the row the
+    capture wrote."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.api.models_observe import ObserveRecordInput
+    from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.app.observe import handle_observe_record
+    from server.operations.base import Role
+    from tests.unit.llm_fake import ScriptedLLM
+
+    who = {"org": ORG, "namespace": MEM, "agent": "claude-code", "session_id": session}
+    edited = "/work/widgets/http/parse.py"
+    calls: list[tuple[str, dict[str, str], dict[str, str]]] = [
+        (
+            "Edit",
+            {"file_path": edited, "old_string": "return None", "new_string": "return ()"},
+            {"filePath": edited},
+        ),
+        ("Bash", {"command": _TESTED}, {"stdout": "..\n2 passed in 0.03s", "stderr": ""}),
+    ]
+    fact = {
+        "key": "request_init_none_header",
+        "value": record,
+        "tags": ["fix-record", "code"],
+        "source_message_indices": [1],
+    }
+    llm = ScriptedLLM([json.dumps({"facts": [fact]})])
+    monkeypatch.setattr("server.memory.app.extract.extract._extractor_client", lambda **_: llm)
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    set_current_auth(
+        AuthInfo(
+            subject="coding-plugin",
+            org=ORG,
+            namespaces=(MEM,),
+            roles=(Role.WRITER,),
+            is_service_account=True,
+        )
+    )
+    try:
+        for second, (tool, asked, shown) in enumerate(calls):
+            await handle_observe_record(
+                ObserveRecordInput(
+                    **who,
+                    tool_name=tool,
+                    tool_input=json.dumps(asked),
+                    tool_output=json.dumps(shown),
+                    file_paths=[asked["file_path"]] if "file_path" in asked else [],
+                    observed_at=(started + timedelta(seconds=second)).isoformat(),
+                )
+            )
+        out = await handle_memory_set_from_messages(
+            MemorySetFromMessagesInput(
+                **who,
+                messages=[
+                    {"role": "user", "content": "Why does the server fail on a blank Host line?"},
+                    {"role": "assistant", "content": f"{record} All tests pass."},
+                ],
+                extra_tags=["source:claude-code", repo_tag(REMOTE)],
+            )
+        )
+    finally:
+        set_current_auth(None)
+    assert "FIX RECORD" in llm.calls[0].system and len(llm.calls) == 1
+    (written,) = out.written
+    return str(written.memory_id)
+
+
+async def test_a_sessions_fix_record_is_written_whole_and_linked_once_trunk_has_its_change(
+    env, monkeypatch
+) -> None:
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.domain import fix_record
+    from server.memory.store import code_links as store
+
+    repo = env
+    c1 = repo.commit({"http/parse.py": _HEADER, "http/request.py": _REQUEST})
+    await _index(TRUNK, repo, c1, ["http/parse.py", "http/request.py"])
+    mid = await _coding_session(monkeypatch, "s-1", _FIX)
+
+    # The row as the capture's pipeline wrote it.
+    row = await _row(mid)
+    assert (row.namespace, row.agent, row.user_id, row.session_id) == (
+        MEM,
+        "claude-code",
+        "-",
+        "s-1",
+    )
+    assert row.memory_key == fix_record.record_key(_FIX, [repo_tag(REMOTE)], "s-1")
+    assert row.value == f"{_FIX} Tests passed after the change: `{_TESTED}`."
+    assert row.tags == [
+        "fix-record",
+        "code",
+        "source:claude-code",
+        repo_tag(REMOTE),
+        "source_role:assistant",
+    ]
+    assert row.files == ["http/request.py", "http/parse.py"]
+    assert (row.actor, row.source_class, row.memory_type, row.status) == (
+        "process:coding-plugin",
+        "extracted",
+        "semantic",
+        "active",
+    )
+
+    async def links() -> list[tuple[str, str, str, str]]:
+        return sorted(
+            (a["path"], a["qualified_name"].rsplit("::", 1)[-1], a["state"], a["anchored_commit"])
+            for a in await store.for_memories(ORG, [mid])
+        )
+
+    # Trunk has the code from before the session's change: the definitions the record
+    # says it changed wait, and the definition its cause names is linked as it is.
+    await _pass()
+    waiting = [("", "parse_header", "pending", c1), ("", "test_empty_header", "pending", c1)]
+    before = [("http/parse.py", "", "fresh", c1), ("http/request.py", "__init__", "fresh", c1)]
+    assert await links() == waiting + before
+    # A commit to the file that leaves the definition as it was is not the change.
+    c2 = repo.commit({"http/parse.py": _HEADER + "\n\ndef header_names():\n    return []\n"})
+    await _index(TRUNK, repo, c2, ["http/parse.py"])
+    await _pass()
+    assert await links() == waiting + before
+
+    # The change lands: each definition is linked at the text the record is about.
+    fixed = _HEADER.replace("return None", "return ()")
+    c3 = repo.commit({"http/parse.py": fixed, "tests/test_parse.py": _HEADER_TEST})
+    await _index(TRUNK, repo, c3, ["http/parse.py", "tests/test_parse.py"])
+    await _pass()
+    assert await links() == [
+        ("http/parse.py", "parse_header", "fresh", c3),
+        ("http/request.py", "__init__", "fresh", c1),
+        ("tests/test_parse.py", "test_empty_header", "fresh", c3),
+    ]
+    assert (await _search(MEM, "a None from parse_header crashed")).get(row.memory_key) == "fresh"
+    lessons = await _lessons(TRUNK, "parse_header")
+    assert [(lesson["memory_key"], lesson["code_state"]) for lesson in lessons] == [
+        (row.memory_key, "fresh")
+    ]
+    # A later edit of the fixed definition is a change to the code the record is about.
+    c4 = repo.commit({"http/parse.py": fixed.replace('split(":")', 'split(":", 1)')})
+    await _index(TRUNK, repo, c4, ["http/parse.py"])
+    await _pass()
+    (changed,) = [link for link in await _links(mid) if link["state"] != "fresh"]
+    assert (changed["path"], changed["state"], changed["changed_since"]) == (
+        "http/parse.py",
+        "changed",
+        c4,
+    )
+
+    # Another session fixes another bug in the same definitions: a second record under
+    # its own key. Under `newest_wins` a shared key would retire the first one; the
+    # write compares the two as it does any two close memories, and both stay served.
+    await _set_conflict_policy(MEM, "newest_wins")
+    other = (
+        "`parse_header` in http/parse.py split a header value at every colon, so the "
+        f"port of a Host header was read as a second field. {_FIXED_IN}"
+    )
+    second = await _coding_session(monkeypatch, "s-2", other)
+    first, later = await _row(mid), await _row(second)
+    assert later.memory_key == fix_record.record_key(other, [repo_tag(REMOTE)], "s-2")
+    assert later.memory_key != first.memory_key and second != mid
+    assert (first.status, later.status, later.session_id) == ("conflicted", "conflicted", "s-2")
+    assert [str(i) for i in first.conflict_with] == [second]
+    assert [str(i) for i in later.conflict_with] == [mid]
+    assert first.value == row.value
+    # A later capture of the same session revises the session's own row.
+    reworded = other.replace("was read as a second field", "became a second field")
+    assert await _coding_session(monkeypatch, "s-2", reworded) == second
+    assert (await _row(second)).value == f"{reworded} Tests passed after the change: `{_TESTED}`."
+    assert (await _row(mid)).value == row.value

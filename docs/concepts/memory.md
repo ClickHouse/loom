@@ -416,7 +416,10 @@ against that repository's trunk:
 
 The worker checks pending names in pages and links them when it finds their definitions
 on trunk. It drops names older than `memory_code_links_pending_days` (14 by default),
-measured when the scan starts.
+measured when the scan starts. The definitions a coding session's
+[fix record](../features/memory/extraction.md#the-record-and-the-code-on-trunk) says it
+changed are pending names too, whatever trunk defines: each is linked once trunk's text
+of it is no longer the one it had when the record was first read.
 
 A memory whose key starts with `obs:` is a raw tool observation (`observe.record` keys a
 tool call's row `obs:<session_id>:<sha8>`) and is never linked: it records a tool call, not
