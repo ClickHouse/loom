@@ -1,6 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
-use crate::OpsCapabilitiesOutput;
+use crate::{
+    token::{claim_allows, role_on},
+    OpCapability, OpsCapabilitiesOutput, TokenClaims,
+};
 
 /// Operations and request fields an application needs from the server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,6 +35,80 @@ impl ProbeRequest {
         self.fields
             .insert(op.into(), fields.into_iter().map(Into::into).collect());
         self
+    }
+}
+
+/// What the deployment serves and what this token may call.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Capabilities {
+    served: BTreeMap<String, OpCapability>,
+    pub build_commit: String,
+    pub schema_version: String,
+    /// The bearer token's payload; `None` when it is not a decodable JWT.
+    pub claims: Option<TokenClaims>,
+    fetched_at: Instant,
+}
+
+impl Capabilities {
+    pub(crate) fn new(output: OpsCapabilitiesOutput, claims: Option<TokenClaims>) -> Self {
+        let served = output
+            .ops
+            .into_iter()
+            .filter(|op| !op.name.is_empty())
+            .map(|mut op| {
+                op.required_role = op.required_role.to_lowercase();
+                (op.name.clone(), op)
+            })
+            .collect();
+        Self {
+            served,
+            build_commit: output.build_commit,
+            schema_version: output.schema_version,
+            claims,
+            fetched_at: Instant::now(),
+        }
+    }
+
+    /// The served operations by name, each with its lowercased required role.
+    pub fn ops(&self) -> &BTreeMap<String, OpCapability> {
+        &self.served
+    }
+
+    /// The deployment serves this op.
+    pub fn has(&self, op: &str) -> bool {
+        self.served.contains_key(op)
+    }
+
+    /// The op's minimum role, lowercased, when served and declared.
+    pub fn required_role(&self, op: &str) -> Option<&str> {
+        let role = self.served.get(op)?.required_role.trim();
+        (!role.is_empty()).then_some(role)
+    }
+
+    /// The token's role on `namespace`; `None` when unknown.
+    pub fn role(&self, namespace: Option<&str>) -> Option<&str> {
+        role_on(self.claims.as_ref(), namespace)
+    }
+
+    /// Compare the named namespace's token role with the operation's declared
+    /// role. `None` means the comparison is unavailable. Live authorization
+    /// can differ from this hint.
+    pub fn can_call(&self, op: &str, namespace: Option<&str>) -> Option<bool> {
+        claim_allows(self.claims.as_ref()?, namespace?, self.required_role(op)?)
+    }
+
+    /// Served ops whose declared role the token matches, sorted by name.
+    pub fn callable(&self, namespace: Option<&str>) -> Vec<String> {
+        self.served
+            .keys()
+            .filter(|op| self.can_call(op, namespace) == Some(true))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn age(&self) -> Duration {
+        self.fetched_at.elapsed()
     }
 }
 

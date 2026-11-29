@@ -9,7 +9,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::mpsc;
 
 use crate::{
-    CallFailure, CallOptions, CallResult, Error, RetryPolicy, RouteRequest, RouteResponse,
+    CallFailure, CallOptions, CallResult, Capabilities, Error, RetryPolicy, RouteRequest,
+    RouteResponse, TokenClaims,
 };
 
 type Job = Box<dyn FnOnce(crate::Client) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
@@ -34,6 +35,7 @@ impl Drop for Worker {
 pub struct Client {
     worker: Arc<Worker>,
     retry: Option<RetryPolicy>,
+    claims: Option<Arc<TokenClaims>>,
 }
 
 /// Endpoint, identity and retry settings for a synchronous client.
@@ -124,6 +126,43 @@ impl Client {
             data: crate::capabilities::compare(request, result.data),
             metadata: result.metadata,
         })
+    }
+
+    /// The deployment's served operations with this token's claims; see
+    /// [`crate::Client::permissions`].
+    pub fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
+        self.onboarding(move |client| async move { client.permissions(max_age).await })
+    }
+
+    /// Whether this client's token may call `op`; see [`crate::Client::can_call`].
+    pub fn can_call(&self, op: &str) -> Result<Option<bool>, Error> {
+        let op = op.to_owned();
+        self.onboarding(|client| async move { client.can_call(&op).await })
+    }
+
+    /// The unverified bearer token payload; see [`crate::Client::token_claims`].
+    pub fn token_claims(&self) -> Option<&TokenClaims> {
+        self.claims.as_deref()
+    }
+
+    /// How to use Loom, as Markdown; see [`crate::Client::guide`].
+    pub fn guide(&self, part: crate::MentorGuideInputPart) -> Result<String, Error> {
+        self.onboarding(move |client| async move { client.guide(part).await })
+    }
+
+    /// The store's advice to this agent; see [`crate::Client::mentor`].
+    pub fn mentor(&self) -> Result<crate::MentorBriefOutput, Error> {
+        self.onboarding(|client| async move { client.mentor().await })
+    }
+
+    /// [`crate::Client::mentor`] over the last `window_seconds`.
+    pub fn mentor_with_window(
+        &self,
+        window_seconds: i64,
+    ) -> Result<crate::MentorBriefOutput, Error> {
+        self.onboarding(
+            move |client| async move { client.mentor_with_window(window_seconds).await },
+        )
     }
 
     pub fn get_with_options(
@@ -245,6 +284,22 @@ impl Client {
             .map_err(|_| worker_error())?;
         receiver.recv().map_err(|_| worker_error())?
     }
+
+    fn onboarding<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, Error>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let retry = self.retry.clone();
+        self.submit(move |client| async move {
+            let client = match retry {
+                Some(retry) => client.with_retry(retry)?,
+                None => client,
+            };
+            Ok(job(client).await?)
+        })
+        .map_err(|failure| failure.error)
+    }
 }
 
 fn worker_error() -> CallFailure {
@@ -275,6 +330,7 @@ impl ClientBuilder {
     setting!(user_id, impl Into<String>);
     setting!(session_id, impl Into<String>);
     setting!(run_id, impl Into<String>);
+    setting!(consumer, impl Into<String>);
     setting!(timeout, Duration);
     setting!(retry, RetryPolicy);
     setting!(pacing, bool);
@@ -306,7 +362,7 @@ impl ClientBuilder {
                             return;
                         }
                     };
-                    if ready.send(Ok(())).is_err() {
+                    if ready.send(Ok(client.token_claims().cloned())).is_err() {
                         return;
                     }
                     while let Some(job) = receiver.recv().await {
@@ -318,12 +374,13 @@ impl ClientBuilder {
                 Error::Configuration(format!("cannot start blocking worker: {error}"))
             })?;
         match startup.recv() {
-            Ok(Ok(())) => Ok(Client {
+            Ok(Ok(claims)) => Ok(Client {
                 worker: Arc::new(Worker {
                     sender: Some(sender),
                     thread: Some(worker),
                 }),
                 retry: None,
+                claims: claims.map(Arc::new),
             }),
             result => {
                 drop(sender);
@@ -333,7 +390,7 @@ impl ClientBuilder {
                     Err(_) => Err(Error::Configuration(
                         "blocking client worker stopped during startup".into(),
                     )),
-                    Ok(Ok(())) => unreachable!("success handled above"),
+                    Ok(Ok(_)) => unreachable!("success handled above"),
                 }
             }
         }

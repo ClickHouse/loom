@@ -195,6 +195,36 @@ fn synchronous_facades_preserve_wire_contracts_and_metadata() {
 }
 
 #[test]
+fn blocking_guide_and_mentor_follow_the_async_rules() {
+    let server = Server::new(vec![
+        response(
+            200,
+            json!({"version": "1", "part": "all", "text": "# Loom"}),
+            "",
+        ),
+        response(200, brief(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = blocking::Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .guide(clickhouse_loom::MentorGuideInputPart::All)
+            .unwrap(),
+        "# Loom"
+    );
+    assert_eq!(client.mentor_with_window(3600).unwrap().hints.len(), 4);
+    assert_eq!(request(&server).body, json!({"org": "org", "part": "all"}));
+    assert_eq!(
+        request(&server).body,
+        json!({"org": "org", "namespace": "ns", "agent": "bot", "window_seconds": 3600})
+    );
+}
+
+#[test]
 fn blocking_generic_call_propagates_retries_and_failure_metadata() {
     let server = Server::new(vec![
         response(503, "{}", ""),
@@ -237,10 +267,17 @@ fn blocking_generic_call_propagates_retries_and_failure_metadata() {
         .unwrap_err()
         .metadata
         .is_none());
-    assert!(blocking::Client::builder("", "ns", "bot")
+    let server = Server::new(vec![response(200, "{}", "")]);
+    let client = blocking::Client::builder("", "", "bot")
+        .base_url(&server.url)
         .api_key("")
+        .consumer(" crm ")
         .build()
-        .is_err());
+        .unwrap();
+    client
+        .call::<Value>("future.op", &json!({}), CallOptions::default())
+        .unwrap();
+    assert_eq!(request(&server).body, json!({"org": "", "consumer": "crm"}));
 }
 
 #[test]

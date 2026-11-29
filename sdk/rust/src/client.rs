@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     env, fmt,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,12 +15,22 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    ApiError, CallFailure, CallMetadata, CallOptions, CallResult, DeleteResponse, Error,
-    GetResponse, RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse,
+    token::decode_token_claims, ApiError, CallFailure, CallMetadata, CallOptions, CallResult,
+    Capabilities, DeleteResponse, Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse,
+    SetRequest, SetResponse, TokenClaims,
 };
 use tokio::sync::Mutex;
 
 const DEFAULT_URL: &str = "http://localhost:7777";
+/// How long a capabilities snapshot answers `can_call` before it is fetched again.
+const CAPS_MAX_AGE: Duration = Duration::from_secs(60);
+/// The guide and the mentor's advice are fetched under a short timeout, so a
+/// call at startup does not stall on them.
+const ADVICE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn advice_options() -> CallOptions {
+    CallOptions::default().timeout(ADVICE_TIMEOUT)
+}
 
 macro_rules! typed_call {
     ($method:ident, $with_options:ident, $request:ty, $response:ty, $op:literal) => {
@@ -50,10 +61,13 @@ pub struct Client {
     pub(crate) base_url: Url,
     authorization: Option<HeaderValue>,
     identity: Value,
+    consumer: String,
+    claims: Option<TokenClaims>,
     retry: RetryPolicy,
     pub(crate) pacing: bool,
     pub(crate) ratelimit_max_wait: Duration,
     rate_state: Arc<Mutex<HashMap<String, Duration>>>,
+    capabilities: Arc<Mutex<Option<Capabilities>>>,
 }
 
 /// Explicit endpoint and token options override LOOM_BASE_URL and LOOM_API_KEY.
@@ -61,6 +75,7 @@ pub struct ClientBuilder {
     base_url: Option<String>,
     api_key: Option<String>,
     identity: Value,
+    consumer: String,
     timeout: Duration,
     retry: RetryPolicy,
     pacing: bool,
@@ -92,6 +107,7 @@ impl Client {
             base_url: None,
             api_key: None,
             identity: json!({"org": org.into(), "namespace": namespace.into(), "agent": agent.into()}),
+            consumer: String::new(),
             timeout: Duration::from_secs(60),
             retry: RetryPolicy::default(),
             pacing: true,
@@ -122,6 +138,100 @@ impl Client {
             data: crate::capabilities::compare(request, result.data),
             metadata: result.metadata,
         })
+    }
+
+    /// The bearer token's payload, decoded and not verified; `None` without a JWT.
+    ///
+    /// The server verifies every call. The SDK uses the claims for role hints.
+    pub fn token_claims(&self) -> Option<&TokenClaims> {
+        self.claims.as_ref()
+    }
+
+    /// The deployment's served operations with this token's claims.
+    ///
+    /// A snapshot at most `max_age` old is reused; a zero age fetches again. A
+    /// failed fetch is an error and is not cached.
+    pub async fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
+        let mut cache = self.capabilities.lock().await;
+        if let Some(caps) = cache
+            .as_ref()
+            .filter(|caps| !max_age.is_zero() && caps.age() <= max_age)
+        {
+            return Ok(caps.clone());
+        }
+        let output = self
+            .capabilities(crate::OpsCapabilitiesInput::new())
+            .await?;
+        let caps = Capabilities::new(output, self.claims.clone());
+        *cache = Some(caps.clone());
+        Ok(caps)
+    }
+
+    /// Compare the token's claimed role and write scope with the requirement
+    /// for `op` on this client's explicit org and namespace. `None` means the
+    /// comparison is unavailable. The server checks live grants and policies.
+    pub async fn can_call(&self, op: &str) -> Result<Option<bool>, Error> {
+        let org = self.identity["org"].as_str().unwrap_or_default().trim();
+        let namespace = self.identity["namespace"]
+            .as_str()
+            .unwrap_or_default()
+            .trim();
+        let Some(token_org) = self.token_claims().and_then(|claims| claims.org.as_deref()) else {
+            return Ok(None);
+        };
+        // A blank org uses server resolution; a plane default can differ from
+        // the token's org. Explicit target operations are not this bound scope.
+        if org != token_org || crate::token::role_on(self.token_claims(), Some(namespace)).is_none()
+        {
+            return Ok(None);
+        }
+        let binds_namespace = crate::wire_models::OP_POLICIES
+            .iter()
+            .any(|(name, _, _, keys, _)| *name == op && keys.contains(&"namespace"));
+        if !binds_namespace {
+            return Ok(None);
+        }
+        let caps = self.permissions(CAPS_MAX_AGE).await?;
+        Ok(caps.can_call(op, Some(namespace)))
+    }
+
+    /// How to use Loom, as Markdown: `Skill` is the loop, where each kind of
+    /// state goes and how to read answers; `Reference` is every plane with its
+    /// operations; `All` is both. Put it in the system prompt of an agent that
+    /// has no plugin to carry it.
+    pub async fn guide(&self, part: crate::MentorGuideInputPart) -> Result<String, Error> {
+        self.mentor_guide_with_options(crate::MentorGuideInput::new().part(part), advice_options())
+            .await
+            .map(|result| result.data.text)
+            .map_err(|failure| failure.error)
+    }
+
+    /// The store's advice to this agent: `mentor.brief` for this identity over
+    /// the server's default window, the planes it never uses, the hints with
+    /// the counts behind them, and whether past hints were followed.
+    pub async fn mentor(&self) -> Result<crate::MentorBriefOutput, Error> {
+        self.brief(None).await
+    }
+
+    /// [`Client::mentor`] with a requested lookback of `window_seconds`.
+    pub async fn mentor_with_window(
+        &self,
+        window_seconds: i64,
+    ) -> Result<crate::MentorBriefOutput, Error> {
+        self.brief(Some(window_seconds)).await
+    }
+
+    async fn brief(&self, window_seconds: Option<i64>) -> Result<crate::MentorBriefOutput, Error> {
+        let agent = self.identity["agent"].as_str().unwrap_or_default();
+        let request = crate::MentorBriefInput::new().agent(agent);
+        let request = match window_seconds {
+            Some(seconds) => request.window_seconds(seconds),
+            None => request,
+        };
+        self.mentor_brief_with_options(request, advice_options())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
     }
 
     pub async fn set(&self, request: SetRequest) -> Result<SetResponse, Error> {
@@ -252,23 +362,38 @@ impl Client {
         if op == "memory.search" {
             // Search identity fields are filters; write authorship must not narrow recall.
             fields.entry("agent").or_insert_with(|| json!("*"));
-            for key in ["org", "namespace"] {
-                fields.insert(key.into(), self.identity[key].clone());
-            }
         }
         // Only declared identity fields are stamped; optional reader filters survive.
         let identity_fields = policy.map_or(&["org", "namespace"][..], |(_, _, _, keys, _)| *keys);
-        for key in identity_fields {
-            if let Some(value) = self.identity.get(*key) {
-                fields.insert((*key).into(), value.clone());
+        for &key in identity_fields {
+            if let Some(value) = self.identity.get(key) {
+                if matches!(key, "org" | "namespace") && value == "" {
+                    // Keep the server's blank sentinel for known operations.
+                    if key != "namespace" || policy.is_some() {
+                        fields.entry(key).or_insert_with(|| value.clone());
+                    }
+                } else {
+                    fields.insert(key.into(), value.clone());
+                }
             }
         }
         if let Some((_, _, _, _, defaults)) = policy {
             for key in *defaults {
                 if let Some(value) = self.identity.get(*key) {
+                    if *key == "namespace" && value == "" {
+                        continue;
+                    }
                     fields.entry(*key).or_insert_with(|| value.clone());
                 }
             }
+        }
+        // A body that names its own consumer wins.
+        if !self.consumer.is_empty()
+            && fields
+                .get("consumer")
+                .is_none_or(|value| consumer_value(value).is_empty())
+        {
+            fields.insert("consumer".into(), json!(self.consumer));
         }
         let url = self
             .base_url
@@ -487,6 +612,13 @@ impl ClientBuilder {
         self
     }
 
+    /// The product this process speaks for: stamped on every operation body
+    /// that names none and stored on the ledgers. An empty label stamps nothing.
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = consumer_label(&consumer.into());
+        self
+    }
+
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -511,15 +643,21 @@ impl ClientBuilder {
 
     pub fn build(self) -> Result<Client, Error> {
         self.retry.validate()?;
-        for key in ["org", "namespace", "agent"] {
-            if self.identity[key].as_str().unwrap_or("").trim().is_empty() {
-                return Err(Error::Configuration(format!("{key} must not be empty")));
-            }
-        }
         if self.timeout.is_zero() {
             return Err(Error::Configuration("timeout must be positive".into()));
         }
-        if let Some(run_id) = self.identity.get("run_id").and_then(Value::as_str) {
+        let mut identity = self.identity;
+        for key in ["org", "namespace"] {
+            if identity[key].as_str().unwrap_or("").trim().is_empty() {
+                identity[key] = json!("");
+            }
+        }
+        if identity["agent"].as_str().unwrap_or("").trim().is_empty() {
+            let agent = default_agent_name();
+            log::warn!(target: "clickhouse_loom", "agent name is blank; using {agent:?}");
+            identity["agent"] = json!(agent);
+        }
+        if let Some(run_id) = identity.get("run_id").and_then(Value::as_str) {
             HeaderValue::from_str(run_id)
                 .map_err(|_| Error::Configuration("invalid run ID header".into()))?;
         }
@@ -554,6 +692,11 @@ impl ClientBuilder {
                 Ok(header)
             })
             .transpose()?;
+        let claims = authorization
+            .as_ref()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .and_then(|value| decode_token_claims(Some(value)));
         let http = HttpClient::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
@@ -564,12 +707,63 @@ impl ClientBuilder {
             http,
             base_url,
             authorization,
-            identity: self.identity,
+            identity,
+            consumer: self.consumer,
+            claims,
             retry: self.retry,
             pacing: self.pacing,
             ratelimit_max_wait: self.ratelimit_max_wait,
             rate_state: Arc::new(Mutex::new(HashMap::new())),
+            capabilities: Arc::new(Mutex::new(None)),
         })
+    }
+}
+
+/// A real name for an anonymous agent: the program under an `sdk-rust:`
+/// prefix, so profiles, costs and provenance are per bot.
+fn default_agent_name() -> String {
+    let program = env::args_os()
+        .next()
+        .and_then(|arg| {
+            Path::new(&arg)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    let program = program
+        .strip_suffix(env::consts::EXE_EXTENSION)
+        .unwrap_or(&program);
+    format!(
+        "sdk-rust:{}",
+        if program.is_empty() { "bot" } else { program }
+    )
+}
+
+/// The server bounds the ledger's `consumer` column to this many characters.
+const CONSUMER_MAX_CHARS: usize = 64;
+
+/// The `consumer` label as the server stores it: without control characters,
+/// stripped, at most 64 characters; empty for a blank or the wire's `-`.
+fn consumer_label(value: &str) -> String {
+    let text: String = value
+        .chars()
+        .filter(|c| *c == ' ' || (!c.is_control() && !c.is_whitespace()))
+        .collect();
+    let text = text.trim();
+    if text.is_empty() || text == "-" {
+        return String::new();
+    }
+    text.chars().take(CONSUMER_MAX_CHARS).collect()
+}
+
+/// The consumer a body names, read by the label rule; empty when it names none.
+fn consumer_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => consumer_label(text),
+        Value::Number(number) if !number.as_str().contains(['.', 'e', 'E']) => {
+            consumer_label(number.as_str())
+        }
+        _ => String::new(),
     }
 }
 
@@ -612,6 +806,7 @@ impl fmt::Debug for ClientBuilder {
         // An unvalidated URL can contain credentials, so omit it along with the token.
         f.debug_struct("ClientBuilder")
             .field("identity", &self.identity)
+            .field("consumer", &self.consumer)
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -629,6 +824,33 @@ mod tests {
             builder.timeout(Duration::from_secs(2)).timeout,
             Duration::from_secs(2)
         );
+    }
+
+    #[test]
+    fn consumer_labels_drop_control_characters_and_are_bounded() {
+        assert_eq!(consumer_label("  crm\u{b}\n "), "crm");
+        assert_eq!(consumer_label(&"x".repeat(80)), "x".repeat(64));
+        assert_eq!(consumer_label("a\u{a0}\u{2028}b"), "ab");
+        assert_eq!(consumer_label("a b"), "a b");
+        for blank in ["", " \t ", "-"] {
+            assert_eq!(consumer_label(blank), "");
+        }
+        assert_eq!(consumer_value(&json!(7)), "7");
+        assert_eq!(consumer_value(&json!(null)), "");
+        assert_eq!(consumer_value(&json!(true)), "");
+    }
+
+    #[test]
+    fn a_blank_agent_is_named_after_the_program() {
+        let named = Client::builder(" ", " ", " \t").build().unwrap();
+        let agent = named.identity["agent"].as_str().unwrap();
+        assert!(agent.starts_with("sdk-rust:"));
+        assert_ne!(agent, "sdk-rust:");
+        assert_eq!(named.identity["org"], "");
+        assert_eq!(named.identity["namespace"], "");
+        let client = Client::builder("org", "ns", "").build().unwrap();
+        assert_eq!(client.identity["agent"], agent);
+        assert_eq!(client.identity["org"], "org");
     }
 
     #[tokio::test]
