@@ -84,7 +84,7 @@ Retrieve task context by passing the task as `query`.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The user the pack reads for; "-" reads every user in the memories, profile, procedures and runs sections, and the rows filed under no user in the stack and working-memory sections. |
-| `session_id` | `str` | `'-'` | The session the pack reads for; "-" reads every session in the memories section, and the rows filed under no session in the stack and working-memory sections. |
+| `session_id` | `str` | `'-'` | The session that reads: its rows fill the stack and working-memory sections ("-": the rows under no session), and bound the memories, decisions and procedures sections only when `read_scope` is "own_session". |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |

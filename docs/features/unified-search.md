@@ -219,6 +219,9 @@ guide change.
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
 - `tokens_estimate` and `fill_ratio` report budget pressure.
+- `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
+  memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
+  wrote; `read_scope: own_session` keeps them to the request's session.
 - A section that fails is empty; the pack still answers.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and

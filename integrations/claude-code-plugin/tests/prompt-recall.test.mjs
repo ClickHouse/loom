@@ -91,6 +91,9 @@ test("recallBody threads the session id and the run hook's run id into the pack"
   const body = recallBody(scope, { session_id: "s-123" }, "why did the deploy fail?", { budget: 500, topK: 2 });
   assert.equal(body.session_id, "s-123");
   assert.equal(body.run_id, "cc-s-123");
+  // The session names the reader. No read scope narrows the recall to it, so the pack
+  // returns what earlier sessions wrote.
+  assert.equal("read_scope" in body, false);
   assert.equal(body.mode, "task");
   assert.equal(body.token_budget, 500);
   assert.equal(body.top_k, 2);
