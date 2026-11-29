@@ -36,7 +36,7 @@ _TRACE_SYMBOL_RE = re.compile(
 # A path is read from the start of its first directory only, so a long
 # path costs one pass, not one per directory.
 _TRACE_FILELINE_RE = re.compile(
-    r"(?<![\w.+-])(?<![\w.+-]/)((?:[\w.+-]+/)+[\w.+-]+\.(?:cpp|cc|cxx|c|h|hpp|hh|proto))[:(](\d+)"
+    r"(?<![\w.+-])(?<![\w.+-]/)((?:[\w.+-]+/)+[\w.+-]+\.(?:cpp|cc|cxx|c|h|hpp|hh|proto))[:(](\d{1,9})"
 )
 
 
@@ -46,24 +46,39 @@ _TRACE_FILELINE_RE = re.compile(
 # At least one directory, read once: a file name holds no separator.
 _PY_PATH = r"(?:[A-Za-z]:)?(?:[\w.+~-]*+[\\/])++[\w.+-]+\.py"
 _PY_FRAME_RES = (
-    re.compile(r'\s*File "([^"\n]+\.py)", line (\d+), in ([\w.<>]+)'),
-    re.compile(r"\s*File (\S+\.py):(\d+), in ([\w.<>]+)"),
-    re.compile(rf"\s*({_PY_PATH}):(\d+): in ([\w.<>]+)"),
+    re.compile(r'\s*File "([^"\n]+\.py)", line (\d{1,9}), in ([\w.<>]+)'),
+    re.compile(r"\s*File (\S+\.py):(\d{1,9}), in ([\w.<>]+)"),
+    re.compile(rf"\s*({_PY_PATH}):(\d{{1,9}}): in ([\w.<>]+)"),
     re.compile(rf"\s*({_PY_PATH})() in ([\w.<>]+)\("),
 )
+_MAX_PATH_PARTS = 8  # directories of a printed path tried as the indexed path
 _PY_TRACE_HEAD = "Traceback (most recent call last)"
-_PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d+)\s(.*)")
+_PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d{1,9})\s(.*)")
 _PY_CONTEXT_RE = re.compile(r"\s*(?:-+>\s*)?\d+(?:\s|$)|\s*[~^]+\s*$")
 _PY_RAISED_RE = re.compile(r"[A-Za-z_][\w.]*(?:Error|Exception|Warning)\b")
+
+
+def _is_python_frame(line: str) -> re.Match[str] | None:
+    if ".py" not in line:
+        return None
+    return next((m for m in (rx.match(line) for rx in _PY_FRAME_RES) if m), None)
+
+
+def python_frame_paths(path: str) -> list[str]:
+    """The indexed paths a Python frame's file may have, longest first: each tail of at
+    least two parts of the printed path, as written or under a source root. An installed
+    copy prints `…/site-packages/pkg/mod.py` for the repository's `pkg/mod.py`,
+    `src/pkg/mod.py` or `lib/pkg/mod.py`."""
+    parts = [part for part in re.split(r"[\\/]", path) if part]
+    tails = ["/".join(parts[-n:]) for n in range(min(len(parts), _MAX_PATH_PARTS), 1, -1)]
+    return [root + tail for tail in tails for root in ("", "src/", "lib/")]
 
 
 def _python_frame(lines: list[str], at: int, trace: int) -> dict[str, Any] | None:
     """The Python frame printed on line `at`, with the source line printed under it and
     the last line it takes. None for a line that is no frame. A frame of module level,
     a lambda or a comprehension prints `<module>`, `<lambda>` or `<listcomp>`."""
-    if ".py" not in lines[at]:
-        return None
-    found = next((m for m in (rx.match(lines[at]) for rx in _PY_FRAME_RES) if m), None)
+    found = _is_python_frame(lines[at])
     if found is None:
         return None
     line, code, end = int(found.group(2) or 0), "", at
@@ -73,7 +88,7 @@ def _python_frame(lines: list[str], at: int, trace: int) -> dict[str, Any] | Non
             line, code = line or int(arrow.group(1)), arrow.group(2).strip()
         elif _PY_CONTEXT_RE.match(below):
             pass  # a numbered source line of a notebook, or the interpreter's `^^^` marks
-        elif end == at and below[:1].isspace() and below.strip():
+        elif end == at and below[:1].isspace() and below.strip() and not _is_python_frame(below):
             code = below.strip()  # the interpreter prints the line itself, indented
         else:
             break
@@ -222,17 +237,34 @@ async def _resolve_frame(
             # namespace (tier-dependent); retry with it stripped.
             rows = await repo.symbols_by_name(org, ns, f["frame"].split("::", 1)[1], limit=5)
         return rows[0] if rows else None
+    if f["kind"] == "function":
+        return await _resolve_python_frame(repo, org, ns, f)
     # Trace paths are often build-absolute; anchor at the repo-relative tail the index knows.
     path = f["path"]
     if "src/" in path and not path.startswith("src/"):
         path = "src/" + path.split("src/", 1)[1]
-    # A Python frame prints its function: only a definition of that name holds its line.
-    name = f["function"].rpartition(".")[2] if f["kind"] == "function" else ""
     for tier in ("scip", "treesitter"):
-        rows = await repo.live_symbols_for_path(org, ns, path, tier)
-        hit = _innermost([r for r in rows if not name or str(r["name"]) == name], f["line"])
+        hit = _innermost(await repo.live_symbols_for_path(org, ns, path, tier), f["line"])
         if hit is not None:
             return hit
+    return None
+
+
+async def _resolve_python_frame(
+    repo: CodeRepo, org: str, ns: str, f: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The definition of the frame's function name that holds its line, in the longest
+    indexed path the printed path ends with. The line is of the reporter's version, so
+    a definition of another name around it is no answer."""
+    name = f["function"].rpartition(".")[2]
+    paths = python_frame_paths(f["path"])
+    for tier in ("scip", "treesitter"):
+        by_path = await repo.live_symbols_for_paths(org, ns, paths, tier)
+        for path in paths:
+            named = [r for r in by_path.get(path, []) if str(r["name"]) == name]
+            hit = _innermost(named, f["line"])
+            if hit is not None:
+                return hit
     return None
 
 

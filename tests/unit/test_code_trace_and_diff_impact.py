@@ -349,6 +349,11 @@ def test_python_frames_carry_file_function_line_and_printed_source() -> None:
     assert [
         f["frame"] for f in _python("pkg/tests/test_q.py:41: in test_merge\n    q.merge()")
     ] == ["pkg/tests/test_q.py:41 in test_merge"]
+    # frames printed without their source: the next frame is not the source of the first
+    bare = '  File "/v/pkg/a.py", line 2, in f\n  File "/v/pkg/b.py", line 3, in g\n    g()\n'
+    assert [(f["function"], f["code"]) for f in _python(bare)] == [("f", ""), ("g", "g()")]
+    # a line number too long to be one is no frame
+    assert _python(f'File "/v/pkg/a.py", line {"9" * 5000}, in f') == []
     # prose that mentions a file is no frame
     assert _python("see pkg/models/query.py in the combine() docs, and File menus") == []
 
@@ -368,3 +373,30 @@ def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
     ]
     plain = "DB::A::f() failed at src/A.cpp:12"
     assert text_outside_python_traces(plain, _parse_trace_frames(plain, 40)) is plain
+
+
+def test_code_trace_resolves_a_python_frame_by_path_tail_name_and_line() -> None:
+    import asyncio
+
+    from server.code.app.symbol.trace import _resolve_frame, python_frame_paths
+
+    def sym(name: str, start: int, end: int) -> dict:
+        return {"name": name, "start_line": start, "end_line": end}
+
+    class _Repo:
+        async def live_symbols_for_paths(self, org, ns, paths, tier):
+            assert paths == python_frame_paths("/venv/site-packages/pkg/query.py")
+            rows = [sym("combine", 60, 70), sym("_merge", 100, 130)]
+            return {
+                p: (rows if p == "src/pkg/query.py" and tier == "treesitter" else []) for p in paths
+            }
+
+    def resolve(function: str, line: int) -> dict | None:
+        frame = {"kind": "function", "path": "/venv/site-packages/pkg/query.py"}
+        return asyncio.run(
+            _resolve_frame(_Repo(), "o", "n", {**frame, "function": function, "line": line})
+        )  # type: ignore[arg-type]
+
+    assert resolve("Query.combine", 65) == sym("combine", 60, 70)
+    # the line is of the reporter's version: a definition of another name around it is no answer
+    assert resolve("combine", 120) is None

@@ -6,13 +6,19 @@ scores a chunk that defines a name like any chunk that calls it."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from collections.abc import Awaitable
 from typing import Any
 
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
-from server.code.app.symbol.trace import _parse_trace_frames, text_outside_python_traces
+from server.code.app.symbol.trace import (
+    _parse_trace_frames,
+    python_frame_paths,
+    text_outside_python_traces,
+)
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
@@ -34,14 +40,8 @@ _MAX_PLACES = _MAX_DEFINITIONS_PER_NAME
 # frames inside the repository: 32% of the innermost ones name a definition the fix
 # changes, 14% of the next, under 9% of any deeper one (141 bug reports with such a frame).
 _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
-# Frames read from one query, and the innermost ones of a traceback that are looked up.
+# Python frames looked up for one query, the first traceback's innermost ones first.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
-_FRAMES_PER_TRACE = 8
-# Directories of a frame's path tried as the indexed path: an installed copy prints
-# `…/site-packages/pkg/mod.py` for the repository's `pkg/mod.py`, `src/pkg/mod.py` or
-# `lib/pkg/mod.py`.
-_MAX_PATH_PARTS = 8
-_SOURCE_ROOTS = ("", "src/", "lib/")
 
 
 def named_definitions(
@@ -94,51 +94,65 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
     ]
 
 
-def _frame_paths(path: str) -> list[str]:
-    """The indexed paths a frame's file may have, longest first: each tail of at least
-    two parts of the printed path, as written or under a source root."""
-    parts = [part for part in re.split(r"[\\/]", path) if part]
-    tails = ["/".join(parts[-n:]) for n in range(min(len(parts), _MAX_PATH_PARTS), 1, -1)]
-    return [root + tail for tail in tails for root in _SOURCE_ROOTS]
-
-
 def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
-    """The Python tracebacks of `query`, each as its innermost frames from the innermost
-    out, and the query without their lines. A frame of module level, a lambda or a
-    comprehension names no definition."""
-    frames = _parse_trace_frames(query, _MAX_FRAMES)
+    """The Python tracebacks of `query`, each from its innermost frame out, at most
+    `_MAX_FRAMES` frames in all, and the query without their lines. A frame of module
+    level, a lambda or a comprehension names no definition."""
+    frames = _parse_trace_frames(query, len(query))  # every frame: the innermost are last
     by_trace: dict[int, list[dict[str, Any]]] = {}
     for f in frames:
         if f["kind"] == "function" and not f["function"].startswith("<"):
             by_trace.setdefault(f["trace"], []).append(f)
-    traces = [trace[::-1][:_FRAMES_PER_TRACE] for trace in by_trace.values()]
+    traces: list[list[dict[str, Any]]] = []
+    room = _MAX_FRAMES
+    for trace in by_trace.values():
+        if room > 0:
+            traces.append(trace[::-1][:room])
+            room -= len(traces[-1])
     return traces, text_outside_python_traces(query, frames)
+
+
+def _definitions_by_span(
+    chunks: list[dict[str, Any]], asks_tests: bool
+) -> dict[tuple[str, str, int], list[dict[str, Any]]]:
+    """The chunks of each definition, keyed by path, qualified name and first line. A
+    long function is several chunks whose lines continue; two definitions of one
+    qualified name in a file (a property and its setter) are apart. The path gate is
+    the name lookup's."""
+    out: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    last: dict[tuple[str, str], tuple[str, str, int]] = {}
+    for row in sorted(
+        chunks, key=lambda r: (str(r["path"]), str(r["scope"]), int(r["start_line"]))
+    ):
+        path, scope = str(row["path"]), str(row["scope"])
+        if not asks_tests and _noise_path(path):
+            continue
+        key = last.get((path, scope))
+        if key is None or int(row["start_line"]) > int(out[key][-1]["end_line"]) + 1:
+            key = last[(path, scope)] = (path, scope, int(row["start_line"]))
+        out.setdefault(key, []).append(row)
+    return out
 
 
 def frame_definitions(
     traces: list[list[dict[str, Any]]], chunks: list[dict[str, Any]], *, asks_tests: bool
 ) -> list[dict[str, Any]]:
-    """The chunks of the first `_MAX_FRAME_DEFINITIONS` definitions the frames of one
-    traceback name, innermost frame first: the first of `traces` with a frame inside
-    the repository, since a later traceback of a chained exception is raised while
-    the first is handled. A frame names the function of its name in its file, on the
-    longest indexed path its printed path ends with. Where the file defines the name
-    more than once, the class the frame prints decides, then the source line printed
-    under it, then its line number when one definition holds it: the number is of the
-    reporter's version, so it never decides alone and such a frame is dropped. The
-    path gate is the name lookup's."""
-    by_def: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for row in chunks:
-        path = str(row["path"])
-        if asks_tests or not _noise_path(path):
-            by_def.setdefault((path, str(row["scope"])), []).append(row)
+    """The first chunk of each of the first `_MAX_FRAME_DEFINITIONS` definitions the
+    frames of one traceback name, innermost frame first: the first of `traces` with a
+    frame inside the repository, since a later traceback of a chained exception is
+    raised while the first is handled. A frame names the function of its name in its
+    file, on the longest indexed path its printed path ends with. Where the file
+    defines the name more than once, the class the frame prints decides, then the
+    source line printed under it, then its line number: the number is of the
+    reporter's version, so it is read last, and a frame whose line no single one of
+    those definitions holds is dropped."""
+    by_def = _definitions_by_span(chunks, asks_tests)
+    paths = {d[0] for d in by_def}
     for trace in traces:
-        found: dict[tuple[str, str], dict[str, Any]] = {}
+        found: dict[tuple[str, str, int], dict[str, Any]] = {}
         for frame in trace:
             name = tuple(frame["function"].split("."))
-            path = next(
-                (p for p in _frame_paths(frame["path"]) if any(d[0] == p for d in by_def)), ""
-            )
+            path = next((p for p in python_frame_paths(frame["path"]) if p in paths), "")
             named = [
                 d for d in by_def if d[0] == path and tuple(d[1].split("::")[-len(name) :]) == name
             ]
@@ -148,11 +162,7 @@ def frame_definitions(
                 ] or named
             if len(named) > 1:
                 named = [
-                    d
-                    for d in named
-                    if int(by_def[d][0]["start_line"])
-                    <= frame["line"]
-                    <= int(by_def[d][-1]["end_line"])
+                    d for d in named if d[2] <= frame["line"] <= int(by_def[d][-1]["end_line"])
                 ]
             if len(named) == 1:
                 found.setdefault(named[0], by_def[named[0]][0])
@@ -174,11 +184,13 @@ async def _frame_leg(
 ) -> list[dict[str, Any]]:
     """The chunks the frames of `traces` name under `path_prefix`: one keyed read."""
     frames = [frame for trace in traces for frame in trace]
+    if not frames:
+        return []
     chunks = await repo.function_chunks_in_files(
         org,
         ns,
         model,
-        [p for f in frames for p in _frame_paths(f["path"]) if p.startswith(path_prefix)],
+        [p for f in frames for p in python_frame_paths(f["path"]) if p.startswith(path_prefix)],
         [f["function"].rpartition(".")[2] for f in frames],
         scope=scope,
     )
@@ -218,6 +230,16 @@ async def _name_leg(
     return next((hit for hit in hits if hit), [])
 
 
+async def _or_nothing(read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The rows of one of the leg's two lookups, none when it fails: each adds to an
+    answer and neither gates the other."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
+        logger.warning("code.search definition leg failed: %s", e)
+        return []
+
+
 async def _definition_leg(
     repo: CodeRepo,
     org: str,
@@ -241,13 +263,11 @@ async def _definition_leg(
     names = spelled_names(prose, _MAX_NAMES)
     if not names and not traces:
         return []
-    frames: list[dict[str, Any]] = []
-    named: list[dict[str, Any]] = []
     asks_tests = asks_for_tests(query)
     with code_span("search.definition_leg") as sp:
-        try:
-            if traces:
-                frames = await _frame_leg(
+        frames, named = await asyncio.gather(
+            _or_nothing(
+                _frame_leg(
                     repo,
                     org,
                     ns,
@@ -257,18 +277,20 @@ async def _definition_leg(
                     path_prefix=path_prefix,
                     scope=scope,
                 )
-            named = await _name_leg(
-                repo,
-                org,
-                ns,
-                model,
-                names,
-                asks_tests=asks_tests,
-                path_prefix=path_prefix,
-                scope=scope,
-            )
-        except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
-            logger.warning("code.search definition leg failed: %s", e)
+            ),
+            _or_nothing(
+                _name_leg(
+                    repo,
+                    org,
+                    ns,
+                    model,
+                    names,
+                    asks_tests=asks_tests,
+                    path_prefix=path_prefix,
+                    scope=scope,
+                )
+            ),
+        )
         seen = {str(row["chunk_id"]) for row in frames}
         rows = (frames + [row for row in named if str(row["chunk_id"]) not in seen])[:_MAX_PLACES]
         span_attrs(sp, results=len(rows))

@@ -19,13 +19,13 @@ from server.code.app import search as cs
 from server.code.app.search.definitions import (
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
-    _frame_paths,
     _held_definitions,
     _place_definitions,
     _traces,
     frame_definitions,
     named_definitions,
 )
+from server.code.app.symbol.trace import python_frame_paths
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
@@ -174,7 +174,10 @@ class _Named:
         return [row for row in _SYMBOLS if row["name"] in names]
 
     async def definition_chunks(self, org, ns, model, definitions, *, scope):
-        return [{"path": path, "scope": name} for path, name in definitions]
+        return [
+            {"chunk_id": f"{path}:{name}", "path": path, "scope": name}
+            for path, name in definitions
+        ]
 
 
 def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -> None:
@@ -473,6 +476,7 @@ _CHUNKS = [
     _fn("src/pkg/query.py", "pkg.query::Query::_merge", 100, 110),
     _fn("src/pkg/query.py", "pkg.query::Query::_merge", 111, 130),  # a long function's second chunk
     _fn("src/pkg/tree.py", "pkg.tree::Node::add", 1, 9),
+    _fn("src/pkg/tree.py", "pkg.tree::Q::combine", 20, 29),
 ]
 
 
@@ -482,7 +486,7 @@ def _framed(report: str, chunks: list[dict[str, Any]], **kw: Any) -> list[str]:
 
 
 def test_a_frame_path_is_tried_as_each_tail_under_each_source_root() -> None:
-    assert _frame_paths("/venv/site-packages/pkg/query.py") == [
+    assert python_frame_paths("/venv/site-packages/pkg/query.py") == [
         "venv/site-packages/pkg/query.py",
         "src/venv/site-packages/pkg/query.py",
         "lib/venv/site-packages/pkg/query.py",
@@ -494,12 +498,12 @@ def test_a_frame_path_is_tried_as_each_tail_under_each_source_root() -> None:
         "lib/pkg/query.py",
     ]
     # a Windows path, and a bare file name, which says nothing about where it is
-    assert _frame_paths("C:\\env\\pkg\\query.py")[-3:] == [
+    assert python_frame_paths("C:\\env\\pkg\\query.py")[-3:] == [
         "pkg/query.py",
         "src/pkg/query.py",
         "lib/pkg/query.py",
     ]
-    assert _frame_paths("query.py") == []
+    assert python_frame_paths("query.py") == []
 
 
 def test_the_innermost_two_frames_inside_the_repository_of_the_first_traceback_are_served() -> None:
@@ -519,7 +523,7 @@ def test_the_innermost_two_frames_inside_the_repository_of_the_first_traceback_a
     assert "site-packages" not in prose and "ValueError" not in prose
     assert prose.startswith("combine() drops the alias")
     # a later traceback is read only when the first names nothing in the repository
-    assert _framed(_REPORT, [_CHUNKS[-1]]) == ["src/pkg/tree.py:pkg.tree::Node::add:1"]
+    assert _framed(_REPORT, [_CHUNKS[-2]]) == ["src/pkg/tree.py:pkg.tree::Node::add:1"]
     assert _framed(_REPORT, []) == []
 
 
@@ -544,6 +548,29 @@ def test_a_name_the_file_defines_twice_needs_the_class_the_source_line_or_the_li
     assert served(65, "combine", "x") == ["pkg.query::Query::combine"]
     # a number in neither is the reporter's version: the frame names nothing
     assert served(300, "combine", "x") == []
+
+
+def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:
+    chunks = [
+        _fn("pkg/query.py", "pkg.query::Query::alias", 10, 12),
+        _fn("pkg/query.py", "pkg.query::Query::alias", 14, 30),
+        _fn("pkg/query.py", "pkg.query::Query::alias", 31, 40),  # the setter's second chunk
+    ]
+    report = 'File "/venv/site-packages/pkg/query.py", line 35, in alias\n    self._alias = value\n'
+    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+    assert [row["start_line"] for row in rows] == [14]
+
+
+def test_every_frame_of_a_traceback_is_read_however_deep_the_repository_frame_is() -> None:
+    library = "".join(
+        f'  File "/usr/lib/python3.11/http/client.py", line {n}, in step{n}\n    go()\n'
+        for n in range(1, 13)
+    )
+    report = (
+        "Traceback (most recent call last):\n"
+        '  File "/venv/site-packages/pkg/api.py", line 12, in send\n    return call()\n' + library
+    )
+    assert _framed(report, _CHUNKS) == ["src/pkg/api.py:pkg.api::send:10"]
 
 
 def test_a_frame_on_a_test_path_is_served_only_when_the_query_asks_for_tests() -> None:
@@ -571,10 +598,9 @@ class _Framed(_Named):
         return await super().symbols_named(org, ns, names, qualified=qualified, per_name=per_name)
 
     async def definition_chunks(self, org, ns, model, definitions, *, scope):
-        return [
-            {"chunk_id": f"{path}:{name}", "path": path, "scope": name}
-            for path, name in definitions
-        ]
+        # the chunks of `_CHUNKS`, under the symbol table's paths: one id for one chunk
+        rows = [{**c, "path": c["path"].removeprefix("src/")} for c in _CHUNKS]
+        return [c for c in rows if (c["path"], c["scope"]) in definitions]
 
 
 def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> None:
@@ -594,11 +620,12 @@ def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> 
             scope=None,
         )
     )
-    # two frames, then the first definition of the name the prose spells: three places
+    # two frames, then the definitions of the name the prose spells that no frame
+    # served, up to three places: `combine` names Query.combine, a frame's, and Q.combine
     assert [row["scope"] for row in rows] == [
         "pkg.query::Query::_merge",
         "pkg.query::Query::combine",
-        "pkg.query::Query::combine",
+        "pkg.tree::Q::combine",
     ]
     assert work == {"frame_definitions": 2, "named_definitions": 1}
     # the frames are read by the tails of their paths and their bare names
