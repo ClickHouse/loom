@@ -8,8 +8,9 @@ Every operation in the registry becomes one MCP tool, auto-derived:
   • outputSchema: Pydantic-derived JSON Schema from op.output_model
 
 Streamable-HTTP request/response (no SSE; no server-initiated events).
-Methods: `initialize`, `tools/list`, `tools/call`; notifications are
-accepted and produce no response.
+Methods: `initialize`, `tools/list`, `tools/call`, the prompt and resource
+methods, and `skills/list` / `skills/get`; notifications are accepted and
+produce no response.
 
 `tools/call` enforces the same role / namespace / rate-limit / audit /
 budget checks as HTTP. MCP has no idempotency header, so callers may pass
@@ -24,6 +25,7 @@ one-directional modules (none import back into this one):
   • mcp_ledger    — the rows of calls refused before their handler, once per batch
   • mcp_op        — the `loom_op` tool: an op by name, and the ones kept off MCP
   • mcp_primer    — the primer and the prompts / resources / initialize surfaces
+  • mcp_skills    — the skills extension: the served skills, their listing and files
   • mcp_auth      — bearer verification, 401 answers, the pre-dispatch screen
   • mcp_call      — one `tools/call`, from tool resolution to the handler
   • mcp_outcome   — the call's telemetry, result and failure answer
@@ -42,7 +44,7 @@ from server.core.errors import classified
 from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
-from server.transport import gates
+from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
@@ -132,6 +134,19 @@ def _listing_params(request: Any) -> dict[str, str | None]:
     }
 
 
+def _capabilities(
+    params: dict[str, Any], toolset: str | None, schema_profile: str | None
+) -> dict[str, Any]:
+    """The server's capabilities in an `initialize` or `server/discover` answer: the
+    three primitives, and the skills extension for a client that declares it."""
+    return {
+        "tools": {},
+        "prompts": {},
+        "resources": {},
+        **mcp_skills.declared(params, toolset, schema_profile),
+    }
+
+
 async def _handle_request(
     payload: dict[str, Any],
     auth: Any = None,
@@ -176,7 +191,9 @@ async def _handle_request(
         return unsupported_version_error(req_id, meta_version)
 
     if method == "server/discover":
-        return _ok(req_id, await _discover_result(auth, toolset, schema_profile=schema_profile))
+        return _ok(
+            req_id, await _discover_result(auth, params, toolset, schema_profile=schema_profile)
+        )
 
     if method == "initialize":
         result: dict[str, Any] = {
@@ -188,7 +205,7 @@ async def _handle_request(
             # support): `instructions` here (zero-action session-start
             # channel, `_initialize_instructions`), the `loom://primer`
             # resource, the `loom` prompt, and the `loom_activate` tool.
-            "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+            "capabilities": _capabilities(params, toolset, schema_profile),
         }
         try:
             instructions = await _initialize_instructions(
@@ -243,6 +260,11 @@ async def _handle_request(
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
 
+    if method in ("skills/list", "skills/get", "resources/read"):
+        skill = mcp_skills.answer(method, req_id, params, toolset, schema_profile)
+        if skill is not None:
+            return skill
+
     if method == "resources/read":
         return await _read_resource(req_id, params, auth, toolset, schema_profile)
 
@@ -279,17 +301,22 @@ async def _list_result(
 
 
 async def _discover_result(
-    auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+    auth: Any,
+    params: dict[str, Any],
+    toolset: str | None = None,
+    *,
+    schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """`server/discover` (2026-07-28): the versions this
     transport serves, its capabilities and identity, and the same primer the
     `initialize` result carries — so a client that probes before choosing a
     version learns it must open with `initialize` on one of these, and a
-    client that only wants to display the server needs no handshake."""
+    client that only wants to display the server needs no handshake. The
+    capabilities are the ones `initialize` answers the same client with."""
     result: dict[str, Any] = {
         "resultType": "complete",
         "supportedVersions": list(MCP_SUPPORTED_PROTOCOL_VERSIONS),
-        "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+        "capabilities": _capabilities(params, toolset, schema_profile),
         "_meta": {META_SERVER_INFO: SERVER_INFO},
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),

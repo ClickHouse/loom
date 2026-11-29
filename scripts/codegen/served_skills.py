@@ -1,0 +1,327 @@
+"""Generate the skills Loom's MCP server serves from the Claude Code plugin's skill files.
+
+The plugin's skills (`integrations/claude-code-plugin/skills/`) are the one source.
+A served skill is the plugin's file with the text that only holds beside the plugin's
+hooks taken out: `SERVED` names, per file, the sections dropped by heading and the
+passages replaced. Everything else is the plugin's bytes, so a served skill cannot
+drift from the plugin's:
+
+  - an edit to the plugin's file that touches a named passage or heading fails here
+    until `SERVED` is brought up to date;
+  - text that names a hook, the plugin, a slash command, a client environment variable,
+    a skill that is not served, or `!` command and `@` file syntax fails `_plugin_only`,
+    so a sentence added to the plugin's file reaches a served skill only if a client
+    without the plugin can follow it.
+
+The frontmatter is written as `name` and a one-line quoted `description`, so every YAML
+reader gets the string the manifest carries. `manifest.json` holds each file's SHA-256
+digest and byte size: the server answers `skills/list` from it without hashing.
+
+    python scripts/codegen/served_skills.py           # write
+    python scripts/codegen/served_skills.py --check   # exit 1 when a file is stale (CI)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:  # run as a file
+    sys.path.insert(0, str(ROOT))
+
+from scripts.codegen.common import GeneratedFile  # noqa: E402
+
+SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
+TARGET = ROOT / "server" / "transport" / "served_skills"
+MANIFEST = "manifest.json"
+COMMAND = "python scripts/codegen/served_skills.py"
+
+# What the one client documented to load served skills accepts: larger files or
+# skills do not load there.
+FILE_BYTES_MAX = 100_000
+SKILL_BYTES_MAX = 400_000
+# A client puts every served skill's name and description in every request.
+LISTING_CHARS_MAX = 700
+
+
+@dataclass(frozen=True)
+class Served:
+    """How one plugin skill file becomes the served one."""
+
+    # Headings whose section (to the next heading of that level or above) is left out.
+    drop_sections: tuple[str, ...] = ()
+    # (the plugin's passage, the served one): each must occur exactly once.
+    replace: tuple[tuple[str, str], ...] = ()
+
+
+SERVED: dict[str, dict[str, Served]] = {
+    "loom-memory": {
+        "SKILL.md": Served(
+            # The line that names the namespace comes from the plugin's hooks.
+            drop_sections=("## A file rule meant for the team",),
+            replace=(
+                (
+                    "The plugin's hooks already capture tool calls, errors, the session summary\n"
+                    "and every conversation turn (the Stop hook). Never write the conversation\n"
+                    "yourself. This skill is",
+                    "This skill is",
+                ),
+                (
+                    "with nothing to read first; a Loom\ndefect is `improve-loom-for-my-repo`.",
+                    "with nothing to read first.",
+                ),
+                (
+                    "The primer's `<namespace_guide>` is",
+                    "`context.pack`'s `<namespace_guide>` is",
+                ),
+            ),
+        ),
+        "reference.md": Served(
+            drop_sections=("## Team file rules",),
+            replace=(
+                (
+                    "run `namespace.audit` and the\n"
+                    "`loom-optimize` skill — it plans the rework, waits for the owner, and keeps\n"
+                    "every old key readable through a redirect. You do not have to go looking:\n"
+                    "when the namespace is being used as an object store, `context.pack` carries\n"
+                    "a `namespace_health` block at session start and the plugin's Stop hook\n"
+                    "(`loom-namespace-health`) hands you one line at session end\n"
+                    "naming the critical codes — both point at `/loom-optimize`.",
+                    "run `namespace.audit`. You do not have to go looking:\n"
+                    "when the namespace is being used as an object store, `context.pack` carries\n"
+                    "a `namespace_health` block.",
+                ),
+                (" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this.", ""),
+                (
+                    "The plugin's Stop hook (`loom-validate-gate`) runs that call\n"
+                    "for you, scoped to the keys this session wrote, and blocks your first stop\n"
+                    "with any error or warning finding that names them — read the block as a\n"
+                    "compiler error: fix the named key (same key, `memory.set`; a conflict "
+                    "between two rows is\n"
+                    "resolved by the owner in the dashboard's Review queue, since\n"
+                    "`conflicts.resolve` is not on MCP), or say in your report why you left it. "
+                    "The second stop\n"
+                    "passes; `info` findings never block. A sibling hook "
+                    "(`loom-namespace-health`) audits the namespace's usage once per session "
+                    "and blocks\n"
+                    "the first stop with one line only when a finding is critical; it is not\n"
+                    "about your keys but about how the namespace is being used — answer it by\n"
+                    "running `/loom-optimize`, not by rewriting rows by hand.\n\n",
+                    "",
+                ),
+                (
+                    "the primer's `<namespace_guide>`\nsection)",
+                    "`context.pack`'s `<namespace_guide>`\nsection)",
+                ),
+            ),
+        ),
+    },
+    "loom-code": {
+        "SKILL.md": Served(
+            replace=(
+                (" NOT for LOCAL-FIRST sessions.", ""),
+                (
+                    "If the startup primer says LOCAL-FIRST, use local grep/Read; the code guard\n"
+                    "stands down. Use Loom only when asked about upstream, naming the indexed "
+                    "commit.\n\n",
+                    "",
+                ),
+                (
+                    " Follow this routing even\n"
+                    "without hooks. A hook may supply evidence or redirect a local lookup; "
+                    "reuse that\n"
+                    "evidence when it answers the question.\n\n"
+                    "If a hook or the current prompt",
+                    "\n\nIf the current prompt",
+                ),
+                (
+                    "when the\n  session primer says your checkout is behind, report them",
+                    "when your\n  checkout is at another commit, report them",
+                ),
+            ),
+        ),
+        "reference.md": Served(
+            replace=(
+                (
+                    "\n> When this plugin is installed, the `loom-code-shunt` PreToolUse hook "
+                    "enforces\n"
+                    "> the substitutions below mechanically: a whole-file `Read` (> 350 lines), a\n"
+                    "> tree-wide `Grep`, or a bulk `cat`/`rg` inside an indexed repo is denied "
+                    "with a\n"
+                    "> reason naming the op to call. Targeted reads (`offset`/`limit`, a single "
+                    "file)\n"
+                    "> and your own modified files always pass. `LOOM_CODE_SHUNT=off` disables "
+                    "it.\n\n",
+                    "",
+                ),
+            ),
+        ),
+    },
+}
+
+# What a client without the plugin cannot follow, and what a host does not run in a
+# served skill.
+_PLUGIN_ONLY: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"hook", re.IGNORECASE), "a hook"),
+    (re.compile(r"plugin", re.IGNORECASE), "the plugin"),
+    (re.compile(r"LOCAL-FIRST"), "the plugin's local-first mode"),
+    (re.compile(r"/loom[-:]"), "a slash command"),
+    (re.compile(r"\b(?:LOOM|CLAUDE)_[A-Z]"), "a client environment variable"),
+    (re.compile(r"!`"), "a `!` command"),
+    (re.compile(r"(?<![\w`<])@[\w./~]"), "an `@` file reference"),
+)
+
+
+class ServedSkillError(ValueError):
+    """A plugin skill file that cannot become the served one as `SERVED` says."""
+
+
+def _drop_section(text: str, heading: str, where: str) -> str:
+    lines = text.split("\n")
+    starts = [i for i, line in enumerate(lines) if line == heading]
+    if len(starts) != 1:
+        raise ServedSkillError(f"{where}: heading {heading!r} occurs {len(starts)} times, not once")
+    level = len(heading) - len(heading.lstrip("#"))
+    closes = re.compile(rf"#{{1,{level}}} ")
+    end = next(
+        (i for i in range(starts[0] + 1, len(lines)) if closes.match(lines[i])), len(lines)
+    )
+    return "\n".join(lines[: starts[0]] + lines[end:])
+
+
+def _plugin_only(text: str, unserved: tuple[str, ...], where: str) -> None:
+    """Raise when ``text`` names something only the plugin provides."""
+    found = [what for pattern, what in _PLUGIN_ONLY if pattern.search(text)]
+    found += [f"the skill `{name}`, which is not served" for name in unserved if name in text]
+    if found:
+        raise ServedSkillError(
+            f"{where} names {'; '.join(found)}: drop or replace that text in SERVED"
+        )
+
+
+def transform(text: str, spec: Served, *, unserved: tuple[str, ...] = (), where: str = "") -> str:
+    """The plugin's file ``text`` as it is served."""
+    for old, new in spec.replace:
+        if text.count(old) != 1:
+            raise ServedSkillError(
+                f"{where}: the passage {old[:60]!r} occurs {text.count(old)} times, not once"
+            )
+        text = text.replace(old, new)
+    for heading in spec.drop_sections:
+        text = _drop_section(text, heading, where)
+    _plugin_only(text, unserved, where)
+    return text
+
+
+def skill_md(text: str, name: str, where: str = "") -> tuple[str, dict[str, str]]:
+    """A served `SKILL.md` and its frontmatter: ``text`` with the frontmatter written as
+    `name` and a one-line quoted `description`."""
+    opened, _, rest = text.partition("---\n")
+    front, closed, body = rest.partition("\n---\n")
+    if opened or not closed:
+        raise ServedSkillError(f"{where}: no frontmatter")
+    fields = yaml.safe_load(front)
+    if set(fields) != {"name", "description"} or fields["name"] != name:
+        raise ServedSkillError(
+            f"{where}: a served skill's frontmatter is `name` (its directory, {name!r}) and "
+            f"`description`; this one has {sorted(fields)}"
+        )
+    frontmatter = {"name": name, "description": " ".join(str(fields["description"]).split())}
+    described = json.dumps(frontmatter["description"], ensure_ascii=False)
+    return f"---\nname: {name}\ndescription: {described}\n---\n{body}", frontmatter
+
+
+def check_sizes(skills: list[dict[str, Any]], files: dict[str, bytes]) -> None:
+    """Raise when a file, a skill or the listing is larger than a client accepts."""
+    listing = 0
+    for skill in skills:
+        name = skill["frontmatter"]["name"]
+        sizes = {path: len(data) for path, data in files.items() if path.startswith(f"{name}/")}
+        for path, size in sizes.items():
+            if size > FILE_BYTES_MAX:
+                raise ServedSkillError(f"{path} is {size} bytes; a file is at most {FILE_BYTES_MAX}")
+        if sum(sizes.values()) > SKILL_BYTES_MAX:
+            raise ServedSkillError(
+                f"{name} is {sum(sizes.values())} bytes; a skill is at most {SKILL_BYTES_MAX}"
+            )
+        listing += len(name) + len(skill["frontmatter"]["description"])
+    if listing > LISTING_CHARS_MAX:
+        raise ServedSkillError(
+            f"the served names and descriptions are {listing} characters; every request of a "
+            f"client carries them, so they are at most {LISTING_CHARS_MAX}"
+        )
+
+
+def build(source: Path = SOURCE) -> dict[str, bytes]:
+    """Every generated file's bytes by its path under `TARGET`, the manifest included."""
+    unserved = tuple(sorted(d.name for d in source.iterdir() if d.is_dir() and d.name not in SERVED))
+    files: dict[str, bytes] = {}
+    skills: list[dict[str, Any]] = []
+    for name, specs in SERVED.items():
+        frontmatter: dict[str, str] = {}
+        for filename, spec in specs.items():
+            where = f"{name}/{filename}"
+            text = (source / name / filename).read_text(encoding="utf-8")
+            text = transform(text, spec, unserved=unserved, where=where)
+            if filename == "SKILL.md":
+                text, frontmatter = skill_md(text, name, where)
+            files[where] = text.encode("utf-8")
+        skills.append(
+            {
+                "frontmatter": frontmatter,
+                "files": [
+                    {
+                        "path": filename,
+                        "digest": "sha256:" + hashlib.sha256(files[f"{name}/{filename}"]).hexdigest(),
+                        "size": len(files[f"{name}/{filename}"]),
+                    }
+                    for filename in specs
+                ],
+            }
+        )
+    check_sizes(skills, files)
+    manifest = json.dumps({"skills": skills}, indent=2, ensure_ascii=False) + "\n"
+    files[MANIFEST] = manifest.encode("utf-8")
+    return files
+
+
+def sync(*, check: bool, target: Path = TARGET) -> int:
+    """Write or check every generated file; 1 when one is stale or has no source."""
+    files = build()
+    stale = 0
+    for path, data in files.items():
+        stale += GeneratedFile(target / path, COMMAND).sync(data.decode("utf-8"), check=check)
+    for orphan in sorted(p for p in target.rglob("*") if p.is_file()):
+        if orphan.relative_to(target).as_posix() in files:
+            continue
+        if check:
+            shown = GeneratedFile(orphan, COMMAND).display
+            print(f"orphan (no source): {shown}: run {COMMAND}", file=sys.stderr)
+            stale += 1
+        else:
+            orphan.unlink()
+    return 1 if stale else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap.add_argument("--check", action="store_true", help="exit 1 when a served file is stale")
+    args = ap.parse_args(argv)
+    try:
+        return sync(check=args.check)
+    except ServedSkillError as e:
+        print(f"served skills: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

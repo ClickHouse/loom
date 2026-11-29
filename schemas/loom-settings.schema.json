@@ -3954,6 +3954,11 @@
           "type": "integer",
           "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
         },
+        "mcp_skills_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on a coding-agent plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods."
+        },
         "mcp_toolset": {
           "default": "core",
           "type": "string",

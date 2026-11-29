@@ -33,6 +33,36 @@ add the [agent instructions](agent-instructions.md) block to a coding client's r
 with `?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the
 default only for Claude Code, Codex, Cursor, Gemini CLI and OpenCode).
 
+### Skills from the server
+
+Loom's MCP server serves two skills, `loom-memory` and `loom-code`, to a client that
+supports skills served over MCP ([reference](../../reference/mcp.md#skills)). They are
+the plugin's skills without the text that depends on its hooks. What a session has
+with the server alone and with a plugin:
+
+| A session has                                                      | Server alone                                            | With the Claude Code or Codex plugin        |
+| ------------------------------------------------------------------ | ------------------------------------------------------- | ------------------------------------------- |
+| The tools and the startup instructions                             | yes                                                     | yes                                         |
+| `loom-memory` and `loom-code`                                      | served over MCP, where the client loads served skills   | installed with the plugin                   |
+| The plugin's other skills (setup, status, session, mentor, others) | no                                                      | yes                                         |
+| Session capture, and facts extracted from it                       | no: a fact is saved when the agent calls a tool         | yes, by hooks                               |
+| Memories and code pointers added to a prompt or before an edit     | no                                                      | yes, by hooks                               |
+| A local read redirected to the code index                          | no                                                      | yes, by a hook                              |
+| The checkout's repository bound to the connection                  | only with an `X-Loom-Code-Scope` header you set         | yes, by the plugin's header helper          |
+
+- **Which clients.** A client must declare the MCP skills extension when it connects.
+  Claude Code documents skills from MCP servers (version 2.1.331 or later, in public
+  beta) and names a served skill `/<server>:<skill>`, so `/loom:loom-memory` for an
+  entry named `loom`. Its documentation asks for a server on MCP revision
+  `2026-07-28`. Loom's transport serves revisions up to `2025-11-25`, so Claude Code
+  lists no skill from Loom: use the plugin, or the
+  [agent instructions](agent-instructions.md) block.
+- **With a plugin installed** the plugin's own MCP entry is served no skill, so no
+  skill is listed twice.
+- **Size.** The two names and descriptions are under 700 characters, the part a
+  client adds to every request. A file loads when the agent uses the skill.
+- **Turn it off** with `LOOM_MCP_SKILLS_ENABLED=false`.
+
 ## Wire a client with `loom install`
 
 `loom install` merges the server entry into a client's config file, or, for Claude Code
