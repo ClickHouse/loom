@@ -14,6 +14,7 @@ from server.code.app.search.priors import (
     structural_kind,
 )
 from server.code.app.search.window import _saturate_files
+from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.units import CodeUnit
 
 # A question past `code_search_query_max_tokens` lexemes: an issue body.
@@ -201,17 +202,41 @@ def test_a_report_whose_opening_asks_for_documentation_keeps_the_bounded_prior()
     table = _KIND_PRIOR_TABLES["flat"]
     page = [
         _u("docs/guides/query-cache.md", "comment_block", 0.040),
+        _u("src/cache/entry.py", "class_skeleton", 0.035, "Entry"),
         _u("src/cache/read.py", "function", 0.030, "read::lookup"),
         _u("src/cache/evict.py", "function", 0.010, "evict::sweep"),
     ]
+    bounded = [0.040 * table["comment_block"], 0.035 * table["class_skeleton"], 0.030, 0.010]
     out, explain = _apply_kind_prior(page, f"Which guide documents this? {_REPORT}", table)
     # the page it asks for is a Markdown section: scaled by the table and no further
     assert explain == "kind_prior=flat"
     assert [u.path for u in out] == [u.path for u in page]
-    assert out[0].score == pytest.approx(0.040 * table["comment_block"])
-    # the same word past the opening names where the fault showed
+    assert [u.score for u in out] == pytest.approx(bounded)
+    # a kind word past the opening names where the fault showed: it boosts no kind
+    said = f"Which guide documents this? {_REPORT} The class that owns the entry is shared."
+    assert _apply_kind_prior(page, said, table) == (out, "kind_prior=flat")
+    # in the opening it is what the question asks for
+    out, explain = _apply_kind_prior(page, f"Which guide documents the class? {_REPORT}", table)
+    assert explain == "kind_prior=flat:structural=class_skeleton"
+    assert out[0].symbol == "Entry" and out[1].score == 0.040
+    # a documentation word past the opening names where the fault showed
     out, explain = _apply_kind_prior(page, f"{_REPORT} The guide says otherwise.", table)
-    assert explain == "kind_prior=flat:functions_first" and out[-1].path == page[0].path
+    assert explain == "kind_prior=flat:functions_first"
+    assert [u.path for u in out] == [page[0].path, page[2].path, page[3].path, page[1].path]
+
+
+def test_a_reranker_or_the_structural_table_reads_a_kind_word_anywhere_in_a_report() -> None:
+    page = [
+        _u("src/cache/read.py", "function", 0.030, "read::lookup"),
+        _u("src/cache/entry.py", "class_skeleton", 0.029, "Entry"),
+    ]
+    said = f"{_REPORT} The class that owns the entry is shared."
+    for table, kw in (
+        (_KIND_PRIOR_TABLES["flat"], {"reranked": True}),
+        (_KIND_PRIOR_TABLES["structural"], {}),
+    ):
+        out, explain = _apply_kind_prior(page, said, table, **kw)
+        assert explain.endswith(":structural=class_skeleton") and out[0].symbol == "Entry"
 
 
 def test_a_report_that_names_a_line_chunked_file_skips_the_prior() -> None:
@@ -219,13 +244,16 @@ def test_a_report_that_names_a_line_chunked_file_skips_the_prior() -> None:
     # parser cuts these extensions into functions
     page = [
         _u("deploy/chart/values.yaml", "other", 0.040),
+        _u("server/cache/__init__.py", "other", 0.035),
         _u("server/cache/read.py", "function", 0.030, "read::lookup"),
         _u("schemas/migrations/0042_cache_version.sql", "other", 0.020),
         _u("server/cache/evict.py", "function", 0.010, "evict::sweep"),
     ]
     for name in (
         "values.yaml",
+        "ci.yml",
         "schemas/migrations/0042_cache_version.sql",
+        "pom.xml",
         "README.md",
         "MainActivity.kt",
     ):
@@ -238,6 +266,97 @@ def test_a_report_that_names_a_line_chunked_file_skips_the_prior() -> None:
         page, f"{_REPORT} See read.py and values.yaml here.", _KIND_PRIOR_TABLES["flat"]
     )
     assert out == page and explain == "kind_prior=flat:skip_file"
+    # those six extensions are the whole gate: the file-mention pattern, which every
+    # question is read with, matches no other line-chunked one
+    for name in ("pyproject.toml", "package.json", "tox.ini", "index.rst", "main.tf"):
+        out, explain = _apply_kind_prior(
+            page, f"{_REPORT} It is set in {name} here.", _KIND_PRIOR_TABLES["flat"]
+        )
+        assert explain == "kind_prior=flat:functions_first", name
+        assert out[-1].path == "server/cache/__init__.py", name
+
+
+def test_line_windows_keep_their_place_among_the_functions_of_other_files() -> None:
+    # a namespace of a language with no parser: forty Kotlin line windows that match the
+    # report, and three tooling functions that barely do
+    table = _KIND_PRIOR_TABLES["flat"]
+    windows = [_u(f"app/src/main/kotlin/ui/Screen{i}.kt", "other", 0.030) for i in range(40)]
+    tools = [
+        _u("scripts/release.sh", "function", 0.004, "publish"),
+        _u("scripts/bump_version.py", "function", 0.004, "bump"),
+        _u("tools/lint.py", "function", 0.004, "main"),
+    ]
+    out, explain = _apply_kind_prior([*windows, *tools], _REPORT, table)
+    # no unit here is an outline or a module-level chunk of a file a parser cuts into
+    # functions: the page is the one a shorter question gets
+    assert (out, explain) == _apply_kind_prior([*windows, *tools], "stale query cache", table)
+    assert explain == "kind_prior=flat"
+    assert [u.kind for u in out] == ["other"] * 40 + ["function"] * 3
+    assert out[0].score == pytest.approx(0.030 * table["other"])
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ("schemas/migrations/0042_cache_version.sql", "deploy/values.yaml", "docs/cache.md"),
+        ("app/Cache.kt", "ios/Cache.swift", "src/Cache.cs", "lib/cache.rb", "web/cache.php"),
+        ("web/cache.css", "notes/cache.txt", "LICENSE", "pyproject.toml", "docs/index.rst"),
+    ],
+)
+def test_a_pool_of_line_chunked_units_is_ranked_by_the_table(paths: tuple[str, ...]) -> None:
+    table = _KIND_PRIOR_TABLES["default"]
+    kinds = ("other", "comment_block", "file_header", "class_skeleton", "other")
+    page = [_u(p, k, 0.040 - 0.005 * i) for i, (p, k) in enumerate(zip(paths, kinds, strict=False))]
+    out, explain = _apply_kind_prior(page, _REPORT, table)
+    assert (out, explain) == _apply_kind_prior(page, "stale query cache", table)
+    assert explain == "kind_prior=default"
+    # with a function in the pool they stay where the table scores them
+    fn = _u("tools/lint.py", "function", 0.031, "main")
+    out, explain = _apply_kind_prior([*page, fn], _REPORT, table)
+    assert (out, explain) == _apply_kind_prior([*page, fn], "stale query cache", table)
+
+
+def test_only_the_other_kinds_of_a_parsed_file_are_moved_behind_the_functions() -> None:
+    table = _KIND_PRIOR_TABLES["flat"]
+    page = [
+        _u("app/ui/Screen.kt", "other", 0.040),
+        _u("server/cache/__init__.py", "other", 0.038),
+        _u("server/cache/read.py", "function", 0.030, "read::lookup"),
+        _u("deploy/values.yaml", "other", 0.020),
+        _u("server/cache/evict.py", "class_skeleton", 0.015, "Evictor"),
+        _u("server/cache/evict.py", "function", 0.010, "evict::sweep"),
+        _u("docs/cache.md", "comment_block", 0.008),
+    ]
+    out, explain = _apply_kind_prior(page, _REPORT, table)
+    assert explain == "kind_prior=flat:functions_first"
+    # the Kotlin window, the YAML window and the Markdown section at the table's score,
+    # among the functions; the module-level chunk and the outline of the Python files
+    # behind both functions, the best of them level with the lowest
+    scale = 0.010 / (0.038 * table["other"])
+    assert [(u.path, u.kind) for u in out] == [
+        ("app/ui/Screen.kt", "other"),
+        ("server/cache/read.py", "function"),
+        ("deploy/values.yaml", "other"),
+        ("server/cache/evict.py", "function"),
+        ("server/cache/__init__.py", "other"),
+        ("docs/cache.md", "comment_block"),
+        ("server/cache/evict.py", "class_skeleton"),
+    ]
+    assert [u.score for u in out] == pytest.approx(
+        [
+            0.040 * table["other"],
+            0.030,
+            0.020 * table["other"],
+            0.010,
+            0.010,
+            0.008 * table["comment_block"],
+            0.015 * table["class_skeleton"] * scale,
+        ],
+        abs=1e-6,
+    )
+    # a stage that sorts by score serves the same order
+    served, _ = _saturate_files(out, 0.0, 7)
+    assert [u.unit_id for u in served] == [u.unit_id for u in out]
 
 
 def test_no_other_unit_is_rounded_above_the_lowest_function() -> None:
@@ -273,12 +392,38 @@ def test_a_report_with_no_function_or_nothing_else_is_ranked_by_the_table() -> N
     table = _KIND_PRIOR_TABLES["default"]
     others = [u for u in _report_page() if u.kind != "function"]
     out, explain = _apply_kind_prior(others, _REPORT, table)
-    assert explain == "kind_prior=default:functions_first"
+    # nothing was moved behind a function: the explanation names the table alone
+    assert explain == "kind_prior=default"
     assert [u.score for u in out] == pytest.approx(
         sorted((u.score * table[u.kind] for u in others), reverse=True)
     )
     functions = [u for u in _report_page() if u.kind == "function"]
-    assert _apply_kind_prior(functions, _REPORT, table)[0] == functions
+    assert _apply_kind_prior(functions, _REPORT, table) == (functions, "kind_prior=default")
+    # a kind word in such a report still boosts nothing
+    said = f"{_REPORT} The class that owns the entry is shared."
+    assert _apply_kind_prior(others, said, table) == (out, "kind_prior=default")
+
+
+def test_a_question_is_tokenized_once(monkeypatch) -> None:
+    from server.code.app.search import priors
+
+    calls: list[str] = []
+
+    def counted(text: str) -> list[str]:
+        calls.append(text)
+        return code_tokens(text)
+
+    monkeypatch.setattr(priors, "code_tokens", counted)
+    table = _KIND_PRIOR_TABLES["flat"]
+    for query in (
+        _REPORT,
+        f"Which guide documents this? {_REPORT}",
+        "the class that caches marks",
+        "how are parts loaded",
+    ):
+        calls.clear()
+        priors._apply_kind_prior(_report_page(), query, table)
+        assert calls == [query]
 
 
 def test_saturation_keeps_a_files_best_function_first_and_a_named_class_its_place() -> None:
@@ -335,7 +480,7 @@ def test_saturation_keeps_a_files_best_function_first_and_a_named_class_its_plac
     ],
 )
 def test_structural_kind(q: str, kind: str) -> None:
-    assert structural_kind(q) == kind
+    assert structural_kind(code_tokens(q)) == kind
 
 
 def test_structural_phrasing_prefers_named_kind_instead_of_table() -> None:
