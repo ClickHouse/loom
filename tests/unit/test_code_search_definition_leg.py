@@ -1063,16 +1063,68 @@ def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first(
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
         return list(reversed(units)), True
 
-    # saturation off: it sorts the page by score again
-    with (
-        patch("server.code.app.search.rerank._rerank_units", reversed_head),
-        patch.object(settings, "code_search_file_saturation", 0.0),
-    ):
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
         plain = _search(_Repo(), "how does quota enforcement work", rerank_endpoint="builtin:x")
         res = _search(_Repo(), "why does parse_quota() fail", rerank_endpoint="builtin:x")
+    # the reranker leaves the scores as they were, and its order is the one served
     assert [u.unit_id for u in plain.units] == ["b", "c", "a"]
+    assert plain.units[0].score < plain.units[2].score
     assert [u.unit_id for u in res.units] == ["b", "d", "c", "a"]
     assert res.units[1].score == res.units[0].score
+
+
+def test_a_definition_the_reranker_read_is_still_served_after_its_first_unit() -> None:
+    async def model_order(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
+        by_id = {u.unit_id: u for u in units}
+        return [by_id[cid] for cid in "cab"], True
+
+    # b defines load_quota and a content leg found it: the reranker read it and put it
+    # last, and it is served after the reranker's first unit, level with it
+    with patch("server.code.app.search.rerank._rerank_units", model_order):
+        res = _search(_Repo(), "why does load_quota() fail", rerank_endpoint="builtin:x")
+    assert [u.unit_id for u in res.units] == ["c", "b", "a"]
+    assert res.units[1].score == res.units[0].score < res.units[2].score
+
+
+def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:
+    class _Lib(_Repo):
+        async def vector_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            return [
+                {"chunk_id": "c", "distance": 0.1, "path": "lib/c.cpp", "scope": "h", **_UNIT},
+                {"chunk_id": "a", "distance": 0.2, "path": "src/a.cpp", "scope": "f", **_UNIT},
+            ]
+
+    async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
+        return list(reversed(units)), True
+
+    # c is in the asker's directory and within a near-tie of b: the tie-break runs on
+    # the fused order, where c is already ahead of b, and not on the reranker's
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
+        res = _search(
+            _Lib(),
+            "how does quota enforcement work",
+            rerank_endpoint="builtin:x",
+            user_recent_dirs=["lib"],
+        )
+    assert [u.unit_id for u in res.units] == ["b", "c", "a"]
+    assert abs(res.units[0].score - res.units[1].score) < 0.05 * res.units[0].score
+    assert "user_tiebreak" not in res.score_explanation
+    # the asker works in src: the tie-break lifts b over c on the fused order, the
+    # reranker reverses that, and the explanation says the swap was before it
+    # (saturation off for the page without a reranker: it sorts that page by score)
+    with patch.object(settings, "code_search_file_saturation", 0.0):
+        plain = _search(_Lib(), "how does quota enforcement work", user_recent_dirs=["src"])
+    assert [u.unit_id for u in plain.units] == ["a", "b", "c"]
+    assert "user_tiebreak=applied" in plain.score_explanation
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
+        res = _search(
+            _Lib(),
+            "how does quota enforcement work",
+            rerank_endpoint="builtin:x",
+            user_recent_dirs=["src"],
+        )
+    assert [u.unit_id for u in res.units] == ["c", "b", "a"]
+    assert "user_tiebreak=before_rerank" in res.score_explanation
 
 
 def test_the_priors_score_the_other_units_as_they_do_without_the_leg() -> None:
