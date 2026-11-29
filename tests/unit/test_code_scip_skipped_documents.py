@@ -242,7 +242,7 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     if older:
-        monkeypatch.setattr(scip_apply, "DELTA_VERSIONS", (1,))
+        monkeypatch.setattr(scip_delta, "DELTA_VERSIONS", (1,))
     await scip_apply._run(scip_apply.CodeScipApplyResult())
     if older:
         assert repo.statuses == ["failed: VALIDATION_FAILED: unsupported delta_version 2"]

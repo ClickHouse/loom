@@ -990,7 +990,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     would move the watermark back). A compiler-tier worker applies the delta its own build's harness wrote. In
     `tests/unit/test_code_scip_skipped_documents.py`, a converted upload with a skipped
     document fails under a worker that applies version 1 only and applies with its mark
-    under N's. No gate holds the rollout.
+    under N's. A kept delta file (`scip-full --apply-delta`) is read by the CLI that
+    applies it: N-1's CLI applies a retained version-2 file without its skipped files, so
+    apply a kept file with the CLI of the build that wrote it, during a rollout or a
+    rollback. N's reader refuses a version it does not apply. No gate holds the rollout.
 
 ## What checks them
 

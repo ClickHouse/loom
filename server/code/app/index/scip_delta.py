@@ -30,6 +30,9 @@ from server.code.store.index import CodeRepo, build_row
 from server.workers import pass_context
 
 DELTA_VERSION = 1
+# The delta versions this build applies. A version-2 delta lists skipped files, whose
+# stale marks a build that applies version 1 only does not write, so that build refuses it.
+DELTA_VERSIONS = (1, 2)
 
 
 class ScipSymbol(BaseModel):

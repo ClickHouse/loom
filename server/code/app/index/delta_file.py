@@ -37,7 +37,7 @@ from typing import Annotated, Any, NamedTuple, cast
 import pydantic_core
 from pydantic import TypeAdapter, ValidationError
 
-from server.code.app.index.scip_delta import ScipDelta, ScipFile
+from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta, ScipFile
 from server.code.app.index.untrusted_files import FileRefused, changed_while_read, open_regular
 from server.settings import settings
 
@@ -480,4 +480,6 @@ def open_delta(path: Path, caps: DeltaCaps | None = None) -> DeltaFile:
         checked = ScipDelta.model_validate(parsed.header)
     except ValidationError as e:
         raise ValueError(f"delta invalid: {e.error_count()} error(s)") from None
+    if checked.delta_version not in DELTA_VERSIONS:
+        raise ValueError(f"delta invalid: unsupported delta_version {checked.delta_version}")
     return DeltaFile(path, stamp, checked, parsed, round_nodes=round_nodes, max_bytes=max_bytes)

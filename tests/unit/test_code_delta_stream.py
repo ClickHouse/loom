@@ -678,3 +678,18 @@ def test_a_header_past_its_caps_is_refused_before_the_entries_are_parsed(
     with pytest.raises(ValueError, match=r"^delta invalid: 'features'$"):
         open_delta(path)
     assert parsed == []
+
+
+@pytest.mark.parametrize(("version", "opens"), [(1, True), (2, True), (3, False), (0, False)])
+def test_a_delta_version_the_build_does_not_apply_is_refused(
+    tmp_path: Path, caps: None, version: int, opens: bool
+) -> None:
+    """A kept delta file is read by `scip-full --apply-delta` as an upload is read by the
+    worker: a version this build does not apply is not read as one it does."""
+    path = tmp_path / "delta.json"
+    _write(path, 1, delta_version=version, skipped_files=["src/bad.cpp"])
+    if opens:
+        assert open_delta(path).skipped_files == ["src/bad.cpp"]
+        return
+    with pytest.raises(ValueError, match=rf"unsupported delta_version {version}"):
+        open_delta(path)

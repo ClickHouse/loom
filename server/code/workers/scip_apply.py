@@ -22,10 +22,6 @@ from server.workers.status import record_pass
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
-# The delta versions this worker applies. A version-2 delta lists skipped files, whose
-# stale marks a build that applies version 1 only does not write, so that build refuses it.
-DELTA_VERSIONS = (1, 2)
-
 
 @dataclass
 class CodeScipApplyResult:
@@ -75,7 +71,7 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+    from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta, apply_delta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
