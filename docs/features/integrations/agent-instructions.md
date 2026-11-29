@@ -104,6 +104,7 @@ two files with the block sees it twice, which costs context but changes nothing.
 | Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build) | `---`, `trigger: always_on`, `---`                                           |
 | Cline                                                          | `.clinerules/loom.md`                                                  | none                                                                         |
 | VS Code (GitHub Copilot)                                       | `.github/copilot-instructions.md`                                      | none                                                                         |
+| Kiro (IDE and CLI)                                             | `.kiro/steering/loom.md`, or `AGENTS.md` at the repository root        | none                                                                         |
 
 Zed reads only the first instruction file it finds (`.rules`, `.cursorrules` and others
 before `AGENTS.md`), so the block goes in that one, or in `AGENTS.md` when the repository
@@ -111,6 +112,20 @@ has none.
 
 Claude Code does not read `AGENTS.md`: with one in the repository, put the block in
 `AGENTS.md` and have `CLAUDE.md` import it with the line `@AGENTS.md`.
+
+Kiro includes a steering file with no front matter in every interaction, and a custom
+agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`
+([Kiro CLI](../../guides/headless-bots.md#kiro-cli)).
+
+A session that reads no instruction file takes the block in its system prompt instead:
+a bare `claude -p` run, or an Agent SDK session with its setting sources off
+([bare mode](../../guides/headless-bots.md#bare-mode)). From a clone of the repository,
+this writes the block to a file for a flag or a script to read:
+
+````bash
+awk '/^## Loom: memory and code index$/{f=1} f&&/^```$/{exit} f' \
+  docs/features/integrations/agent-instructions.md > loom-instructions.md
+````
 
 Each header line goes on its own line. The Cursor file, for example, starts:
 
@@ -158,5 +173,7 @@ have no hooks, so they do not replace the block's two calls.
 ## Related
 
 - [MCP clients](mcp-clients.md): connecting each client.
+- [Headless bots](../../guides/headless-bots.md#3-connect-the-runtime): an agent driven
+  through its SDK or its headless command line.
 - [Choosing a toolset](mcp-clients.md#choosing-a-toolset).
 - [Integrations](index.md).
