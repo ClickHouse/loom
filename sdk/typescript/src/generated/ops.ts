@@ -1799,6 +1799,7 @@ export interface CodeSearchOutput {
   abstain_reason?: string;
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
+  pick_confidence?: "" | "high" | "medium" | "low";
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;

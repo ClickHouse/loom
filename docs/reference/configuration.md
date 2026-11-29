@@ -1623,6 +1623,7 @@ Models: which model does each job.
 | `LOOM_CODE_ASK_LLM_MODEL` | `str` | `''` |  | code.ask synthesis. Answers are memoized fleet-wide, so a stronger model costs once per unique question. |
 | `LOOM_CODE_SEARCH_HYDE_MODEL` | `str` | `''` |  | code.search HyDE: writes a hypothetical indexed passage whose embedding runs a second vector list (see code_search_hyde_*). "" = off. |
 | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` | `str` | `''` |  | code.search concept expansion: maps a prose, unconstrained question to likely code identifiers — via this model, or `cards` / `cards:<n>` (symbols of the n nearest file cards) — fused as a capped lexical list. "" = off. |
+| `LOOM_CODE_SEARCH_PICK_MODEL` | `str` | `''` |  | code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. "" = off: such a request keeps the plain ranking. |
 | `LOOM_CODE_BISECT_LLM_RERANK_MODEL` | `str` | `'gpt-6-luna'` |  | code.bisect_candidates' one-call rerank of the fused top 20. |
 | `LOOM_CODE_SUMMARY_MODEL` | `str` | `''` |  | File and module summary cards. |
 

@@ -21,6 +21,16 @@
 // mode (`?mode=memory` on its URL, which is where the helper can read the
 // plugin's `mode` option) names no repository and looks none up.
 //
+// For Claude Code's plugin entry (its URL names `schema_profile=plugin`) it
+// also says when the project's instruction file holds no Loom block:
+// `X-Loom-Tool-Loading: on-demand`. Nothing in such a checkout tells the agent
+// to call a Loom tool first, so the server marks no tool schema to load up
+// front and its startup text asks for no first call; the tools stay listed
+// for the client's tool search. A checkout with the block (`/loom:loom-setup`
+// writes it) sends no such header and keeps the schemas the block's call
+// needs loaded. An entry in memory mode sends none and reads no file: its
+// listing holds no code tool and loads none up front.
+//
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
 // session's token and server, to save that token or the first-session
@@ -30,6 +40,7 @@
 // and Claude Code shows the connection as failed, which is the honest state.
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
+import { instructionStatus } from "../lib/agent-instructions.mjs";
 import { ensureCredential } from "../lib/first-session.mjs";
 import {
   agentMode,
@@ -74,6 +85,28 @@ export function entryMode(env = process.env) {
   return pluginMode(named ? { CLAUDE_PLUGIN_OPTION_MODE: named[1] } : env);
 }
 
+// The checkout root of a directory, asked of git once: the scope lookup and
+// the loading header read the same one.
+const roots = new Map();
+function checkoutRoot(dir) {
+  if (!roots.has(dir)) roots.set(dir, gitToplevel(dir));
+  return roots.get(dir);
+}
+
+/** `X-Loom-Tool-Loading: on-demand` for Claude Code's plugin entry in a
+ *  project whose instruction file holds no Loom block, {} otherwise: for an
+ *  entry on another profile (Codex's, a hand-wired one) or in memory mode, a
+ *  directory that is not absolute, and a file that holds a block, current or
+ *  outdated. The file is the checkout's, or the directory's own outside a
+ *  checkout. */
+export function loadingHeader(dir = process.cwd(), env = process.env) {
+  const url = String(env.CLAUDE_CODE_MCP_SERVER_URL || "").split("#")[0];
+  const plugin = /[?&]schema_profile=plugin(?:&|$)/.test(url) && entryMode(env) !== "memory";
+  if (!plugin || !isAbsolute(dir)) return {};
+  const { state } = instructionStatus(checkoutRoot(dir) || dir, "claude-code");
+  return state === "missing" ? { "X-Loom-Tool-Loading": "on-demand" } : {};
+}
+
 /** The session's indexed repository for the project directory `dir`: the
  *  shared cache, else one bounded lookup (which also fills the cache).
  *  Outside a checkout the repository named by LOOM_CODE_REPO / `code_repo`
@@ -83,7 +116,7 @@ export async function checkoutScope(dir = process.cwd(), { env = process.env, to
   if (entryMode(env) === "memory" || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return null;
   // Only an absolute directory: git would read "" or a relative one (an
   // unsubstituted `${CLAUDE_PROJECT_DIR}`) against the helper's own directory.
-  const root = isAbsolute(dir) ? gitToplevel(dir) : "";
+  const root = isAbsolute(dir) ? checkoutRoot(dir) : "";
   const key = scopeKey(root, env);
   if (!key || !token) return null;
   const cached = readCache(key);
@@ -138,7 +171,7 @@ async function main() {
   let out = {};
   try {
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
-    out = headersFor(token, await checkoutScope(projectDir(), { token }));
+    out = { ...headersFor(token, await checkoutScope(projectDir(), { token })), ...loadingHeader(projectDir()) };
   } catch {
     out = headersFor(token);
   }

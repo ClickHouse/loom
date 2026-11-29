@@ -42,6 +42,7 @@ from server.transport.mcp_op import keep_first_marks
 from server.transport.mcp_op import reachable as loom_op_reachable
 from server.transport.mcp_schemas import (
     PLUGIN_SCHEMA_PROFILES,
+    loads_on_demand,
     plugin_plane,
     resolve_schema_profile,
 )
@@ -627,15 +628,21 @@ def _plugin_instructions(
     the rest when it applies: the checkout's code namespace at session start, the Loom
     call in place of a local read they refuse, a file's memories before an edit and
     recalled memories beside the prompt. A connection that lists one plane
-    (``schema_profile``, the URL's own value) gets that plane's sentence alone."""
+    (``schema_profile``, the URL's own value) gets that plane's sentence alone. A
+    connection that asks for its schemas on demand and is given none upfront
+    (`loads_on_demand`) gets no sentence about the code tools, so in code mode it
+    gets no text: nothing in its checkout asks for a Loom call, and the plugin's
+    skill listing and the tool names already say what the index is for."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
-    code = _plugin_code_sentence(tool, upfront_ops(toolset, schema_profile))
+    upfront = upfront_ops(toolset, schema_profile)
+    quiet = loads_on_demand(schema_profile) and not upfront
+    code = "" if quiet else _plugin_code_sentence(tool, upfront)
     if plane == "code":
         return name_ops_for_toolset(code, toolset, schema_profile)
     save = tool["memory.set"]
     text = (
-        ("" if plane == "memory" else code + " ")
+        (code + " " if code and plane != "memory" else "")
         + "`loom_search` recalls saved memory, "
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
