@@ -71,6 +71,7 @@ from server.memory.app.set_commit import set_next
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.domain import standing
 from server.memory.domain.conflicts import APPEND_ONLY_POLICY, ConflictResult, kept_versions
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -482,6 +483,15 @@ async def _bulk_intra_batch_pairs(
                     )
                     if id(rows[i]) in kept and id(rows[j]) in kept
                 ]
+                # An earlier row whose standing is above the later one's is not retired:
+                # the pair goes to review once the rows are in.
+                state.outranked = [
+                    (rows[i], rows[j])
+                    for i, j in _ib
+                    if standing.outranks(standing.of_row(rows[i]), standing.as_successor(rows[j]))
+                ]
+                held = {(id(a), id(b)) for a, b in state.outranked}
+                _ib = [(i, j) for i, j in _ib if (id(rows[i]), id(rows[j])) not in held]
                 _intra_pairs = stamp_intra_batch_supersessions(
                     state.memory_rows, state.embedding_rows, _ib, naive_utc_now()
                 )
@@ -879,6 +889,30 @@ async def _record_intra_batch_retirements(
         retired=retired,
         reason=NEWEST_WINS_CONTRADICTION,
         agent=input.agent,
+    )
+
+
+async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """After the insert: the batch's templated pairs whose earlier row outranks the
+    later one are flagged for review and recorded; neither row was retired."""
+    if not state.outranked:
+        return
+    from server.memory.app.auto_resolution import (
+        NEWEST_WINS_CONTRADICTION,
+        kept_entry,
+        refuse_outranked,
+    )
+
+    kept = [
+        kept_entry(
+            older,
+            successor=str(newer.get("memory_id") or ""),
+            successor_key=str(newer.get("memory_key") or ""),
+        )
+        for older, newer in state.outranked
+    ]
+    await refuse_outranked(
+        org=input.org, namespace=input.namespace, kept=kept, path=NEWEST_WINS_CONTRADICTION
     )
 
 
@@ -1458,6 +1492,7 @@ async def _bulk_follow_ups(
         await _bulk_audit(input, state, plan)
         return
     await _record_intra_batch_retirements(input, state, intra_pairs)
+    await _refuse_intra_batch_outranked(input, state)
 
     # A bulk write's retirement intents are left to the repair, which resolves them.
     same_key_follows: list[Follow] = []
