@@ -282,6 +282,28 @@ describe("Recent search with one key written by two sessions", () => {
     expect(await screen.findByText(SENSITIVE_LABEL)).toBeInTheDocument();
   });
 
+  it("reads the previews of several unseen hits a few at a time", async () => {
+    const keys = Array.from({ length: 12 }, (_, i) => `hit${i}`);
+    let running = 0;
+    let peak = 0;
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (!opts?.prefix) return { entries: [], total: 0, today: 0, truncated: false };
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running--;
+      return { entries: keys.map((k) => written(k)), total: 12, today: 0, truncated: false };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: keys.map((k) => ranked(k)),
+      embedding_model: "fake",
+    } as never);
+    await search();
+    await screen.findByText(`note of session ${keys[11]}`);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(vi.mocked(listMemories).mock.calls.filter(([, , o]) => o?.prefix)).toHaveLength(12);
+  });
+
   it("pages past a page whose rows the server read but no longer serves", async () => {
     vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
       if (!opts?.prefix)

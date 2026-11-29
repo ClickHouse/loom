@@ -91,6 +91,26 @@ async function readSearchPreview(
   return null;
 }
 
+// Preview reads a search runs at once: the server has no multi-key list, so a result page
+// of unseen hits is read a few at a time rather than all together.
+const PREVIEWS_IN_FLIGHT = 4;
+
+async function readSearchPreviews(
+  identity: Identity,
+  hits: SearchHit[],
+  signal: AbortSignal,
+): Promise<(MemoryListEntry | null)[]> {
+  const out: (MemoryListEntry | null)[] = hits.map(() => null);
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < hits.length && !signal.aborted; i = next++) {
+      out[i] = await readSearchPreview(identity, hits[i], signal).catch(() => null);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PREVIEWS_IN_FLIGHT, hits.length) }, worker));
+  return out;
+}
+
 /**
  * The Memories search: the rows holding the typed words, then the server's ranking, read
  * for `rawQuery` under the list's tag and agent filter. `entries` is the page the list
@@ -280,9 +300,7 @@ export function useMemorySearch(
           setSearchExtra(new Map(kwExtra));
           return;
         }
-        const fetched = await Promise.all(
-          unseen.map((hit) => readSearchPreview(identity, hit, ac.signal).catch(() => null)),
-        );
+        const fetched = await readSearchPreviews(identity, unseen, ac.signal);
         if (cancelled) return;
         setSearchExtra(
           new Map([
