@@ -178,10 +178,19 @@ plugin when:
 
 Without the list, the session's changes are its edit-tool calls among its tool
 observations, each for the file the tool was given (the first file of a patch that
-changes several), and its test runs are the ones after the last such call. A file changed
-through the shell is then not seen: a session that edits only that way gets no record,
-and after a shell change that follows the last passing run the record still says the
-tests passed.
+changes several), and its test runs are the ones after the last such call. A call on a
+file the session created after its last test run is not one of them: a script that
+packages the patch, a note or an output file, inside the checkout or outside it. No test
+that passed loaded such a file, so writing it leaves the last passing run in place, and
+the record cannot name it. The server reads the creation from the tool's result (Claude
+Code's `Write` answers `create` for a file that was not there). Any other call counts as
+a change: one whose result does not say that it created the file, one on a file that was
+there, one on a file created before the last run.
+
+A file changed through the shell is then not seen: a session that edits only that way
+gets no record, and after a shell change that follows the last passing run the record
+still says the tests passed. It says so too when a file of code is created after that
+run.
 
 **What ran its tests.** The test runs are read from the session's tool observations
 (`observe.record`, which the plugins send after each tool call), in the order of the

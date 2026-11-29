@@ -49,6 +49,27 @@ def _edit(path: str = _FILE) -> dict[str, Any]:
     }
 
 
+def _write(path: str, *, created: bool = True) -> dict[str, Any]:
+    """A `Write` step as `observe.record` stores it: the tool's result opens with
+    whether the call created the file or replaced one that was there."""
+    text = "import json\n"
+    asked = json.dumps({"file_path": path, "content": text}, separators=(",", ":"))
+    answered = {
+        "type": "create" if created else "update",
+        "filePath": path,
+        "content": text,
+        "structuredPatch": [],
+        "originalFile": None if created else text,
+    }
+    shown = json.dumps(answered, separators=(",", ":"))
+    return {
+        "kind": "file_edit",
+        "tool_name": "Write",
+        "narrative": f"[file_edit] tool=Write\ninput: {asked}\noutput: {shown}",
+        "file_paths": [path],
+    }
+
+
 def _run(stdout: str, command: str = _RUN, *, failed: bool = False) -> dict[str, Any]:
     """A command step as `observe.record` stores it: the plugin sends the tool's input
     and response as JSON, cut at 800 characters."""
@@ -345,6 +366,112 @@ def test_the_edited_file_is_the_one_the_tool_was_given() -> None:
     # A record that names only a quoted file is not this session's.
     quoted = "`a` in http/request.py dropped a row. Fixed in `a` in http/request.py."
     _, dropped = fix_record.settle([_record(quoted)], activity)
+    assert [f["_fix_record"] for f in dropped] == ["names no edited file"]
+
+
+# Steps of bug-fix sessions that were replayed through the plugin's capture, trimmed:
+# the project's own runner with its closing summary, and the files a session writes
+# once its work is done. The checkout is /work/repo and the session's folder /work.
+_RUNNER = "python3 tests/runtests.py forms_tests.tests.test_media --verbosity=2 2>&1 | tail -30"
+_RAN_OK = (
+    "test_multi_widget (forms_tests.tests.test_media.FormsMediaTestCase) ... ok\n\n"
+    + "-" * 70
+    + "\nRan 17 tests in 0.005s\n\nOK"
+)
+_RAN_FAILED = "-" * 70 + "\nRan 45 tests in 0.640s\n\nFAILED (failures=3)"
+_PATCH_FILE = "/work/output/patch.json"
+_SCRATCH = "/work/repo/test_pk_clearing.py"
+_REPO_TEST = "/work/repo/tests/forms_tests/tests/test_media.py"
+_ADDED = "/work/repo/http/headers.py"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        # a script that packages the patch, beside the checkout, and its run
+        [
+            _write("/work/create_patch_json.py"),
+            _run("Patch saved to output/patch.json", "python3 /work/create_patch_json.py"),
+        ],
+        # a script of checks inside the checkout, which names no runner, then the file
+        # that holds the patch
+        [
+            _write(_SCRATCH),
+            _run("Exit code 1\nPASS: PK cleared to None", f"python3 {_SCRATCH}", failed=True),
+            _write(_PATCH_FILE),
+        ],
+        # the file that holds the patch, written a second time
+        [_write(_PATCH_FILE), _write(_PATCH_FILE, created=False)],
+        [_write("/work/SOLUTION_SUMMARY.md")],
+    ],
+)
+def test_files_created_after_the_last_test_run_do_not_end_the_tested_change(
+    written: list[dict[str, Any]],
+) -> None:
+    steps = [_edit(), _run(_RAN_OK, _RUNNER), *written]
+    assert fix_record.session_activity(steps) == fix_record.Activity(
+        edited=(_FILE,), commands=(_RUNNER,)
+    )
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # the last run failed
+        [_edit(), _run(_RAN_FAILED, _RUNNER), _write(_PATCH_FILE)],
+        # nothing ran after the change: the script of checks prints no runner's summary
+        [
+            _edit(),
+            _write("/work/repo/test_issue.py"),
+            _run("All tests passed!", "python3 test_issue.py"),
+            _write(_PATCH_FILE),
+        ],
+        [_run(_RAN_OK, _RUNNER), _edit(), _write(_PATCH_FILE)],
+        # a file that was there is written after the last passing run: an output file
+        # the shell made, a test of the repository
+        [_edit(), _run(_RAN_OK, _RUNNER), _write(_PATCH_FILE, created=False)],
+        [_edit(), _run(_RAN_OK, _RUNNER), _edit(_REPO_TEST), _write(_PATCH_FILE)],
+        # a file created before the last run and edited after it
+        [_edit(), _write(_ADDED), _run(_RAN_OK, _RUNNER), _edit(_ADDED)],
+        # the edited file itself, removed and made again after the run
+        [_edit(), _run(_RAN_OK, _RUNNER), _write(_FILE)],
+        # an edit tool whose result does not say that it created the file
+        [
+            _edit(),
+            _run(_RAN_OK, _RUNNER),
+            {
+                "kind": "file_edit",
+                "narrative": "[file_edit] tool=apply_patch\ninput: "
+                + json.dumps({"input": "*** Begin Patch\n*** Add File: notes.md"}),
+                "file_paths": ["notes.md"],
+            },
+        ],
+        # no file was changed before the last run
+        [_run(_RAN_OK, _RUNNER), _write(_PATCH_FILE)],
+        [_write(_PATCH_FILE)],
+        # the cut output of a command that may have run the tests again
+        [
+            _edit(),
+            _ended(_SECOND_PASSED, "pytest tests/a.py -q; pytest tests/b.py -q"),
+            _write(_PATCH_FILE),
+        ],
+    ],
+)
+def test_a_file_created_after_the_last_test_run_takes_no_refusal_away(
+    steps: list[dict[str, Any]],
+) -> None:
+    assert fix_record.session_activity(steps) is None
+
+
+def test_a_file_created_before_the_last_test_run_is_a_change_like_any_other() -> None:
+    passed = fix_record.Activity(edited=(_ADDED,), commands=(_RUNNER,))
+    assert fix_record.session_activity([_write(_ADDED), _run(_RAN_OK, _RUNNER)]) == passed
+    steps = [_edit(), _run(_FAIL), _write(_ADDED), _run(_RAN_OK, _RUNNER), _write(_PATCH_FILE)]
+    activity = fix_record.session_activity(steps)
+    assert activity == fix_record.Activity(edited=(_FILE, _ADDED), commands=(_RUNNER,))
+    # A record that names only the file written after the run is not borne out.
+    late = "`dump` in output/patch.json held no patch. Fixed in `dump` in output/patch.json."
+    _, dropped = fix_record.settle([_record(late)], activity)
     assert [f["_fix_record"] for f in dropped] == ["names no edited file"]
 
 

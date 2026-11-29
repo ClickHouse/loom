@@ -10,7 +10,8 @@ that ran its tests is in it. Both are in the session's tool observations
 The record is written only for a session that changed a file other than a test and, after
 its last change, saw a test run pass. The changed files are the ones the client found
 changed in the checkout when the session ended, each with the time it was last written,
-whatever wrote them; a client that reports none is read by its edit tool's calls. A test
+whatever wrote them; a client that reports none is read by its edit tool's calls, without
+the ones on a file it created once its last test run was over (`_edits`). A test
 run is a command that names a runner, or one that does more than show text and whose
 output closes with a runner's summary. The extractor is then asked for one fact that
 states the cause and names the changed definitions beside their files, which is what the
@@ -125,6 +126,9 @@ _FAILED = re.compile(
     r"|Traceback \(most recent call last\)|No module named ",
     re.M,
 )
+# What an edit tool answers when its call created the file: Claude Code's `Write` says
+# `create` for a file that was not there and `update` for one it replaced.
+_CREATED = re.compile(r'\s*\{\s*"type"\s*:\s*"create"')
 # Text of a patch or of code: a fence, a hunk or file header, an added or removed line.
 _PATCH_TEXT = re.compile(r"```|^(?:@@ |diff --git |\+\+\+ |--- |[+-]\s*\S)", re.M)
 _FIXED_IN = re.compile(r"\bfixed in\b", re.I)
@@ -304,18 +308,34 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
 
 def _edits(steps: Sequence[Mapping[str, Any]]) -> tuple[dict[str, None], int]:
     """The paths the edit tool's calls of `steps` name, and the place of the last one
-    (-1 when there is none)."""
+    (-1 when there is none). A call on a file the session created once its last test run
+    was over is none of them: what a session writes when its work is done (a script that
+    packages its patch, a note, an output file), inside the checkout or outside it. No
+    test that passed loaded such a file, so it is no part of the change the run passed
+    on, and a record cannot name it. The tool's result says that the call created the
+    file (`_CREATED`); a call whose result does not say so is an edit like any other."""
+    ran = max((i for i, step in enumerate(steps) if _test_run(step)), default=-1)
     edited: dict[str, None] = {}
+    made: set[str] = set()  # the files created after the last test run
     last_edit = -1
     for i, step in enumerate(steps):
         paths = [str(p) for p in step.get("file_paths") or [] if p]
         # An edit names its file; a step kept without its content names none.
-        if str(step.get("kind") or "") == "file_edit" and paths:
-            last_edit = i
-            # The file the tool was given, else the first path of the step: the ones
-            # after it may be paths the edited text only quotes.
-            asked = _INPUT.search(str(step.get("narrative") or ""))
-            edited[(_json_string(asked[1], "file_path") if asked else "") or paths[0]] = None
+        if str(step.get("kind") or "") != "file_edit" or not paths:
+            continue
+        narrative = str(step.get("narrative") or "")
+        # The file the tool was given, else the first path of the step: the ones
+        # after it may be paths the edited text only quotes.
+        asked = _INPUT.search(narrative)
+        path = (_json_string(asked[1], "file_path") if asked else "") or paths[0]
+        answered = _OUTPUT.search(narrative)
+        created = path in made or (answered and _CREATED.match(answered[1]))
+        # A file the session edited before was there: one made again is a change.
+        if i > ran and created and path not in edited:
+            made.add(path)
+            continue
+        last_edit = i
+        edited[path] = None
     return edited, last_edit
 
 
@@ -335,7 +355,8 @@ def session_activity(
     a file does not matter, and neither does an edit that left no file changed (a test
     file put back as it was). A run seen in the second of the last write counts as
     after it. Without `changed` (None: the client reported nothing) the session's
-    changes are its edit tool's calls, and its runs the ones after the last of them."""
+    changes are its edit tool's calls, but for the ones on a file it created after its
+    last test run (`_edits`), and its runs the ones after the last of them."""
     if changed is None:
         edited, last_edit = _edits(steps)
         after = steps[last_edit + 1 :]
