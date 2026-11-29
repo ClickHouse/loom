@@ -31,12 +31,8 @@ async def _rerank_stage(
     any failure. Returns the ranking and the ids of the units the reranker ordered, none
     when it did not run or failed open: it leaves their scores as they were, so a stage
     after it that sorts by score reads the ids to keep them where it put them."""
-    if rerank_endpoint == "none":
-        return ranked, frozenset()
-    top, chars = 50, 300
-    if not rerank_endpoint and ranked and prose:
-        rerank_endpoint, top, chars = _default_rerank(work)
-    if not rerank_endpoint or not ranked:
+    rerank_endpoint, top, chars = _rerank_plan(rerank_endpoint, ranked, work, prose=prose)
+    if not rerank_endpoint:
         return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left
     budget = result.budget
@@ -66,6 +62,18 @@ async def _rerank_stage(
     prior = result.score_explanation_extra
     result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
     return ranked, frozenset(u.unit_id for u in ranked[:top])
+
+
+def _rerank_plan(
+    rerank_endpoint: str, ranked: list[CodeUnit], work: dict[str, Any], *, prose: bool
+) -> tuple[str, int, int]:
+    """(endpoint, top, excerpt_chars) of the reranker `_rerank_stage` calls for this
+    search, or ("", 0, 0) when it has none to call."""
+    if rerank_endpoint == "none" or not ranked:
+        return "", 0, 0
+    if rerank_endpoint:
+        return rerank_endpoint, 50, 300
+    return _default_rerank(work) if prose else ("", 0, 0)
 
 
 # Under a request budget: what the page after the rerank keeps back, and the least a

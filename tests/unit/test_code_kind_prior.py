@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from server.code.app.search.definitions import _place_definitions
 from server.code.app.search.priors import (
     _KIND_PRIOR_TABLES,
     _STRUCTURAL_KIND_BOOST,
@@ -12,11 +13,21 @@ from server.code.app.search.priors import (
     query_names_file,
     structural_kind,
 )
+from server.code.app.search.window import _saturate_files
 from server.code.domain.units import CodeUnit
+
+# A question past `code_search_query_max_tokens` lexemes: an issue body.
+_REPORT = (
+    "The query cache returns a stale result after the table is altered. Reading the "
+    "entry checks the key and the expiry and never the schema version, so a column "
+    "added between two runs is missing from the second answer although the statement "
+    "text is equal. It happens with every storage engine we tried and with the cache "
+    "size at its default. Restarting the server clears it until the table changes again."
+)
 
 
 def _u(path: str, kind: str, score: float, symbol: str = "") -> CodeUnit:
-    return CodeUnit(path=path, kind=kind, score=score, symbol=symbol)
+    return CodeUnit(unit_id=f"{path}:{symbol}", path=path, kind=kind, score=score, symbol=symbol)
 
 
 def test_tables_are_bounded_and_ordered() -> None:
@@ -118,16 +129,123 @@ def test_test_intent_skips_the_prior() -> None:
 def test_a_test_word_past_the_opening_of_a_report_keeps_the_prior() -> None:
     header = _u("src/Interpreters/Cache/QueryResultCache.h", "file_header", 0.031)
     impl = _u("src/Interpreters/Cache/QueryResultCache.cpp", "function", 0.030)
-    report = (
-        "The query cache returns a stale result after the table is altered. Reading the "
-        "entry checks the key and the expiry and never the schema version, so a column "
-        "added between two runs is missing from the second answer although the statement "
-        "text is equal. It happens with every storage engine we tried and with the cache "
-        "size at its default. The stateless test that covers eviction passes."
-    )
+    report = _REPORT + " The stateless test that covers eviction passes."
     out, explain = _apply_kind_prior([header, impl], report, _KIND_PRIOR_TABLES["default"])
     assert out[0].kind == "function"
+    assert explain == "kind_prior=default:functions_first"
+
+
+def _report_page() -> list[CodeUnit]:
+    """The shape of a recorded report's ranking: three module-level chunks and a class
+    skeleton that repeat the report's words, then the function its fix changed."""
+    return [
+        _u("lint/checkers/variables.py", "other", 0.040),
+        _u("lint/checkers/design.py", "other", 0.038),
+        _u("lint/checkers/classes.py", "class_skeleton", 0.035, "ClassChecker"),
+        _u("lint/expand.py", "function", 0.030, "expand::is_ignored"),
+        _u("lint/checkers/imports.py", "file_header", 0.025),
+        _u("lint/run.py", "function", 0.020, "run::main"),
+    ]
+
+
+def test_a_report_is_ranked_functions_first() -> None:
+    table = _KIND_PRIOR_TABLES["default"]
+    out, explain = _apply_kind_prior(_report_page(), _REPORT, table)
+    assert explain == "kind_prior=default:functions_first"
+    # the functions in their order and at their scores, then the others in the table's
+    assert [(u.kind, u.path) for u in out] == [
+        ("function", "lint/expand.py"),
+        ("function", "lint/run.py"),
+        ("other", "lint/checkers/variables.py"),
+        ("class_skeleton", "lint/checkers/classes.py"),
+        ("other", "lint/checkers/design.py"),
+        ("file_header", "lint/checkers/imports.py"),
+    ]
+    assert [u.score for u in out[:2]] == [0.030, 0.020]
+    # one factor on the others: the best of them is level with the lowest function
+    scale = 0.020 / (0.040 * table["other"])
+    assert [u.score for u in out[2:]] == pytest.approx(
+        [
+            0.040 * table["other"] * scale,
+            0.035 * table["class_skeleton"] * scale,
+            0.038 * table["other"] * scale,
+            0.025 * table["file_header"] * scale,
+        ],
+        abs=1e-6,
+    )
+    assert out[2].score <= out[1].score
+    # the same units under a question of title length: the bounded table
+    out, explain = _apply_kind_prior(_report_page(), "stale result from the query cache", table)
+    assert [u.kind for u in out[:3]] == ["other", "class_skeleton", "other"]
     assert explain == "kind_prior=default"
+
+
+def test_a_file_name_or_a_kind_word_in_a_report_does_not_change_its_ranking() -> None:
+    table = _KIND_PRIOR_TABLES["flat"]
+    plain, _ = _apply_kind_prior(_report_page(), _REPORT, table)
+    for said in ("It shows when manage.py runs.", "The class that owns the entry is shared."):
+        out, explain = _apply_kind_prior(_report_page(), f"{_REPORT} {said}", table)
+        assert explain == "kind_prior=flat:functions_first"
+        assert out == plain
+
+
+def test_a_report_whose_opening_asks_for_tests_is_not_reordered() -> None:
+    page = _report_page()
+    out, explain = _apply_kind_prior(
+        page, f"Which stateless test covers this? {_REPORT}", _KIND_PRIOR_TABLES["default"]
+    )
+    assert out == page and explain == "kind_prior=default:skip_test_intent"
+
+
+def test_a_report_keeps_the_bounded_prior_without_a_table_or_before_a_reranker() -> None:
+    page = _report_page()
+    # the structural arm has no preference for functions to make strict
+    out, explain = _apply_kind_prior(page, _REPORT, _KIND_PRIOR_TABLES["structural"])
+    assert out == page and explain == "kind_prior=structural"
+    # a reranker reads the first units and orders them itself
+    table = _KIND_PRIOR_TABLES["default"]
+    out, explain = _apply_kind_prior(page, _REPORT, table, reranked=True)
+    assert explain == "kind_prior=default"
+    assert [u.score for u in out] == pytest.approx(
+        sorted((u.score * table[u.kind] for u in page), reverse=True)
+    )
+
+
+def test_a_report_with_no_function_or_nothing_else_is_ranked_by_the_table() -> None:
+    table = _KIND_PRIOR_TABLES["default"]
+    others = [u for u in _report_page() if u.kind != "function"]
+    out, explain = _apply_kind_prior(others, _REPORT, table)
+    assert explain == "kind_prior=default:functions_first"
+    assert [u.score for u in out] == pytest.approx(
+        sorted((u.score * table[u.kind] for u in others), reverse=True)
+    )
+    functions = [u for u in _report_page() if u.kind == "function"]
+    assert _apply_kind_prior(functions, _REPORT, table)[0] == functions
+
+
+def test_functions_stay_first_through_saturation_and_a_named_class_keeps_its_place() -> None:
+    page = [
+        _u("db/models/base.py", "function", 0.050, "Model::save"),
+        _u("db/migrations/initial.py", "class_skeleton", 0.045, "Migration"),
+        _u("db/models/base.py", "function", 0.040, "Model::save_table"),
+        _u("db/models/fields.py", "class_skeleton", 0.030, "CharField"),
+        _u("db/models/query.py", "function", 0.010, "QuerySet::bulk_create"),
+    ]
+    ranked, _ = _apply_kind_prior(page, _REPORT, _KIND_PRIOR_TABLES["flat"])
+    # the report names CharField: its skeleton is served after the first unit, at its score
+    ranked = _place_definitions(ranked, [], [{"chunk_id": "db/models/fields.py:CharField"}])
+    assert [u.symbol for u in ranked[:2]] == ["Model::save", "CharField"]
+    assert ranked[1].score == ranked[0].score == 0.050
+    # saturation halves the second unit of base.py and sorts by score: the skeleton
+    # the report does not name stays behind every function
+    served, _ = _saturate_files(ranked, 0.5, 5)
+    assert [u.symbol for u in served] == [
+        "Model::save",
+        "CharField",
+        "Model::save_table",
+        "QuerySet::bulk_create",
+        "Migration",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -1640,9 +1640,9 @@ class CodeSettings(BaseModel):
     code_fusion_signals: bool = True
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
-    # first 512 cleaned words embed, and a test or documentation word asks for
-    # tests or docs only among the first 16 lexemes). Under the cap nothing
-    # changes. 0 = off.
+    # first 512 cleaned words embed, a test or documentation word asks for
+    # tests or docs only among the first 16 lexemes, and a kind table ranks
+    # functions first). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
     # decay^excess before the cut; a file's best unit never decays. 0 = off.
@@ -1745,7 +1745,8 @@ class CodeSettings(BaseModel):
     # 1.0 = off.
     code_search_prose_penalty: float = 0.25
     # Chunk-kind ranking prior when the request names none: structural boosts the
-    # kind named by the question; flat/default apply fixed tables; off disables it.
+    # kind named by the question; flat/default apply fixed tables and rank an issue
+    # body functions first; off disables it.
     code_search_kind_prior: Literal["off", "default", "flat", "structural"] = "flat"
     # The question kinds `code_search_catalogue_penalty` applies to.
     code_search_catalogue_kinds: str = "responsibility"

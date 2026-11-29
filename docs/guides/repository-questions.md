@@ -96,7 +96,9 @@ settings:
 `code_search_kind_prior` accepts `structural`, `flat`, `default`, or `off`. The
 `structural` option boosts the kind named by a question, such as a class, without a
 fixed preference for functions over documentation. `flat` and `default` apply fixed
-kind weights. A `kind_prior` request overrides the deployment setting through HTTP
+kind weights, and rank a question long enough to be an issue body
+[functions first](../architecture/code-index-architecture.md#query-patterns).
+A `kind_prior` request overrides the deployment setting through HTTP
 or an SDK; it remains hidden from the compact MCP tool schema. A model using MCP
 therefore receives the deployment setting without a source patch.
 

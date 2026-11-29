@@ -212,13 +212,19 @@ _TEST_INTENT_TOKENS = frozenset(
 _INTENT_HEAD_LEXEMES = 16
 
 
+def _is_report(tokens: list[str]) -> bool:
+    """True when a question's lexemes (`tokens`) outnumber `code_search_query_max_tokens`:
+    it is long enough to be an issue body."""
+    cap = int(settings.code_search_query_max_tokens)
+    return 0 < cap < len(tokens)
+
+
 def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
     """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
     them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
     issue body. The length is the question's own: a request's `extra_terms`, which the
     long question trim counts with it, say nothing of what is asked."""
-    cap = int(settings.code_search_query_max_tokens)
-    if 0 < cap < len(tokens):
+    if _is_report(tokens):
         tokens = tokens[:_INTENT_HEAD_LEXEMES]
     return frozenset(tokens)
 
@@ -329,6 +335,14 @@ def _apply_fusion_signals(
 #     "function that ...", "method ..."): the asker named a kind; that kind
 #     gets x(1 + _STRUCTURAL_KIND_BOOST) and the table is not applied — the
 #     two would otherwise stack on functions and cancel on classes.
+# A report (see _is_report) under a table is ranked functions first, without the bound:
+# its fix edits a function, and a class skeleton, a module-level chunk or a prose page
+# that repeats the report's words scores above that function by more than a bounded
+# factor takes back. A file name or a kind word in a pasted report is where the fault
+# showed, not what is asked for, so of the gates only test intent applies to it. A
+# reranker reads the first units of the ranking and orders them itself: with one to
+# call, the report keeps the bounded prior, so the skeletons among those units stay in
+# its reach.
 # Tables: "default" is the design's table; "flat" halves every distance from 1.0; "structural" is
 # the identity table with only the phrasing rule. The deployment setting chooses
 # the table; CodeSearchInput.kind_prior overrides it per request. The kind Enum8 is
@@ -409,19 +423,37 @@ def structural_kind(query: str) -> str:
     return "class_skeleton" if "class_skeleton" in kinds else "function"
 
 
+def _functions_first(ranked: list[CodeUnit], table: dict[str, float]) -> list[CodeUnit]:
+    """The functions in their order, then every other unit in the table's order. The
+    others share one factor that puts the best of them at the lowest function's score,
+    so a later stage that sorts by score keeps the functions ahead."""
+    functions = [u for u in ranked if u.kind == "function"]
+    rest = [(u, u.score * table.get(u.kind, 1.0)) for u in ranked if u.kind != "function"]
+    rest.sort(key=lambda pair: -pair[1])
+    scale = 1.0
+    if functions and rest and rest[0][1] > 0:
+        scale = min(1.0, min(u.score for u in functions) / rest[0][1])
+    return functions + [u.model_copy(update={"score": round(s * scale, 6)}) for u, s in rest]
+
+
 def _apply_kind_prior(
-    ranked: list[CodeUnit], query: str, table: dict[str, float]
+    ranked: list[CodeUnit], query: str, table: dict[str, float], *, reranked: bool = False
 ) -> tuple[list[CodeUnit], str]:
     """Multiply each unit's score by the table's factor for its kind (or by
-    1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort.
-    Returns the reordered list and the score_explanation fragment."""
+    1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort; a report
+    under a table is ranked functions first instead, unless a reranker is to read
+    the ranking (`reranked`). Returns the reordered list and the score_explanation
+    fragment."""
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
-    if query_names_file(query):
+    report = bool(table) and not reranked and _is_report(code_tokens(query))
+    if not report and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"
     if asks_for_tests(query):
         return ranked, f"kind_prior={label}:skip_test_intent"
+    if report:
+        return _functions_first(ranked, table), f"kind_prior={label}:functions_first"
     named = structural_kind(query)
     out: list[CodeUnit] = []
     if named:

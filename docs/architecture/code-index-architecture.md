@@ -713,6 +713,26 @@ or the request a long prompt opens with. They are counted in the question as sen
 template's headings before the title are among them. A long prompt that states its
 request after that opening is ranked as a report.
 
+Under a kind table (`LOOM_CODE_SEARCH_KIND_PRIOR` at `flat` or `default`) an issue body
+is ranked functions first: the fix of a report edits a function, and a class skeleton,
+a module-level chunk or a prose page that repeats the report's words otherwise
+outscores it by more than the table's bounded factor takes back.
+
+- **Order.** The functions keep their order. Every other unit follows in the table's
+  order, scaled by one factor that puts the best of them at the lowest function's
+  score, so per-file saturation keeps the functions ahead. `score_explanation` reads
+  `kind_prior=<table>:functions_first`.
+- **Named definitions keep their places.** A class the report names is what it asks
+  about: its skeleton is served directly after the first unit, as on every page.
+- **A file name or a kind word does not change it.** In a pasted report they say where
+  the fault showed, so they neither skip the prior nor boost a kind.
+- **Unchanged.** A question under the cap, a report whose opening asks for tests, the
+  `structural` table, and a search with a reranker to call keep the bounded prior: a
+  reranker orders the first units itself, the skeletons among them.
+- **Cost.** A changed class skeleton or module-level chunk the report does not name is
+  served after every function of the pool. Name the class, ask a shorter question, or
+  send `kind_prior: "structural"` to reach it.
+
 ### Symbol bodies
 
 Literal hits, rendered-message matches and symbol mentions use the same retained-source

@@ -18,7 +18,7 @@ from server.code.app.search.priors import (
     _prose_penalty,
     _user_tiebreak,
 )
-from server.code.app.search.rerank import _rerank_stage
+from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
 from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
@@ -53,6 +53,7 @@ async def _rank_units(
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
     card_rows, concept_rows, hyde_rows = st.card_rows, st.concept_rows, st.hyde_rows
     history_units = st.history_units
+    prose = not constrained and shape != "symbol"
     # Provenance BEFORE anchoring and the fusion priors reorder anything:
     # which leg found each chunk and where that leg ranked it.
     prov = leg_provenance(lexical_rows, vector_rows)
@@ -95,19 +96,21 @@ async def _rank_units(
             ranked,
             query,
             prior_cap=prior_cap,
-            catalogue_penalty=_catalogue_penalty(work, prose=not constrained and shape != "symbol"),
-            prose_penalty=_prose_penalty(eligible=not constrained and shape != "symbol"),
+            catalogue_penalty=_catalogue_penalty(work, prose=prose),
+            prose_penalty=_prose_penalty(eligible=prose),
         )
         fusion_signals = True
 
     # ---- chunk-kind prior (default `flat`): the implementing
     # unit outranks the header that mentions it. Multiplicative, bounded to [0.6, 1.15],
     # skipped when the query names a file or asks about tests; structural phrasing ("the
-    # class that ...") prefers the named kind.
+    # class that ...") prefers the named kind. A report is ranked functions first, unless
+    # the rerank seam below has a reranker to call.
     kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
     if kind_table is not None:
-        ranked, kind_explain = _apply_kind_prior(ranked, query, kind_table)
+        reranker, _, _ = _rerank_plan(rerank_endpoint, ranked, work, prose=prose)
+        ranked, kind_explain = _apply_kind_prior(ranked, query, kind_table, reranked=bool(reranker))
     if risk_prefetch is not None:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
@@ -142,7 +145,7 @@ async def _rank_units(
         ranked,
         work,
         result,
-        prose=not constrained and shape != "symbol",
+        prose=prose,
     )
 
     # ---- the named definitions, after every stage that orders the ranking: the priors

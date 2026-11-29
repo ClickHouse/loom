@@ -2121,7 +2121,7 @@
             "structural"
           ],
           "type": "string",
-          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; off disables it."
+          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables and rank an issue body functions first; off disables it."
         },
         "code_search_llm_leg_grace_ms": {
           "default": 0,
@@ -2216,7 +2216,7 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, and a test or documentation word asks for tests or docs only among the first 16 lexemes). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and a kind table ranks functions first). Under the cap nothing changes. 0 = off."
         },
         "code_search_rerank_default": {
           "default": "",
