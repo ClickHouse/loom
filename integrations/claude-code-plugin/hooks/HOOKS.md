@@ -134,7 +134,7 @@ receives on stdout.
 | SessionEnd, in loom-record                                                 | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                         | no token                           |
 | SessionEnd, in loom-record                                                 | loom-conversation     | transcript                         | none                                                | the turns since the last Stop                                                                                                                                                                                                               | as Stop                            |
 | SessionEnd, in loom-record                                                 | loom-run              | transcript, reason                 | none                                                | run.complete, awaited                                                                                                                                                                                                                       | `LOOM_RUN_LEDGER=off`              |
-| SessionEnd, in loom-record                                                 | loom-session-memory   | transcript                         | none                                                | memory.set_from_messages via the flusher                                                                                                                                                                                                    | `LOOM_SESSION_MEMORY=off`          |
+| SessionEnd, in loom-record                                                 | loom-session-memory   | transcript, cwd                    | none                                                | memory.set_from_messages via the flusher                                                                                                                                                                                                    | `LOOM_SESSION_MEMORY=off`          |
 | SessionEnd, in loom-record                                                 | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                          | `LOOM_SESSION_BRIEF=off`           |
 
 A `detached` row runs in the process `loom-record` starts and an
@@ -407,7 +407,13 @@ record: the run and its usage counters.
   the file's tests: one line per edit. LOOM_BLAST_RADIUS=off disables the radius, not that line.
 - **loom-capture.** PostToolUse and PostToolUseFailure record one episodic
   `observe.record` per tool call (zero-token heuristic typing, inputs and
-  outputs truncated to 800 characters, the session's run id attached);
+  outputs truncated to 800 characters, the session's run id attached). Of
+  what a shell command printed, and of its error text, the end is kept, from
+  a line start, after `…[N chars elided]`: a test runner's verdict is in its
+  last lines. The tool's answer stays the JSON it was, and its longest string
+  is the one cut. A long command keeps both ends, since the line that runs
+  the tests comes after the script that writes a file. Every other tool's
+  text keeps its start;
   input, output and error pass through client-side secret redaction first
   (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
   `password=`-style assignments: best effort, not a guarantee);
@@ -572,6 +578,18 @@ record: the run and its usage counters.
   memory.set_from_messages(defer=true) once, through the flusher; the server
   extracts the facts and the summary. A session with fewer than two turns, no
   user prompt or under 40 bytes of user and assistant text is not sent. The
+  body also names the files the session changed in its checkout
+  (`changed_files`: the path and the time each was last written, never its
+  content), from which the server decides the session's fix record whatever
+  tool wrote them: what `git diff --name-only` lists against the newest
+  commit made before the session began and the untracked files git does not
+  ignore, without the ones last written before the session. That is three
+  git calls of at most a second each. The list is left out, and the server
+  reads the session's edit-tool calls instead, when the session's folder is
+  no checkout, no commit is older than the session, a git call fails, a
+  changed file is deleted, more than 50 files changed, or an edit tool wrote
+  a file outside the checkout. The field needs the next server release; an
+  older server ignores it. The
   hook removes the session's recalled-key stash, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;

@@ -7,15 +7,20 @@ assistant said and no tool call, so neither the files the session edited nor the
 that ran its tests is in it. Both are in the session's tool observations
 (`observe.record`), and `session_activity` reads them there.
 
-The record is written only for a session whose observations show an edit and, after the
-last edit, a test run that passed. The extractor is then asked for one fact that states
+The record is written only for a session that changed a file other than a test and, after
+its last change, saw a test run pass. The changed files are the ones the client found
+changed in the checkout when the session ended, each with the time it was last written,
+whatever wrote them; a client that reports none is read by its edit tool's calls. A test
+run is a command that names a runner or whose output closes with a runner's summary. The
+extractor is then asked for one fact that states
 the cause and names the changed definitions beside their files, which is what the code
 link pass links a memory by; `settle` keeps at most one, checks it against the edits,
 keys it by its session and the definitions it names and ends it with the commands that
 passed (nothing checks that those tests exercise the changed definitions). A record it
 leaves out stays as its cause, an ordinary fact. A run whose result the observation does
-not show (its output was cut before the summary) counts as no pass: a record that claims
-a pass nobody saw costs the next session more than a missing one.
+not show (its summary lies in the part of the output that was not stored) counts as no
+pass: a record that claims a pass nobody saw costs the next session more than a missing
+one.
 """
 
 from __future__ import annotations
@@ -25,9 +30,11 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.anchor import mentions
+from server.code.domain.index.test_gate import is_test_path
 from server.memory.domain.files import detect_value_files
 
 FIX_RECORD_TAG = "fix-record"
@@ -44,7 +51,10 @@ _SHELL = re.compile(r"(?:^|/)(?:ba|z|da)?sh$")
 # Where a line opens a here-document, and the word that ends it.
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)")
 _INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
+_ERROR = re.compile(r"\nerror: (.*?)(?=\noutput: |\Z)", re.S)
 _OUTPUT = re.compile(r"\noutput: (.*)\Z", re.S)
+# The colour a runner prints its summary in, as the terminal gets it and as JSON escapes it.
+_COLOUR = re.compile(r"(?:\x1b|\\u001b)\[[0-9;]*m")
 # A command that runs tests: a runner by name, or a build tool's test target, also as
 # the first word of a quoted script (`bash -lc "pytest -q"`).
 _TEST_RUNNER = re.compile(
@@ -55,23 +65,39 @@ _TEST_RUNNER = re.compile(
     r"|(?:mvn|mvnw|gradle|gradlew)\s[^|;&\n]*\btest|rspec|phpunit|dotnet\s+test"
     r")(?=$|[\s;&|)\"'])"
 )
+# The summary a runner closes a run with, which makes a command a test run whatever it
+# is called (a project's own script, `python -c "import pkg; pkg.test()"`): unittest's
+# `Ran 3 tests in 0.2s`, counts beside the time the run took (pytest's `2 passed in
+# 0.03s`, also behind a runner's own words and broken over two lines: `tests finished: 61
+# passed, 2 expected to fail, in 2.73 seconds`), and `3 tests, 0 failures`. A script that
+# prints `All tests passed` shows none: what it ran is not known.
+_COUNTS = r"\b\d+ (?:passed|failed|errors?)\b[^\n]*\n?[^\n]*\bin [\d.]+ ?s(?:econds?)?\b"
+_SUMMARY = re.compile(
+    rf"^Ran \d+ tests? in [\d.]+s\s*$|{_COUNTS}"
+    r"|^\s*\d+ (?:examples?|tests?|runs?), (?:\d+ assertions, )?\d+ failures?\b",
+    re.M,
+)
 # The summary a runner closes a clean run with. A line it prints for one test, file or
 # package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
 # may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.
 _PASSED = re.compile(
     r"^\s*(?:=+ )?(?:\d+ passed\b|OK(?: \([^)\n]*\))?[ \t\r]*$|# fail 0\b"
-    r"|Tests:\s+(?:\d+ \w+, )*\d+ passed\b|\d+ examples?, 0 failures\b)",
+    r"|Tests:\s+(?:\d+ \w+, )*\d+ passed\b"
+    r"|\d+ (?:examples?|tests?|runs?), (?:\d+ assertions, )?0 failures\b)"
+    r"|\b\d+ passed\b[^\n]*\n?[^\n]*\bin [\d.]+ ?s(?:econds?)?\b",
     re.M,
 )
 # A summary a failure may still follow (one per test binary, a passing count ahead of
 # the failing one): a pass only in an output stored whole.
 _PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
-# Where a client or the server cut an output it stored. A client keeps the start alone,
-# the server the start and the end: a closing summary is read only after the last cut,
-# since one before it may be an earlier command's (`pytest a && pytest b`).
+# Where a client or the server cut a text it stored. Of what a command printed a client
+# keeps the end, or the start alone, and the server the start and the end: a closing
+# summary is read only after the last cut, since one before it may be an earlier
+# command's (`pytest a && pytest b`). Of a long command a client keeps both ends.
 _CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
 _FAILED = re.compile(
-    r"\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
+    r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
+    r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
     r"|\b(?:failures|errors)=[1-9]|test result: FAILED|# fail [1-9]"
     r"|Traceback \(most recent call last\)|No module named ",
     re.M,
@@ -82,10 +108,21 @@ _FIXED_IN = re.compile(r"\bfixed in\b", re.I)
 
 
 @dataclass(frozen=True)
+class Change:
+    """A file of the checkout that the client found changed when the session ended."""
+
+    # relative to the checkout
+    path: str
+    # when it was last written, naive UTC
+    at: datetime
+
+
+@dataclass(frozen=True)
 class Activity:
     """What a session's tool calls show of a change its tests passed on."""
 
-    # the paths its edits name, as the tool was given them
+    # the files it changed: as the client names them in the checkout, else the paths
+    # its edits name, as the tool was given them
     edited: tuple[str, ...]
     # the test commands that passed after the last edit, oldest first
     commands: tuple[str, ...]
@@ -131,10 +168,12 @@ def _command(payload: str) -> str:
     return ""
 
 
-def _listed(command: str) -> str:
+def _listed(command: str, named: bool = True) -> str:
     """`command` as a record lists it, on one line: its lines that run tests, without
     the text of a here-document. What a command writes into a file is code, which a
-    record does not hold. '' when no line outside such text names a runner."""
+    record does not hold. '' when no line outside such text names a runner. A run known
+    by its summary alone (not `named`) has no such line, and is listed by all of them.
+    A line the client cut is left out: it is not the command that ran."""
     lines: list[str] = []
     until = ""  # the word that ends the here-document being passed over
     for line in command.replace("\\\n", " ").splitlines():
@@ -143,15 +182,25 @@ def _listed(command: str) -> str:
             continue
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
-        if _TEST_RUNNER.search(line):
+        if (not named or _TEST_RUNNER.search(line)) and not _CUT.search(line):
             lines.append(line)
     return " ".join(" ".join(lines).split())
+
+
+def _printed(narrative: str, failed: bool) -> str:
+    """What a command step's narrative shows the command printed, without colour: its
+    output streams, or the error text of a call that failed."""
+    shown = (_ERROR if failed else _OUTPUT).search(narrative)
+    payload = shown[1] if shown else ""
+    streams = [_json_string(payload, name) for name in ("stdout", "stderr", "output")]
+    return _COLOUR.sub("", "\n".join(text for text in streams if text) or payload)
 
 
 def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     """The test command of a command step as a record lists it (`_listed`) and whether
     it passed (None when its output shows neither a clean summary nor a failure); None
-    for any other step."""
+    for any other step. A command is a test run when it names a runner, or when what it
+    printed closes with a runner's summary (`_SUMMARY`)."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
@@ -159,27 +208,23 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
         return None
     # A client sends the tool's input as JSON or as the command line itself.
     command = _command(asked[1]) or asked[1]
-    if not _TEST_RUNNER.search(" ".join(command.split())):
-        return None
-    command = _listed(command)
-    if kind == "error" or step.get("error"):
-        return command, False
-    shown = _OUTPUT.search(narrative)
-    payload = shown[1] if shown else ""
-    streams = [_json_string(payload, name) for name in ("stdout", "stderr", "output")]
-    output = "\n".join(text for text in streams if text) or payload
-    if _FAILED.search(output):
-        return command, False
+    named = bool(_TEST_RUNNER.search(" ".join(command.split())))
+    failed = kind == "error" or bool(step.get("error"))
+    output = _printed(narrative, failed)
     cuts = list(_CUT.finditer(output))
     closing = output[cuts[-1].end() :] if cuts else output
+    if not named and not _SUMMARY.search(closing):
+        return None
+    command = _listed(command, named)
+    if failed or _FAILED.search(output):
+        return command, False
     passed = _PASSED.search(closing) or (not cuts and _PASSED_SO_FAR.search(output))
     return command, True if passed else None
 
 
-def session_activity(steps: Sequence[Mapping[str, Any]]) -> Activity | None:
-    """The activity of a session from its tool observations, oldest first (the stored
-    value of each: `kind`, `narrative`, `file_paths`): None unless it edited a file and
-    the last test run after its last edit passed, with a command a record can list."""
+def _edits(steps: Sequence[Mapping[str, Any]]) -> tuple[dict[str, None], int]:
+    """The paths the edit tool's calls of `steps` name, and the place of the last one
+    (-1 when there is none)."""
     edited: dict[str, None] = {}
     last_edit = -1
     for i, step in enumerate(steps):
@@ -191,7 +236,33 @@ def session_activity(steps: Sequence[Mapping[str, Any]]) -> Activity | None:
             # after it may be paths the edited text only quotes.
             asked = _INPUT.search(str(step.get("narrative") or ""))
             edited[(_json_string(asked[1], "file_path") if asked else "") or paths[0]] = None
-    runs = [run for step in steps[last_edit + 1 :] if (run := _test_run(step))]
+    return edited, last_edit
+
+
+def session_activity(
+    steps: Sequence[Mapping[str, Any]], changed: Sequence[Change] | None = None
+) -> Activity | None:
+    """The activity of a session from its tool observations, oldest first (the stored
+    value of each: `kind`, `narrative`, `file_paths`, and `at`, the second the client
+    saw the call): None unless it changed a file and the last test run after its last
+    change passed, with a command a record can list.
+
+    `changed` is what the client found changed in the checkout when the session ended:
+    the session then needs a file among them that is not a test, and its runs are the
+    ones seen no earlier than the second the last of them was written. Which tool wrote
+    a file does not matter, and neither does an edit that left no file changed (a test
+    file put back as it was). A run seen in the second of the last write counts as
+    after it. Without `changed` (None: the client reported nothing) the session's
+    changes are its edit tool's calls, and its runs the ones after the last of them."""
+    if changed is None:
+        edited, last_edit = _edits(steps)
+        after = steps[last_edit + 1 :]
+    else:
+        code = [c for c in changed if not is_test_path(c.path)]
+        edited = dict.fromkeys(c.path for c in changed) if code else {}
+        last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
+        after = [step for step in steps if (at := step.get("at")) and at >= last]
+    runs = [run for step in after if (run := _test_run(step))]
     if not edited or not runs or runs[-1][1] is not True:
         return None
     passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok and command)

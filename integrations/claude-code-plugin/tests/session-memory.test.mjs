@@ -1,7 +1,17 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sessionMemoryBody, sessionToolEchoes, structuredPieces, transcriptTurns } from "../lib/session-memory.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  changedFiles,
+  sessionMemoryBody,
+  sessionToolEchoes,
+  structuredPieces,
+  transcriptTurns,
+} from "../lib/session-memory.mjs";
 import { journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
@@ -404,4 +414,90 @@ test("SessionEnd body from the journal carries no captured secret, even at the c
   const wire = JSON.stringify(body);
   assert.ok(!wire.includes(GH_TAIL), wire);
   assert.equal(body.messages.length, 2);
+});
+
+// --- the checkout's changed files, for the session's fix record ---------------
+
+function checkout() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-changed-")));
+  const g = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], {
+      cwd: dir,
+      env: { ...process.env, GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z" },
+    });
+  g("init", "-q");
+  for (const f of ["src/a.py", "src/b.py", "tests/test_a.py", "notes.txt"]) {
+    fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), "one\n");
+  }
+  fs.writeFileSync(path.join(dir, ".gitignore"), "build/\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "base");
+  // Every file was last written an hour before the session began.
+  const before = new Date(Date.now() - 3600_000);
+  for (const f of ["src/a.py", "src/b.py", "tests/test_a.py", "notes.txt"])
+    fs.utimesSync(path.join(dir, f), before, before);
+  return { dir, g };
+}
+
+test("changedFiles: what differs from the checkout's state when the session began, whatever wrote it", () => {
+  const { dir, g } = checkout();
+  const since = Date.now() - 60_000;
+  // Nothing changed yet: an empty list, which is not "unknown".
+  assert.deepEqual(changedFiles(dir, since), []);
+  // A file left dirty before the session is not the session's.
+  fs.writeFileSync(path.join(dir, "notes.txt"), "parked\n");
+  const old = new Date(since - 600_000);
+  fs.utimesSync(path.join(dir, "notes.txt"), old, old);
+  // The session: a tracked file through the shell, a new file, one it committed,
+  // a build output git ignores, and a test file it changed and put back.
+  fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+  fs.writeFileSync(path.join(dir, "src/new.py"), "new\n");
+  fs.mkdirSync(path.join(dir, "build"));
+  fs.writeFileSync(path.join(dir, "build/out.o"), "x");
+  fs.writeFileSync(path.join(dir, "src/b.py"), "two\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "fix b", "src/b.py"], {
+    cwd: dir,
+  });
+  fs.writeFileSync(path.join(dir, "tests/test_a.py"), "temporary\n");
+  fs.writeFileSync(path.join(dir, "tests/test_a.py"), "one\n");
+  const changed = changedFiles(dir, since, [path.join(dir, "src/a.py"), "tests/test_a.py"]);
+  assert.deepEqual(changed.map((c) => c.path).sort(), ["src/a.py", "src/b.py", "src/new.py"]);
+  for (const c of changed) {
+    assert.equal(c.modified_at, new Date(fs.statSync(path.join(dir, c.path)).mtimeMs).toISOString());
+    assert.deepEqual(Object.keys(c), ["path", "modified_at"]);
+  }
+  // From a folder of the checkout, the paths are still the checkout's.
+  assert.deepEqual(
+    changedFiles(path.join(dir, "src"), since)
+      .map((c) => c.path)
+      .sort(),
+    ["src/a.py", "src/b.py", "src/new.py"],
+  );
+  g("status", "--short");
+});
+
+test("changedFiles: null when the session's change is not known from the checkout", () => {
+  const { dir, g } = checkout();
+  const since = Date.now() - 60_000;
+  fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+  // No start time, and a folder that is no checkout.
+  assert.equal(changedFiles(dir, 0), null);
+  assert.equal(changedFiles(fs.realpathSync(os.tmpdir()), since), null);
+  // The session's edit tool wrote outside the checkout: the list would leave that out.
+  assert.equal(changedFiles(dir, since, [path.join(os.tmpdir(), "elsewhere.py")]), null);
+  // The session began before the checkout's first commit: no starting state.
+  assert.equal(changedFiles(dir, Date.parse("2025-06-01T00:00:00Z")), null);
+  // A file the session deleted has no time.
+  fs.rmSync(path.join(dir, "src/b.py"));
+  assert.equal(changedFiles(dir, since), null);
+  g("checkout", "-q", "--", "src/b.py");
+  fs.utimesSync(path.join(dir, "src/b.py"), new Date(since - 1000), new Date(since - 1000));
+  assert.deepEqual(
+    changedFiles(dir, since).map((c) => c.path),
+    ["src/a.py"],
+  );
+  // More files than the bound.
+  for (let i = 0; i < 51; i++) fs.writeFileSync(path.join(dir, `gen${i}.py`), "x");
+  assert.equal(changedFiles(dir, since), null);
 });

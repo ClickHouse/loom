@@ -965,6 +965,15 @@ export function redactHead(text, max, token = resolveToken()) {
   return redactSecrets(s, token);
 }
 
+/** `redactSecrets` over the end of `text` its caller keeps (`max` chars, plus
+ *  a margin), as `redactHead` does for the start. A secret split by the cut
+ *  is not matched and stays at the very start, so the margin is dropped. */
+export function redactTail(text, max, token = resolveToken()) {
+  const s = String(text ?? "");
+  const cut = max + REDACT_MARGIN;
+  return s.length <= cut ? redactSecrets(s, token) : redactSecrets(s.slice(-cut), token).slice(REDACT_MARGIN);
+}
+
 // What a hook's `git diff` passes so the user's diff settings cannot change what is
 // sent: no external tool, colour or textconv program, git's own path prefixes, a
 // submodule as one line rather than its commit subjects, and nearby hunks kept

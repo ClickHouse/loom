@@ -35,6 +35,7 @@ import {
   postFireAndForget,
   readStdinJson,
   redactHead,
+  redactTail,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -134,12 +135,64 @@ function scrubbed(value, max, token = resolveToken()) {
   return truncate(redactHead(text, max, token), max);
 }
 
+// Room kept for the mark of a cut: `…[123456 chars elided]`.
+const CUT_MARK_CHARS = 24;
+
+/** `text` without its middle: the start and the end whose forms in the sent
+ *  text (`written`: the text itself, or its JSON string body) are at most
+ *  `headRoom` and `tailRoom` characters, the end from a line start when it
+ *  holds one, around a mark that says how much was left out (the mark the
+ *  server writes where it cuts). `text` itself when it fits. */
+export function withoutMiddle(text, headRoom, tailRoom, written = (s) => s) {
+  let end = 0;
+  for (let used = 0; end < text.length; end++) {
+    used += written(text[end]).length;
+    if (used > headRoom) break;
+  }
+  let start = text.length;
+  for (let used = 0; start > end; start--) {
+    used += written(text[start - 1]).length;
+    if (used > tailRoom) break;
+  }
+  if (start <= end) return text;
+  const line = text.indexOf("\n", start);
+  if (line >= 0 && line < text.length - 1) start = line;
+  return `${text.slice(0, end)}…[${start - end} chars elided]${text.slice(start)}`;
+}
+
+/** What a command tool was given or what it printed, as text of at most `max`
+ *  characters that keeps its END: a test runner's verdict is in the last
+ *  lines of its output, where the start of a long run is collection noise,
+ *  and the line that runs the tests is the last of a command that first
+ *  writes a file. `head` is the share of the room the start keeps: none of
+ *  an output, half of a command. A string is cut as it is; an object stays
+ *  the JSON it was, and its longest string (the output stream, the command)
+ *  is the one cut. Redacted as `scrubbed` does, each string and then the
+ *  JSON, before the cut. */
+function scrubbedEnds(value, max, head = 0, token = resolveToken()) {
+  const ends = (v) => {
+    const [first, last] = [head ? redactHead(v, max, token) : "", redactTail(v, max, token)];
+    return first === last ? last : first + last;
+  };
+  const cut = (v, room, written) => withoutMiddle(v, Math.floor(room * head), room - Math.floor(room * head), written);
+  if (typeof value === "string") return cut(ends(value), max - CUT_MARK_CHARS);
+  const safe = JSON.parse(JSON.stringify(value ?? "", (_, v) => (typeof v === "string" ? ends(v) : v)));
+  const text = (v) => redactHead(JSON.stringify(v), max, token);
+  const strings = Object.entries(safe && !Array.isArray(safe) ? safe : {}).filter(([, v]) => typeof v === "string");
+  const whole = text(safe);
+  if (whole.length <= max || !strings.length) return truncate(whole, max);
+  const [key, longest] = strings.reduce((a, b) => (b[1].length > a[1].length ? b : a));
+  const room = max - CUT_MARK_CHARS - text({ ...safe, [key]: "" }).length;
+  return truncate(text({ ...safe, [key]: cut(longest, room, (c) => JSON.stringify(c).slice(1, -1)) }), max);
+}
+
 export function buildObservation(event, payload, scope) {
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
   const toolResponse = payload.tool_response || "";
   const isError = isErrorEvent(event, payload);
   const actionType = inferActionType(toolName, isError);
+  const ranCommand = inferActionType(toolName, false) === "command_run";
   const files = extractFiles(toolInput);
   const errText = isError
     ? payload.error ||
@@ -151,9 +204,9 @@ export function buildObservation(event, payload, scope) {
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted on the client before it leaves the machine (best effort).
-    tool_input: scrubbed(toolInput, 800),
-    tool_output: scrubbed(toolResponse, 800),
-    error: isError ? scrubbed(errText, 600) : null,
+    tool_input: ranCommand ? scrubbedEnds(toolInput, 800, 0.5) : scrubbed(toolInput, 800),
+    tool_output: ranCommand ? scrubbedEnds(toolResponse, 800) : scrubbed(toolResponse, 800),
+    error: isError ? (ranCommand ? scrubbedEnds(errText, 600) : scrubbed(errText, 600)) : null,
     file_paths: files,
     session_id: payload.session_id || "-",
     // The session's run (loom-run.mjs opens it on the first prompt), so the

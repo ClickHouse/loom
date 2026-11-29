@@ -1,7 +1,7 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildObservation, fallbackReason, shouldObserve } from "../hooks/loom-capture.mjs";
+import { buildObservation, fallbackReason, shouldObserve, withoutMiddle } from "../hooks/loom-capture.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -166,4 +166,123 @@ test("redaction leaves ordinary text alone", () => {
     scope,
   );
   assert.match(body.tool_input, /max_tokens=800/);
+});
+
+// The end of a test run a recorded session made: 667 tests over parallel
+// workers, whose databases the runner destroys after its verdict.
+const DJANGO_END =
+  "----------------------------------------------------------------------\nRan 667 tests in 1.064s\n\nOK (skipped=1)\n" +
+  "Destroying test database for alias 'default'...\n".repeat(7) +
+  "Destroying test database for alias 'other'...\n".repeat(6) +
+  "Destroying test database for alias 'other'...";
+
+test("a command's long output keeps its end, where the runner's verdict is", () => {
+  const stdout = "Creating test database for alias 'default'...\n" + ".".repeat(4000) + "\n" + DJANGO_END;
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: { command: "python tests/runtests.py migrations" },
+      tool_response: { stdout, stderr: "", interrupted: false, isImage: false, noOutputExpected: false },
+    },
+    scope,
+  );
+  assert.ok(body.tool_output.length <= 800);
+  // Still the JSON the tool answered with: the stream gave up its start.
+  const sent = JSON.parse(body.tool_output);
+  assert.deepEqual(Object.keys(sent), ["stdout", "stderr", "interrupted", "isImage", "noOutputExpected"]);
+  assert.match(sent.stdout, /^…\[\d+ chars elided\]\n/);
+  assert.match(sent.stdout, /\nOK \(skipped=1\)\nDestroying/);
+  assert.ok(sent.stdout.endsWith("Destroying test database for alias 'other'..."));
+  assert.equal(sent.stdout.includes("Creating test database"), false);
+});
+
+test("a failed command's long error text keeps its end", () => {
+  const error =
+    "Exit code 1\n" +
+    "x".repeat(3000) +
+    "\n tests finished: 42 passed, 1 exceptions, \nin 5.02 seconds \nDO *NOT* COMMIT!";
+  const body = buildObservation(
+    "PostToolUseFailure",
+    { session_id: "s1", tool_name: "Bash", tool_input: { command: "bin/test sympy/solvers" }, error },
+    scope,
+  );
+  assert.ok(body.error.length <= 600);
+  assert.match(
+    body.error,
+    /^…\[\d+ chars elided\]\n tests finished: 42 passed, 1 exceptions, \nin 5\.02 seconds \nDO \*NOT\* COMMIT!$/,
+  );
+});
+
+test("a long command keeps both ends: the line that runs the tests is its last", () => {
+  const command =
+    "cd /workspace; python - <<'EOF'\np='src/flask/blueprints.py'\ns=open(p).read()\n" +
+    "s=s.replace('''a''','''b''',1)\n".repeat(40) +
+    "open(p,'w').write(s)\nEOF\ngit diff --stat; python -m pytest tests/test_blueprints.py -q 2>&1 | tail -3";
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: { command, description: "Apply the fix and run the tests" },
+      tool_response: { stdout: "60 passed in 0.12s", stderr: "" },
+    },
+    scope,
+  );
+  assert.ok(body.tool_input.length <= 800);
+  const sent = JSON.parse(body.tool_input);
+  assert.equal(sent.description, "Apply the fix and run the tests");
+  assert.ok(sent.command.startsWith("cd /workspace; python - <<'EOF'\np='src/flask/blueprints.py'"));
+  assert.match(sent.command, /…\[\d+ chars elided\]\n/);
+  assert.ok(
+    sent.command.endsWith("\nEOF\ngit diff --stat; python -m pytest tests/test_blueprints.py -q 2>&1 | tail -3"),
+  );
+});
+
+test("the cut sends no more than before and leaves a short text and other tools' output as they were", () => {
+  const short = { stdout: "a\nb", stderr: "", interrupted: false };
+  const ran = (tool_response) =>
+    buildObservation(
+      "PostToolUse",
+      { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" }, tool_response },
+      scope,
+    );
+  assert.equal(ran(short).tool_output, JSON.stringify(short));
+  // A string response, and text whose escapes cost room.
+  assert.match(
+    ran("y".repeat(2000) + "\n2 passed in 0.03s").tool_output,
+    /^…\[\d+ chars elided\]\n2 passed in 0\.03s$/,
+  );
+  for (const stdout of ['"\\\n'.repeat(900), "é\t".repeat(2000), "z".repeat(5000)]) {
+    assert.ok(ran({ stdout, stderr: "" }).tool_output.length <= 800);
+    assert.ok(ran({ stdout, stderr: "e".repeat(5000) }).tool_output.length <= 800);
+  }
+  // A secret in the kept end is redacted before the cut.
+  const secret = "x".repeat(3000) + "\nexport GITHUB_TOKEN=ghp_" + "a1B2".repeat(9) + "\n1 passed in 0.1s";
+  const sent = ran({ stdout: secret, stderr: "" }).tool_output;
+  assert.match(sent, /1 passed in 0\.1s/);
+  assert.equal(sent.includes("ghp_a1B2"), false);
+  // A file read keeps its start, as before.
+  const read = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Read",
+      tool_input: { file_path: "a.py" },
+      tool_response: "head\n" + "x".repeat(5000),
+    },
+    scope,
+  );
+  assert.ok(read.tool_output.startsWith("head\n") && read.tool_output.endsWith("…[truncated]"));
+});
+
+test("withoutMiddle keeps whole lines at the end and counts what it left out", () => {
+  assert.equal(withoutMiddle("short", 0, 10), "short");
+  assert.equal(withoutMiddle("aaaa\nbbbb\ncccc", 0, 7), "…[9 chars elided]\ncccc");
+  assert.equal(withoutMiddle("aaaa\nbbbb\ncccc", 3, 7), "aaa…[6 chars elided]\ncccc");
+  // One long line has no line start to cut at.
+  assert.equal(withoutMiddle("abcdefghij", 0, 4), "…[6 chars elided]ghij");
+  // A trailing line break is not a line of its own.
+  assert.equal(withoutMiddle("abcdefghij\n", 0, 4), "…[7 chars elided]hij\n");
 });

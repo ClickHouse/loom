@@ -18,7 +18,9 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
-import { sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import { changedFiles, sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import { sessionStart } from "../lib/test-gate.mjs";
+import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import { removeFile } from "../lib/tmp-state.mjs";
@@ -55,6 +57,10 @@ function handOff(payload, journal, recalledKeys) {
   // Hand the extractor the keys this session recalled (the capture hook's stash).
   const body = sessionMemoryBody(resolveScope(payload.cwd), payload, turns, { recalledKeys, echoes });
   if (!body) return;
+  // What the session changed in its checkout, for its fix record: asked of git
+  // only for a session that is sent, and left out when it is not known.
+  const changed = changedFiles(payload.cwd || process.cwd(), sessionStart(objs), editedFiles(objs));
+  if (changed) body.changed_files = changed;
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });
 }
