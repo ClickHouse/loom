@@ -751,6 +751,75 @@ or the request a long prompt opens with. They are counted in the question as sen
 template's headings before the title are among them. A long prompt that states its
 request after that opening is ranked as a report.
 
+Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
+on a request) a question that long is ranked functions first: the fix of a report most
+often edits a function, and a class skeleton or a module-level chunk that repeats the
+report's words otherwise outscores it by more than a bounded factor takes back. Only
+the length is read, so a design question or a task prompt past the cap is ranked the
+same way. The default stays `flat`, which ranks every question by its bounded table:
+functions first gains places on the first page for a changed function and gives up
+reach for a changed class or module-level chunk (see Cost).
+
+- **Order.** Every unit takes the table's score; the factors are those of `flat`. The
+  other kinds of a file that holds function chunks (its class skeletons, module-level
+  chunks, comment blocks and header) are then moved behind the functions among the
+  first 25 units: one factor puts the best of them level with the lowest of those
+  functions, never above it. They follow those functions and are served among the
+  functions that score below. When the first 25 units hold no function, nothing is
+  moved: a first page without one says the answer is not a function. 25 is the largest
+  page a request can ask for, so the anchor is the same for every `top_k`.
+  `score_explanation` reads `kind_prior=functions_first:moved` when a unit was moved,
+  and `kind_prior=functions_first` when none was. Three later stages read those
+  scores:
+  - The outcome signal. A function it scales down is served after the moved units it
+    then scores below. A moved unit that it scales up, by at most 35%, is served ahead
+    of the functions it then outscores, the last ones of those 25 units.
+  - The personal tie-break. It serves the best moved unit ahead of the function it is
+    level with when, of the two, only that unit is in a directory of the caller's
+    recent work.
+  - Per-file saturation, which sorts by score. It keeps a file's best function ahead
+    of the moved units; a file's later function that the decay takes below their score
+    is served after them. A moved unit that follows a function of its own file takes
+    the decay too.
+- **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
+  INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
+  schema, a FlatBuffers schema, an Angular component template, a file of Terraform
+  values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
+  Swift, C#, Ruby, PHP). A unit of such a file has no function of its own file to
+  follow, so it stays where the table scores it, among the functions. A namespace
+  whose main language has no parser is therefore ranked as for a shorter question. A
+  CMake file is among them as a config file, although its functions and macros are
+  function chunks: its target outlines are not moved. The path's extension is all that
+  is read.
+- **Named definitions keep their places.** A class the report names is what it asks
+  about: its skeleton is served directly after the first unit, as on every page.
+- **A kind word or the name of a file does not change it.** In a pasted report they
+  say where the fault showed, so they neither skip the prior nor boost a kind.
+- **Unchanged.** These are not ranked functions first:
+  - a long question whose opening asks for tests, which skips the prior, or for
+    documentation, which keeps the bounded table. Under that table a kind word boosts
+    its kind only when the opening holds it;
+  - a search with a reranker to call, which orders the first units itself, the
+    skeletons among them. The listwise pick is one where it has a call to make: it
+    reads the bounded order. The path of a shorter question stays when that call is
+    then skipped under a request budget, cut at the deadline or fails open;
+  - every question under `flat`, `default` or `structural`, where the name of a file
+    skips the prior and a kind word boosts its kind wherever the question holds it.
+- **Cost.** A changed class skeleton or module-level chunk of a file that holds
+  function chunks, when it scores among the first 25 units, is served after the
+  functions among them, unless a definition place holds it. It can leave the first
+  page for a later one, which the `cursor` of a continuation serves up to the 100th
+  unit, or leave those 100 units. A unit that keeps the table's order and scored
+  between the best moved unit and the lowest of those functions is served ahead of
+  the moved units it scored below: a config or document window can pass a class
+  skeleton that outscored it. The definition places hold at most three chunks: the
+  frames of a pasted traceback first, then the first name spelled as code outside it
+  that has a definition. A module-level chunk has no name to spell. Another table
+  serves such a unit where the fusion scored it. Through MCP, whose compact tool
+  schema omits `kind_prior`, a deployment set to `functions_first` serves it at that
+  place for a shorter question; the `cursor` of a continuation reaches it at its
+  moved place on a later page.
+
 ### Symbol bodies
 
 Literal hits, rendered-message matches and symbol mentions use the same retained-source

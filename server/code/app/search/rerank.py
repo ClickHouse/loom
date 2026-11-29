@@ -21,36 +21,20 @@ logger = logging.getLogger(__name__)
 
 
 async def _rerank_stage(
-    rerank_endpoint: str,
+    plan: tuple[str, int, int, Any],
     query: str,
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
-    *,
-    prose: bool,
-    issue: bool = False,
 ) -> tuple[list[CodeUnit], frozenset[str]]:
-    """The rerank seam: the request's endpoint over the top 50, or the deployment's
-    kind-gated default over its own top and excerpt size when the request names none and
-    the question is prose; "none" turns both off. A request's `builtin:pick` is the
-    listwise pick (`_pick_units`), for an issue-shaped query (`issue`) on a deployment
-    that names a pick model; anywhere else it leaves the ranking as it is. Fail-open; the
-    fused order is kept on any failure. Returns the ranking and the ids of the units the
-    model ordered, none when it did not run or failed open: it leaves their scores as
-    they were, so a stage after it that sorts by score reads the ids to keep them where
-    it put them."""
-    if rerank_endpoint == "none":
+    """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
+    ranking, or its listwise pick (`_pick_units`). Fail-open; the fused order is kept on
+    any failure. Returns the ranking and the ids of the units the model ordered, none
+    when it did not run or failed open: it leaves their scores as they were, so a stage
+    after it that sorts by score reads the ids to keep them where it put them."""
+    rerank_endpoint, top, chars, picker = plan
+    if not rerank_endpoint:
         return ranked, frozenset()
-    top, chars = 50, 300
-    if not rerank_endpoint and ranked and prose:
-        rerank_endpoint, top, chars = _default_rerank(work)
-    if not rerank_endpoint or not ranked:
-        return ranked, frozenset()
-    picker = None
-    if rerank_endpoint == BUILTIN_PICK:
-        picker, top = _pick_client(issue=issue), _PICK_POOL
-        if picker is None:
-            return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
@@ -89,6 +73,32 @@ async def _rerank_stage(
     prior = result.score_explanation_extra
     result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
     return ranked, frozenset(u.unit_id for u in ranked[:ordered])
+
+
+def _rerank_plan(
+    rerank_endpoint: str,
+    ranked: list[CodeUnit],
+    work: dict[str, Any],
+    *,
+    prose: bool,
+    issue: bool = False,
+) -> tuple[str, int, int, Any]:
+    """(endpoint, top, excerpt_chars, pick client) of the reranker `_rerank_stage` calls
+    for this search, or ("", 0, 0, None) when it has none to call: the request's endpoint
+    over the top 50, or the deployment's kind-gated default over its own top and excerpt
+    size when the request names none and the question is prose; "none" turns both off. A
+    request's `builtin:pick` is the listwise pick (`_pick_units`) over its own pool, for
+    an issue-shaped query (`issue`) on a deployment that names a pick model; anywhere
+    else it has none to call. Resolved once, before the kind stage, which reads whether
+    there is one."""
+    if rerank_endpoint == "none" or not ranked:
+        return "", 0, 0, None
+    if rerank_endpoint == BUILTIN_PICK:
+        picker = _pick_client(issue=issue)
+        return ("", 0, 0, None) if picker is None else (rerank_endpoint, _PICK_POOL, 0, picker)
+    if rerank_endpoint:
+        return rerank_endpoint, 50, 300, None
+    return (*_default_rerank(work), None) if prose else ("", 0, 0, None)
 
 
 # Under a request budget: what the page after the rerank keeps back, and the least a
