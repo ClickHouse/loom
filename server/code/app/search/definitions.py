@@ -44,7 +44,8 @@ _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
 # and the chunks one read returns for them.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
-# How a Python chunk after the first of a long definition starts (`chunker.py`).
+# How a Python chunk after the first of a long definition starts
+# (`server/code/domain/extract/chunker.py`; a unit test chunks one against this).
 _CONTINUED = "# … continued from "
 
 
@@ -198,8 +199,11 @@ async def _frame_leg(
         limit=_MAX_FRAME_CHUNKS,
         scope=scope,
     )
-    if len(chunks) >= _MAX_FRAME_CHUNKS:  # in path order: a late file's function is cut
+    if len(chunks) >= _MAX_FRAME_CHUNKS:
+        # read in path order: later files are missing, and the last definition may be cut
         logger.warning("code.search frame lookup read its bound of %d chunks", len(chunks))
+        cut = (chunks[-1]["path"], chunks[-1]["scope"])
+        chunks = [c for c in chunks if (c["path"], c["scope"]) != cut]
     return frame_definitions(traces, chunks, asks_tests=asks_tests)
 
 

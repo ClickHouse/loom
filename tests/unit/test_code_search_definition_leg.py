@@ -17,6 +17,8 @@ import pytest
 
 from server.code.app import search as cs
 from server.code.app.search.definitions import (
+    _CONTINUED,
+    _MAX_FRAME_CHUNKS,
     _MAX_FRAMES,
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
@@ -562,6 +564,41 @@ def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:
     report = 'File "/venv/site-packages/pkg/query.py", line 35, in alias\n    self._alias = value\n'
     rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
     assert [row["start_line"] for row in rows] == [13]
+
+
+def test_a_long_python_function_is_chunked_with_the_marker_the_leg_reads() -> None:
+    from server.code.domain.extract.chunker import chunk_file
+    from server.code.domain.extract.lang_python import parse_python
+
+    body = "".join(f"    total_{i} = compute(value_{i}, other_{i})\n" for i in range(60))
+    parsed = parse_python("pkg/long.py", f"def long_one():\n{body}".encode())
+    pieces = [c for c in chunk_file(parsed, max_chars=900) if c.kind == "function"]
+    assert len(pieces) > 1 and not pieces[0].content.startswith(_CONTINUED)
+    assert all(c.content.startswith(_CONTINUED) for c in pieces[1:])
+
+
+def test_a_read_that_stops_at_its_bound_drops_the_definition_it_cut() -> None:
+    from server.code.app.search.definitions import _frame_leg
+
+    class _Full:
+        async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+            head = [_fn("pkg/a.py", "pkg.a::f", n, n) for n in range(1, limit)]
+            return [*head, _fn("pkg/query.py", "pkg.query::Query::combine", 60, 70)]
+
+    report = 'File "/v/pkg/query.py", line 65, in combine\n    return rhs\n'
+    rows = asyncio.run(
+        _frame_leg(
+            _Full(),  # type: ignore[arg-type]
+            "o",
+            "n",
+            "m",
+            _traces(report)[0],
+            asks_tests=False,
+            path_prefix="",
+            scope=None,
+        )
+    )
+    assert _MAX_FRAME_CHUNKS == 400 and rows == []
 
 
 def test_the_frames_looked_up_are_bounded_from_the_innermost_of_the_first_traceback() -> None:

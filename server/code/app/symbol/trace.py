@@ -54,8 +54,14 @@ _PY_FRAME_RES = (
 _PY_TRACE_HEAD = "Traceback (most recent call last)"
 _PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d{1,9})\s(.*)")
 _PY_CONTEXT_RE = re.compile(r"\s*(?:-+>\s*)?\d+(?:\s|$)|\s*[~^]+\s*$")
-# The line that closes a traceback: the exception's class, with its message or alone.
-_PY_RAISED_RE = re.compile(r"[A-Za-z_][\w.]*(?::|\s*$)")
+# The line that closes a traceback: the exception's class, with its message or alone,
+# after the `E` a test runner prints before it.
+_PY_RAISED_RE = re.compile(r"(?:E\s+)?[A-Za-z_][\w.]*(?::|\s*$)")
+
+
+def _indent(line: str) -> int:
+    """The columns a line is indented by; none for a blank line."""
+    return len(line) - len(line.lstrip()) if line.strip() else 0
 
 
 def _is_python_frame(line: str) -> re.Match[str] | None:
@@ -68,7 +74,8 @@ def python_frame_paths(path: str) -> list[str]:
     """The indexed paths a Python frame's file may have, longest first: each tail of at
     least two parts of the printed path, as written or under a source root. An installed
     copy prints `…/site-packages/pkg/mod.py` for the repository's `pkg/mod.py`,
-    `src/pkg/mod.py` or `lib/pkg/mod.py`."""
+    `src/pkg/mod.py` or `lib/pkg/mod.py`. A file name alone is no tail: `utils.py` at
+    the repository root would answer for every installed `utils.py`."""
     parts = [part for part in re.split(r"[\\/]", path) if part]
     tails = ["/".join(parts[-n:]) for n in range(len(parts), 1, -1)]
     return [root + tail for tail in tails for root in ("", "src/", "lib/")]
@@ -88,8 +95,8 @@ def _python_frame(lines: list[str], at: int, trace: int) -> dict[str, Any] | Non
             line, code = line or int(arrow.group(1)), arrow.group(2).strip()
         elif _PY_CONTEXT_RE.match(below):
             pass  # a numbered source line of a notebook, or the interpreter's `^^^` marks
-        elif end == at and below[:1].isspace() and below.strip() and not _is_python_frame(below):
-            code = below.strip()  # the interpreter prints the line itself, indented
+        elif _indent(below) > _indent(lines[at]) and not _is_python_frame(below):
+            code = code or below.strip()  # the source, printed deeper than its frame
         else:
             break
         end += 1
@@ -125,9 +132,8 @@ def python_frames(lines: list[str]) -> list[dict[str, Any]]:
 
 def _parse_trace_frames(trace: str, max_frames: int) -> list[dict[str, Any]]:
     """Ordered, deduped frames: {'frame', 'kind': 'symbol'|'file'|'function'}. Trace
-    order is preserved — it IS the diagnostic artifact. A Python traceback prints its
-    innermost frame last, so a text with a Python frame ('function') keeps its last
-    `max_frames` frames and any other keeps its first."""
+    order is preserved — it IS the diagnostic artifact. Over `max_frames`, a native
+    backtrace keeps its first frames and a Python traceback ('function') its last."""
     frames: list[dict[str, Any]] = []
     seen: set[str] = set()
     lines = trace.splitlines()
@@ -155,7 +161,23 @@ def _parse_trace_frames(trace: str, max_frames: int) -> list[dict[str, Any]]:
                 )
         if len(frames) >= max_frames and not python:
             break
-    return frames[-max_frames:] if python else frames[:max_frames]
+    return _capped(frames, max_frames)
+
+
+def _capped(frames: list[dict[str, Any]], max_frames: int) -> list[dict[str, Any]]:
+    """At most `max_frames` of `frames`, in their order. A Python traceback prints its
+    innermost frame last and a native backtrace prints it first, so the Python frames
+    dropped are the earliest and the others the latest, Python ones first."""
+    over = len(frames) - max_frames
+    if over <= 0:
+        return frames
+    python = [n for n, f in enumerate(frames) if f["kind"] == "function"]
+    other = [n for n, f in enumerate(frames) if f["kind"] != "function"]
+    kept_other = other[:max_frames]
+    kept_python = (
+        python[-max(max_frames - len(kept_other), 0) :] if len(kept_other) < max_frames else []
+    )
+    return [frames[n] for n in sorted(kept_other + kept_python)]
 
 
 def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
@@ -261,13 +283,18 @@ async def _resolve_frame(
 def _resolve_python_frame(
     f: dict[str, Any], by_tier: list[dict[str, list[dict[str, Any]]]]
 ) -> dict[str, Any] | None:
-    """The definition of the frame's function name in the longest indexed path the
-    printed path ends with, compiler tier first. The line is of the reporter's version:
-    it chooses only among several definitions of the name, by the one that holds it."""
-    name = f["function"].rpartition(".")[2]
+    """The definition of the frame's function, under the class when the frame prints
+    one, in the longest indexed path the printed path ends with, compiler tier first.
+    The line is of the reporter's version: it chooses only among several definitions
+    of the name, by the one that holds it."""
+    name = tuple(f["function"].split("."))
     for by_path in by_tier:
         for path in python_frame_paths(f["path"]):
-            named = [r for r in by_path.get(path, []) if str(r["name"]) == name]
+            named = [
+                r
+                for r in by_path.get(path, [])
+                if tuple(re.split(r"::|\.", str(r["qualified_name"]))[-len(name) :]) == name
+            ]
             hit = named[0] if len(named) == 1 else _innermost(named, f["line"])
             if hit is not None:
                 return hit

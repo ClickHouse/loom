@@ -220,7 +220,8 @@ class CodeTraceInput(_CodeIdentity):
     # locations and Python `File "dir/file.py", line N, in name` frames are read as frames
     # (`std::`, `boost::`, `absl::`, `__*` frames skipped).
     trace: str = Field(min_length=1, max_length=100_000)
-    # Resolve at most this many distinct frames, in trace order (1..40).
+    # Resolve at most this many distinct frames, in trace order (1..40): the first of a
+    # native backtrace, the last of a Python traceback, which prints its innermost frame last.
     max_frames: int = Field(default=15, ge=1, le=40)
     # Estimated-token cap on definitions; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)

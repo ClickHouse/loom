@@ -378,6 +378,21 @@ def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
     frame = '  File "/v/pkg/a.py", line 2, in walk\n    return walk(node.next)\n'
     assert outside(f"{frame}{frame}pkg.errors.ImproperlyConfigured: no settings\nwhy?") == ["why?"]
     assert outside(f"{frame}KeyboardInterrupt\nwhy?") == ["why?"]
+    # a test runner's frame, its source and the `E` line that closes it
+    runner = "pkg/tests/test_q.py:41: in test_merge\n    q.merge()\nE   pkg.errors.MergeError: no\n"
+    assert outside(runner + "why?") == ["why?"]
+    # an expression over several lines: every line printed deeper than its frame
+    several = (
+        '  File "/v/pkg/a.py", line 2, in walk\n'
+        "    return self.combine(\n"
+        "           ~~~~~~~~~~~~^\n"
+        "        other.alias,\n"
+        "        ^^^^^^^^^^^^\n"
+        "    )\n"
+        "ValueError: no\nwhy?"
+    )
+    assert outside(several) == ["why?"]
+    assert python_frames(several.splitlines())[0]["code"] == "return self.combine("
     plain = "DB::A::f() failed at src/A.cpp:12"
     assert text_outside_python_traces(plain, python_frames(plain.splitlines())) is plain
 
@@ -385,6 +400,14 @@ def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
 def test_a_python_traceback_over_the_cap_keeps_its_innermost_frames() -> None:
     trace = "".join(f'  File "/v/pkg/m.py", line {i}, in f{i}\n    go()\n' for i in range(20))
     assert [f["function"] for f in _parse_trace_frames(trace, 3)] == ["f17", "f18", "f19"]
+    # a native backtrace keeps its first frames, with or without Python frames before it
+    native = "".join(f"#{i} 0x0 in DB::C{i}::run()\n" for i in range(20))
+    first = [f"DB::C{i}::run" for i in range(3)]
+    assert [f["frame"] for f in _parse_trace_frames(native, 3)] == first
+    assert [f["frame"] for f in _parse_trace_frames(trace + native, 3)] == first
+    # and the places it leaves go to the innermost Python frames
+    mixed = _parse_trace_frames(trace + native[:27], 3)
+    assert [f.get("function") or f["frame"] for f in mixed] == ["f18", "f19", "DB::C0::run"]
     # a file and line too long to be one is no frame, not a shorter line number
     assert _parse_trace_frames("at src/A.cpp:12345678901", 3) == []
 
@@ -428,6 +451,7 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         frame("alias", 85),
         frame("alias", 500),
         frame("gone", 65),
+        frame("RawQuery.combine", 65),  # the class the frame prints is not the file's
     ]
     out, _units = asyncio.run(_resolve_frames(_Repo(), "o", "n", frames))  # type: ignore[arg-type]
     # the only definition of a name is the frame's whatever line the reporter's version
@@ -435,6 +459,7 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
     assert [(e["resolved"], e.get("symbol_id")) for e in out] == [
         (True, "combine:60"),
         (True, "alias:83"),
+        (False, None),
         (False, None),
         (False, None),
     ]
