@@ -183,6 +183,7 @@ async def _rerank_units(
 # measured shape: 100 header lines held a changed definition as often as 50 units with
 # their bodies, for fewer tokens.
 _PICK_POOL = 100
+# not a setting: the instruction is written from it, and the word was measured at it
 _PICK_MAX = 8
 _PICK_REPORT_CHARS = 4000
 # Leading lines of a unit read for the line that declares it, and what is kept of it.
