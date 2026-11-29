@@ -94,6 +94,29 @@ async def test_a_fresh_count_skips_the_cache_and_refills_it(
 
 
 @pytest.mark.asyncio
+async def test_a_fresh_count_reads_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.ch import sequential_reads_active
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    modes: list[bool] = []
+
+    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+        modes.append(sequential_reads_active())
+        return 0, 0
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    # A replica that has yet to apply a decision must not serve the count the queue asks for.
+    await conflicts_mod.handle_conflicts_list(badge.model_copy(update={"fresh": True}))
+    conflicts_mod.reset_conflicts_count_cache()
+    await conflicts_mod.handle_conflicts_list(badge)
+    assert modes == [True, False], "only the fresh count pays for a sequential read"
+
+
+@pytest.mark.asyncio
 async def test_the_listing_path_is_unchanged_without_count_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

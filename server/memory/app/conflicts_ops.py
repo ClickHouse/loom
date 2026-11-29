@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
@@ -51,14 +52,16 @@ def forget_review_counts(org: str, namespace: str) -> None:
 async def _review_counts_cached(
     repo: Any, org: str, namespace: str, scope: ReadFilters, *, fresh: bool = False
 ) -> tuple[int, int]:
-    """The conflicted and pending counts, from this replica's cache unless `fresh`; a count
-    read fresh refreshes it."""
+    """The conflicted and pending counts, from this replica's cache unless `fresh`. A fresh
+    count reads with sequential consistency, so a replica that has yet to apply a decision
+    cannot serve it, and refreshes the cache."""
     key = (org, namespace, scope)
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
         return hit[1]
-    conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
+    with sequential_reads() if fresh else nullcontext():
+        conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
     counts = (int(conflicted), int(proposed))
     if len(_count_cache) > 1024:
         _count_cache.clear()
@@ -338,10 +341,10 @@ async def handle_conflicts_resolve(
     forget_review_counts(input.org, input.namespace)
     total: int | None = None
     try:
-        with sequential_reads():  # the count must see the writes above
-            total, _ = await _review_counts_cached(
-                conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
-            )
+        # fresh reads with sequential consistency, so the count sees the writes above
+        total, _ = await _review_counts_cached(
+            conflicts_repo, input.org, input.namespace, request_scope(), fresh=True
+        )
     except Exception as e:  # noqa: BLE001 — the count never fails an applied resolve
         log.warning("conflicts.resolve: conflicted count failed for %s: %s", input.memory_id, e)
     return ConflictsResolveOutput(
