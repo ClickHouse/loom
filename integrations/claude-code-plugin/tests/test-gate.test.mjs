@@ -21,6 +21,10 @@ import {
   writtenSince,
 } from "../lib/test-gate.mjs";
 
+// What the edit-time line says of a source file's tests, after their command.
+const CHECK =
+  " — a pass is the check this repository's contributors use; behaviour these tests cover needs no separate script.";
+
 const GATE = {
   obligations: true,
   counts_floor: true,
@@ -46,12 +50,14 @@ test("the gate advises at edit time unless LOOM_TEST_GATE says block or off", ()
   for (const v of ["off", "0", "false", "no"]) assert.equal(gateMode({ LOOM_TEST_GATE: v }), "off", v);
 });
 
-test("the edit-time line names the commands of the tests the index links to the file", () => {
+test("the edit-time line names the commands of the tests the index links to the file and says what a pass of them is", () => {
   const text = renderAdvice("src/a.py", adviceTests("src/a.py", GATE), { python: ".venv/bin/python" });
   assert.equal(
     text,
-    "Loom tests for src/a.py: .venv/bin/python -m pytest tests/unit/test_a.py · no known runner: src/x/tests/gtest_parts.cpp",
+    `Loom tests for src/a.py: .venv/bin/python -m pytest tests/unit/test_a.py · no known runner: src/x/tests/gtest_parts.cpp${CHECK}`,
   );
+  // A pass is the repository's check of what the tests cover: no word says it shows the change is right.
+  assert.doesNotMatch(CHECK, /\b(?:proves?|shows?|verif\w+|correct|fix\w*)\b/i);
   // Beside tests to run no function is named: the graph is a floor, and the line asks for no reply.
   assert.doesNotMatch(text, /renameTempPartAndAdd|no test reaches|links no test/);
   assert.equal(
@@ -77,7 +83,7 @@ test("a changed test names its own command; a file no runner takes, a test the c
   );
   assert.equal(
     line("src/a.py", gone, () => true),
-    "Loom tests for src/a.py: pytest tests/gone.py",
+    `Loom tests for src/a.py: pytest tests/gone.py${CHECK}`,
   );
   for (const none of [null, {}, { tests: [] }, { unlinked: [{ qualified_name: "m::f" }] }]) {
     assert.equal(line("src/a.py", none), "");
@@ -86,10 +92,13 @@ test("a changed test names its own command; a file no runner takes, a test the c
 });
 
 test("a file with no test to name gets the functions the index links no test to, as the index's view", () => {
+  const unlinked = renderAdvice("src/a.py", [], { unlinked: "MergeTreeData::renameTempPartAndAdd, Foo::bar" });
   assert.equal(
-    renderAdvice("src/a.py", [], { unlinked: "MergeTreeData::renameTempPartAndAdd, Foo::bar" }),
+    unlinked,
     "Loom tests for src/a.py: the index links no test to MergeTreeData::renameTempPartAndAdd, Foo::bar",
   );
+  // With no test named there is no pass to speak of.
+  assert.doesNotMatch(unlinked, /a pass/);
   assert.equal(renderAdvice("src/a.py", [], { unlinked: "" }), "");
 });
 
@@ -101,7 +110,7 @@ test("the edit-time line folds pytest files into one command and counts the comm
   }));
   assert.equal(
     renderAdvice("src/a.py", many),
-    "Loom tests for src/a.py: pytest tests/test_a.py tests/test_b.py tests/test_c.py tests/test_d.py (+2 more)",
+    `Loom tests for src/a.py: pytest tests/test_a.py tests/test_b.py tests/test_c.py tests/test_d.py (+2 more)${CHECK}`,
   );
   // The two it leaves out were not shown, so they are not marked as named.
   const unknown = ["g", "h", "i", "j", "k"].map((n) => ({ test_path: `spec/${n}.cpp`, run: "" }));
@@ -1418,7 +1427,7 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
     const edit = "python - <<'EOF'\nopen('src/a.py','a').write('x')\nopen('tests/test_a.py','a').write('y')\nEOF";
     const first = await shell(edit);
     assert.equal(first.hookSpecificOutput.hookEventName, "PostToolUse");
-    assert.match(context(first), /^Loom tests for src\/a\.py: (?:\S+ -m )?pytest tests\/test_a\.py$/);
+    assert.equal(context(first).replace(/^Loom tests for src\/a\.py: (?:\S+ -m )?pytest tests\/test_a\.py/, ""), CHECK);
     assert.equal(first.decision, undefined);
     assert.deepEqual(asked.sort(), ["/v1/code.test_gate src/a.py", "/v1/code.test_gate tests/test_a.py"]);
     // Later commands that name the file, a test run among them, add nothing and ask nothing.
@@ -1435,7 +1444,10 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
       context(edited),
       /^Loom blast radius for src\/b\.py \(edited m::g\): 1 caller in 1 file: m::caller \(c\.py\)\. /,
     );
-    assert.match(context(edited), / Loom tests for src\/b\.py: (?:\S+ -m )?pytest tests\/test_b\.py$/);
+    assert.equal(
+      context(edited).replace(/^.* Loom tests for src\/b\.py: (?:\S+ -m )?pytest tests\/test_b\.py/, ""),
+      CHECK,
+    );
     assert.doesNotMatch(context(edited), /tests reaching it/);
     // The shell hook leaves an edit tool's call to that hook, and the file is asked about once.
     assert.equal(

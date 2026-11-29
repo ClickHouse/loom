@@ -3,9 +3,10 @@
 // The gate names the tests a change obliges, from `code.test_gate`. By
 // default it names them when the file is edited: the tool call that changed
 // a file carries one line with the command of the tests the index links to
-// it, or of the file itself when it is a test, or with the changed functions
-// the index links no test to when it has no test to name; once per file per
-// session (`adviceFiles`, `adviceLines`).
+// it and what a pass of them is (`PASS_IS_THE_CHECK`), or the command of the
+// file itself when it is a test, or the changed functions the index links no
+// test to when it has no test to name; once per file per session
+// (`adviceFiles`, `adviceLines`).
 //
 // At Stop it holds a session that ran no test since its last code change.
 // When the agent is about to stop with uncommitted changes in a
@@ -200,9 +201,19 @@ export function adviceTests(rel, gate, testExists) {
   );
 }
 
+// What the edit-time line says of the tests it names for a source file. A
+// session told only which tests they are still writes scripts of its own to
+// check behaviour those tests already check. It says nothing of the change: a
+// test that fails without a fix is often not written yet, so a pass of the
+// existing ones does not show that the fix is right.
+const PASS_IS_THE_CHECK =
+  "a pass is the check this repository's contributors use; behaviour these tests cover needs no separate script.";
+
 /**
  * The edit-time line for `rel` from `tests` (see `adviceTests`): their
- * commands, then the tests no runner is known for. With no test, it names
+ * commands, then the tests no runner is known for, then `PASS_IS_THE_CHECK`
+ * when one of them is another file than `rel`: a changed test's own command
+ * is no check of the edit that changed it. With no test, it names
  * `unlinked`, the changed definitions the index links no test to, as the
  * index's view: the graph is a floor, and the line has no reply in which the
  * agent could say that a test does reach them. "" when there is neither.
@@ -214,8 +225,9 @@ export function renderAdvice(rel, tests, { maxRuns = 4, maxNames = 4, python, un
     const more = unknown.length - maxNames;
     parts.push(`no known runner: ${unknown.slice(0, maxNames).join(", ")}${more > 0 ? ` (+${more})` : ""}`);
   }
+  const check = parts.length && tests.some((t) => String(t.test_path) !== rel) ? ` — ${PASS_IS_THE_CHECK}` : "";
   if (!parts.length && unlinked) parts.push(`the index links no test to ${unlinked}`);
-  return parts.length ? `Loom tests for ${rel}: ${parts.join(" · ")}` : "";
+  return parts.length ? `Loom tests for ${rel}: ${parts.join(" · ")}${check}` : "";
 }
 
 /** The tests of `tests` that `renderAdvice` prints: those of its first
