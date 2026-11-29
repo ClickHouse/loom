@@ -200,6 +200,8 @@ def _work_explain(work: dict[str, int]) -> str:
     """score_explanation fragments read off the work counters: the long-question trim
     and the definition leg."""
     out = ""
+    if "frame_definitions" in work:
+        out += f", frame_definitions={work['frame_definitions']}"
     if "named_definitions" in work:
         out += f", named_definitions={work['named_definitions']}"
     if "query_trimmed_tokens_in" in work:
