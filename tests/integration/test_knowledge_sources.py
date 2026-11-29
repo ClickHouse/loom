@@ -7,7 +7,6 @@ writes and the name rule, with documents written as the sync worker and as a cal
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import time
@@ -18,9 +17,9 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
 
@@ -210,27 +209,13 @@ def test_a_source_on_a_plain_namespace_serves_check_and_sync_now(
     assert removed.status_code == 200, removed.text
 
 
-@pytest.fixture
-def self_service_off(control_plane_url: str) -> Iterator[None]:
-    """Self-service document sources off through a runtime override, cleared after."""
-    tok = os.environ.get("LOOM_API_KEY")
-    headers = {"Authorization": f"Bearer {tok}"} if tok else {}
-
-    def _set(body: dict[str, Any]) -> None:
-        r = httpx.post(
-            f"{control_plane_url}/v1/admin/settings.set",
-            json={"name": "knowledge_source_self_service_enabled", **body},
-            headers=headers,
-            timeout=10.0,
-        )
-        assert r.status_code == 200, r.text
-        asyncio.run(overrides_adopted())
-
-    _set({"value": False})
-    try:
-        yield
-    finally:
-        _set({"clear": True})
+@pytest.fixture(scope="module")
+def self_service_off_url() -> Iterator[str]:
+    """A server of its own with self-service document sources off. The setting comes from its
+    environment, so no deployment-wide override reaches the shared server's other tests."""
+    env = {"LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED": "false"}
+    with loom_server("ksrc-self-service-off", env) as url:
+        yield url
 
 
 def test_the_list_says_self_service_is_on_by_default(
@@ -243,7 +228,7 @@ def test_the_list_says_self_service_is_on_by_default(
 
 
 def test_self_service_off_refuses_add_and_rotate_and_keeps_the_reads(
-    control_plane_url: str, plain_source: Any, self_service_off: None
+    self_service_off_url: str, plain_source: Any
 ) -> None:
     org, ns = plain_source
     named = {"org": org, "namespace": ns, "name": NAME}
@@ -252,14 +237,14 @@ def test_self_service_off_refuses_add_and_rotate_and_keeps_the_reads(
         ("knowledge.source.add", add),
         ("knowledge.source.rotate", {**named, "credential": "{}"}),
     ):
-        out = _post(control_plane_url, op, body)
+        out = _post(self_service_off_url, op, body)
         assert out.status_code == 422, (op, out.text)
         assert out.json()["detail"]["code"] == "SELF_SERVICE_OFF", (op, out.text)
-    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    listed = _post(self_service_off_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.status_code == 200, listed.text
     assert listed.json()["self_service"] is False
     assert [s["name"] for s in listed.json()["sources"]] == [NAME]
-    assert _post(control_plane_url, "knowledge.source.inspect", named).status_code == 200
+    assert _post(self_service_off_url, "knowledge.source.inspect", named).status_code == 200
 
 
 def test_add_takes_a_namespace_that_is_not_a_repository(control_plane_url: str) -> None:
