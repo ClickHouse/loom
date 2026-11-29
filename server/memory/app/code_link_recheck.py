@@ -316,17 +316,27 @@ async def _recheck_rows(
             org, cns, by_path, paths_now, changed, head, files, still, failed
         )
         await _write_moves(await _current_moves(org, moves), head)
-        if cover:
+        if cover and not (commit and commit != head and await files.is_ancestor(head, commit)):
+            # a link checked at or after `head` is not rechecked, so not covered here
             moved = {id(m.row) for m in moves}
             await _write_covered(
-                [a for a in rows if id(a) not in moved and a["path"] not in still | failed], head
+                org,
+                [a for a in rows if id(a) not in moved and a["path"] not in still | failed],
+                head,
             )
         result.rechecked += len(moves)
     return still, failed
 
 
-async def _write_covered(rows: list[LinkRow], head: str) -> None:
-    """The links a pass found unchanged, written covered above the version read."""
+async def _write_covered(org: str, rows: list[LinkRow], head: str) -> None:
+    """The links a pass found unchanged, written covered above the version read. A link the
+    queue tombstoned, replaced or dropped since it was read stays as it is."""
+    if not rows:
+        return
+    live = {
+        (*store.key_of(a), a["version"])
+        for a in await store.for_memories(org, sorted({a["memory_id"] for a in rows}))
+    }
     await store.insert(
         [
             store.link_row(
@@ -337,6 +347,7 @@ async def _write_covered(rows: list[LinkRow], head: str) -> None:
                 checked_at=naive_utc_now(),
             )
             for a in rows
+            if (*store.key_of(a), a["version"]) in live
         ]
     )
 

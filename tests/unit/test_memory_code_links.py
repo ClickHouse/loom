@@ -7182,3 +7182,63 @@ async def test_more_links_than_a_page_take_several_passes(monkeypatch) -> None:
         await w.pass_at()
     assert [len(r) for r in w.rechecked] == [2, 2, 1, 0]
     assert "seen/o/code-a" not in w.cursors or not w.cursors["seen/o/code-a"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_dropped_while_the_catch_up_rechecked_it_stays_dropped(monkeypatch) -> None:
+    kept = _full({"memory_id": "00000000-0000-0000-0000-000000000001", "version": 5})
+    dropped = _full({"memory_id": "00000000-0000-0000-0000-000000000002", "version": 5})
+    written: list[dict[str, Any]] = []
+
+    async def for_memories(org, ids):
+        return [kept]  # the other link was tombstoned after it was read at version 5
+
+    async def insert(rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "insert", insert)
+    await code_link_recheck._write_covered("o", [kept, dropped], "h1")  # type: ignore[arg-type]
+    assert [r["memory_id"] for r in written] == [kept["memory_id"]]
+    assert written[0]["covered"] == 1 and written[0]["version"] == 6
+
+
+@pytest.mark.asyncio
+async def test_a_link_checked_after_the_head_is_not_covered_back_to_it(monkeypatch) -> None:
+    written: list[Any] = []
+
+    async def recheck_paths(*args):
+        return []
+
+    async def current(org, moves):
+        return moves
+
+    async def write_moves(moves, head):
+        return None
+
+    async def write_covered(org, rows, head):
+        written.extend(rows)
+
+    class Files:
+        async def range(self, a, b):
+            return None
+
+        async def is_ancestor(self, a, b):
+            return (a, b) == ("h1", "h2")  # head is an ancestor of the link's commit
+
+    monkeypatch.setattr(code_link_recheck, "_recheck_paths", recheck_paths)
+    monkeypatch.setattr(code_link_recheck, "_current_moves", current)
+    monkeypatch.setattr(code_link_recheck, "_write_moves", write_moves)
+    monkeypatch.setattr(code_link_recheck, "_write_covered", write_covered)
+    ahead = _full({"memory_id": "a", "checked_commit": "h2"})
+    behind = _full({"memory_id": "b", "checked_commit": "h0"})
+    await code_link_recheck._recheck_rows(
+        "o",
+        "code-a",
+        "h1",
+        Files(),
+        code_link_pass.PassResult(),
+        [ahead, behind],
+        cover=True,  # type: ignore[arg-type]
+    )
+    assert [a["memory_id"] for a in written] == ["b"]

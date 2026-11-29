@@ -319,7 +319,7 @@ async def for_paths(
     reads = await asyncio.gather(
         *(_for_code(ch, org, code_namespaces, {column: paths, **narrow}) for column in columns)
     )
-    return list({_key(r): r for rows in reads for r in rows}.values())
+    return list({key_of(r): r for rows in reads for r in rows}.values())
 
 
 async def in_code_namespace(
@@ -408,7 +408,7 @@ async def for_commits(
     return await _for_code(ch or _default_client(), org, code_namespaces, narrow)
 
 
-def _key(r: LinkRow) -> tuple[str, ...]:
+def key_of(r: LinkRow) -> tuple[str, ...]:
     """The table's sort key of link `r`."""
     row = cast(Mapping[str, str], r)
     return tuple(row[c] for c in _KEY_COLUMNS)
@@ -486,7 +486,7 @@ async def uncovered(
             },
         )
     )
-    return rows, _key(rows[-1]) if len(rows) == int(limit) else None
+    return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
 
 
 async def stale_fingerprints(
@@ -515,7 +515,7 @@ async def stale_fingerprints(
             },
         )
     )
-    return rows, _key(rows[-1]) if len(rows) == int(limit) else None
+    return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
 
 
 async def pending(

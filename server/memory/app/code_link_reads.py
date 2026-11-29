@@ -252,7 +252,8 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
             positive[key[2], checked_head].append((index, state))
         else:
             states[index] = state
-    await _confirm(org, positive, states)
+    with sequential_reads():
+        await _confirm(org, positive, states)
     return states
 
 
