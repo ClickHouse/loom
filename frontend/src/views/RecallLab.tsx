@@ -280,13 +280,14 @@ interface RecallRow {
   writer: SearchWriter;
   hit?: SearchHit;
   version?: string; // the keyword row's revision, which a ranked hit must match to merge into it
+  preview?: boolean; // a hit beside a row of another revision: the inspector would open that row
 }
 
 // Writer lookups a search runs at once.
 const LOOKUPS_IN_FLIGHT = 4;
 
 function canInspect(row: RecallRow): boolean {
-  return namesWriter(row.writer) && !row.key.startsWith("chunk:");
+  return namesWriter(row.writer) && !row.preview && !row.key.startsWith("chunk:");
 }
 
 function recallRowId(
@@ -554,6 +555,7 @@ export function RecallLab() {
                   keyword: false,
                   writer: hit,
                   hit,
+                  preview: true,
                 },
               ];
             }
@@ -590,7 +592,9 @@ export function RecallLab() {
               if (held?.version && held.version === mine.hit?.version_text)
                 return cur.filter((x) => x.id !== id).map((x) => (x.id === named ? { ...x, hit: mine.hit } : x));
               const rowId = held ? id : named;
-              return cur.map((x) => (x.id === id ? { ...x, id: rowId, writer: { ...x.writer, ...writer } } : x));
+              return cur.map((x) =>
+                x.id === id ? { ...x, id: rowId, writer: { ...x.writer, ...writer }, preview: Boolean(held) } : x,
+              );
             });
           }
         };

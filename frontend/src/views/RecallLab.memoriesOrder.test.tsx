@@ -204,7 +204,10 @@ describe("Recall Lab and the Memories list", () => {
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
     await screen.findByText("Azure cache uses provider B", {}, { timeout: 3000 });
     expect(screen.getByText("Azure cache uses provider A")).toBeTruthy();
-    expect(screen.getAllByText("older_azure")).toHaveLength(2);
+    const keys = screen.getAllByRole("button", { name: "older_azure" }) as HTMLButtonElement[];
+    expect(keys).toHaveLength(2);
+    // Only the keyword row at revision 2 opens the inspector; the older ranked row is preview-only.
+    expect(keys.map((b) => b.disabled)).toEqual([false, true]);
   });
 
   it("keeps a legacy hit that another writer's row of the same key holds", async () => {
