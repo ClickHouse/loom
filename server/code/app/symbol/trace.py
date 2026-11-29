@@ -54,9 +54,13 @@ _PY_FRAME_RES = (
 _PY_TRACE_HEAD = "Traceback (most recent call last)"
 _PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d{1,9})\s(.*)")
 _PY_CONTEXT_RE = re.compile(r"\s*(?:-+>\s*)?\d+(?:\s|$)|\s*[~^]+\s*$")
-# The line that closes a traceback: the exception's class, with its message or alone,
-# after the `E` a test runner prints before it.
+# The line that closes a traceback, by its shape: a word and a colon (the exception's
+# class and its message) or a word alone, after the `E` a test runner prints before it.
 _PY_RAISED_RE = re.compile(r"(?:E\s+)?[A-Za-z_][\w.]*(?::|\s*$)")
+# The parts of a printed path read as a frame's file, from its end. The path is as deep
+# as the reporter's disk and the file's place in the repository is its last few parts:
+# in 826 bug reports a printed path has at most 15 and the file is at most 6 deep.
+_MAX_PATH_PARTS = 12  # not a setting: a bound on one frame's reads, the same everywhere
 
 
 def _indent(line: str) -> int:
@@ -72,11 +76,12 @@ def _is_python_frame(line: str) -> re.Match[str] | None:
 
 def python_frame_paths(path: str) -> list[str]:
     """The indexed paths a Python frame's file may have, longest first: each tail of at
-    least two parts of the printed path, as written or under a source root. An installed
-    copy prints `…/site-packages/pkg/mod.py` for the repository's `pkg/mod.py`,
-    `src/pkg/mod.py` or `lib/pkg/mod.py`. A file name alone is no tail: `utils.py` at
-    the repository root would answer for every installed `utils.py`."""
-    parts = [part for part in re.split(r"[\\/]", path) if part]
+    least two parts of the last `_MAX_PATH_PARTS` of the printed path, as written or
+    under a source root. An installed copy prints `…/site-packages/pkg/mod.py` for the
+    repository's `pkg/mod.py`, `src/pkg/mod.py` or `lib/pkg/mod.py`. A file name alone
+    is no tail: `utils.py` at the repository root would answer for every installed
+    `utils.py`."""
+    parts = [part for part in re.split(r"[\\/]", path) if part][-_MAX_PATH_PARTS:]
     tails = ["/".join(parts[-n:]) for n in range(len(parts), 1, -1)]
     return [root + tail for tail in tails for root in ("", "src/", "lib/")]
 
@@ -192,8 +197,13 @@ def names_python_frame(qualified_name: str, name: tuple[str, ...]) -> bool:
 
 def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
     """`text` without the lines of its Python tracebacks: each header, each of `frames`
-    with the source printed under it, and the exception line that closes a traceback.
-    `text` itself when `frames` is empty."""
+    with the source printed under it, and the line that closes a traceback: the first
+    line within three under a frame, when it has the shape of `_PY_RAISED_RE`. It goes
+    whole, the exception's message with its class: in 826 bug reports a name the
+    message spells is a function the fix changes in 2 of the 44 messages that spell
+    one, and its definition would take a place from the ranking. Prose of that shape
+    under a traceback pasted without its exception line goes too: none of the 115
+    lines taken from those reports is prose. `text` itself when `frames` is empty."""
     if not frames:
         return text
     taken: set[int] = set()
@@ -291,46 +301,58 @@ async def _resolve_frame(
 
 
 def _resolve_python_frame(
-    f: dict[str, Any], by_tier: list[dict[str, list[dict[str, Any]]]]
+    f: dict[str, Any], by_path: dict[str, list[dict[str, Any]]]
 ) -> dict[str, Any] | None:
     """The definition of the frame's function, under the class when the frame prints
-    one, in the longest indexed path the printed path ends with, compiler tier first.
-    The line is of the reporter's version: it chooses only among several definitions
-    of the name, by the one that holds it."""
+    one, in the file of the longest tail of the printed path that defines it. The line
+    is of the reporter's version: it chooses only among several definitions of the
+    name, by the one that holds it."""
     name = _python_frame_name(f["function"])
-    for by_path in by_tier:
-        for path in python_frame_paths(f["path"]):
-            named = [
-                r
-                for r in by_path.get(path, [])
-                if names_python_frame(str(r["qualified_name"]), name)
-            ]
-            hit = named[0] if len(named) == 1 else _innermost(named, f["line"])
-            if hit is not None:
-                return hit
+    for path in python_frame_paths(f["path"]):
+        named = [
+            r for r in by_path.get(path, []) if names_python_frame(str(r["qualified_name"]), name)
+        ]
+        hit = named[0] if len(named) == 1 else _innermost(named, f["line"])
+        if hit is not None:
+            return hit
     return None
+
+
+async def _resolve_python_frames(
+    repo: CodeRepo, org: str, ns: str, frames: list[dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """The definition of each Python frame of `frames` that has one, by the frame's
+    text: read from the compiler tier, then from the parser tier for the frames it
+    left. One call a tier for the candidate paths of every frame it reads, at most
+    3 x (`_MAX_PATH_PARTS` - 1) for each file; the store reads 100 paths a statement."""
+    found: dict[str, dict[str, Any]] = {}
+    left = [f for f in frames if f["kind"] == "function"]
+    for tier in ("scip", "treesitter"):
+        paths = sorted({p for f in left for p in python_frame_paths(f["path"])})
+        if not paths:
+            break
+        by_path = await repo.live_symbols_for_paths(org, ns, paths, tier)
+        for f in left:
+            hit = _resolve_python_frame(f, by_path)
+            if hit is not None:
+                found[f["frame"]] = hit
+        left = [f for f in left if f["frame"] not in found]
+    return found
 
 
 async def _resolve_frames(
     repo: CodeRepo, org: str, ns: str, frames: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[Any]]:
-    """Each frame -> (wire entry, definition unit when it resolved). The frames resolve
-    concurrently; frame order is preserved and a definition appears once even if several
-    frames hit it."""
+    """Each frame -> (wire entry, definition unit when it resolved). The Python frames
+    share their reads and the others resolve concurrently; frame order is preserved and
+    a definition appears once even if several frames hit it."""
     from server.code.domain.units import unit_from_symbol
 
-    # the Python frames' files, one read a tier for all of them
-    paths = sorted(
-        {p for f in frames if f["kind"] == "function" for p in python_frame_paths(f["path"])}
-    )
-    by_tier = [
-        await repo.live_symbols_for_paths(org, ns, paths, tier) if paths else {}
-        for tier in ("scip", "treesitter")
-    ]
+    python = await _resolve_python_frames(repo, org, ns, frames)
 
     async def resolve(f: dict[str, Any]) -> dict[str, Any] | None:
         if f["kind"] == "function":
-            return _resolve_python_frame(f, by_tier)
+            return python.get(f["frame"])
         return await _resolve_frame(repo, org, ns, f)
 
     rows = await asyncio.gather(*(resolve(f) for f in frames))

@@ -378,6 +378,13 @@ def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
     frame = '  File "/v/pkg/a.py", line 2, in walk\n    return walk(node.next)\n'
     assert outside(f"{frame}{frame}pkg.errors.ImproperlyConfigured: no settings\nwhy?") == ["why?"]
     assert outside(f"{frame}KeyboardInterrupt\nwhy?") == ["why?"]
+    # the message goes with its class, and so does prose of that shape under a traceback
+    # pasted without its exception line; prose of any other shape stays
+    assert outside(f"{frame}AttributeError: no attribute '_get_renderer'\nwhy?") == ["why?"]
+    assert outside(f"{frame}Note: Query.combine keeps it\nwhy?") == ["why?"]
+    assert outside(f"{frame}The alias: Query.combine keeps it") == [
+        "The alias: Query.combine keeps it"
+    ]
     # a test runner's frame, its source and the `E` line that closes it
     runner = "pkg/tests/test_q.py:41: in test_merge\n    q.merge()\nE   pkg.errors.MergeError: no\n"
     assert outside(runner + "why?") == ["why?"]
@@ -426,17 +433,17 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         }
 
     class _Repo:
-        calls = 0
+        def __init__(self, tier: str) -> None:
+            self.tier = tier
+            self.read: list[tuple[str, list[str]]] = []
 
         async def live_symbols_for_paths(self, org, ns, paths, tier):
-            _Repo.calls += 1
-            assert paths == sorted(python_frame_paths("/venv/site-packages/pkg/query.py"))
+            self.read.append((tier, paths))
             nested = {**sym("wrapper", 5, 9), "qualified_name": "pkg.query::cached::wrapper"}
             rows = [sym("combine", 60, 70), sym("alias", 80, 82), sym("alias", 83, 90), nested]
-            return {"src/pkg/query.py": rows} if tier == "treesitter" else {}
+            return {"src/pkg/query.py": rows} if tier == self.tier else {}
 
-    def frame(function: str, line: int) -> dict:
-        path = "/venv/site-packages/pkg/query.py"
+    def frame(function: str, line: int, path: str = "/venv/site-packages/pkg/query.py") -> dict:
         return {
             "frame": f"{function}:{line}",
             "kind": "function",
@@ -453,7 +460,8 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         frame("RawQuery.combine", 65),  # the class the frame prints is not the file's
         frame("cached.<locals>.wrapper", 7),  # a nested function, as a notebook prints it
     ]
-    out, _units = asyncio.run(_resolve_frames(_Repo(), "o", "n", frames))  # type: ignore[arg-type]
+    repo = _Repo("treesitter")
+    out, _units = asyncio.run(_resolve_frames(repo, "o", "n", frames))  # type: ignore[arg-type]
     # the only definition of a name is the frame's whatever line the reporter's version
     # printed; among several the line chooses, and a line in none names nothing
     assert [(e["resolved"], e.get("symbol_id")) for e in out] == [
@@ -464,4 +472,51 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         (False, None),
         (True, "wrapper:5"),
     ]
-    assert _Repo.calls == 2  # one read a tier for every frame
+    # one call a tier for the paths of every frame
+    tails = sorted(python_frame_paths("/venv/site-packages/pkg/query.py"))
+    assert repo.read == [("scip", tails), ("treesitter", tails)]
+    # the parser tier is read for the frames the compiler tier left, and not at all
+    # when it left none
+    other = "/venv/site-packages/pkg/api.py"
+    repo = _Repo("scip")
+    asyncio.run(_resolve_frames(repo, "o", "n", [frames[0], frame("send", 3, other)]))  # type: ignore[arg-type]
+    assert repo.read == [
+        ("scip", sorted(tails + python_frame_paths(other))),
+        ("treesitter", sorted(python_frame_paths(other))),
+    ]
+    repo = _Repo("scip")
+    asyncio.run(_resolve_frames(repo, "o", "n", frames[:2]))  # type: ignore[arg-type]
+    assert [tier for tier, _ in repo.read] == ["scip"]
+
+
+def test_a_deep_frame_path_costs_code_trace_the_reads_of_its_last_parts() -> None:
+    import asyncio
+
+    from server.code.app.symbol.trace import _MAX_PATH_PARTS, _resolve_frames
+    from server.code.store.index import CodeRepo
+
+    class _Statements:
+        def __init__(self) -> None:
+            self.paths: list[int] = []
+
+        async def query_all(self, sql, params):
+            self.paths.append(len(params["paths"]))
+            return []
+
+    def statements(files: int) -> list[int]:
+        frames = _python(
+            "".join(
+                f'  File "/{"d/" * 5000}pkg/m{n % files}.py", line {n + 1}, in f{n}\n'
+                for n in range(40)
+            )
+        )
+        assert len(frames) == 40
+        ch = _Statements()
+        asyncio.run(_resolve_frames(CodeRepo(ch), "o", "n", frames))  # type: ignore[arg-type]
+        return ch.paths
+
+    # a file is as many candidate paths however deep its frame prints it: 40 frames in
+    # one file cost one statement a tier, and in 40 files those of 40 files
+    a_file = 3 * (_MAX_PATH_PARTS - 1)
+    assert statements(1) == [a_file, a_file]
+    assert statements(40) == ([100] * 13 + [20]) * 2

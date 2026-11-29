@@ -155,13 +155,15 @@ def frame_definitions(
     frames of one traceback name, innermost frame first: the first of `traces` with a
     frame inside the repository, since a later traceback of a chained exception is
     raised while the first is handled. A frame names the function of its name in its
-    file, on the longest indexed path its printed path ends with. Where the file
-    defines the name more than once, the class the frame prints decides, then the
-    source line printed under it, then its line number: the number is of the
-    reporter's version, so it is read last, and a frame whose line no single one of
-    those definitions holds is dropped. A nested function has no chunk of its own: a
-    frame that prints it under its parent names the parent, and one that prints its
-    bare name names nothing."""
+    file: the longest tail of its printed path among the paths of `chunks`, which are
+    the files that hold a function named like a frame of the query. A file under a
+    longer tail that holds none is not among them, so a file under a shorter tail
+    answers for it. Where the file defines the name more than once, the class the
+    frame prints decides, then the source line printed under it, then its line
+    number: the number is of the reporter's version, so it is read last, and a frame
+    whose line no single one of those definitions holds is dropped. A nested function
+    has no chunk of its own: a frame that prints it under its parent names the parent,
+    and one that prints its bare name names nothing."""
     by_def = _definitions_by_span(chunks, asks_tests)
     paths = {d[0] for d in by_def}
     for trace in traces:

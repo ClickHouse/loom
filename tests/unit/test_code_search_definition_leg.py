@@ -27,7 +27,7 @@ from server.code.app.search.definitions import (
     frame_definitions,
     named_definitions,
 )
-from server.code.app.symbol.trace import python_frame_paths
+from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
@@ -507,6 +507,11 @@ def test_a_frame_path_is_tried_as_each_tail_under_each_source_root() -> None:
         "lib/pkg/query.py",
     ]
     assert python_frame_paths("query.py") == []
+    # a path of any depth is read by its last parts: the candidates of a frame are bounded
+    deep = python_frame_paths("/" + "d/" * 5000 + "pkg/query.py")
+    assert len(deep) == 3 * (_MAX_PATH_PARTS - 1)
+    assert deep[0] == "d/" * (_MAX_PATH_PARTS - 2) + "pkg/query.py"
+    assert deep[-3:] == ["pkg/query.py", "src/pkg/query.py", "lib/pkg/query.py"]
 
 
 def test_the_innermost_two_frames_inside_the_repository_of_the_first_traceback_are_served() -> None:
