@@ -230,6 +230,74 @@ def test_a_cue_inside_the_edited_name_itself_does_not_withhold() -> None:
     assert revised(text, planned.edits) == "`src/v2/read2019.py` holds the retry loop."
 
 
+def test_a_cue_inside_a_name_the_edit_leaves_does_not_withhold() -> None:
+    """A file moved under `src/`: the dotted name still holds, the path is edited, and
+    the module called `legacy` in that name is no word about naming."""
+    was, now = "_pytest/mark/legacy.py", "src/_pytest/mark/legacy.py"
+    link = _link(
+        now, "src._pytest.mark.legacy::matchkeyword", was=(was, "_pytest.mark.legacy::matchkeyword")
+    )
+    kw: dict[str, Any] = {"links": [link], "defs": [_d(now, link["qualified_name"])]}
+    text = "`_pytest.mark.legacy.matchkeyword` in `_pytest/mark/legacy.py` keeps its order."
+    assert _revised(text, gone=(was,), files=[was], **kw) == text.replace(was, now)
+    # the word in the prose of the sentence still marks it
+    text = "The legacy matcher `_pytest.mark.legacy.matchkeyword` is in `_pytest/mark/legacy.py`."
+    assert _plan(text, gone=(was,), files=[was], **kw).reason == "about_naming"
+
+
+# a file renamed with its class, the old one kept or gone: where the link is
+READ_WAS, READ_NOW = "src/io/reader.py", "src/io/read.py"
+READ = _link(READ_NOW, "src.io.read::Reader::get", was=(READ_WAS, "src.io.reader::Reader::get"))
+READ_DEFS = [_d(READ_NOW, "src.io.read::Reader::get")]
+FLAGS = "src/io/flags.py"
+
+
+@pytest.mark.parametrize(
+    ("text", "bearer", "reason"),
+    [
+        ("Since `abc1234`, `Reader.get` in `src/io/reader.py` retries.", "abc1234", "dated_claim"),
+        ("As of `v2`, `Reader.get` in `src/io/reader.py` retries twice.", "v2", "dated_claim"),
+        ("`Reader.get` in `src/io/reader.py` is `deprecated`.", "deprecated", "about_naming"),
+        (
+            "The `name` of `Reader.get` in `src/io/reader.py` is fixed.",
+            "Flags::name",
+            "about_naming",
+        ),
+    ],
+)
+def test_a_backticked_word_is_a_cue_like_any_other_whatever_the_trunk_defines(
+    text: str, bearer: str, reason: str
+) -> None:
+    """A commit hash, a version tag or a word in backticks is an identifier by its
+    shape only: beside an edit it marks the sentence as the same word of the prose
+    does. So does a word some definition on the trunk bears: `name`, `before` and
+    `deprecated` are common names of code."""
+    kw: dict[str, Any] = {"links": [READ], "files": [READ_WAS], "keeps_links": True}
+    assert _plan(text, defs=READ_DEFS, gone=(READ_WAS,), **kw).reason == reason
+    # the file is still there: a word the index has no definition for may name code of it
+    assert _plan(text, defs=READ_DEFS, **kw).reason == "old_name_remains"
+    # a definition of another file bears the word: the path is edited, the word marks
+    named = [*READ_DEFS, _d(FLAGS, f"src.io.flags::{bearer}")]
+    for gone in ((READ_WAS,), ()):
+        assert _plan(text, defs=named, gone=gone, **kw).reason == reason, gone
+
+
+def test_a_dotted_name_hides_a_cue_only_where_it_names_a_definition() -> None:
+    kw: dict[str, Any] = {"links": [READ], "files": [READ_WAS], "keeps_links": True}
+    gone = (READ_WAS,)
+    # `v2.x` has the shape of a dotted name, and a definition called `x` does not make it one
+    text = "As of `v2.x`, `Reader.get` in `src/io/reader.py` retries."
+    for defs in (READ_DEFS, [*READ_DEFS, _d(FLAGS, "src.io.flags::x")]):
+        assert _plan(text, defs=defs, gone=gone, **kw).reason == "dated_claim"
+    # the method `Flags.name` is part of a name, as the module `legacy` of `pkg.legacy.match`
+    text = "`Reader.get` in `src/io/reader.py` reads `Flags.name` first."
+    named = [*READ_DEFS, _d(FLAGS, "src.io.flags::Flags::name")]
+    for left in (gone, ()):
+        assert _revised(text, defs=named, gone=left, **kw) == text.replace(READ_WAS, READ_NOW)
+    # the trunk has no such method: the word is read as the prose is
+    assert _plan(text, defs=READ_DEFS, gone=gone, **kw).reason == "about_naming"
+
+
 def test_a_plain_word_or_a_part_of_a_longer_name_is_not_an_occurrence() -> None:
     # `close` renamed: the prose word stays and withholds; a longer name is another name
     link = _link(PATH, "src.io.reader::Reader::shut", was=(PATH, "src.io.reader::Reader::close"))
@@ -396,8 +464,15 @@ def test_the_writer_that_keeps_links_swaps_a_gone_path_in_files() -> None:
     # an entry beside the new path already: once
     both = _plan(text, keeps_links=True, **kw | {"files": [was, now]})
     assert both.files == (now,)
-    # the old file is still there: the text may be about the file, and `files` holds
-    assert _plan(text, keeps_links=True, **kw | {"gone": ()}).reason == "old_name_remains"
+    # the old file is still there and the text gives the name that path: both follow
+    stays = _plan(text, keeps_links=True, **kw | {"gone": ()})
+    assert (revised(text, stays.edits), stays.files) == (
+        "`Reader.get` in `src/io/read.py` retries.",
+        (now,),
+    )
+    # named apart from the name, the text may be about the file, and `files` holds
+    apart = "`Reader.get` retries; see `src/io/reader.py`."
+    assert _plan(apart, keeps_links=True, **kw | {"gone": ()}).reason == "old_name_remains"
     # a file link follows its file: the entry that named it names it again
     file_link = _link(now, "", was=(was, ""))
     kw = {"links": [file_link], "defs": [], "gone": (was,), "files": [was]}
@@ -525,8 +600,9 @@ def test_a_renamed_file_edits_its_whole_path_once_the_old_one_is_gone() -> None:
     assert _revised(text, **kw) == "`Reader.get` in `src/io/read.py` retries (see src/io/read.py)."
     assert _revised("`reader.Reader.get` retries.", **kw) == "`read.Reader.get` retries."
     for text, reason in (
-        # the old file is still there: the text may be about the file
-        ("`Reader.get` in `src/io/reader.py` retries.", "old_name_remains"),
+        # the old file is still there: a path not given to the name may be about the file
+        ("`Reader.get` retries (see src/io/reader.py).", "old_name_remains"),
+        ("`Reader.get` in `src/io/reader.py` retries (see src/io/reader.py).", "old_name_remains"),
     ):
         assert _plan(text, links=[link], defs=defs).reason == reason
     for text, reason in (
@@ -538,6 +614,305 @@ def test_a_renamed_file_edits_its_whole_path_once_the_old_one_is_gone() -> None:
         ("`src/io/reader.py` became `src/io/read.py`.", "new_name_present"),
     ):
         assert _plan(text, **kw).reason == reason, text
+
+
+# a method whose class moved to another file, the old file kept: where the link is
+LEFT_WAS, LEFT_NOW = "tornado/test/options_test.py", "tornado/test/log_test.py"
+LEFT = _link(
+    LEFT_NOW,
+    "tornado.test.log_test::LogTest::test_unicode_logging",
+    was=(LEFT_WAS, "tornado.test.options_test::LogTest::test_unicode_logging"),
+)
+LEFT_DEFS = [_d(LEFT_NOW, "tornado.test.log_test::LogTest::test_unicode_logging")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`test_unicode_logging` in `tornado/test/options_test.py` is slow.",
+        "`LogTest.test_unicode_logging()` in tornado/test/options_test.py is slow.",
+        "`LogTest.test_unicode_logging` (defined in `tornado/test/options_test.py`) is slow.",
+        "`test_unicode_logging` (in tornado/test/options_test.py) is slow.",
+        "`test_unicode_logging` (`tornado/test/options_test.py`) is slow.",
+        "In tornado/test/options_test.py, `test_unicode_logging` is slow.",
+        "In tornado/test/options_test.py, `self.test_unicode_logging()` is slow.",
+        "Lesson.\n\n- In tornado/test/options_test.py, `test_unicode_logging` is slow.",
+        "The suite is long. In `tornado/test/options_test.py`, `test_unicode_logging` is slow.",
+        "`test_unicode_logging` (declared in tornado/test/options_test.py) is slow.",
+        "LogTest.test_unicode_logging() (`tornado/test/options_test.py`) is slow.",
+        "Lesson.\n\n- `LogTest.test_unicode_logging` in tornado/test/options_test.py is slow.",
+        "tornado/test/options_test.py:LogTest.test_unicode_logging is slow.",
+        "`test_unicode_logging` in `tornado/test/options_test.py` is slow; so is "
+        "LogTest.test_unicode_logging() in tornado/test/options_test.py.",
+    ],
+)
+def test_a_path_written_as_the_address_of_a_definition_follows_it_out_of_a_kept_file(
+    text: str,
+) -> None:
+    """A definition that left a file the head still has: the path the text gives its
+    name is where the definition was, so it takes the new one, as `files` does in the
+    link pass's own revision."""
+    kw: dict[str, Any] = {"links": [LEFT], "defs": LEFT_DEFS, "files": [LEFT_WAS]}
+    planned = _plan(text, keeps_links=True, **kw)
+    assert revised(text, planned.edits) == text.replace(LEFT_WAS, LEFT_NOW)
+    assert {(e.old, e.new) for e in planned.edits} == {(LEFT_WAS, LEFT_NOW)}
+    assert planned.files == (LEFT_NOW,)
+    # memory.update keeps `files`: a principal is offered the edit where they name no old path
+    assert _plan(text, **kw).reason == "named_in_files"
+    assert _plan(text, **kw | {"files": [LEFT_NOW]}).edits == planned.edits
+    # the revised text, linked where the code is, has nothing left to edit
+    after = _link(LEFT_NOW, LEFT["qualified_name"])
+    again = _plan(text.replace(LEFT_WAS, LEFT_NOW), keeps_links=True, **kw | {"links": [after]})
+    assert again == Plan(reason="no_code_token")
+
+
+def test_a_renamed_definition_takes_its_new_name_and_file_in_one_revision() -> None:
+    was, now = "marshmallow/fields.py", "marshmallow/utils.py"
+    link = _link(now, "marshmallow.utils::flatten", was=(was, "marshmallow.fields::_flatten"))
+    kw: dict[str, Any] = {"links": [link], "defs": [_d(now, "marshmallow.utils::flatten")]}
+    text = "`_flatten` in `marshmallow/fields.py` is slow on inputs over ten thousand rows."
+    planned = _plan(text, files=[was], keeps_links=True, **kw)
+    assert revised(text, planned.edits) == (
+        "`flatten` in `marshmallow/utils.py` is slow on inputs over ten thousand rows."
+    )
+    assert planned.files == (now,)
+    # a link whose code changed as it moved is kept by the link pass, and revised alike
+    edited = link | {"state": "changed", "checked_hash": "h2", "changed_since": "c1"}
+    assert _plan(text, files=[was], keeps_links=True, **kw | {"links": [edited]}) == planned
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        # the path on its own, or pointed at: the text may be about the file
+        ("`test_unicode_logging` is slow; see tornado/test/options_test.py.", "old_name_remains"),
+        ("`tornado/test/options_test.py` holds `test_unicode_logging`.", "old_name_remains"),
+        (
+            "`test_unicode_logging` in `tornado/test/options_test.py` is slow; "
+            "tornado/test/options_test.py is long.",
+            "old_name_remains",
+        ),
+        # an `in` that places something else: only a sentence that opens with In gives
+        # the path to the name after it
+        (
+            "The fixtures live in tornado/test/options_test.py, `test_unicode_logging` uses them.",
+            "old_name_remains",
+        ),
+        (
+            "Note that in tornado/test/options_test.py, `test_unicode_logging` is slow.",
+            "old_name_remains",
+        ),
+        # given to a name that is not the definition's
+        (
+            "`test_unicode_logging` is slow; `OtherTest` in tornado/test/options_test.py is not.",
+            "old_name_remains",
+        ),
+        # a bracket that holds more than the path, a line number, a test id
+        (
+            "`test_unicode_logging` (in tornado/test/options_test.py, line 9) is slow.",
+            "old_name_remains",
+        ),
+        ("`test_unicode_logging` in tornado/test/options_test.py:9 is slow.", "old_name_remains"),
+        (
+            "tornado/test/options_test.py::LogTest::test_unicode_logging is slow.",
+            "old_name_remains",
+        ),
+        # one backticked span that is more than a name
+        ("`tornado/test/options_test.py:test_unicode_logging` is slow.", "quoted_or_literal"),
+        # the new path is there already, and a sentence about the place
+        (
+            "`test_unicode_logging` in tornado/test/options_test.py belongs in "
+            "tornado/test/log_test.py.",
+            "new_name_present",
+        ),
+        (
+            "`test_unicode_logging` in tornado/test/options_test.py was moved from web_test.",
+            "about_naming",
+        ),
+    ],
+)
+def test_a_path_of_a_kept_file_the_text_does_not_give_the_name_withholds(
+    text: str, reason: str
+) -> None:
+    kw: dict[str, Any] = {"links": [LEFT], "defs": LEFT_DEFS, "files": [LEFT_WAS]}
+    assert _plan(text, keeps_links=True, **kw).reason == reason
+
+
+def test_a_path_that_is_also_the_address_of_code_still_in_the_kept_file_withholds() -> None:
+    """The path is joined to the definition that left, and the same mention places a
+    definition the file still has: edited, it would misplace that one."""
+    other = _d(LEFT_WAS, "tornado.test.options_test::OtherTest")
+    kw: dict[str, Any] = {"links": [LEFT], "files": [LEFT_WAS], "keeps_links": True}
+    for text in (
+        "`OtherTest` and `test_unicode_logging` in `tornado/test/options_test.py` are slow.",
+        "In tornado/test/options_test.py, `test_unicode_logging` and `OtherTest` are slow.",
+        "`OtherTest` lives in tornado/test/options_test.py, `test_unicode_logging` helps it.",
+    ):
+        assert _plan(text, defs=[*LEFT_DEFS, other], **kw).reason == "old_name_remains", text
+        # so does a link of the memory still in that file, however the text names it
+        still = _link(LEFT_WAS, "tornado.test.options_test::OtherTest")
+        prose = text.replace("`OtherTest`", "OtherTest")
+        planned = _plan(prose, defs=[*LEFT_DEFS, other], **kw | {"links": [LEFT, still]})
+        assert planned.reason == "old_name_remains", prose
+    # a name the trunk defines in another file leaves the path to the one that left
+    text = "`test_unicode_logging` in `tornado/test/options_test.py` is slower than `OtherTest`."
+    assert _plan(text, defs=[*LEFT_DEFS, other], **kw).reason == "old_name_remains"
+    elsewhere = _d("tornado/test/web_test.py", "tornado.test.web_test::OtherTest")
+    planned = _plan(text, defs=[*LEFT_DEFS, elsewhere], **kw)
+    assert revised(text, planned.edits) == text.replace(LEFT_WAS, LEFT_NOW)
+    # a name the index has no definition for may be one of the kept file: a constant, a
+    # name of another repository, a method the parser did not read
+    assert _plan(text, defs=LEFT_DEFS, **kw).reason == "old_name_remains"
+    for name in ("get", "MAX_ROWS"):
+        text = f"`{name}` and `test_unicode_logging` in `tornado/test/options_test.py` are slow."
+        assert _plan(text, defs=LEFT_DEFS, **kw).reason == "old_name_remains", name
+    # and a short name the kept file defines is one of it like any other
+    kept = _d(LEFT_WAS, "tornado.test.options_test::OptionsTest::get")
+    text = "`get` and `test_unicode_logging` in `tornado/test/options_test.py` are slow."
+    assert _plan(text, defs=[*LEFT_DEFS, kept], **kw).reason == "old_name_remains"
+
+
+def test_a_backticked_path_with_no_directory_is_the_path_and_not_a_name() -> None:
+    """`conftest.py` in backticks has the shape of a dotted name. It is the path the
+    text gives the definition, not a name of code the index does not know."""
+    was, now = "conftest.py", "tests/test_funcs.py"
+    link = _link(now, "tests.test_funcs::make_reader", was=(was, "conftest::make_reader"))
+    defs = [_d(now, link["qualified_name"])]
+    text = "`make_reader` (defined in `conftest.py`) builds the cache key."
+    planned = _plan(text, links=[link], defs=defs, files=[was], keeps_links=True)
+    assert revised(text, planned.edits) == text.replace(was, now)
+    assert planned.files == (now,)
+
+
+def test_a_name_after_its_path_and_a_colon_must_still_spell_the_definition() -> None:
+    """No edit reaches a name written `path:name`: with the path edited, a scope the
+    definition no longer has would be left beside the new path."""
+    was, now = "tests/test_marshmallow.py", "tests/test_deserialization.py"
+    link = _link(
+        now,
+        "tests.test_deserialization::TestMarshallerDeserialization::test_deserialize",
+        was=(was, "tests.test_marshmallow::TestMarshaller::test_deserialize"),
+    )
+    kw: dict[str, Any] = {
+        "links": [link],
+        "defs": [_d(now, link["qualified_name"])],
+        "files": [was],
+        "keeps_links": True,
+    }
+    text = "tests/test_marshmallow.py:TestMarshaller.test_deserialize drops the slash."
+    assert _plan(text, **kw).reason == "old_name_remains"
+    # the method's own name is one it still has
+    text = "tests/test_marshmallow.py:test_deserialize drops the slash."
+    assert _revised(text, **kw) == "tests/test_deserialization.py:test_deserialize drops the slash."
+    # written as code beside the path, the name is edited with it
+    text = "`TestMarshaller.test_deserialize` in tests/test_marshmallow.py drops the slash."
+    assert _revised(text, **kw) == (
+        "`TestMarshallerDeserialization.test_deserialize` in tests/test_deserialization.py "
+        "drops the slash."
+    )
+    # renamed as it moved: nothing after the colon still spells it
+    renamed = link | {"qualified_name": "tests.test_deserialization::TestMarshaller::test_load"}
+    kw |= {"links": [renamed], "defs": [_d(now, renamed["qualified_name"])]}
+    text = "tests/test_marshmallow.py:test_deserialize drops the slash."
+    assert _plan(text, **kw).reason == "prose_occurrence"
+
+
+def test_a_kept_file_that_still_defines_the_name_or_feeds_two_files_keeps_its_path() -> None:
+    text = "`test_unicode_logging` in `tornado/test/options_test.py` is slow."
+    kw: dict[str, Any] = {"links": [LEFT], "files": [LEFT_WAS], "keeps_links": True}
+    # another definition of the old file bears the name: the text may still be right
+    namesake = _d(LEFT_WAS, "tornado.test.options_test::OptionsTest::test_unicode_logging")
+    assert _plan(text, defs=[*LEFT_DEFS, namesake], **kw).reason == "old_name_remains"
+    # the key or a tag holds the old path, which an edit of the text leaves
+    key = "repo/file/tornado/test/options_test.py"
+    assert _plan(text, defs=LEFT_DEFS, memory_key=key, **kw).reason == "named_in_key_or_tags"
+    # two definitions the text gives that path went to two files
+    other = _link(
+        "tornado/test/web_test.py",
+        "tornado.test.web_test::LogTest::test_bytes_logging",
+        was=(LEFT_WAS, "tornado.test.options_test::LogTest::test_bytes_logging"),
+    )
+    defs = [*LEFT_DEFS, _d(other["path"], other["qualified_name"])]
+    both = text + " `test_bytes_logging` in `tornado/test/options_test.py` is not."
+    assert _plan(both, defs=defs, **kw | {"links": [LEFT, other]}).reason == "old_name_remains"
+    # to one file, both follow
+    other = other | {
+        "path": LEFT_NOW,
+        "qualified_name": "tornado.test.log_test::LogTest::test_bytes_logging",
+    }
+    defs = [*LEFT_DEFS, _d(LEFT_NOW, other["qualified_name"])]
+    planned = _plan(both, defs=defs, **kw | {"links": [LEFT, other]})
+    assert revised(both, planned.edits) == both.replace(LEFT_WAS, LEFT_NOW)
+
+
+def test_a_name_written_with_its_file_is_not_a_namesake_of_another_file() -> None:
+    """Renamed where it is, token for token, while another file defines the old name:
+    the path the text gives the name says which one it wrote."""
+    path = "flask/testsuite/appctx.py"
+    was = "flask.testsuite.appctx::AppContextTestCase::test_basic_support"
+    now = "flask.testsuite.appctx::AppContextTestCase::test_basic_url_generation"
+    link = _link(path, now, was=(path, was))
+    elsewhere = _d(
+        "flask/testsuite/basic.py", "flask.testsuite.basic::BasicTestCase::test_basic_support"
+    )
+    kw: dict[str, Any] = {"links": [link], "defs": [_d(path, now), elsewhere], "files": [path]}
+    text = "`test_basic_support` in `flask/testsuite/appctx.py` is slow."
+    assert (
+        _revised(text, **kw)
+        == "`test_basic_url_generation` in `flask/testsuite/appctx.py` is slow."
+    )
+    assert _revised("In flask/testsuite/appctx.py, `test_basic_support` is slow.", **kw) == (
+        "In flask/testsuite/appctx.py, `test_basic_url_generation` is slow."
+    )
+    # a bare mention, or one beside the path and not joined to it, names the other too
+    for bare in (
+        "`test_basic_support` is slow.",
+        "`test_basic_support` is slow; see flask/testsuite/appctx.py.",
+    ):
+        assert _plan(bare, **kw).reason == "old_name_still_defined", bare
+    # a namesake in the file the text gives is still one
+    beside = _d(path, "flask.testsuite.appctx::OtherTestCase::test_basic_support")
+    assert _plan(text, **kw | {"defs": [_d(path, now), beside]}).reason == "old_name_still_defined"
+    # so is one in the file the definition went to, beside its new name
+    there = "typing_tests/converters.py"
+    moved = _link(
+        there,
+        "typing_tests.converters::ClassicConvCToBool",
+        was=("typing_tests/mypy.py", "typing_tests.mypy::ConvCToBool"),
+    )
+    defs = [_d(there, moved["qualified_name"]), _d(there, "typing_tests.converters::ConvCToBool")]
+    text = "`ConvCToBool` in `typing_tests/mypy.py` is slow."
+    planned = _plan(
+        text, links=[moved], defs=defs, files=["typing_tests/mypy.py"], keeps_links=True
+    )
+    assert planned.reason == "old_name_still_defined"
+
+
+def test_a_changed_link_beside_another_bearer_withholds_whatever_file_the_text_gives() -> None:
+    """A function that became the factory of a nested one of its name, followed on a
+    close text: the nested definition may be the one the memory is about, and the path
+    in the text does not tell them apart."""
+    path = "src/attr/_make.py"
+    link = _link(path, "src.attr._make::_make_ne", was=(path, "src.attr._make::__ne__"))
+    link |= {"state": "changed", "checked_hash": "h2", "changed_since": "c1"}
+    defs = [_d(path, "src.attr._make::_make_ne"), _d(path, "src.attr._make::_make_ne::__ne__")]
+    text = "`__ne__` in `src/attr/_make.py` swallows the first timeout."
+    planned = _plan(text, links=[link], defs=defs, files=[path], keeps_links=True)
+    assert planned.reason == "old_name_still_defined"
+
+
+def test_a_name_whose_new_spelling_is_its_own_tail_withholds() -> None:
+    """A method the index now reads as a function of its module: the new spelling is in
+    the old one. The index reads a method that way too when a syntax error above it
+    hides its class, so the scope the text wrote is kept."""
+    path = "test_requests.py"
+    was = "test_requests::RequestsTestCase::test_status_raising"
+    link = _link(path, "test_requests::test_status_raising", was=(path, was))
+    kw: dict[str, Any] = {"links": [link], "defs": [_d(path, link["qualified_name"])]}
+    text = "`RequestsTestCase.test_status_raising` must keep its argument order."
+    assert _plan(text, **kw).reason == "new_name_present"
+    text = "`RequestsTestCase.test_status_raising` (defined in `test_requests.py`) is slow."
+    assert _plan(text, files=[path], **kw).reason == "new_name_present"
 
 
 def test_files_and_labels_that_name_the_old_path_withhold() -> None:
@@ -752,7 +1127,7 @@ async def test_the_listing_asks_the_index_which_old_paths_are_gone(listing: dict
     was, now = "src/io/reader.py", "src/io/read.py"
     link = _link(now, "src.io.read::Reader::get", was=(was, "src.io.reader::Reader::get"))
     listing["defs"] = [_d(now, "src.io.read::Reader::get")]
-    _stored(listing, "m1", "`Reader.get` in `src/io/reader.py` retries.", link=link)
+    _stored(listing, "m1", "`Reader.get` retries; see `src/io/reader.py`.", link=link)
     (row,) = await code_renames.planned("o", "ns")
     assert row["reason"] == "old_name_remains"  # the index still has the old file
     listing["gone"] = (was,)
@@ -1027,6 +1402,74 @@ async def test_the_revision_swaps_a_gone_path_in_files(writer: dict) -> None:
     assert written["if_match_files"] == [was, "docs/io.md"]
     # linked again from the text and the files it now holds
     assert writer["linked"][0]["files"] == [now, "docs/io.md"]
+
+
+@pytest.mark.asyncio
+async def test_the_revision_follows_a_definition_out_of_a_file_the_head_still_has(
+    writer: dict,
+) -> None:
+    writer["defs"] = LEFT_DEFS
+    text = "`test_unicode_logging` in `tornado/test/options_test.py` is slow."
+    assert await _revise(writer, text, link=LEFT, files=[LEFT_WAS])
+    (written,) = writer["written"]
+    assert written["value"] == "`test_unicode_logging` in `tornado/test/log_test.py` is slow."
+    assert (written["files"], written["if_match_files"]) == ((LEFT_NOW,), [LEFT_WAS])
+    assert writer["linked"][0]["files"] == [LEFT_NOW]
+    # the path named apart from the definition is left, with the memory
+    writer["written"].clear()
+    apart = "`test_unicode_logging` is slow; see tornado/test/options_test.py."
+    assert not await _revise(writer, apart, link=LEFT, files=[LEFT_WAS])
+    assert writer["written"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_index_is_asked_for_every_name_written_as_code_however_short(
+    writer: dict,
+) -> None:
+    """The linker reads no bare name under four characters. The plan asks the index for
+    it all the same: `get` may be a definition the old file keeps."""
+    text = "`get` and `test_unicode_logging` in `tornado/test/options_test.py` are slow."
+    kept = _d(LEFT_WAS, "tornado.test.options_test::OptionsTest::get")
+    writer["defs"] = [*LEFT_DEFS, kept]
+    assert not await _revise(writer, text, link=LEFT, files=[LEFT_WAS])
+    assert "get" in writer["names"]
+    # a name the index has no definition for may be one of that file too
+    writer["defs"] = LEFT_DEFS
+    constant = text.replace("`get`", "`MAX_ROWS`")
+    for unknown in (text, constant):
+        assert not await _revise(writer, unknown, link=LEFT, files=[LEFT_WAS])
+    assert "MAX_ROWS" in writer["names"] and writer["written"] == []
+    # defined in another file only: the path follows the definition that left
+    writer["defs"] = [*LEFT_DEFS, _d("tornado/web.py", "tornado.web::RequestHandler::get")]
+    assert await _revise(writer, text, link=LEFT, files=[LEFT_WAS])
+    assert writer["written"][0]["value"] == text.replace(LEFT_WAS, LEFT_NOW)
+
+
+@pytest.mark.asyncio
+async def test_the_link_pass_reads_a_backticked_cue_whatever_the_index_answers(
+    writer: dict,
+) -> None:
+    """`v2` and `name` are asked of the index like any name written as code, and a
+    definition that bears the word does not make the sentence one about code."""
+    writer["defs"] = [
+        *READ_DEFS,
+        _d(FLAGS, "src.io.flags::v2"),
+        _d(FLAGS, "src.io.flags::x"),
+        _d(FLAGS, "src.io.flags::Flags::name"),
+    ]
+    writer["gone"] = (READ_WAS,)
+    for word, text in (
+        ("v2", "As of `v2`, `Reader.get` in `src/io/reader.py` retries twice."),
+        ("x", "As of `v2.x`, `Reader.get` in `src/io/reader.py` retries."),
+        ("name", "The `name` of `Reader.get` in `src/io/reader.py` is fixed."),
+    ):
+        assert not await _revise(writer, text, link=READ, files=[READ_WAS]), text
+        assert word in writer["names"]
+    assert writer["written"] == []
+    # a dotted name of a definition is a name of code, cue or not
+    text = "`Reader.get` in `src/io/reader.py` reads `Flags.name` first."
+    assert await _revise(writer, text, link=READ, files=[READ_WAS])
+    assert writer["written"][0]["value"] == text.replace(READ_WAS, READ_NOW)
 
 
 @pytest.mark.asyncio

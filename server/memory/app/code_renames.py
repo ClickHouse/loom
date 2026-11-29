@@ -29,7 +29,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app import memory_links as code
-from server.code.domain.anchor import Definition, bare_name, mentions
+from server.code.domain.anchor import Definition, bare_name, code_spans, mentions
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import configured_repos, repo_for_namespace
 from server.core.errors import LoomServerError
@@ -312,12 +312,14 @@ def _quotable(head: dict[str, Any]) -> bool:
 
 def _wanted(memories: Sequence[_Linked]) -> dict[str, tuple[set[str], set[str]]]:
     """Code namespace -> what a plan reads of its index: the bare names its memories
-    mention or are linked to, and the paths their links were written against."""
+    mention, write as code (however short: `mentions` drops a bare name under four
+    characters) or are linked to, and the paths their links were written against."""
     out: dict[str, tuple[set[str], set[str]]] = defaultdict(lambda: (set(), set()))
     for head, links in memories:
         names, paths = out[links[0]["code_namespace"]]
         text = link_pass.claim_of(head["value"]) or ""
         names.update(bare_name(m.name) for m in mentions(text, cap=len(text)))
+        names.update(bare_name(s.name) for s in code_spans(text)[0])
         for a in links:
             was_path, was_name = code_rename.written_as(a)
             names.update(bare_name(n) for n in (was_name, a["qualified_name"]) if n)
