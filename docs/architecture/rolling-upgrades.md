@@ -1085,14 +1085,13 @@ separate mirror-content cleanup before serving; this account procedure does not 
 
 ### Memory links written during a recheck
 
-A build that takes the repository's recheck lease to insert a memory's links adds the
-column `inserted_at` and no setting. The column has a ClickHouse default, so an insert
-from the previous build that omits it is still stamped. Those replicas insert without
-the lease, so while they run the link worker a link can be inserted just after a pass
-read the table. The next pass rechecks every link stamped since shortly before the
-previous pass began reading, and guidance trusts no link stamped after that point, so
-such a link reads as unknown until a pass covers it, whether or not a previous-build
-replica is still running.
+Migration `118_memory_code_link_covered.sql` adds `memory_code_links.covered` with a
+default of 0, and no setting is added. A build that takes the repository's recheck lease
+inserts its links covered. The previous build omits the column, so its links are not
+covered, and it inserts without the lease, so a link can arrive after a pass read the
+table. Guidance on a link that is neither checked at the checked head nor covered is
+unknown until the next pass covers it, whether or not a previous-build replica is still
+running.
 
 ## Independent proposal approval
 

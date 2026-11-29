@@ -15,9 +15,9 @@ from typing import Any, cast
 from server.code.app import memory_links as code
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos
+from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.memory.api.models_crud import CodeLink
-from server.memory.app import code_link_pass as link_pass
 from server.memory.app.code_link_pass import unparsed_cursor
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
@@ -155,15 +155,12 @@ def guidance_link_state(links: Sequence[LinkRow], readable: set[str]) -> str:
     return state or "unknown"
 
 
-async def _guidance_coverage(org: str, cns: str) -> tuple[str, set[str], int | None]:
-    """The head the repository's links were last checked at, the paths still owed a
-    recheck, and the ClickHouse time (ms) the last finished catch-up began reading at
-    (None before one finished, when every link not checked at the head counts as stamped
-    after it): a link stamped after it may be one no pass has seen."""
+async def _guidance_coverage(org: str, cns: str) -> tuple[str, set[str]]:
+    """The head the repository's links were last checked at and the paths still owed a
+    recheck."""
     checked = await code.checked_head(org, cns)
     owed = set(await unparsed_cursor(org, cns).read()) if checked else set()
-    read = (await link_pass.Cursor[dict[str, Any]](f"seen/{org}/{cns}", {}).read()).get("read")
-    return checked, owed, read
+    return checked, owed
 
 
 async def _guidance_indexed_heads(org: str, namespaces: list[str]) -> dict[str, str]:
@@ -218,17 +215,19 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         mids = sorted({mid for mid, _, cns, _ in candidates.values() if cns in readable})
         if not mids:
             return states
-        # A completion published after the links read cannot vouch for those rows.
+        # The checkpoint is read before the links on one replica's consistency, so a lagging
+        # replica cannot show an old link against a newer checkpoint.
         namespaces = sorted(readable)
-        checked = await asyncio.gather(
-            *(_guidance_coverage(org, cns) for cns in namespaces), return_exceptions=True
-        )
-        coverage = dict(zip(namespaces, checked, strict=True))
-        links = await store.for_memories(org, mids)
+        with sequential_reads():
+            checked = await asyncio.gather(
+                *(_guidance_coverage(org, cns) for cns in namespaces), return_exceptions=True
+            )
+            coverage = dict(zip(namespaces, checked, strict=True))
+            links = await store.for_memories(org, mids)
     except Exception as error:  # noqa: BLE001 — unavailable links leave guidance uncertain
         log.debug("Guidance code links unavailable: %s", type(error).__name__)
         return states
-    by_revision: dict[tuple[str, str, str, str], list[store.StampedLink]] = defaultdict(list)
+    by_revision: dict[tuple[str, str, str, str], list[LinkRow]] = defaultdict(list)
     for link in links:
         key = (link["memory_id"], link["namespace"], link["code_namespace"], link["inputs_hash"])
         by_revision[key].append(link)
@@ -240,14 +239,13 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
             proof = coverage.get(key[2])
             if not isinstance(proof, tuple):
                 continue
-            checked_head, owed, read = proof
-            # A link stamped after the last finished catch-up began reading may be one no
-            # pass has seen; the stamp is on the row classified, so no later write can
-            # change what it says about itself.
-            cut = max(0, read - link_pass.STAMP_LAG_MS) if read is not None else 0
+            checked_head, owed = proof
+            # A link is current at the checkpoint when it was checked there or a pass
+            # under the repository lease covered it; a row an older build wrote carries
+            # neither, so it waits for the next pass.
             if not checked_head or any(
                 link["path"] in owed
-                or (link["checked_commit"] != checked_head and link["inserted_ms"] >= cut)
+                or (link["checked_commit"] != checked_head and not link["covered"])
                 for link in rows_for_hit
             ):
                 continue
@@ -291,9 +289,7 @@ async def links_of(org: str, memory: dict[str, Any]) -> list[CodeLink]:
         tags = [str(t) for t in memory.get("tags") or []]
         if not code_namespace_for(org, str(memory["namespace"]), tags):
             return []  # no link is made from a memory that names no repository
-        rows = current(
-            org, memory, cast("list[LinkRow]", await store.for_memories(org, [str(memory["mid"])]))
-        )
+        rows = current(org, memory, await store.for_memories(org, [str(memory["mid"])]))
         seen = await readable_namespaces(org, {a["code_namespace"] for a in rows})
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
         log.debug("code links unavailable: %s", e)

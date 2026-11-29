@@ -565,6 +565,7 @@ def _link_row(
         anchored_hash=d.body_hash if d else "",
         anchored_name=qualified_name,
         fingerprint_version=fingerprint_version(),
+        covered=1,  # inserted under the repository lease, which a recheck pass cannot overlap
     )
 
 

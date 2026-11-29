@@ -60,15 +60,6 @@ def _free_leases(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _a_clock(monkeypatch):
-    # no ClickHouse here: its clock stands still unless a test moves it
-    async def clock():
-        return 10_000
-
-    monkeypatch.setattr(code_links.store, "clock", clock)
-
-
-@pytest.fixture(autouse=True)
 def _mirror_holds_every_commit(monkeypatch):
     async def has(self, commit):
         return True
@@ -7069,39 +7060,36 @@ async def test_a_file_link_is_not_dropped_beside_a_move_the_current_check_discar
     assert written == []
 
 
-class _Stamped:
-    """The link table as ClickHouse keeps it: each row has the time (ms) it was inserted,
-    and a recheck moves a live link to the head, as `_write_moves` does, leaving a lost
-    one unwritten, as `_recheck` does when nothing about it changed."""
+class _Covering:
+    """The link table as ClickHouse keeps it: each row says whether a pass covered it, and
+    a recheck writes a live link at the head, covered, leaving a lost one at its commit."""
 
     def __init__(self, monkeypatch, page: int = 100) -> None:
-        self.now = 10_000
         self.table: list[dict[str, Any]] = []
         self.cursors: dict[str, str] = {}
         self.rechecked: list[list[str]] = []
 
-        async def clock():
-            return self.now
-
-        async def inserted_since(org, cns, head, since, *, after, limit):
+        async def uncovered(org, cns, head, *, after, limit):
             rows = sorted(
                 (
                     a
                     for a in self.table
                     if a["checked_commit"] != head
                     and a["state"] != "pending"
-                    and a["ins"] >= since
+                    and not a["covered"]
                     and (after is None or (a["memory_id"],) > after)
                 ),
                 key=lambda a: a["memory_id"],
             )[:limit]
             return rows, ((rows[-1]["memory_id"],) if len(rows) == limit else None)
 
-        async def recheck_rows(org, cns, head, files, result, links):
+        async def recheck_rows(org, cns, head, files, result, links, *, cover):
+            assert cover
             self.rechecked.append([a["memory_id"] for a in links])
             for a in links:
+                a["covered"] = 1
                 if a["state"] not in ("missing", "unresolved"):
-                    a["checked_commit"], a["ins"] = head, self.now
+                    a["checked_commit"] = head
             return set(), set()
 
         async def get(name):
@@ -7117,123 +7105,80 @@ class _Stamped:
             return None
 
         monkeypatch.setattr(settings, "memory_code_links_batch", page)
-        monkeypatch.setattr(code_links.store, "clock", clock)
-        monkeypatch.setattr(code_links.store, "inserted_since", inserted_since)
+        monkeypatch.setattr(code_links.store, "uncovered", uncovered)
         monkeypatch.setattr(code_link_recheck, "_recheck_rows", recheck_rows)
         monkeypatch.setattr(code_link_recheck, "_unparsed", unparsed)
         monkeypatch.setattr(code_link_recheck, "_set_unparsed", set_unparsed)
         monkeypatch.setattr(code_links.code, "link_cursor", get)
         monkeypatch.setattr(code_links.code, "set_link_cursor", put)
 
-    def add(self, memory_id: str, checked_commit: str, state: str = "fresh", ins: int = 1) -> None:
-        link = _full({"memory_id": memory_id, "checked_commit": checked_commit, "state": state})
-        self.table.append(link | {"ins": ins})
+    def add(
+        self, memory_id: str, checked_commit: str, state: str = "fresh", covered: int = 0
+    ) -> None:
+        self.table.append(
+            _full(
+                {
+                    "memory_id": memory_id,
+                    "checked_commit": checked_commit,
+                    "state": state,
+                    "covered": covered,
+                }
+            )
+        )
 
-    async def pass_at(self, head: str = "h1", *, between=None) -> None:
-        """One pass: it takes its start first, as `_recheck_repository` does."""
-        started = await code_links.store.clock()
-        self.now += 1000
+    async def pass_at(self, head: str = "h1") -> None:
         await code_link_recheck._catch_up(
             "o",
             "code-a",
             head,
-            started,
-            None,
+            None,  # type: ignore[arg-type]
             code_link_pass.PassResult(),  # type: ignore[arg-type]
         )
-        if between:
-            between()  # a writer inserts after the pass read the table
-
-    def read(self) -> int | None:
-        """What guidance trusts: the start of the last finished catch-up."""
-        return json.loads(self.cursors["seen/o/code-a"]).get("read")
 
 
 @pytest.mark.asyncio
-async def test_a_link_an_older_build_inserted_after_a_pass_read_is_rechecked_at_the_same_head(
+async def test_a_link_inserted_by_an_older_build_late_is_covered_by_the_next_pass(
     monkeypatch,
 ) -> None:
-    w = _Stamped(monkeypatch)
-    w.add("old", "h0", ins=1)  # stored before the first pass, still at h0
+    w = _Covering(monkeypatch)
     await w.pass_at()
-    assert w.rechecked == [["old"]]  # no cursor: the first pass rechecks what is behind
-    read = w.read()
-    await w.pass_at()  # steady head, nothing inserted since
-    assert w.rechecked == [["old"], []]
-    # an older build inserts a link built at h0 after a pass at h1 read the table
-    await w.pass_at(between=lambda: w.add("late", "h0", ins=w.now))
-    late = next(a for a in w.table if a["memory_id"] == "late")
-    # guidance distrusts it: it was stamped after the finished catch-up began reading
-    assert late["ins"] >= w.read()
+    assert w.rechecked == [[]]
+    # an older build commits a link built at h0 whenever its insert finishes: it carries
+    # no coverage, so guidance waits for a pass however long the insert took
+    w.add("late", "h0")
     await w.pass_at()
-    assert w.rechecked[-1] == ["late"]  # the next pass rechecks it at the same head
-    assert late["checked_commit"] == "h1"
-    assert w.read() > read
+    assert w.rechecked[-1] == ["late"]
+    late = w.table[0]
+    assert late["checked_commit"] == "h1" and late["covered"]
 
 
 @pytest.mark.asyncio
-async def test_a_link_stamped_just_before_the_last_read_but_committed_after_it_is_rechecked(
-    monkeypatch,
-) -> None:
-    w = _Stamped(monkeypatch)
-    await w.pass_at()
-    read = w.read()
-    assert read is not None
-    lag = code_link_pass.STAMP_LAG_MS
-    # an insert stamped inside the margin before the read that committed after it
-    w.add("slow", "h0", ins=read - lag + 500)
-    w.add("edge", "h0", ins=read - lag)  # exactly at the boundary: `>=` includes it
-    w.add("beyond", "h0", ins=read - lag - 500)  # a gap past the margin is the ceiling
-    await w.pass_at()
-    assert w.rechecked[-1] == ["edge", "slow"]
-
-
-@pytest.mark.asyncio
-async def test_a_steady_head_with_no_inserts_rechecks_nothing(monkeypatch) -> None:
-    w = _Stamped(monkeypatch)
-    w.add("a", "h1")
-    w.add("b", "h0")  # unchanged since a past pass: it keeps an older commit
-    await w.pass_at()
-    w.add("c", "h1", ins=w.now)  # at the head: nothing to recheck
+async def test_a_steady_head_covers_each_link_once(monkeypatch) -> None:
+    w = _Covering(monkeypatch)
+    w.add("a", "h1")  # at the head
+    w.add("b", "h0", covered=1)  # a lease writer's link: covered at its older commit
+    w.add("c", "h0")
     for _ in range(3):
         await w.pass_at()
-    assert w.rechecked == [["b"], [], [], []]
+    assert w.rechecked == [["c"], [], []]
 
 
 @pytest.mark.asyncio
-async def test_a_lost_link_is_rechecked_once_and_never_rewritten_each_pass(monkeypatch) -> None:
-    w = _Stamped(monkeypatch)
+async def test_a_lost_link_is_covered_once_and_never_rewritten_each_pass(monkeypatch) -> None:
+    w = _Covering(monkeypatch)
     w.add("m", "h0", state="missing")
     for _ in range(3):
         await w.pass_at()
     assert w.rechecked == [["m"], [], []]
+    assert w.table[0]["checked_commit"] == "h0"
 
 
 @pytest.mark.asyncio
-async def test_the_first_pass_after_an_upgrade_rechecks_links_stored_before_the_column(
-    monkeypatch,
-) -> None:
-    w = _Stamped(monkeypatch)
-    w.add("a", "h0", ins=0)  # an older build's link, long stored
-    assert "seen/o/code-a" not in w.cursors  # guidance trusts no link without a cursor
-    await w.pass_at()
-    assert w.rechecked == [["a"]]
-    assert w.read() is not None
-
-
-@pytest.mark.asyncio
-async def test_more_links_than_a_page_take_several_passes_and_the_mark_moves_last(
-    monkeypatch,
-) -> None:
-    w = _Stamped(monkeypatch, page=2)
+async def test_more_links_than_a_page_take_several_passes(monkeypatch) -> None:
+    w = _Covering(monkeypatch, page=2)
     for i in range(5):
         w.add(f"m{i}", "h0")
-    await w.pass_at()
-    await w.pass_at()
-    assert [len(r) for r in w.rechecked] == [2, 2]
-    assert "seen/o/code-a" in w.cursors and w.read() is None  # still sweeping
-    await w.pass_at()
-    assert [len(r) for r in w.rechecked] == [2, 2, 1]
-    assert w.read() is not None
-    await w.pass_at()
+    for _ in range(4):
+        await w.pass_at()
     assert [len(r) for r in w.rechecked] == [2, 2, 1, 0]
+    assert "seen/o/code-a" not in w.cursors or not w.cursors["seen/o/code-a"]

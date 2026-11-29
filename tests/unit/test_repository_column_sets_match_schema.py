@@ -39,12 +39,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.qa_rollup_days",
         frozenset(),
     ),
-    (
-        "server.memory.store.code_links",
-        "LINK_COLS",
-        "loom.memory_code_links",
-        frozenset({"inserted_at"}),
-    ),
+    ("server.memory.store.code_links", "LINK_COLS", "loom.memory_code_links", frozenset()),
     (
         "server.memory.app.extraction_queue",
         "COLUMNS",

@@ -752,25 +752,22 @@ replica inserted under the lease. That holds when state writes are visible to a
 sequential read, which `loom doctor` checks through `select_sequential_consistency`.
 
 A build without the lease, such as the previous build during a rolling upgrade, can
-insert a link built at an older commit after a pass read the table. A pass at an
-unchanged head follows nothing, so ClickHouse stamps every link row with `inserted_at`
-as it is inserted, and each pass takes ClickHouse's time before it reads any link. Its
-catch-up (`_catch_up`) rechecks every live link not checked at the head that was stamped
-since two seconds before the previous pass's start, from each link's own checked commit.
-That covers a link inserted at any point after the previous pass began reading,
-including one that arrives while the pass itself runs. It reads a page of `memory_code_links_batch` links
-in key order per pass and keeps its place in the `seen/` cursor. The cursor's `read`
-moves to the start of the pass only after the last page. With no cursor, as on the first
-pass after an upgrade, every link not at the head is rechecked once. A link a recheck
-leaves unchanged writes nothing, so a lost link is rechecked once and then stays out.
+insert a link built at an older commit after a pass read the table, however long its
+insert takes. Each link row has a `covered` flag. A writer that holds the lease inserts
+its links covered, because the pass that follows sees them. A recheck writes every link
+it moves or finds unchanged covered. A row from the previous build is not covered.
 
-The read side trusts a link only if it is checked at the checked head or was stamped
-more than two seconds before `read`. A link stamped later may be one no pass has seen,
-and without a `read` no link qualifies, so guidance on it is unknown until the catch-up
-finishes. The two seconds (`STAMP_LAG_MS`) cover a replica whose clock runs behind and
-the time a write takes to commit: the stamp is set before the row is visible. This
-needs ClickHouse to assign `inserted_at` on replicas with synchronised clocks. A commit
-or clock gap longer than the margin is not covered and needs a larger margin.
+The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
+at the head, from its own checked commit, and writes it covered. It reads a page of
+`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
+cursor, which it clears after the last page. A lost link keeps its commit and is
+rechecked once. A link on a file that does not parse stays uncovered and is retried.
+
+The read side trusts a link only if it is checked at the checked head or covered. Any
+other row, such as a late insert from the previous build, reads as unknown until the
+next pass covers it. The checkpoint and the links are read together under
+`sequential_reads()`, so a lagging replica cannot show an old link against a newer
+checkpoint.
 
 ## Invariants
 

@@ -135,7 +135,6 @@ async def _recheck_repository(
     files = link_pass.RepoReads(org, cns)
     head = await code.indexed_head(org, cns)
     checked = await code.checked_head(org, cns)
-    started = await store.clock()  # before any link read
     await _recheck_pending(org, cns, head, files, result)
     await rehash.refingerprint(org, cns, files, result)
     await _retry_unparsed(org, cns, head, files, result)
@@ -156,7 +155,7 @@ async def _recheck_repository(
         await _follow(org, cns, checked, head, files, result)
         await code.set_checked_head(org, cns, head)
     if head:
-        await _catch_up(org, cns, head, started, files, result)
+        await _catch_up(org, cns, head, files, result)
     result.wide_ranges += files.wide_ranges
     await policy.apply_policies(org, cns, head, files, budget, result)
 
@@ -297,9 +296,12 @@ async def _recheck_rows(
     files: link_pass.RepoReads,
     result: link_pass.PassResult,
     links: list[LinkRow],
+    *,
+    cover: bool = False,
 ) -> tuple[set[str], set[str]]:
     """Recheck `links` at `head`, each from the commit it was last checked at; the paths
-    that still do not parse, and those that failed this time."""
+    that still do not parse, and those that failed this time. With `cover`, a link that
+    did not move and whose file parsed is written covered."""
     by_commit: dict[str, list[LinkRow]] = defaultdict(list)
     for a in links:
         by_commit[a["checked_commit"]].append(a)
@@ -314,48 +316,54 @@ async def _recheck_rows(
             org, cns, by_path, paths_now, changed, head, files, still, failed
         )
         await _write_moves(await _current_moves(org, moves), head)
+        if cover:
+            moved = {id(m.row) for m in moves}
+            await _write_covered(
+                [a for a in rows if id(a) not in moved and a["path"] not in still | failed], head
+            )
         result.rechecked += len(moves)
     return still, failed
 
 
+async def _write_covered(rows: list[LinkRow], head: str) -> None:
+    """The links a pass found unchanged, written covered above the version read."""
+    await store.insert(
+        [
+            store.link_row(
+                a,
+                follows=a["version"],
+                covered=1,
+                checked_commit=_checked_at(a, a["state"], head),
+                checked_at=naive_utc_now(),
+            )
+            for a in rows
+        ]
+    )
+
+
 async def _catch_up(
-    org: str,
-    cns: str,
-    head: str,
-    started: int,
-    files: link_pass.RepoReads,
-    result: link_pass.PassResult,
+    org: str, cns: str, head: str, files: link_pass.RepoReads, result: link_pass.PassResult
 ) -> None:
-    """Recheck the links an older build inserted after the last pass read the table. A
+    """Cover the links an older build inserted, which no lease ordered against a pass. A
     pass at an unchanged head follows nothing, so a link built at another commit would
-    keep its state. ClickHouse stamps each link as it is inserted, and `started` is its
-    time before this pass read any link: every link stamped since `STAMP_LAG_MS` before
-    the previous pass's `read` that is not checked at `head` is rechecked from its own
-    commit, a page of the batch size per pass in key order. `read` moves to this pass's
-    start only after the last page, and guidance trusts no link stamped after `STAMP_LAG_MS`
-    before it, so a link stamped up to that much before a pass read but committed after
-    it is rechecked, and meanwhile not trusted. With no cursor (the first pass, or links an
-    older build had stored) every link not at `head` is rechecked once."""
+    keep its state; guidance serves such a link only once it is covered. Each link not
+    covered and not checked at `head` is rechecked from its own commit and written
+    covered, a page of the batch size per pass in key order; a link whose file does not
+    parse stays uncovered and is retried."""
     seen = link_pass.Cursor[dict[str, Any]](f"seen/{org}/{cns}", {})
     cursor = await seen.read()
     after = tuple(cursor["after"]) if cursor.get("after") else None
-    target = cursor["target"] if after else started
-    links, nxt = await store.inserted_since(
-        org,
-        cns,
-        head,
-        max(0, cursor.get("read", 0) - link_pass.STAMP_LAG_MS),
-        after=after,
-        limit=int(settings.memory_code_links_batch),
+    links, nxt = await store.uncovered(
+        org, cns, head, after=after, limit=int(settings.memory_code_links_batch)
     )
-    still, failed = await _recheck_rows(org, cns, head, files, result, links)
+    still, failed = await _recheck_rows(org, cns, head, files, result, links, cover=True)
     await _set_unparsed(org, cns, await _unparsed(org, cns) | still)
     if failed:
         result.errors.append(f"recheck {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
     if nxt:
-        await seen.write({**cursor, "target": target, "after": list(nxt)})
+        await seen.write({"after": list(nxt)})
     else:
-        await seen.write({"read": target})
+        await seen.clear()
 
 
 async def _unparsed(org: str, cns: str) -> set[str]:
@@ -1015,11 +1023,8 @@ async def _write_moves(moves: list[Move], head: str) -> None:
                 carried=int(link.carried),
                 # code not found: keep the commit it was last read at, so a later pass
                 # (or a re-hash) still has the text the link was checked against
-                checked_commit=(
-                    a["checked_commit"]
-                    if link.state in _LOST_STATES and a["checked_commit"]
-                    else head
-                ),
+                checked_commit=_checked_at(a, link.state, head),
+                covered=1,
                 checked_path=link.checked_path,
                 checked_at=naive_utc_now(),
                 **_former(a, moved_from),
@@ -1040,6 +1045,12 @@ async def _write_moves(moves: list[Move], head: str) -> None:
             )
         )
     await store.insert(store.tombstones(list(gone.values())) + rows)
+
+
+def _checked_at(a: LinkRow, state: str, head: str) -> str:
+    """The commit a link now in `state` is checked at: one not found keeps the commit it
+    was last read at."""
+    return a["checked_commit"] if state in _LOST_STATES and a["checked_commit"] else head
 
 
 def _edited(a: LinkRow, link: Link) -> bool:

@@ -72,6 +72,7 @@ class LinkRow(TypedDict):
     checked_at: datetime
     tombstoned_at: datetime | None
     version: int
+    covered: int  # a pass under the repository lease checked it, or it was inserted under one
 
 
 # the columns whose default is not their type's empty value
@@ -85,10 +86,6 @@ def _empty(hint: Any) -> Any:
 LINK_COLS: dict[str, Any] = {
     name: _DEFAULTS.get(name, _empty(hint)) for name, hint in get_type_hints(LinkRow).items()
 }
-
-
-class StampedLink(LinkRow):
-    inserted_ms: int  # ClickHouse's time (ms) the row was inserted, read only
 
 
 class PendingLink(LinkRow):
@@ -289,18 +286,17 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
 
 async def for_memories(
     org: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> list[StampedLink]:
-    """Live links of these memories, each with the time it was inserted."""
+) -> list[LinkRow]:
+    """Live links of these memories."""
     if not memory_ids:
         return []
     rows = await query_all_sliced(
         ch or _default_client(),
-        "SELECT *, toUnixTimestamp64Milli(inserted_at) AS inserted_ms "
-        f"{_LIVE} AND org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}",
+        f"SELECT * {_LIVE} AND org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}",
         {"org": org, "ids": sorted({str(i) for i in memory_ids})},
         "ids",
     )
-    return cast(list[StampedLink], _links(rows))
+    return _links(rows)
 
 
 async def for_paths(
@@ -458,42 +454,33 @@ async def _for_code(
     )
 
 
-async def clock(*, ch: _CHClient | None = None) -> int:
-    """ClickHouse's time in milliseconds, the clock that stamps `inserted_at`."""
-    rows = await (ch or _default_client()).query_all("SELECT toUnixTimestamp64Milli(now64(3)) AS t")
-    return int(rows[0]["t"])
-
-
-_UNCHECKED = (
+_UNCOVERED = (
     "{_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "
-    "AND state != 'pending' AND checked_commit != {{head:String}} "
-    "AND toUnixTimestamp64Milli(inserted_at) >= {{since:Int64}}"
+    "AND state != 'pending' AND NOT covered AND checked_commit != {{head:String}}"
 )
 
 
-async def inserted_since(
+async def uncovered(
     org: str,
     code_namespace: str,
     head: str,
-    since: int,
     *,
     after: tuple[str, ...] | None,
     limit: int,
     ch: _CHClient | None = None,
 ) -> tuple[list[LinkRow], tuple[str, ...] | None]:
-    """Up to `limit` live links not checked at `head` that were inserted at or after
-    `since` (ms), in key order after `after`, and the next page's start (None at the end)."""
+    """Up to `limit` live links no pass has covered and not checked at `head`, in key
+    order after `after`, and the next page's start (None at the end)."""
     past = f"AND {_past(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
     rows = _links(
         await (ch or _default_client()).query_all(
             "SELECT * "
-            + _UNCHECKED.format(_LIVE=_LIVE)
+            + _UNCOVERED.format(_LIVE=_LIVE)
             + f" {past}ORDER BY {_KEY} LIMIT {{lim:UInt32}}",
             params={
                 "org": org,
                 "cns": code_namespace,
                 "head": head,
-                "since": since,
                 "lim": int(limit),
                 **_past_params(after or ()),
             },

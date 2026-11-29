@@ -177,7 +177,7 @@ def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **
         "changed_since": kw.get("since", ""),
         "fingerprint_version": kw.get("version", fingerprint_version()),
         "checked_commit": kw.get("checked", "a" * 40),
-        "inserted_ms": kw.get("stamped", 0),
+        "covered": kw.get("covered", 0),
     }
 
 
@@ -306,7 +306,7 @@ async def test_code_guidance_reads_only_authorized_repository_bindings(monkeypat
         return ""
 
     async def link_cursor(name):
-        assert name in ("unparsed/o/code-a", "seen/o/code-a")
+        assert name == "unparsed/o/code-a"
         return ""
 
     monkeypatch.setattr(
@@ -332,8 +332,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     checked = indexed
     fetched = "b" * 40
     unparsed = ""
-    seen = '{"read": 5000}'
-    stamped = 0
+    covered = 0
     at_head = False
     complete_during_read = False
 
@@ -345,7 +344,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
         nonlocal checked
         if complete_during_read:
             checked = indexed
-        return [_link("m1", state=state, checked=indexed if at_head else "c" * 40, stamped=stamped)]
+        return [_link("m1", state=state, checked=indexed if at_head else "c" * 40, covered=covered)]
 
     async def all_state_many(pairs):
         assert pairs == [("o", "code-a")]
@@ -360,7 +359,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
         return checked
 
     async def link_cursor(name):
-        return seen if name.startswith("seen/") else unparsed
+        return unparsed
 
     monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
@@ -381,29 +380,27 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     unparsed = '["src/a.py"]'
     assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
     unparsed = '["src/other.py"]'
-    # a link stamped after the last finished catch-up began reading may be one no pass saw,
-    # and with no finished catch-up none is known to be seen
-    # (the cut is the read less the margin: 5000 - 2000)
-    stamped = 3000
+    # an older commit with no coverage may be a link no pass saw, however it was inserted
     assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
-    stamped = 2999
-    seen = ""
-    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
-    # without a finished catch-up, links checked at the head still count
+    covered = 1
+    assert await code_link_reads.guidance_code_states("o", [row]) == [
+        "unknown" if state == "pending" else state
+    ]
+    covered = 0
     at_head = True
     assert await code_link_reads.guidance_code_states("o", [row]) == [
         "unknown" if state == "pending" else state
     ]
     at_head = False
-    seen = '{"read": 5000}'
+    covered = 1
     # a link the writer parked behind a running pass is unknown even at the checked head
     expected = "unknown" if state == "pending" else state
     assert await code_link_reads.guidance_code_states("o", [row]) == [expected]
 
 
 async def test_guidance_judges_a_late_link_by_the_row_it_classified(monkeypatch) -> None:
-    """The catch-up rewrites a late link at the head while guidance reads it: the stamp
-    that decides coverage is on the row guidance classified, so it stays unknown."""
+    """The catch-up rewrites a late link at the head while guidance reads it: the coverage
+    that decides is on the row guidance classified, so it stays unknown."""
     from server.memory.app import code_link_reads
 
     head = "a" * 40
@@ -415,12 +412,12 @@ async def test_guidance_judges_a_late_link_by_the_row_it_classified(monkeypatch)
     async def links(org, ids):
         nonlocal reads
         reads += 1
-        # the first read sees the late link (built at another commit, stamped after the
-        # cut); a second read would see the catch-up's rewrite at the head
-        return [_link("m1", checked="c" * 40 if reads == 1 else head, stamped=4000)]
+        # the first read sees the late link (built at another commit, never covered); a
+        # second read would see the catch-up's rewrite at the head
+        return [_link("m1", checked="c" * 40 if reads == 1 else head)]
 
     async def link_cursor(name):
-        return '{"read": 5000}' if name.startswith("seen/") else ""
+        return ""
 
     async def checked_head(org, ns):
         return head
@@ -443,6 +440,56 @@ async def test_guidance_judges_a_late_link_by_the_row_it_classified(monkeypatch)
         "unknown"
     ]
     assert reads == 1
+
+
+async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_reads(
+    monkeypatch,
+) -> None:
+    """A replica that lags the checkpoint shows the link as it was before the pass that
+    advanced the head covered it; both reads ask for sequential consistency, which the
+    lagging replica cannot answer stale."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.app import code_link_reads
+
+    head = "a" * 40
+    seen_active: list[bool] = []
+
+    async def readable(org, namespaces):
+        return namespaces
+
+    async def links(org, ids):
+        seen_active.append(sequential_reads_active())
+        lagging = not sequential_reads_active()
+        return [_link("m1", checked="c" * 40, covered=0 if lagging else 1)]
+
+    async def checked_head(org, ns):
+        seen_active.append(sequential_reads_active())
+        return head
+
+    async def link_cursor(name):
+        return ""
+
+    async def all_state_many(pairs):
+        return {
+            ("o", "code-a"): {
+                "clone_head": {"value": head, "detail": "main"},
+                "git_head": {"value": head},
+            }
+        }
+
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", links)
+    monkeypatch.setattr(
+        code_link_reads.code, "repo_for_namespace", lambda *_: SimpleNamespace(git_branch="main")
+    )
+    monkeypatch.setattr(
+        code_link_reads.code, "CodeRepo", lambda: SimpleNamespace(all_state_many=all_state_many)
+    )
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "allowed")]) == ["fresh"]
+    assert seen_active == [True, True]
 
 
 @pytest.mark.asyncio
