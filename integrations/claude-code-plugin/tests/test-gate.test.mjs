@@ -997,6 +997,12 @@ test("any test run that finished since the change counts, whatever it ran and ho
     "python bin/test pkg/core",
     "python -c \"import pkg; pkg.test('pkg/solvers/tests/test_core.py')\" 2>&1 | tail -10",
     'python -c "\nimport pkg\npkg.test()\n"',
+    // The interpreter named by its path.
+    ".venv/bin/python tests/runtests.py app.test_writer",
+    "/usr/bin/python3 -W ignore tests/runtests.py -k writer",
+    "$VIRTUAL_ENV/bin/python bin/test pkg/core",
+    "/bin/bash run-tests.sh",
+    '.venv/bin/python -c "import pkg; pkg.test()"',
   ]) {
     assert.equal(testedSince(bash(command, FAILED), since), true, command);
     assert.equal(testedSince(call("PowerShell", { command }), since), true, command);
@@ -1069,6 +1075,8 @@ test("any test run that finished since the change counts, whatever it ran and ho
     "/usr/bin/test -f setup.py && echo ok",
     "[ -d src ] && /bin/test -d build",
     "./run_test.sh",
+    "/bin/bash /usr/bin/test -f setup.py",
+    "./scripts/push.sh tests/runtests.py",
     // A test function named after the inline script has ended is not called from it.
     'python -c "print(1)" && grep -n "re.test(" src/a.js',
   ]) {

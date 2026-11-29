@@ -678,17 +678,19 @@ const RUNNER = new RegExp(
 // tests/runtests.py app.tests`, `python -W ignore tests/runtests.py`,
 // `./runtests.py; echo done`, `bin/test pkg/core`), and a package's own test
 // function called inside the quotes of an inline script (`python -c "import
-// pkg; pkg.test('pkg/core')"`). `head tests/runtests.py` starts nothing,
-// `/usr/bin/test -f setup.py` and `/bin/test` are the shell's file test, and
-// `x.test(` in a command after the inline script is not in it. Only spaces
-// and tabs are read between a separator and the script, the script's path
-// 256 characters deep and the inline script 600, so a long command, one of
-// blank lines too, costs time in proportion to its length.
-const STARTED = String.raw`(?:(?:^|[;&|(])[ \t]*|(?<![\w./-])(?:python[\d.]*|sh|bash)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,8})`;
+// pkg; pkg.test('pkg/core')"`). The interpreter may be named by its path
+// (`.venv/bin/python tests/runtests.py`), as a runner of `RUNNER` may. `head
+// tests/runtests.py` starts nothing, `/usr/bin/test -f setup.py` and
+// `/bin/test` are the shell's file test, and `x.test(` in a command after the
+// inline script is not in it. Only spaces and tabs are read between a
+// separator and the script, the script's path 256 characters deep and the
+// inline script 600, so a long command, one of blank lines too, costs time in
+// proportion to its length.
+const STARTED = String.raw`(?:(?:^|[;&|(])[ \t]*|(?<![\w.-])(?:python[\d.]*|sh|bash)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,8})`;
 const ENDS = String.raw`(?=[\s;|&)]|$)`;
 const OWN_RUNNER = new RegExp(
   String.raw`${STARTED}(?!\/(?:usr\/)?bin\/test${ENDS})(?:[\w./-]{0,256}\/)?(?:run[_-]?tests(?:\.\w+)?|bin\/test)${ENDS}` +
-    String.raw`|(?<![\w./-])python[\d.]*\s+-c\s+(["'])(?:(?!\1)[\s\S]){0,600}?(?<![\w.])[A-Za-z_]\w*\.test\(`,
+    String.raw`|(?<![\w.-])python[\d.]*\s+-c\s+(["'])(?:(?!\1)[\s\S]){0,600}?(?<![\w.])[A-Za-z_]\w*\.test\(`,
   "m",
 );
 
