@@ -1,7 +1,7 @@
 // Package loom calls Loom operations over HTTP.
 //
 // Every operation is POST /v1/<op> with a JSON body. A Client binds the org,
-// namespace and agent once and sends them where the operation accepts them.
+// namespace and agent once and uses them for operations that accept caller identity.
 package loom
 
 import (

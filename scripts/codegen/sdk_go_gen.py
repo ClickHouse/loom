@@ -51,6 +51,7 @@ _INITIALISMS = frozenset(
     ).split()
 )
 _SCALARS = {"string": "string", "integer": "int64", "number": "float64", "boolean": "bool"}
+_GO_SCALARS = {*_SCALARS.values(), "uint64"}
 _RAW = "json.RawMessage"
 _REF_PREFIX = "#/$defs/"
 _HTTP_SUFFIX = "-HTTPResponse"
@@ -60,6 +61,18 @@ _HTTP_FIELDS = {
     "mirrored": {"type": "boolean"},
 }
 _IDENTITY_FIELDS = {"org", "namespace", "agent"}
+# These namespaces name the object being managed, not the caller's scope.
+_EXPLICIT_NAMESPACE_OPS = {"collection.delete", "collection.move", "namespace.delete"}
+_NO_IDENTITY_DEFAULTS = {
+    **dict.fromkeys(_EXPLICIT_NAMESPACE_OPS | {"collection.create"}, {"namespace"}),
+    "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
+}
+# conflicts.list reads and compares the memory row's ClickHouse UInt64 version.
+_UINT64_FIELDS = {
+    "ConflictsListInput": "before_version",
+    "ConflictsListOutput": "next_before_version",
+    "_ConflictRow": "version",
+}
 # Keep the existing Client.Search method and SearchHit result type.
 _GROUP_NAMES = {"search": "LoomSearch"}
 _ROOT_NAMES = {"SearchHit": "WireSearchHit"}
@@ -154,6 +167,9 @@ class WireSchema(GenerateJsonSchema):
             result.pop("required", None)
         if defaults := _factory_defaults(model):
             result["x-loom-factory-defaults"] = self.encode_default(defaults)
+        if model.__module__ == "server.memory.api.models_conflicts":
+            if field := _UINT64_FIELDS.get(model.__name__):
+                result["properties"][field]["x-loom-go-uint64"] = True
         return result
 
 
@@ -213,13 +229,14 @@ class Emitter:
             used.add(name)
             self.names[key] = name
 
-    def render(self, schema: dict[str, Any]) -> str:
+    def render(self, schema: dict[str, Any], *, unsigned: bool = False) -> str:
+        unsigned = unsigned or schema.get("x-loom-go-uint64", False)
         if "$ref" in schema:
             return self.names[_ref_key(schema["$ref"])]
         if "anyOf" in schema:
             branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
             if len(branches) == 1 and len(branches) < len(schema["anyOf"]):
-                inner = self.render(branches[0])
+                inner = self.render(branches[0], unsigned=unsigned)
                 return inner if inner == _RAW else f"*{inner}"
             return _RAW
         if schema.get("type") == "object":
@@ -227,7 +244,7 @@ class Emitter:
         if schema.get("type") == "array":
             return self._array(schema)
         if scalar := _SCALARS.get(schema.get("type")):
-            return scalar
+            return "uint64" if unsigned and scalar == "int64" else scalar
         if schema.get("type") == "null" or not schema.keys() - {
             "default",
             "description",
@@ -274,6 +291,8 @@ class Emitter:
                     go_type = f"Optional[{go_type[1:]}]"
                 elif go_type != _RAW:
                     go_type = f"*{go_type}"
+            elif key in schema.get("x-loom-go-omit-blank", ()) and go_type == "string":
+                tag += ",omitempty"
             fields.append(f'{name} {go_type} `json:"{tag}"`')
         return "struct {\n" + "\n".join(fields) + "\n}"
 
@@ -310,11 +329,18 @@ def build_sources() -> tuple[str, str]:
     )
     roots, schema = models_json_schema(models, schema_generator=WireSchema)
     definitions = schema["$defs"]
+    input_keys = {_ref_key(roots[m, mode]["$ref"]) for m, mode in models if mode == "validation"}
     responses = _http_responses(
         definitions,
         {_ref_key(roots[m, mode]["$ref"]) for m, mode in models if mode == "serialization"},
-        {_ref_key(roots[m, mode]["$ref"]) for m, mode in models if mode == "validation"},
+        input_keys,
     )
+    for key in input_keys:
+        # HTTP can fill omitted scope on single-user calls. Elsewhere a missing
+        # required scope should fail validation. Keep blank required org: HTTP
+        # resolves it from the token or plane before validating the request.
+        if omit := {"namespace", "agent"} & set(definitions[key].get("required", ())):
+            definitions[key]["x-loom-go-omit-blank"] = sorted(omit)
     public = {}
     op_types = []
     for op, suffix, model, mode in bindings:
@@ -417,17 +443,18 @@ def _client_methods(
     input_type, output_type = f"{_name(op)}Input", f"{_name(op)}Output"
     properties = schema.get("properties", {})
     required = set(schema.get("required", ()))
-    business = required - _IDENTITY_FIELDS
+    defaults = _IDENTITY_FIELDS - _NO_IDENTITY_DEFAULTS.get(op, set())
+    business = required - defaults
     positional = _POSITIONAL_DEFAULTS.get(op)
     if positional is None and len(business) == 1:
         (candidate,) = business
-        if emitter.render(properties[candidate]) in _SCALARS.values():
+        if emitter.render(properties[candidate]) in _GO_SCALARS:
             positional = candidate
 
     def assign(field: str, value: str) -> str:
         model = properties[field]
         typ = emitter.render(model)
-        if typ not in _SCALARS.values():
+        if typ not in _GO_SCALARS:
             raise ValueError(f"{op}.{field} must be a non-nullable Go scalar")
         return f"in.{_name(field)} = {'Ptr(' + value + ')' if field not in required else value}"
 
@@ -456,7 +483,14 @@ def _client_methods(
     else:
         params = f"in {input_type}"
 
-    for field in sorted(_IDENTITY_FIELDS & properties.keys()):
+    if op in _EXPLICIT_NAMESPACE_OPS:
+        doc += "\n// The namespace must be named explicitly."
+        body.append(
+            f'if err := requireNamedNamespace("{op}", in.Namespace); err != nil {{\n'
+            "return nil, err\n}"
+        )
+
+    for field in sorted(defaults & properties.keys()):
         name = _name(field)
         typ = emitter.render(properties[field])
         default = f"s.client.identity.{name}"

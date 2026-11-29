@@ -4389,9 +4389,6 @@ func (s CodeService) VerifyCitations(ctx context.Context, text string, opts ...O
 // Use WithInput to supply additional request fields.
 func (s CollectionService) Create(ctx context.Context, opts ...Option[CollectionCreateInput]) (*CollectionCreateOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == nil && s.client.identity.Namespace != "" {
-		in.Namespace = Ptr(s.client.identity.Namespace)
-	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
 	}
@@ -4400,10 +4397,12 @@ func (s CollectionService) Create(ctx context.Context, opts ...Option[Collection
 
 // Delete calls collection.delete.
 // Use WithInput to supply additional request fields.
-func (s CollectionService) Delete(ctx context.Context, opts ...Option[CollectionDeleteInput]) (*CollectionDeleteOutput, error) {
+// The namespace must be named explicitly.
+func (s CollectionService) Delete(ctx context.Context, namespace string, opts ...Option[CollectionDeleteInput]) (*CollectionDeleteOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("collection.delete", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -4423,10 +4422,12 @@ func (s CollectionService) List(ctx context.Context, opts ...Option[CollectionLi
 
 // Move calls collection.move.
 // Use WithInput to supply additional request fields.
-func (s CollectionService) Move(ctx context.Context, opts ...Option[CollectionMoveInput]) (*CollectionMoveOutput, error) {
+// The namespace must be named explicitly.
+func (s CollectionService) Move(ctx context.Context, namespace string, opts ...Option[CollectionMoveInput]) (*CollectionMoveOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("collection.move", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -6985,9 +6986,6 @@ func (s MemoryService) Unpin(ctx context.Context, memoryKey string, opts ...Opti
 func (s MemoryService) Update(ctx context.Context, memoryKey string, opts ...Option[MemoryUpdateInput]) (*MemoryUpdateOutput, error) {
 	in := applyOptions(opts)
 	in.MemoryKey = memoryKey
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
-	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -7134,10 +7132,12 @@ func (s NamespaceService) CancelRequest(ctx context.Context, opts ...Option[Name
 
 // Delete calls namespace.delete.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) Delete(ctx context.Context, opts ...Option[NamespaceDeleteInput]) (*NamespaceDeleteOutput, error) {
+// The namespace must be named explicitly.
+func (s NamespaceService) Delete(ctx context.Context, namespace string, opts ...Option[NamespaceDeleteInput]) (*NamespaceDeleteOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("namespace.delete", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org

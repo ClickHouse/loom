@@ -74,9 +74,11 @@ The `loom` package exports both.
 | One value                    | `client.Context.Pack(ctx, "What should I check before deploying?")`                |
 | Several required fields      | `client.Knowledge.Add(ctx, loom.KnowledgeAddInput{SourceURI: uri, Content: text})` |
 
-Set `Org`, `Namespace`, and `Agent` in `loom.Config`. Grouped methods use
-these values when the operation accepts them and the input does not supply
-an override. For optional fields, pass a helper such as
+Set `Org`, `Namespace`, and `Agent` in `loom.Config` to supply caller identity.
+Management methods such as `client.Collection.Delete(ctx, "col-runbooks")`
+require the target namespace as an argument. `client.Memory.Update` searches
+across agents in the namespace unless you set `MemoryUpdateInput.Agent`.
+For optional fields, pass a helper such as
 `loom.WithPackTokenBudget(800)` or `loom.WithInput(loom.ContextPackInput{Mode: loom.Ptr("debug")})`.
 `loom.Ptr(false)` sends `false`; an unset field lets the server apply its default.
 For optional nullable fields, use `loom.Some(value)` or `loom.Null[T]()`.

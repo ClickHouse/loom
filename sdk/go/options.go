@@ -2,9 +2,19 @@ package loom
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/ClickHouse/loom/sdk/go/wire"
 )
+
+func requireNamedNamespace(op, namespace string) error {
+	switch strings.TrimSpace(namespace) {
+	case "", "-", "*":
+		return fmt.Errorf("%s: namespace must be named explicitly", op)
+	}
+	return nil
+}
 
 // Option sets fields on an operation's input. Options apply in order.
 type Option[T any] func(*T)
