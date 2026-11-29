@@ -63,7 +63,10 @@ is JSON on stdin.
   call's tool whose plane the install's mode runs (**Modes**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
-  others keep theirs. Before it starts the detached process at a prompt it
+  others keep theirs. So does one still running when the wait for its answer
+  is over: a second before the launcher's own exit (twice the request bound
+  plus ten seconds), and two seconds for the file context after a read.
+  Before it starts the detached process at a prompt it
   writes the run's begin to the session's run state (**loom-run**, below),
   with the checkout lookup the scripts share. Before a tool call the host
   starts the one script wired for the tool, the shunt or the file context.
@@ -295,9 +298,11 @@ record: the run and its usage counters.
   where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes,
   one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). The block names a code tool, so the line is the code plane's:
-  silent in memory mode and in a checkout no index holds, where setup writes
-  nothing, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
+  sweep removes). The block names a code tool, so the line is printed only
+  when this session's own repository lookup found the checkout in an index:
+  silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
+  checkout with no git remote or that no index holds, when the lookup did not
+  answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
   writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes
@@ -343,10 +348,12 @@ record: the run and its usage counters.
   server did not answer: the request then lacks the id of a fork's parent
   that only the server names, so the file's next read or edit asks again.
   A read's lookups are bounded: at most three files per call, asked side by
-  side and given up after 1 s (started as a hook of its own, the script ends
-  its process by 2 s whatever hangs);
+  side and given up after 1 s (the result is held no longer than 2 s
+  whatever hangs: the script ends its process by then, and the launcher
+  stops waiting for its answer);
   40 per session; and none after three the server did not answer. A file
-  past those bounds, or whose lookup was not answered, stays unseen, so its
+  past those bounds, whose lookup was not answered, or whose answer came
+  after the launcher stopped waiting for it, stays unseen, so its
   next read or its edit asks. The block's size is the server's: rows other
   than decisions and constraints within LOOM_FILE_CONTEXT_TOKENS (300), and
   decisions and constraints whole up to the server's
@@ -432,14 +439,18 @@ record: the run and its usage counters.
   not, and neither does any unit of a source file the index could not parse. A
   unit of any other file counts: documentation, a notebook, a component file,
   SQL, shell, configuration, and source the index reads as text (Kotlin, Ruby,
-  PHP, C#, Swift). A test counts only when the request asks for tests. The hook
-  reads that as the search ranking does: from every search term (a word or a
-  part of an identifier) of a request of at most 48 terms, and from the first 16
-  of a longer one, so an issue that names a test where the fault showed does not
-  ask for tests. A test is a file under a `test`, `tests`, `__tests__`, `spec`
-  or `specs` directory or with a test-style name, so source a framework keeps in
-  a directory named `test` and design documents in a directory named `specs`
-  count only when the request asks for tests.
+  PHP, C#, Swift). A test counts only when the request asks for tests. For such
+  a request module-level code, and a unit of a source file the index could not
+  parse, count too: a pytest fixture in `conftest.py` and a CI definition
+  written as assignments are module-level code outside any test directory. The
+  hook reads whether a request asks for tests as the search ranking does: from
+  every search term (a word or a part of an identifier) of a request of at most
+  48 terms, and from the first 16 of a longer one, so an issue that names a test
+  where the fault showed does not ask for tests. A test is a file under a
+  `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style
+  name, so source a framework keeps in a directory named `test` and design
+  documents in a directory named `specs` count only when the request asks for
+  tests.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends

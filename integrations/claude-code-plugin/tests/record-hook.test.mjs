@@ -432,6 +432,47 @@ test("after a shell command one hook prints the file's memory and its tests line
   }
 });
 
+/** Environment in which a request for one of `ops` does not end at its
+ *  bound: what a script's own bounds do not cover. */
+function unboundedOp(box, ...ops) {
+  const preload = path.join(box.dir, "unbounded-op.cjs");
+  fs.writeFileSync(
+    preload,
+    `const real = globalThis.fetch;
+     const unbounded = ${JSON.stringify(ops.map((op) => `/v1/${op}`))};
+     globalThis.fetch = (url, init) =>
+       real(url, unbounded.some((op) => String(url).endsWith(op)) ? { ...init, signal: undefined } : init);\n`,
+  );
+  return { NODE_OPTIONS: `--require ${preload}` };
+}
+
+test("after a shell command the hook waits two seconds for the file's memory, and prints the tests line without it", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The server answers the tests line at once and the file's memory never.
+  const loom = await heldLoom({ replies: { "code.test_gate": TEST_GATE }, now: ["code.test_gate"] });
+  const read = (session) =>
+    payload("PostToolUse", box, { session_id: session, tool_input: { command: "cat src/a.py" } });
+  try {
+    const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file"));
+    const r = await runLauncher(["PostToolUse"], hookEnv, read("launcher"));
+    assert.equal(r.code, 0);
+    // The file context is left running and has no answer; the test gate keeps its own.
+    assert.equal(r.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
+    const tests = await runLauncher(["PostToolUse"], env(box, loom.url), read("alone"), {
+      script: path.join(root, "hooks", "loom-test-gate.mjs"),
+    });
+    assert.match(context(tests), /tests\/test_a\.py/);
+    assert.equal(context(r), context(tests));
+    loom.release();
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 /** Add a call of `name` with `input` to the session's transcript. */
 function toolCall(box, name, input) {
   const message = { id: `m-${name}`, role: "assistant", content: [{ type: "tool_use", id: `t-${name}`, name, input }] };
@@ -608,6 +649,43 @@ test("a script the launcher runs beside others reports what it throws under LOOM
   }
 });
 
+test("a script still running when its wait is over has no answer, and the one beside it keeps its own", async () => {
+  const box = sandbox();
+  const client = pathToFileURL(path.join(root, "lib", "loom-client.mjs")).href;
+  const script = (name, body) => {
+    const file = path.join(box.dir, name);
+    fs.writeFileSync(
+      file,
+      `import { runHookMain } from ${JSON.stringify(client)};\nrunHookMain(async () => { ${body} });\n`,
+    );
+    return pathToFileURL(file).href;
+  };
+  // The first waits as on a request the server never answers, far past the launcher's own exit.
+  const urls = [
+    script(
+      "loom-late.mjs",
+      'await new Promise((r) => setTimeout(r, 600000)); return { decision: "block", reason: "late" };',
+    ),
+    script("loom-answers.mjs", 'return { decision: "block", reason: "run the tests" };'),
+  ];
+  const driver = path.join(box.dir, "driver.mjs");
+  // The first script's wait is its own; the second has the launcher's. Then as the hook: print and exit.
+  fs.writeFileSync(
+    driver,
+    `import { runHooksTogether } from ${JSON.stringify(client)};
+     const answers = await runHooksTogether("{}", ${JSON.stringify(urls)}, undefined, [100]);
+     process.stdout.write(JSON.stringify(answers), () => process.exit(0));\n`,
+  );
+  try {
+    const r = await runLauncher([], env(box, "http://127.0.0.1:9"), "", { script: driver });
+    assert.equal(r.code, 0);
+    assert.deepEqual(JSON.parse(r.stdout || "null"), [null, { decision: "block", reason: "run the tests" }]);
+    assert.equal(r.stderr, "loom hook loom-late.mjs: Error: no answer within 100 ms\n");
+  } finally {
+    await removeSandbox(box);
+  }
+});
+
 test("scripts the launcher runs side by side read one parse of the payload, each into an object of its own", async () => {
   const box = sandbox();
   const client = pathToFileURL(path.join(root, "lib", "loom-client.mjs")).href;
@@ -674,6 +752,35 @@ async function slowLoom({ replies = {}, delays = {} } = {}) {
     },
   };
 }
+
+test("a file whose memory comes after the hook stopped waiting for it is asked about again at its next read", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after the two seconds the hook waits for it, while
+  // the test gate still holds the process for its own answer.
+  const delays = { "memory.for_file": 2300, "code.test_gate": 2800 };
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE, "code.test_gate": TEST_GATE }, delays });
+  const read = payload("PostToolUse", box, { session_id: "late", tool_input: { command: "cat src/a.py" } });
+  try {
+    const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file", "code.test_gate"));
+    const late = await runLauncher(["PostToolUse"], hookEnv, read);
+    assert.equal(late.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
+    assert.match(context(late), /tests\/test_a\.py/);
+    assert.doesNotMatch(context(late), /f stays pure/);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    // The session was not shown the memory, so the file is not one it has seen.
+    delays["memory.for_file"] = 0;
+    const next = await runLauncher(["PostToolUse"], env(box, loom.url), read, {
+      script: path.join(root, "hooks", "loom-file-context.mjs"),
+    });
+    assert.equal(next.stderr, "");
+    assert.match(next.stdout, /f stays pure/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
 
 test("the recall has the request bound: one that answers after the pointers' bound still arrives", async () => {
   const box = sandbox();

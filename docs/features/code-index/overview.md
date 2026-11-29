@@ -128,7 +128,7 @@ the [configuration reference](../../reference/configuration.md#code).
 A file's language comes from `treesitter.lang_for_path` (C/C++, Python, shell, SQL,
 docs, config), then `lang_detect.LANG_BY_EXTENSION` for the lane languages, then
 shebangs and shell detection. "Edges" are what `code.callers` / `code.callees` walk.
-`code.impact` adds mapped tests and co-change partners, so a language without call edges
+`code.impact` adds linked tests and co-change partners, so a language without call edges
 still gets file-level impact.
 
 | Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                               | Compiler tier     |

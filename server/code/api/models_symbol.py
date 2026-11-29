@@ -598,13 +598,18 @@ class CodeImpactOutput(_LessonsOut):
     # carries `via: "registration"` — the seed is reached through a
     # registry; the key is absent otherwise.
     impacted_symbols: list[dict[str, Any]]
-    # Tests the test map ties to the seed and impacted paths:
-    # {test_path, src_path, confidence}.
+    # The test files code.test_gate lists for the same change at its default depth (2,
+    # whatever `depth` the radius is walked at), at most 30, strongest evidence first:
+    # each row as a code.test_gate `tests` row ({test_path, why, evidence,
+    # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
+    # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
+    # definition; a test-map row of a seed or impacted path is `why: "test_map"`
+    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
     co_change_files: list[dict[str, Any]]
-    # impacted/50 + tests/40, capped at 1. Kept for its consumers; as a
+    # impacted/50 + test-map rows/40, capped at 1. Kept for its consumers; as a
     # predictor of a revert or fix PR it is weak (within noise in a
     # calibration replay).
     blast_radius_score: float = 0.0

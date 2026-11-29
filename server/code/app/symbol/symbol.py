@@ -54,6 +54,7 @@ from server.code.app.symbol.resolve import (
     near_misses,
     symbol_body,
 )
+from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.domain.lesson import code_lessons
 from server.code.store.index import CodeRepo
@@ -430,6 +431,11 @@ async def _enrichment(
     ready_examples: list[dict[str, Any]] = []
 
     async def examples_for_definition() -> list[dict[str, Any]]:
+        mirrors: dict[str, list[str]] = (
+            await code_enrich.bounded(mirror_tests(repo, org, ns, paths, limit=None), {})
+            if input.test_examples_only
+            else {}
+        )
         callers = code_enrich.usage_examples(
             repo,
             org,
@@ -439,6 +445,7 @@ async def _enrichment(
             tests_only=input.test_examples_only,
             ready=ready_examples,
             related_names=related_test_names,
+            mirror_paths=list(dict.fromkeys(p for tests in mirrors.values() for p in tests)),
         )
         if not (input.test_examples_only and _uses_brief.single_declaration(head)):
             return await callers
@@ -508,11 +515,34 @@ async def _enrichment(
             out.update(
                 await code_enrich.bounded(_owner_context(repo, org, ns, input, head[0], out), {})
             )
+    if for_edit and input.test_examples_only and examples is not None and not out["examples"]:
+        with code_span("enrich.test_links"):
+            out.update(await code_enrich.bounded(_test_links(repo, org, ns, head[0]), {}))
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
         out["lessons"] = fit_symbol_lessons(out["lessons"])
     return out
+
+
+# Test files named beside a definition with no test call site.
+# not a setting: the block stands in for the example list and has its length
+_LINK_ROWS = 3
+
+
+async def _test_links(
+    repo: CodeRepo, org: str, ns: str, definition: dict[str, Any]
+) -> dict[str, Any]:
+    """`tests` and `test_link_state` of a definition with no test call site to show: what
+    code.test_gate answers for an edit of it, so the two ops agree. {} for a definition in
+    a test file."""
+    gate = await definition_gate(repo, org, ns, [definition], depth=LINK_DEPTH, limit=_LINK_ROWS)
+    state = next(iter(gate.states.values()), "")
+    if not state:
+        return {}
+    keys = ("test_path", "why", "evidence", "hop", "run")
+    rows = [{k: t[k] for k in keys if t.get(k) not in (None, "")} for t in gate.tests]
+    return {"tests": rows, "test_link_state": state}
 
 
 def _apply_enrichment(units: list[Any], enrichment: dict[str, Any]) -> None:

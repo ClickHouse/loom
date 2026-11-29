@@ -1593,7 +1593,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.impact": (
         "Blast radius of changing a symbol: reverse edges (depth<=2), the "
-        "tests mapped to the impacted files, and files that historically "
+        "tests linked to it, each with the evidence in `why`, "
+        "and files that historically "
         "co-change with it in merged PRs. `epistemic` ('exact' | "
         "'lower_bound' + `causes`) says whether the radius is the whole "
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
@@ -2186,7 +2187,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.
     "code.impact": (
-        "Change impact for a symbol or diff: callers up to two hops, mapped tests, "
+        "Change impact for a symbol or diff: callers up to two hops, linked tests, "
         "and files that co-change. `epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR."

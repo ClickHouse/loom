@@ -8,9 +8,10 @@
 // The scripts whose answer the host does wait for (a prompt's two lookups,
 // the context and the tests line after a tool call, the gates at Stop) run
 // in the hook itself, side by side, and what they answer goes to the host as
-// one answer. Of those it starts only the ones wired for the call's tool
-// whose plane the install's mode runs: where none is, the hook loads no
-// script.
+// one answer: what has come when the wait for each is over, so one that is
+// still running then has no answer and the others keep theirs. Of those it
+// starts only the ones wired for the call's tool whose plane the install's
+// mode runs: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -80,14 +81,17 @@ const RECORDED_IN_HOOK = new Set(["PreCompact", "SessionEnd"]);
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
  *  hook of its own, read as Claude Code reads one (names take the whole tool
  *  name, an expression any part of it); `planes` are the planes the script
- *  needs, every one of them. */
+ *  needs, every one of them; `waitMs` is how long its answer is waited for
+ *  where that is less than the launcher's own wait (`runHooksTogether`). */
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"] },
     { script: "loom-prompt-recall", planes: ["memory"] },
   ],
   PostToolUse: [
-    { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"] },
+    // A read's result is held no longer than the script holds it as a hook of
+    // its own (its READ_EXIT_MS).
+    { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
     { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
     { script: "loom-test-gate", tools: "Bash|PowerShell", planes: ["code"] },
@@ -105,20 +109,25 @@ export function matchesTool(tools, toolName) {
   return new RegExp(tools).test(toolName);
 }
 
-/** The scripts of `event` the host waits for on `payload`, in this mode. A
+/** The rows of `event` the host waits for on `payload`, in this mode. A
  *  payload that names no tool starts no script wired for one. */
-export function waitedScripts(event, payload, env = process.env) {
+function waitedRows(event, payload, env = process.env) {
   return (WAITED[event] || [])
     .filter((row) => row.planes.every((plane) => planeEnabled(plane, env)))
-    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""))
-    .map((row) => row.script);
+    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""));
 }
 
-function run(raw, names, payload) {
+/** The scripts of those rows. */
+export function waitedScripts(event, payload, env = process.env) {
+  return waitedRows(event, payload, env).map((row) => row.script);
+}
+
+function run(raw, names, payload, waits) {
   return runHooksTogether(
     raw,
     names.map((name) => new URL(`./${name}.mjs`, import.meta.url).href),
     payload,
+    waits,
   );
 }
 
@@ -160,8 +169,10 @@ async function hook(script, event, client) {
   // and the scripts it runs read it too.
   const payload = parsePayload(raw);
   // Started first: they share what the hook looks up about the checkout below.
-  const names = waitedScripts(event, payload);
-  const waited = names.length ? run(raw, names, payload) : null;
+  const rows = waitedRows(event, payload);
+  const names = rows.map((row) => row.script);
+  const waits = rows.map((row) => row.waitMs);
+  const waited = names.length ? run(raw, names, payload, waits) : null;
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
   if (agentMode() || resolveToken()) {

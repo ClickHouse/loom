@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _gather_batched, _hex
 
@@ -854,6 +855,51 @@ class FilesMixin(CodeRepoBase):
             """,
             {"org": org, "ns": ns, "stems": wanted, "limit": limit},
         )
+
+    async def test_paths_named(
+        self, org: str, ns: str, stems: list[str], *, limit: int = 2000
+    ) -> list[str]:
+        """Live Python test paths whose file name or a directory carries one of `stems`
+        (lowercase module names, at most 50): the candidates `mirror_test_paths` ranks,
+        which decides. A file's name is read as it is, without its `test_` prefix and
+        without its `_test` / `_tests` suffix, each without leading underscores; a
+        directory matches as `<stem>`, `<stem>_tests` or `test_<stem>`. Files that carry
+        a stem in their name come first, so a stem many directories hold cannot cut them
+        out of `limit`. One key-range read over loom.code_files (one row per file), no
+        chunk bodies."""
+        wanted = sorted({str(s) for s in stems if s})[:50]
+        if not wanted:
+            return []
+        rows = await self._ch.query_all(
+            """
+            SELECT path,
+                   lower(replaceRegexpOne(splitByChar('/', path)[-1], '\\.py$', '')) AS stem,
+                   hasAny(
+                       arrayMap(
+                           n -> trim(LEADING '_' FROM n),
+                           [stem,
+                            replaceRegexpOne(stem, '^test_', ''),
+                            replaceRegexpOne(stem, '_tests?$', '')]),
+                       {stems:Array(String)}) AS named
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL
+              AND endsWith(path, '.py') AND match(path, {test_path_pattern:String})
+              AND (named
+                   OR hasAny(arrayPopBack(splitByChar('/', lower(path))), {dirs:Array(String)}))
+            ORDER BY named DESC, path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "stems": wanted,
+                "dirs": [d for s in wanted for d in (s, f"{s}_tests", f"test_{s}")],
+                "test_path_pattern": TEST_PATH_PATTERN,
+                "limit": int(limit),
+            },
+        )
+        return [str(r["path"]) for r in rows]
 
     async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Which of `paths` the index holds live — a membership check on the

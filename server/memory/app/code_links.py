@@ -42,6 +42,7 @@ from server.memory.app.code_link_reads import (
     inputs_now,
     memory_inputs,
 )
+from server.memory.domain import fix_record
 from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
@@ -283,7 +284,7 @@ async def _link(
     refs = sorted({str(f) for r in memories for f in r.get("files") or []})
     paths = await code.live_paths(org, cns, refs) if refs else {}
     # Name matching also runs here when a pending pre-index marker is relinked.
-    plans = await asyncio.to_thread(_memory_plans, memories, named, by_name, paths)
+    plans = await asyncio.to_thread(_memory_plans, memories, named, by_name, paths, existing)
     rows: list[LinkRow] = []
     gone: list[LinkRow] = []
     for r, (links, waiting, complete) in zip(memories, plans, strict=True):
@@ -462,11 +463,29 @@ def _memory_plans(
     named: dict[str, list[Mention]],
     by_name: dict[str, list[Definition]],
     paths: dict[str, str],
+    existing: dict[str, list[LinkRow]],
 ) -> list[tuple[list[Definition], list[str], bool]]:
     return [
-        _plan(named[r["mid"]], by_name, [str(f) for f in r.get("files") or []], paths)
+        _plan(
+            named[r["mid"]],
+            by_name,
+            [str(f) for f in r.get("files") or []],
+            paths,
+            waits=_waits(r, existing.get(r["mid"], [])),
+        )
         for r in memories
     ]
+
+
+def _waits(memory: dict[str, Any], links: list[LinkRow]) -> frozenset[str]:
+    """The names of a fix record that wait for trunk to hold the record's change
+    (`fix_record.waiting_names`), but for those `links` link already: a record rewritten
+    after its change landed is linked like any rewritten memory."""
+    names = fix_record.waiting_names(memory.get("tags") or [], link_pass.text_of(memory["value"]))
+    linked = [a for a in links if a["path"] and a["qualified_name"]]
+    return frozenset(
+        n for n in names if not any(names_symbol(n, a["qualified_name"], a["path"]) for a in linked)
+    )
 
 
 def _plan(
@@ -474,15 +493,21 @@ def _plan(
     by_name: dict[str, list[Definition]],
     files: list[str],
     paths: dict[str, str],
+    *,
+    waits: frozenset[str] = frozenset(),
 ) -> tuple[list[Definition], list[str], bool]:
     """(links, pending names, complete) for one memory, from the candidates `by_name`
     holds under their bare names: each name that resolves to one target, each named file
-    that holds none of them, the qualified names trunk does not define yet; `complete`
-    is False when the caps cut any of them."""
+    that holds none of them, the qualified names trunk does not define yet and the
+    names in `waits`, which wait whatever trunk defines (`_waits`); `complete` is False
+    when the caps cut any of them."""
     found: dict[tuple[str, str], Definition] = {}
     waiting: list[str] = []
     cut = len(names) > _MAX_MENTIONS
     for m in names[:_MAX_MENTIONS]:
+        if m.name in waits:
+            waiting.append(m.name)
+            continue
         same = by_name.get(bare_name(m.name), [])
         d = resolve(m.name, same, files, in_prose=m.in_prose)
         if d is not None:
