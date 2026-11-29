@@ -31,6 +31,7 @@ const hit = (key: string, rank_score: number, extra: Partial<SearchHit> = {}): S
   rank_score,
   confidence: 1,
   score_components: { semantic: 0.6, entity_ann_boost_effective: 0.06 },
+  version_text: "v1",
   ...extra,
 });
 
@@ -45,6 +46,7 @@ const entry = (memory_key: string): MemoryListEntry => ({
   tags: [],
   agent: "claude-code",
   value: `value of ${memory_key}`,
+  version_text: "v1",
 });
 
 async function score(text = "deploy") {

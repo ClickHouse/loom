@@ -503,7 +503,7 @@ export function RecallLab() {
         const kw = await listMemories(identity, KEYWORD_PAGE, {
           contains: q,
           // `sensitivity` comes with every entry; naming it would 422 on an older replica
-          fields: ["memory_key", "memory_type", "value", "agent", "user_id", "session_id"],
+          fields: ["memory_key", "memory_type", "value", "agent", "user_id", "session_id", "version_text"],
           previewChars: 200,
           signal: ac.signal,
         }).catch(() => null);
@@ -529,11 +529,34 @@ export function RecallLab() {
         const order = keywordThenRanked([...keyword.keys()], [...ranked.keys()]);
         setRowsQuery(q);
         setRows(
-          order.flatMap((id) => {
+          order.flatMap((id): RecallRow | RecallRow[] => {
             const hit = ranked.get(id);
             const entry = keyword.get(id);
             const row = hit ?? entry;
             if (!row) return [];
+            // A named hit joins the keyword row that holds it only at the same, known revision.
+            if (hit && entry && !(entry.version_text && entry.version_text === hit.version_text)) {
+              return [
+                {
+                  id,
+                  key: entry.memory_key,
+                  text: entry.sensitivity === "high" ? SENSITIVE_LABEL : previewValue(entry.value),
+                  memoryType: entry.memory_type ?? "",
+                  keyword: true,
+                  writer: entry,
+                  version: entry.version_text,
+                },
+                {
+                  id: `${id}:ranked`,
+                  key: hit.memory_key,
+                  text: hit.content_excerpt ?? "",
+                  memoryType: hit.memory_type ?? "",
+                  keyword: false,
+                  writer: hit,
+                  hit,
+                },
+              ];
+            }
             return {
               id,
               key: row.memory_key,
@@ -564,7 +587,7 @@ export function RecallLab() {
               // The keyword row that holds the hit's revision gains its score and evidence; a row
               // showing another revision stays as it is, and the hit keeps its own row and text.
               const held = cur.find((x) => x.id === named);
-              if (held && held.version === mine.hit?.version_text)
+              if (held?.version && held.version === mine.hit?.version_text)
                 return cur.filter((x) => x.id !== id).map((x) => (x.id === named ? { ...x, hit: mine.hit } : x));
               const rowId = held ? id : named;
               return cur.map((x) => (x.id === id ? { ...x, id: rowId, writer: { ...x.writer, ...writer } } : x));

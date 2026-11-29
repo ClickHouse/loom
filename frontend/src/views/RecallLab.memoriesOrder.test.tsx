@@ -24,6 +24,7 @@ const entry = (memory_key: string): MemoryListEntry => ({
   user_id: "-",
   session_id: "-",
   value: `value of ${memory_key}`,
+  version_text: "v1",
 });
 
 const hit = (memory_key: string, rank_score: number): SearchHit => ({
@@ -38,6 +39,7 @@ const hit = (memory_key: string, rank_score: number): SearchHit => ({
   user_id: "-",
   session_id: "-",
   score_components: { semantic: 0.6 },
+  version_text: "v1",
 });
 
 vi.mock("../api", async (importOriginal) => {
@@ -168,6 +170,41 @@ describe("Recall Lab and the Memories list", () => {
     await waitFor(() => expect(screen.getByText("Azure cache uses provider A")).toBeTruthy());
     expect(screen.getAllByText("older_azure")).toHaveLength(2);
     expect(screen.getAllByText("0.900")).toHaveLength(1); // the score stays on the ranked hit's own row
+  });
+
+  it.each([
+    ["the keyword row", { version_text: undefined }, {}],
+    ["the hit", {}, { version_text: undefined }],
+    ["both", { version_text: undefined }, { version_text: undefined }],
+  ])("does not merge a legacy hit when the revision is missing on %s", async (_n, mine, theirs) => {
+    const held = { ...entry("older_azure"), user_id: "u", session_id: "s", ...mine };
+    const page = { entries: [held], total: 1, today: 0, truncated: false };
+    vi.mocked(listMemories).mockResolvedValueOnce(page);
+    vi.mocked(listMemories).mockResolvedValueOnce(page);
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [{ ...hit("older_azure", 0.9), user_id: undefined, session_id: undefined, ...theirs }],
+      embedding_model: "m",
+    });
+    useStore.setState({ view: "recall" });
+    render(<RecallLab />);
+    await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
+    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2), { timeout: 3000 });
+  });
+
+  it("does not merge a named-writer hit that holds another revision", async () => {
+    const held = { ...entry("older_azure"), version_text: "v2" };
+    held.value = "Azure cache uses provider B";
+    vi.mocked(listMemories).mockResolvedValueOnce({ entries: [held], total: 1, today: 0, truncated: false });
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [{ ...hit("older_azure", 0.9), content_excerpt: "Azure cache uses provider A", version_text: "v1" }],
+      embedding_model: "m",
+    });
+    useStore.setState({ view: "recall" });
+    render(<RecallLab />);
+    await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
+    await screen.findByText("Azure cache uses provider B", {}, { timeout: 3000 });
+    expect(screen.getByText("Azure cache uses provider A")).toBeTruthy();
+    expect(screen.getAllByText("older_azure")).toHaveLength(2);
   });
 
   it("keeps a legacy hit that another writer's row of the same key holds", async () => {
