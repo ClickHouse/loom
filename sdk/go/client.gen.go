@@ -4981,11 +4981,12 @@ func (s ErasureService) Status(ctx context.Context, erasureID string, opts ...Op
 
 // Clear calls extraction_policy.clear.
 // Use WithInput to supply additional request fields.
+// Scope "namespace" requires the target namespace in the input.
 func (s ExtractionPolicyService) Clear(ctx context.Context, scope string, opts ...Option[ExtractionPolicyClearInput]) (*ExtractionPolicyClearOutput, error) {
 	in := applyOptions(opts)
 	in.Scope = scope
-	if in.Namespace == nil && s.client.identity.Namespace != "" {
-		in.Namespace = Ptr(s.client.identity.Namespace)
+	if err := requirePolicyNamespace("extraction_policy.clear", in.Scope, in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -4995,11 +4996,12 @@ func (s ExtractionPolicyService) Clear(ctx context.Context, scope string, opts .
 
 // Get calls extraction_policy.get.
 // Use WithInput to supply additional request fields.
+// Scope "namespace" requires the target namespace in the input.
 func (s ExtractionPolicyService) Get(ctx context.Context, scope string, opts ...Option[ExtractionPolicyGetInput]) (*ExtractionPolicyGetOutput, error) {
 	in := applyOptions(opts)
 	in.Scope = scope
-	if in.Namespace == nil && s.client.identity.Namespace != "" {
-		in.Namespace = Ptr(s.client.identity.Namespace)
+	if err := requirePolicyNamespace("extraction_policy.get", in.Scope, in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -5008,9 +5010,10 @@ func (s ExtractionPolicyService) Get(ctx context.Context, scope string, opts ...
 }
 
 // Set calls extraction_policy.set.
+// Scope "namespace" requires the target namespace in the input.
 func (s ExtractionPolicyService) Set(ctx context.Context, in ExtractionPolicySetInput) (*ExtractionPolicySetOutput, error) {
-	if in.Namespace == nil && s.client.identity.Namespace != "" {
-		in.Namespace = Ptr(s.client.identity.Namespace)
+	if err := requirePolicyNamespace("extraction_policy.set", in.Scope, in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -7119,10 +7122,12 @@ func (s NamespaceService) Browse(ctx context.Context, opts ...Option[NamespaceBr
 
 // CancelRequest calls namespace.cancel_request.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) CancelRequest(ctx context.Context, opts ...Option[NamespaceCancelRequestInput]) (*NamespaceCancelRequestOutput, error) {
+// The namespace must be named explicitly.
+func (s NamespaceService) CancelRequest(ctx context.Context, namespace string, opts ...Option[NamespaceCancelRequestInput]) (*NamespaceCancelRequestOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("namespace.cancel_request", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -7210,10 +7215,12 @@ func (s NamespaceService) Inventory(ctx context.Context, opts ...Option[Namespac
 
 // Join calls namespace.join.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) Join(ctx context.Context, opts ...Option[NamespaceJoinInput]) (*NamespaceJoinOutput, error) {
+// The namespace must be named explicitly.
+func (s NamespaceService) Join(ctx context.Context, namespace string, opts ...Option[NamespaceJoinInput]) (*NamespaceJoinOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("namespace.join", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -7223,10 +7230,12 @@ func (s NamespaceService) Join(ctx context.Context, opts ...Option[NamespaceJoin
 
 // Leave calls namespace.leave.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) Leave(ctx context.Context, opts ...Option[NamespaceLeaveInput]) (*NamespaceLeaveOutput, error) {
+// The namespace must be named explicitly.
+func (s NamespaceService) Leave(ctx context.Context, namespace string, opts ...Option[NamespaceLeaveInput]) (*NamespaceLeaveOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("namespace.leave", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -7282,10 +7291,12 @@ func (s NamespaceService) ListOntology(ctx context.Context, opts ...Option[Names
 
 // MarkSeen calls namespace.mark_seen.
 // Use WithInput to supply additional request fields.
-func (s NamespaceService) MarkSeen(ctx context.Context, opts ...Option[NamespaceMarkSeenInput]) (*NamespaceMarkSeenOutput, error) {
+// The namespace must be named explicitly.
+func (s NamespaceService) MarkSeen(ctx context.Context, namespace string, opts ...Option[NamespaceMarkSeenInput]) (*NamespaceMarkSeenOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("namespace.mark_seen", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
@@ -7294,12 +7305,10 @@ func (s NamespaceService) MarkSeen(ctx context.Context, opts ...Option[Namespace
 }
 
 // Register calls namespace.register.
-// Use WithInput to supply additional request fields.
-func (s NamespaceService) Register(ctx context.Context, ownerEmail string, opts ...Option[NamespaceRegisterInput]) (*NamespaceRegisterOutput, error) {
-	in := applyOptions(opts)
-	in.OwnerEmail = ownerEmail
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+// The namespace must be named explicitly.
+func (s NamespaceService) Register(ctx context.Context, in NamespaceRegisterInput) (*NamespaceRegisterOutput, error) {
+	if err := requireNamedNamespace("namespace.register", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org

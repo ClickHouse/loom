@@ -62,9 +62,25 @@ _HTTP_FIELDS = {
 }
 _IDENTITY_FIELDS = {"org", "namespace", "agent"}
 # These namespaces name the object being managed, not the caller's scope.
-_EXPLICIT_NAMESPACE_OPS = {"collection.delete", "collection.move", "namespace.delete"}
+_EXPLICIT_NAMESPACE_OPS = {
+    "collection.delete",
+    "collection.move",
+    "namespace.cancel_request",
+    "namespace.delete",
+    "namespace.join",
+    "namespace.leave",
+    "namespace.mark_seen",
+    "namespace.register",
+}
+_POLICY_NAMESPACE_OPS = {
+    "extraction_policy.clear",
+    "extraction_policy.get",
+    "extraction_policy.set",
+}
 _NO_IDENTITY_DEFAULTS = {
-    **dict.fromkeys(_EXPLICIT_NAMESPACE_OPS | {"collection.create"}, {"namespace"}),
+    **dict.fromkeys(
+        _EXPLICIT_NAMESPACE_OPS | _POLICY_NAMESPACE_OPS | {"collection.create"}, {"namespace"}
+    ),
     "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
 }
 # conflicts.list reads and compares the memory row's ClickHouse UInt64 version.
@@ -291,8 +307,6 @@ class Emitter:
                     go_type = f"Optional[{go_type[1:]}]"
                 elif go_type != _RAW:
                     go_type = f"*{go_type}"
-            elif key in schema.get("x-loom-go-omit-blank", ()) and go_type == "string":
-                tag += ",omitempty"
             fields.append(f'{name} {go_type} `json:"{tag}"`')
         return "struct {\n" + "\n".join(fields) + "\n}"
 
@@ -335,12 +349,6 @@ def build_sources() -> tuple[str, str]:
         {_ref_key(roots[m, mode]["$ref"]) for m, mode in models if mode == "serialization"},
         input_keys,
     )
-    for key in input_keys:
-        # HTTP can fill omitted scope on single-user calls. Elsewhere a missing
-        # required scope should fail validation. Keep blank required org: HTTP
-        # resolves it from the token or plane before validating the request.
-        if omit := {"namespace", "agent"} & set(definitions[key].get("required", ())):
-            definitions[key]["x-loom-go-omit-blank"] = sorted(omit)
     public = {}
     op_types = []
     for op, suffix, model, mode in bindings:
@@ -487,6 +495,12 @@ def _client_methods(
         doc += "\n// The namespace must be named explicitly."
         body.append(
             f'if err := requireNamedNamespace("{op}", in.Namespace); err != nil {{\n'
+            "return nil, err\n}"
+        )
+    elif op in _POLICY_NAMESPACE_OPS:
+        doc += '\n// Scope "namespace" requires the target namespace in the input.'
+        body.append(
+            f'if err := requirePolicyNamespace("{op}", in.Scope, in.Namespace); err != nil {{\n'
             "return nil, err\n}"
         )
 

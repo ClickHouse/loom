@@ -16,6 +16,16 @@ func requireNamedNamespace(op, namespace string) error {
 	return nil
 }
 
+func requirePolicyNamespace(op, scope string, namespace *string) error {
+	if scope != "namespace" {
+		return nil
+	}
+	if namespace == nil {
+		return requireNamedNamespace(op, "")
+	}
+	return requireNamedNamespace(op, *namespace)
+}
+
 // Option sets fields on an operation's input. Options apply in order.
 type Option[T any] func(*T)
 

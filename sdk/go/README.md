@@ -76,7 +76,7 @@ The `loom` package exports both.
 
 Set `Org`, `Namespace`, and `Agent` in `loom.Config` to supply caller identity.
 Management methods such as `client.Collection.Delete(ctx, "col-runbooks")`
-require the target namespace as an argument. `client.Memory.Update` searches
+require an explicit target namespace. `client.Memory.Update` searches
 across agents in the namespace unless you set `MemoryUpdateInput.Agent`.
 For optional fields, pass a helper such as
 `loom.WithPackTokenBudget(800)` or `loom.WithInput(loom.ContextPackInput{Mode: loom.Ptr("debug")})`.

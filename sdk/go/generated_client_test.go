@@ -66,13 +66,58 @@ func TestMemoryUpdateUsesOnlyAnExplicitAgentFilter(t *testing.T) {
 	}
 }
 
-func TestGroupedMethodOmitsBlankScopeButKeepsOrgResolution(t *testing.T) {
+func TestGroupedMethodKeepsRequiredIdentityForServerValidation(t *testing.T) {
 	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
-	_, err := New(Config{BaseURL: srv.URL}).Context.Pack(context.Background(), "deploy")
+	_, err := New(Config{BaseURL: srv.URL, Namespace: "support"}).
+		Context.Pack(context.Background(), "deploy")
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertBody(t, rec, map[string]any{"org": "", "query": "deploy"})
+	assertBody(t, rec, map[string]any{"org": "", "namespace": "support", "agent": "", "query": "deploy"})
+}
+
+func TestGroupedMethodOmitsBlankOptionalIdentity(t *testing.T) {
+	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+	_, err := New(Config{BaseURL: srv.URL}).Learnings.Quality(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBody(t, rec, map[string]any{"org": ""})
+}
+
+func TestExtractionPolicyDoesNotDefaultTargetNamespace(t *testing.T) {
+	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+	c := newClient(srv)
+	ctx := context.Background()
+	if _, err := c.ExtractionPolicy.Clear(ctx, "namespace"); err == nil || rec.path != "" {
+		t.Fatalf("targetless policy clear: error = %v, request = %v", err, rec.body)
+	}
+	if _, err := c.ExtractionPolicy.Clear(ctx, "org"); err != nil {
+		t.Fatal(err)
+	}
+	assertBody(t, rec, map[string]any{"org": "acme", "scope": "org"})
+	if _, err := c.ExtractionPolicy.Clear(ctx, "namespace",
+		WithInput(ExtractionPolicyClearInput{Namespace: Ptr("ops")})); err != nil {
+		t.Fatal(err)
+	}
+	assertBody(t, rec, map[string]any{"org": "acme", "scope": "namespace", "namespace": "ops"})
+}
+
+func TestNamespaceRegisterRequiresExplicitNamespace(t *testing.T) {
+	srv, rec := fakeServer(t, http.StatusOK, `{}`, nil)
+	c := newClient(srv)
+	ctx := context.Background()
+	in := NamespaceRegisterInput{OwnerEmail: "owner@example.com"}
+	if _, err := c.Namespace.Register(ctx, in); err == nil || rec.path != "" {
+		t.Fatalf("targetless registration: error = %v, request = %v", err, rec.body)
+	}
+	in.Namespace = "ops"
+	if _, err := c.Namespace.Register(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	assertBody(t, rec, map[string]any{
+		"org": "acme", "namespace": "ops", "owner_email": "owner@example.com",
+	})
 }
 
 func TestConflictsListRoundTripsUnsignedCursor(t *testing.T) {
