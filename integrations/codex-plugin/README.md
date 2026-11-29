@@ -71,9 +71,10 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 `~/.codex/config.toml`, or `loom install --client codex`).
 
 Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
-writes a short block into `AGENTS.md` naming `loom_code_search` as the first
-code lookup. Without that block the agent rarely searches the index. It
-writes nothing under `LOOM_MODE=memory` or in a checkout no index holds.
+writes a short block into `AGENTS.md`: Loom's pointers arrive with a prompt,
+and `loom_code_search` is for a task they do not cover. Without that block
+the agent rarely searches the index. It writes nothing under
+`LOOM_MODE=memory` or in a checkout no index holds.
 
 ## What differs from the Claude Code build
 

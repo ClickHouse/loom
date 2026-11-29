@@ -38,25 +38,31 @@ const words = (block) =>
 
 const BLOCK = instructionBlock();
 
-test("the block names the code search as the first lookup, stays short and promises nothing", () => {
-  // The call comes first, and knowing the answer already is no exception.
-  assert.match(
+test("the block says where the index's answer is and asks for no first call", () => {
+  // The whole text: every request of a session re-reads it.
+  assert.equal(
     BLOCK,
-    /make `loom_code_search` \(the task as `query`\) your first code lookup, before any search or file read, also when you already know the file or symbol/,
+    [
+      "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->",
+      "",
+      "## Loom",
+      "",
+      "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.",
+      "- Call `loom_code_search` only when none came or none fits the task.",
+      "- The index holds committed code: check what it returns against the files.",
+      "",
+      "<!-- loom:end -->",
+    ].join("\n"),
   );
-  // The hooks put Loom's memory in the session: the block asks for no second fetch of it.
-  assert.doesNotMatch(BLOCK, /loom_context_pack|memory/);
-  // When not to use Loom: working-copy changes and files outside the index.
-  assert.match(BLOCK, /use your own tools for working-copy changes and files it lacks/);
-  // Every request re-reads the block.
-  assert.ok(words(BLOCK) < 120, `${words(BLOCK)} words`);
-  assert.match(BLOCK, /not a complete or current account/);
-  assert.match(BLOCK, /If a Loom call fails or returns nothing useful, continue without it\./);
+  assert.equal(words(BLOCK), 46);
+  // What the model is sent: Claude Code drops the two marker comments.
+  assert.equal(Buffer.byteLength(BLOCK.split("\n").slice(2, -2).join("\n")), 269);
+  // The prompt hook already searched the index with the prompt: no line asks for a
+  // call before the agent's own lookups, and none for a second fetch of memory.
+  assert.doesNotMatch(BLOCK, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
   // Stated as facts and triggers: no command in capitals, no ban on the agent's own tools.
   assert.doesNotMatch(BLOCK, /\b(MUST|ALWAYS|NEVER|IMPORTANT|DO NOT)\b/);
   assert.doesNotMatch(BLOCK, /instead of|do not (use|grep|read)|never (use|grep|read)/i);
-  assert.match(BLOCK, /^<!-- loom:start [^>]*-->\n\n## Loom\n\n/);
-  assert.match(BLOCK, /\n\n<!-- loom:end -->$/);
 });
 
 /** A block as an older plugin worded it. */
@@ -104,7 +110,7 @@ test("blockState tells the current block from an older one and from none", () =>
   assert.equal(blockState(withBlock("# Rules\n", BLOCK)), "current");
   assert.equal(blockState(withBlock("# Rules\n", OLD)), "outdated");
   // A formatter that re-wraps the lines has not changed the block.
-  const wrapped = withBlock("# Rules\n", BLOCK).replace(/ (before|also|your) /g, "\n  $1 ");
+  const wrapped = withBlock("# Rules\n", BLOCK).replace(/ (sends|only|check) /g, "\n  $1 ");
   assert.notEqual(wrapped, withBlock("# Rules\n", BLOCK));
   assert.equal(blockState(wrapped), "current");
 });
@@ -203,6 +209,33 @@ test("applyInstructions creates, leaves, updates and removes; a file it emptied 
   assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n`);
   applyInstructions(root, { ...opts, remove: true });
   assert.equal(fs.readFileSync(file, "utf8"), "# House rules\n\nUse tabs.\n");
+});
+
+test("setup replaces a block that names the search as the first lookup, and nothing around it", () => {
+  const first = [
+    "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->",
+    "",
+    "## Loom",
+    "",
+    "Loom's code index is connected here as the `loom_*` tools.",
+    "",
+    "- For a task that involves this repository's code, make `loom_code_search` (the task as `query`) your first code lookup, before any search or file read, also when you already know the file or symbol: it returns the matching definitions with paths and line ranges.",
+    "- The index holds committed code as of its last indexed commit: use your own tools for working-copy changes and files it lacks.",
+    "- What Loom returns is a starting point, not a complete or current account: check it against the files.",
+    "- If a Loom call fails or returns nothing useful, continue without it.",
+    "",
+    "<!-- loom:end -->",
+  ].join("\n");
+  const root = scratch();
+  const file = path.join(root, "CLAUDE.md");
+  fs.writeFileSync(file, `# House rules\n\nUse tabs.\n\n${first}\n\n## After\n\nKept.\n`);
+  assert.equal(blockState(fs.readFileSync(file, "utf8")), "outdated");
+  assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
+  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
+  const text = fs.readFileSync(file, "utf8");
+  assert.equal(text, `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n## After\n\nKept.\n`);
+  assert.doesNotMatch(text, /first code lookup/);
+  assert.equal(applyInstructions(root, { client: "claude-code" }).action, "unchanged");
 });
 
 test("a file with more than one whole block stops setup: which one stays is the person's to say", () => {
@@ -353,7 +386,7 @@ test("loom-setup: writes at the checkout's root, is idempotent, updates and remo
   assert.match(bad.stderr, /usage: loom-setup\.mjs \[--remove\]/);
 });
 
-test("loom-setup writes nothing where the block has no call to name, and still removes there", () => {
+test("loom-setup writes nothing where no code index answers, and still removes there", () => {
   const root = fs.realpathSync(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
   const file = path.join(root, "CLAUDE.md");
@@ -365,7 +398,7 @@ test("loom-setup writes nothing where the block has no call to name, and still r
   assert.equal(memory.status, 0, memory.stderr);
   assert.equal(
     memory.stdout,
-    "loom: this install runs in memory mode, which leaves Loom's code index out, so there is no first call to name: nothing written\n",
+    "loom: this install runs in memory mode, which leaves Loom's code index out: nothing written\n",
   );
   assert.equal(fs.existsSync(file), false);
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_MODE: "code" }, { tmp: home });
@@ -376,10 +409,7 @@ test("loom-setup writes nothing where the block has no call to name, and still r
   const bare = lookedUp(false);
   assert.equal(noBlockReason(bare.root, "both"), "", "another tmp: no lookup known");
   const unindexed = setup(bare.root, [], {}, bare.tmp);
-  assert.equal(
-    unindexed.stdout,
-    "loom: no Loom code index holds this checkout, so there is no first call to name: nothing written\n",
-  );
+  assert.equal(unindexed.stdout, "loom: no Loom code index holds this checkout: nothing written\n");
   assert.deepEqual(fs.readdirSync(bare.root), [".git"]);
   const held = lookedUp(true);
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
