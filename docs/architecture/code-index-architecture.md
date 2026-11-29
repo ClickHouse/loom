@@ -713,25 +713,40 @@ or the request a long prompt opens with. They are counted in the question as sen
 template's headings before the title are among them. A long prompt that states its
 request after that opening is ranked as a report.
 
-Under a kind table (`LOOM_CODE_SEARCH_KIND_PRIOR` at `flat` or `default`) an issue body
-is ranked functions first: the fix of a report edits a function, and a class skeleton,
-a module-level chunk or a prose page that repeats the report's words otherwise
-outscores it by more than the table's bounded factor takes back.
+Under a kind table (`LOOM_CODE_SEARCH_KIND_PRIOR` at `flat` or `default`) a question
+that long is ranked functions first: the fix of a report most often edits a function,
+and a class skeleton, a module-level chunk or a prose page that repeats the report's
+words otherwise outscores it by more than the table's bounded factor takes back. Only
+the length is read, so a design question or a task prompt past the cap is ranked the
+same way.
 
 - **Order.** The functions keep their order. Every other unit follows in the table's
   order, scaled by one factor that puts the best of them at the lowest function's
-  score, so per-file saturation keeps the functions ahead. `score_explanation` reads
-  `kind_prior=<table>:functions_first`.
+  score. Per-file saturation, which sorts by score, keeps a file's best function ahead
+  of them; a file's later function that the decay takes below the lowest function is
+  served after them, and so is a function the outcome signal scales down.
+  `score_explanation` reads `kind_prior=<table>:functions_first`.
 - **Named definitions keep their places.** A class the report names is what it asks
   about: its skeleton is served directly after the first unit, as on every page.
-- **A file name or a kind word does not change it.** In a pasted report they say where
-  the fault showed, so they neither skip the prior nor boost a kind.
-- **Unchanged.** A question under the cap, a report whose opening asks for tests, the
-  `structural` table, and a search with a reranker to call keep the bounded prior: a
-  reranker orders the first units itself, the skeletons among them.
-- **Cost.** A changed class skeleton or module-level chunk the report does not name is
-  served after every function of the pool. Name the class, ask a shorter question, or
-  send `kind_prior: "structural"` to reach it.
+- **A kind word or the name of a parsed file does not change it.** In a pasted report
+  they say where the fault showed, so they neither skip the prior nor boost a kind.
+- **Unchanged.** These keep the path of a shorter question:
+  - a long question whose opening asks for tests or for documentation: a
+    documentation page is an `other` chunk and stays under the bounded prior;
+  - a long question that names a file the chunker cuts into line windows (`.sql`,
+    `.yaml`, `.yml`, `.xml`, `.md`): the file has no function chunk, and the prior
+    is skipped as for any question that names a file;
+  - the `structural` table;
+  - a search with a reranker to call, which orders the first units itself, the
+    skeletons among them. The bounded prior stays when that call is then skipped
+    under a request budget, cut at the deadline or fails open.
+- **Cost.** A changed class skeleton, a module-level chunk, or a chunk of a
+  line-chunked file the question does not name is served after every function of the
+  pool, unless a definition place holds it. Those places hold at most three chunks:
+  the frames of a pasted traceback first, then the first name spelled as code outside
+  it that has a definition. A module-level chunk has no name to spell. Through HTTP or
+  an SDK, `kind_prior: "structural"` reaches such a unit; through MCP, whose compact
+  tool schema omits `kind_prior`, only a shorter question does.
 
 ### Symbol bodies
 

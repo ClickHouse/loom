@@ -12,6 +12,7 @@ from typing import Any
 
 from server.code.app import fan_in as code_fan_in
 from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
 from server.code.domain.units import CodeUnit
 from server.core.datetimes import naive_utc_now
@@ -212,9 +213,10 @@ _TEST_INTENT_TOKENS = frozenset(
 _INTENT_HEAD_LEXEMES = 16
 
 
-def _is_report(tokens: list[str]) -> bool:
+def _is_long(tokens: list[str]) -> bool:
     """True when a question's lexemes (`tokens`) outnumber `code_search_query_max_tokens`:
-    it is long enough to be an issue body."""
+    it is long enough to be an issue body. The length is all that is read: a design
+    question or a task prompt of that length is long too."""
     cap = int(settings.code_search_query_max_tokens)
     return 0 < cap < len(tokens)
 
@@ -224,7 +226,7 @@ def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
     them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
     issue body. The length is the question's own: a request's `extra_terms`, which the
     long question trim counts with it, say nothing of what is asked."""
-    if _is_report(tokens):
+    if _is_long(tokens):
         tokens = tokens[:_INTENT_HEAD_LEXEMES]
     return frozenset(tokens)
 
@@ -335,14 +337,20 @@ def _apply_fusion_signals(
 #     "function that ...", "method ..."): the asker named a kind; that kind
 #     gets x(1 + _STRUCTURAL_KIND_BOOST) and the table is not applied — the
 #     two would otherwise stack on functions and cancel on classes.
-# A report (see _is_report) under a table is ranked functions first, without the bound:
-# its fix edits a function, and a class skeleton, a module-level chunk or a prose page
-# that repeats the report's words scores above that function by more than a bounded
-# factor takes back. A file name or a kind word in a pasted report is where the fault
-# showed, not what is asked for, so of the gates only test intent applies to it. A
-# reranker reads the first units of the ranking and orders them itself: with one to
-# call, the report keeps the bounded prior, so the skeletons among those units stay in
-# its reach.
+# A long question (see _is_long) under a table is ranked functions first, without the
+# bound: the fix of a report most often edits a function, and a class skeleton, a
+# module-level chunk or a prose page that repeats the report's words scores above that
+# function by more than a bounded factor takes back. A kind word or the name of a
+# parsed file in a pasted report is where the fault showed, not what is asked for, so
+# the file gate and the phrasing rule do not apply to it. Three things turn the rule
+# off, and the question then takes the path of a shorter one:
+#   - its opening asks for tests (the gate above) or for documentation: prose is
+#     `other` chunks, and the prose penalty is already off for it;
+#   - it names a file the chunker cuts into line windows (see _names_line_chunked_file):
+#     that file has no function chunk to serve first;
+#   - the search has a reranker to call: it reads the first units of the ranking and
+#     orders them itself, so the skeletons among them stay in its reach. The bounded
+#     prior stays when that call is then skipped under a budget, cut or fails open.
 # Tables: "default" is the design's table; "flat" halves every distance from 1.0; "structural" is
 # the identity table with only the phrasing rule. The deployment setting chooses
 # the table; CodeSearchInput.kind_prior overrides it per request. The kind Enum8 is
@@ -386,8 +394,8 @@ _STRUCTURAL_KIND_TOKENS: dict[str, str] = {
 
 
 _FILE_MENTION_RE = re.compile(
-    r"(?:^|[\s\"'`(])(?:[\w./-]*/)?[\w.-]+\."
-    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml)"
+    r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
+    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml))"
     r"(?::\d+)?(?=$|[\s\"'`),;:?!])",
     re.I,
 )
@@ -411,6 +419,16 @@ def query_names_file(query: str) -> bool:
     return bool(_FILE_MENTION_RE.search(query))
 
 
+def _names_line_chunked_file(query: str) -> bool:
+    """True when the query names a file the chunker cuts into line windows of kind
+    `other` and never into functions: SQL, a config file or a document
+    ("values.yaml", "0042_add_column.sql", "README.md")."""
+    return any(
+        lang_for_path(m.group(1)) in {"sql", "config", "doc"}
+        for m in _FILE_MENTION_RE.finditer(query)
+    )
+
+
 def structural_kind(query: str) -> str:
     """The chunk kind a query's phrasing names ("the class that ..." ->
     class_skeleton; "function that ..." -> function), or "" when none. When
@@ -426,7 +444,9 @@ def structural_kind(query: str) -> str:
 def _functions_first(ranked: list[CodeUnit], table: dict[str, float]) -> list[CodeUnit]:
     """The functions in their order, then every other unit in the table's order. The
     others share one factor that puts the best of them at the lowest function's score,
-    so a later stage that sorts by score keeps the functions ahead."""
+    so a later stage that sorts by score keeps every function it does not scale down
+    ahead: per-file saturation leaves a file's best function there and can put its
+    later ones, which it multiplies by the decay, behind the others."""
     functions = [u for u in ranked if u.kind == "function"]
     rest = [(u, u.score * table.get(u.kind, 1.0)) for u in ranked if u.kind != "function"]
     rest.sort(key=lambda pair: -pair[1])
@@ -440,19 +460,25 @@ def _apply_kind_prior(
     ranked: list[CodeUnit], query: str, table: dict[str, float], *, reranked: bool = False
 ) -> tuple[list[CodeUnit], str]:
     """Multiply each unit's score by the table's factor for its kind (or by
-    1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort; a report
-    under a table is ranked functions first instead, unless a reranker is to read
-    the ranking (`reranked`). Returns the reordered list and the score_explanation
-    fragment."""
+    1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort; a long
+    question under a table is ranked functions first instead, unless a reranker is to
+    read the ranking (`reranked`), its opening asks for documentation or it names a
+    line-chunked file. Returns the reordered list and the score_explanation fragment."""
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
-    report = bool(table) and not reranked and _is_report(code_tokens(query))
-    if not report and query_names_file(query):
+    functions_first = (
+        bool(table)
+        and not reranked
+        and _is_long(code_tokens(query))
+        and not asks_for_docs(query)
+        and not _names_line_chunked_file(query)
+    )
+    if not functions_first and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"
     if asks_for_tests(query):
         return ranked, f"kind_prior={label}:skip_test_intent"
-    if report:
+    if functions_first:
         return _functions_first(ranked, table), f"kind_prior={label}:functions_first"
     named = structural_kind(query)
     out: list[CodeUnit] = []

@@ -104,13 +104,15 @@ async def _rank_units(
     # ---- chunk-kind prior (default `flat`): the implementing
     # unit outranks the header that mentions it. Multiplicative, bounded to [0.6, 1.15],
     # skipped when the query names a file or asks about tests; structural phrasing ("the
-    # class that ...") prefers the named kind. A report is ranked functions first, unless
-    # the rerank seam below has a reranker to call.
+    # class that ...") prefers the named kind. A long question is ranked functions first,
+    # unless the rerank seam below has a reranker to call.
+    rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose)
     kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
     if kind_table is not None:
-        reranker, _, _ = _rerank_plan(rerank_endpoint, ranked, work, prose=prose)
-        ranked, kind_explain = _apply_kind_prior(ranked, query, kind_table, reranked=bool(reranker))
+        ranked, kind_explain = _apply_kind_prior(
+            ranked, query, kind_table, reranked=bool(rerank_plan[0])
+        )
     if risk_prefetch is not None:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
@@ -139,14 +141,7 @@ async def _rank_units(
     # own top) via the rerank service (builtin:openai / builtin:cohere /
     # operator endpoint). Fail-open: any error keeps the fused order. Under a
     # request budget it is skipped or cut at what is left (rerank.py).
-    ranked, st.reranked = await _rerank_stage(
-        rerank_endpoint,
-        query,
-        ranked,
-        work,
-        result,
-        prose=prose,
-    )
+    ranked, st.reranked = await _rerank_stage(rerank_plan, query, ranked, work, result)
 
     # ---- the named definitions, after every stage that orders the ranking: the priors
     # and the tie-break decide on a score gap, and a definition level with the first

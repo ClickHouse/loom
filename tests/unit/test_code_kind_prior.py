@@ -197,6 +197,43 @@ def test_a_report_whose_opening_asks_for_tests_is_not_reordered() -> None:
     assert out == page and explain == "kind_prior=default:skip_test_intent"
 
 
+def test_a_report_whose_opening_asks_for_documentation_keeps_the_bounded_prior() -> None:
+    table = _KIND_PRIOR_TABLES["flat"]
+    page = [
+        _u("docs/guides/query-cache.md", "other", 0.040),
+        _u("src/cache/read.py", "function", 0.030, "read::lookup"),
+        _u("src/cache/evict.py", "function", 0.010, "evict::sweep"),
+    ]
+    out, explain = _apply_kind_prior(page, f"Which guide documents this? {_REPORT}", table)
+    # the page it asks for is prose, an `other` chunk: scaled by the table and no further
+    assert explain == "kind_prior=flat"
+    assert [u.path for u in out] == [u.path for u in page]
+    assert out[0].score == pytest.approx(0.040 * table["other"])
+    # the same word past the opening names where the fault showed
+    out, explain = _apply_kind_prior(page, f"{_REPORT} The guide says otherwise.", table)
+    assert explain == "kind_prior=flat:functions_first" and out[-1].path == page[0].path
+
+
+def test_a_report_that_names_a_line_chunked_file_skips_the_prior() -> None:
+    # YAML, SQL and documents are cut into line windows: `other` chunks, never a function
+    page = [
+        _u("deploy/chart/values.yaml", "other", 0.040),
+        _u("server/cache/read.py", "function", 0.030, "read::lookup"),
+        _u("schemas/migrations/0042_cache_version.sql", "other", 0.020),
+        _u("server/cache/evict.py", "function", 0.010, "evict::sweep"),
+    ]
+    for name in ("values.yaml", "schemas/migrations/0042_cache_version.sql", "README.md"):
+        out, explain = _apply_kind_prior(
+            page, f"{_REPORT} It is set in {name} here.", _KIND_PRIOR_TABLES["flat"]
+        )
+        assert out == page and explain == "kind_prior=flat:skip_file", name
+    # with a parsed file beside it the report still names a file with no function chunk
+    out, explain = _apply_kind_prior(
+        page, f"{_REPORT} See read.py and values.yaml here.", _KIND_PRIOR_TABLES["flat"]
+    )
+    assert out == page and explain == "kind_prior=flat:skip_file"
+
+
 def test_a_report_keeps_the_bounded_prior_without_a_table_or_before_a_reranker() -> None:
     page = _report_page()
     # the structural arm has no preference for functions to make strict
@@ -223,7 +260,7 @@ def test_a_report_with_no_function_or_nothing_else_is_ranked_by_the_table() -> N
     assert _apply_kind_prior(functions, _REPORT, table)[0] == functions
 
 
-def test_functions_stay_first_through_saturation_and_a_named_class_keeps_its_place() -> None:
+def test_saturation_keeps_a_files_best_function_first_and_a_named_class_its_place() -> None:
     page = [
         _u("db/models/base.py", "function", 0.050, "Model::save"),
         _u("db/migrations/initial.py", "class_skeleton", 0.045, "Migration"),
@@ -236,8 +273,9 @@ def test_functions_stay_first_through_saturation_and_a_named_class_keeps_its_pla
     ranked = _place_definitions(ranked, [], [{"chunk_id": "db/models/fields.py:CharField"}])
     assert [u.symbol for u in ranked[:2]] == ["Model::save", "CharField"]
     assert ranked[1].score == ranked[0].score == 0.050
-    # saturation halves the second unit of base.py and sorts by score: the skeleton
-    # the report does not name stays behind every function
+    # saturation halves the second unit of base.py and sorts by score: here that unit
+    # still outscores the lowest function, so the skeleton the report does not name
+    # stays behind every function
     served, _ = _saturate_files(ranked, 0.5, 5)
     assert [u.symbol for u in served] == [
         "Model::save",
@@ -245,6 +283,22 @@ def test_functions_stay_first_through_saturation_and_a_named_class_keeps_its_pla
         "Model::save_table",
         "QuerySet::bulk_create",
         "Migration",
+    ]
+    # a file's second function that saturation takes below the lowest function is
+    # served after the other kinds: only a file's best function is kept ahead of them
+    page = [
+        _u("db/models/base.py", "function", 0.050, "Model::save"),
+        _u("db/migrations/initial.py", "class_skeleton", 0.045, "Migration"),
+        _u("db/models/base.py", "function", 0.012, "Model::save_table"),
+        _u("db/models/query.py", "function", 0.010, "QuerySet::bulk_create"),
+    ]
+    ranked, _ = _apply_kind_prior(page, _REPORT, _KIND_PRIOR_TABLES["flat"])
+    served, _ = _saturate_files(ranked, 0.5, 4)
+    assert [u.symbol for u in served] == [
+        "Model::save",
+        "QuerySet::bulk_create",
+        "Migration",
+        "Model::save_table",
     ]
 
 

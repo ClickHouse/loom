@@ -17,21 +17,18 @@ logger = logging.getLogger(__name__)
 
 
 async def _rerank_stage(
-    rerank_endpoint: str,
+    plan: tuple[str, int, int],
     query: str,
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
-    *,
-    prose: bool,
 ) -> tuple[list[CodeUnit], frozenset[str]]:
-    """The rerank seam: the request's endpoint over the top 50, or the deployment's
-    kind-gated default over its own top and excerpt size when the request names none and
-    the question is prose; "none" turns both off. Fail-open; the fused order is kept on
-    any failure. Returns the ranking and the ids of the units the reranker ordered, none
-    when it did not run or failed open: it leaves their scores as they were, so a stage
-    after it that sorts by score reads the ids to keep them where it put them."""
-    rerank_endpoint, top, chars = _rerank_plan(rerank_endpoint, ranked, work, prose=prose)
+    """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
+    ranking. Fail-open; the fused order is kept on any failure. Returns the ranking and
+    the ids of the units the reranker ordered, none when it did not run or failed open:
+    it leaves their scores as they were, so a stage after it that sorts by score reads
+    the ids to keep them where it put them."""
+    rerank_endpoint, top, chars = plan
     if not rerank_endpoint:
         return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left
@@ -68,7 +65,10 @@ def _rerank_plan(
     rerank_endpoint: str, ranked: list[CodeUnit], work: dict[str, Any], *, prose: bool
 ) -> tuple[str, int, int]:
     """(endpoint, top, excerpt_chars) of the reranker `_rerank_stage` calls for this
-    search, or ("", 0, 0) when it has none to call."""
+    search, or ("", 0, 0) when it has none to call: the request's endpoint over the top
+    50, or the deployment's kind-gated default over its own top and excerpt size when
+    the request names none and the question is prose; "none" turns both off. Resolved
+    once, before the kind stage, which reads whether there is one."""
     if rerank_endpoint == "none" or not ranked:
         return "", 0, 0
     if rerank_endpoint:

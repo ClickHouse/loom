@@ -214,7 +214,7 @@ def _stage(outcome: bool, extra: str) -> Any:
     result = CodeSearchResult(score_explanation_extra=extra)
     unit = CodeUnit(unit_id="u", path="a.py", symbol="f", kind="function", score=1.0)
     with patch.object(cs_rerank, "_rerank_units", fake_rerank):
-        asyncio.run(cs_rerank._rerank_stage("builtin:x", "q", [unit], {}, result, prose=True))
+        asyncio.run(cs_rerank._rerank_stage(("builtin:x", 50, 300), "q", [unit], {}, result))
     return result.score_explanation_extra
 
 
@@ -237,9 +237,8 @@ def test_the_stage_names_the_units_the_reranker_ordered() -> None:
             ),
             patch.object(cs_rerank, "_rerank_units", swap_head),
         ):
-            return asyncio.run(
-                cs_rerank._rerank_stage("", "q", units, {}, CodeSearchResult(), prose=True)
-            )
+            plan = cs_rerank._rerank_plan("", units, {}, prose=True)
+            return asyncio.run(cs_rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult()))
 
     # the default reads two units: those are the ones it ordered, the third it never saw
     ranked, reranked = stage(True)
