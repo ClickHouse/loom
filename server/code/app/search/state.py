@@ -27,6 +27,9 @@ class CodeSearchResult:
     abstain_reason: str = ""
     retrieval_risk: str = "low"
     retrieval_confidence: float = 0.0
+    # What the listwise pick said of its own first result (high, medium or low); "" when
+    # no pick answered.
+    pick_confidence: str = ""
     route_agreement: float = 0.0
     calibration_explanation: str = ""
     tokens_returned: int = 0
@@ -133,6 +136,8 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # the units a reranker ordered: saturation does not sort them by score again
+    reranked: frozenset[str] = frozenset()
     # the ranking phases' parts of score_explanation
     fan_in_explain: str = ""
     fusion_signals: bool = False

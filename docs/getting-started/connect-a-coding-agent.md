@@ -62,9 +62,10 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md` that
-names Loom's code search as the first code lookup. Without that block the agent rarely
-searches the index ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: Loom's
+pointers arrive with a prompt, and Loom's code search is for a task they do not cover.
+Without that block the agent rarely searches the index
+([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
@@ -125,7 +126,7 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 ```
 
 Restart the client afterwards. `--client` also takes `claude-desktop`, `vscode`, `cline`,
-`windsurf`, `zed`, `gemini` and `opencode`; without it, `loom install` wires every client it finds. These clients
+`windsurf`, `zed`, `gemini`, `opencode` and `kiro`; without it, `loom install` wires every client it finds. These clients
 get the tools; transcript capture needs a hook, which [Cursor](../features/integrations/cursor.md)
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the

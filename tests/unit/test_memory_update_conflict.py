@@ -337,7 +337,8 @@ def pipeline(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
         yield audited
 
 
-async def _revise_as_pipeline(row: MemoryRow) -> Any:
+async def _revise_as_pipeline(row: MemoryRow, **files: Any) -> Any:
+    """The pipeline's revision of `row` as it read it: its text and its `files`."""
     from server.core.hashing import served_content_sha256
 
     return await update_mod.revise_as_pipeline(
@@ -346,6 +347,8 @@ async def _revise_as_pipeline(row: MemoryRow) -> Any:
         _ID_A,
         "Deploys happen on Thursday",
         if_match_sha256=served_content_sha256(row.value),
+        if_match_files=row.files,
+        **files,
     )
 
 
@@ -364,10 +367,20 @@ async def test_a_pipelines_revision_keeps_the_rows_writer_and_is_derived(wired, 
     ((_, rows),) = ch.inserts
     with pytest.raises(HTTPException) as refused:
         await update_mod.revise_as_pipeline(
-            "test", "personal", _ID_A, "Deploys happen on Friday", if_match_sha256="0" * 64
+            "test",
+            "personal",
+            _ID_A,
+            "Deploys happen on Friday",
+            if_match_sha256="0" * 64,
+            if_match_files=[],
         )
     missing = await update_mod.revise_as_pipeline(
-        "test", "personal", _ID_P, "Deploys happen on Friday", if_match_sha256=planned_on
+        "test",
+        "personal",
+        _ID_P,
+        "Deploys happen on Friday",
+        if_match_sha256=planned_on,
+        if_match_files=[],
     )
     assert out.updated and rows[0]["value"] == '"Deploys happen on Thursday"'
     assert (rows[0]["actor"], rows[0]["source_class"]) == ("human:alice", "derived")
@@ -476,6 +489,44 @@ async def test_a_pipelines_revision_is_refused_over_a_head_held_or_retired_since
     assert refused.value.status_code == 409 and next(reads, None) is None
     assert ch.inserts == [] and calls.check == [] and calls.embedding_rows == []
     assert pipeline == []
+
+
+@pytest.mark.asyncio
+async def test_a_pipelines_revision_is_refused_over_a_head_whose_files_changed(
+    wired, pipeline, monkeypatch
+) -> None:
+    """A write that keeps the text and changes `files` leaves the content hash as the
+    pipeline read it. What the pipeline made from the files it read (the memory's code
+    links) is of another head, and the `files` it gives would replace the writer's:
+    refused (409) before the embedding call, with nothing written."""
+    row = _row(**_ACTIVE, files=["src/io/reader.py"])
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    reads = iter([row, _row(**_ACTIVE, files=["src/io/reader.py", "docs/io.md"])])
+
+    async def get_by_id(memory_id: str, **_: Any) -> MemoryRow:
+        return next(reads)  # the pipeline's read, then the write's under the lock
+
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _revise_as_pipeline(row, files=["src/io/read.py"])
+    assert refused.value.status_code == 409 and next(reads, None) is None
+    assert ch.inserts == [] and calls.check == [] and calls.embedding_rows == []
+    assert pipeline == []
+
+
+@pytest.mark.asyncio
+async def test_a_pipelines_revision_writes_the_files_it_gives_over_those_it_read(
+    wired, pipeline
+) -> None:
+    """Listed in another order, the files are the ones it read: the row takes the
+    pipeline's. With none given, the row keeps its own."""
+    row = _row(**_ACTIVE, files=["src/io/reader.py", "docs/io.md"])
+    ch, _calls = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    assert (await _revise_as_pipeline(row, files=["docs/io.md", "src/io/read.py"])).updated
+    assert (await _revise_as_pipeline(row)).updated
+    (_, swapped), (_, kept) = ch.inserts
+    assert swapped[0]["files"] == ["docs/io.md", "src/io/read.py"]
+    assert kept[0]["files"] == ["src/io/reader.py", "docs/io.md"]
 
 
 @pytest.mark.asyncio

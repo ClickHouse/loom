@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +12,7 @@ import pytest
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.settings import settings
 from server.transport import mcp_primer, mcp_tools
+from server.transport.mcp_schemas import set_tool_loading
 
 PROFILE = "<section label='persona'>" + "be terse. " * 600 + "</section>"
 NAMESPACE = "agent-a-long-default-namespace-name"
@@ -104,8 +104,7 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules = rules.strip()
     assert len(rules) <= 320 and "\n" not in rules
     for part in (
-        "Use `loom_code_edit_context` or `loom_code_search` or `loom_code_grep` first for "
-        "unchanged indexed code",
+        "Loom's code tools search and read unchanged indexed code and tests",
         "`loom_search` recalls saved memory",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
@@ -136,34 +135,49 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     )
 
 
-def test_a_plugin_connection_is_asked_to_call_first_only_a_tool_loaded_upfront(
+def test_a_plugin_connection_is_asked_for_no_first_call_and_a_plain_one_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A client that defers tool schemas pays a tool-search request before a call to a
-    deferred tool, so the paragraph asks for a first call only to the tools the listing
-    marks to load upfront, and for none when the deployment loads none upfront."""
+    """A plugin's prompt hook has searched the index with the prompt and put its pointers
+    beside it, so its startup text names no tool to call first, whichever schemas the
+    listing loads upfront and with the loading header or without it. A connection
+    without hooks has nothing else to tell it: it keeps the first step and the
+    sentence that waives it for a session a hook already served."""
 
-    def sentence_and_upfront(profile: str) -> tuple[str, set[str]]:
+    def said(profile: str | None) -> str:
         text = asyncio.run(
             mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
         )
-        tools = asyncio.run(mcp_tools._tools_descriptor(schema_profile=profile, toolset="coding"))
-        upfront = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
-        return _split(text)[0].strip(), upfront
+        return _split(text)[0].strip()
 
-    for configured in ("auto", "code.search,code.symbol", "code.callers,memory.set"):
-        monkeypatch.setattr(settings, "mcp_always_load_tools", configured)
-        for profile in ("plugin", "plugin-code"):
-            text, upfront = sentence_and_upfront(profile)
-            first = text.split(" first for unchanged indexed code")[0]
-            named = set(re.findall(r"`(loom_code_\w+)`", first))
-            assert named and named == {t for t in upfront if t.startswith("loom_code_")}, text
-    monkeypatch.setattr(settings, "mcp_always_load_tools", "")
-    for profile in ("plugin", "plugin-code"):
-        text, upfront = sentence_and_upfront(profile)
-        assert not upfront
-        assert " first " not in text and "loom_code_" not in text, text
-        assert text.startswith("Loom's code tools search and read unchanged indexed code")
+    try:
+        for configured in ("auto", "code.search,code.symbol", "code.callers,memory.set", ""):
+            monkeypatch.setattr(settings, "mcp_always_load_tools", configured)
+            for header in (None, "on-demand"):
+                set_tool_loading(header)
+                for profile in ("plugin", "plugin-code", "plugin-memory"):
+                    text = said(profile)
+                    assert "first" not in text.lower() and "loom_code_" not in text, text
+                    assert "loom_context_pack" not in text and "Loom hook" not in text, text
+    finally:
+        set_tool_loading(None)
+    monkeypatch.setattr(settings, "mcp_always_load_tools", "auto")
+    assert said("plugin-code") == (
+        "Loom's code tools search and read unchanged indexed code and tests; use local tools "
+        "for edits, tests, Git and working-copy changes."
+    )
+    unbound = set_code_scope(None)
+    try:
+        plain = {profile: said(profile) for profile in (None, "compact")}
+    finally:
+        reset_code_scope(unbound)
+    assert "Use Loom first to search and read unchanged indexed source" in plain[None]
+    assert "Use Loom first for unchanged indexed code and tests." in plain["compact"]
+    for text in plain.values():
+        assert (
+            "First step of each task: call `loom_context_pack` with the task as `query`. "
+            "Skip it when a Loom hook already put Loom's context in this session."
+        ) in text, text
 
 
 def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
@@ -180,9 +194,7 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
         for profile in ("plugin", "plugin-memory", "plugin-code")
     )
     assert both == f"{code} {memory}"
-    assert code.startswith(
-        "Use `loom_code_edit_context` or `loom_code_search` or `loom_code_grep` first"
-    )
+    assert code.startswith("Loom's code tools search and read unchanged indexed code")
     assert "loom_search" not in code
     assert memory.startswith("`loom_search` recalls saved memory") and "loom_code" not in memory
 
@@ -201,6 +213,49 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     assert "namespace" not in texts["plugin-code"]
 
 
+def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plugin's headers helper sends `X-Loom-Tool-Loading: on-demand`. The listing
+    then marks no schema to load upfront, and the paragraph has no sentence about the
+    code tools: the memory sentence alone, and nothing in code mode. Another profile
+    reads no such header, and a deployment's explicit list still loads its tools."""
+
+    def said(profile: str | None, toolset: str = "coding") -> tuple[str, set[str]]:
+        text = asyncio.run(
+            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+        )
+        tools = asyncio.run(mcp_tools._tools_descriptor(schema_profile=profile, toolset=toolset))
+        upfront = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
+        return _split(text)[0].strip(), upfront
+
+    monkeypatch.setattr(settings, "mcp_always_load_tools", "auto")
+    before = {profile: said(profile) for profile in ("plugin", "plugin-code", "plugin-memory")}
+    others = {profile: said(profile) for profile in (None, "compact", "full")}
+    try:
+        for header in ("on-demand", " On-Demand "):
+            set_tool_loading(header)
+            both, upfront = said("plugin")
+            assert not upfront
+            assert both == before["plugin-memory"][0] and "loom_code" not in both
+            assert said("plugin-code") == ("", set())
+            assert said("plugin-memory") == before["plugin-memory"]
+            # a profile whose instructions name its upfront tools keeps both
+            assert {profile: said(profile) for profile in others} == others
+        # the deployment's own list is loaded whatever the client asks
+        monkeypatch.setattr(settings, "mcp_always_load_tools", "code.search,code.symbol")
+        text, upfront = said("plugin-code")
+        assert upfront == {"loom_code_search", "loom_code_symbol"}
+        assert text.startswith("Loom's code tools search and read unchanged indexed code")
+        monkeypatch.setattr(settings, "mcp_always_load_tools", "auto")
+        # any other value is no ask
+        for header in ("eager", "", None):
+            set_tool_loading(header)
+            assert {profile: said(profile) for profile in before} == before, header
+    finally:
+        set_tool_loading(None)
+
+
 def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[Any]) -> None:
     """Code mode reads no memory at `initialize`: its sentence is the whole text and the
     caller's profile is not rendered. Every other plugin connection ends with the
@@ -212,7 +267,7 @@ def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[
         )
 
     code = text("coding", "plugin-code")
-    assert " first for unchanged indexed code" in code and "loom_search" not in code
+    assert "unchanged indexed code and tests" in code and "loom_search" not in code
     assert _split(code) == (code, "") and "be terse." not in code
     assert wired_caller == []  # no profile render, so no restricted-access check
     assert not mcp_primer.inlines_profile("coding", "plugin-code")
@@ -241,10 +296,12 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     # what an edit needs in context; every request of the connection carries these bytes
     for text, following in ((rules, "Use `loom_code_search`"), (_split(full)[0], "Inspect a")):
         pre_edit = text[text.index("Before editing, ") : text.index(following)]
+        # a reply that leaves out part of the definition, then one that holds all of it
         assert pre_edit.endswith(
-            "; read a definition if replies omit its signature, docstring or edit lines. "
+            "; read a definition if replies omit its signature, docstring or edit lines, "
+            "else one line near the edit if the editor needs a read. "
         )
-        assert len(pre_edit.encode()) <= 156
+        assert len(pre_edit.encode()) <= 211
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` to read known line ranges together" in rules
     assert "unindexed paths" in rules

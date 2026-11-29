@@ -8453,6 +8453,11 @@ fn code_search() {
         "code.search:retrieval_confidence"
     );
     assert_eq!(
+        encoded["pick_confidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.search:pick_confidence"
+    );
+    assert_eq!(
         encoded["route_agreement"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "code.search:route_agreement"

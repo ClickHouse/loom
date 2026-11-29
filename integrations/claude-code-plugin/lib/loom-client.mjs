@@ -518,11 +518,24 @@ function indexedRemoteUrl(dir, tmp, root) {
   return git(["config", "--get", `remote.${name}.url`], dir);
 }
 
+/** The URL of the first remote in `git remote` order that has one, the order
+ *  the index lookup tries the remotes other than `origin` and `upstream` in
+ *  (lib/repo-scope.mjs); "" with none. */
+function firstRemoteUrl(dir) {
+  for (const name of git(["remote"], dir).split("\n").filter(Boolean)) {
+    const url = git(["config", "--get", `remote.${name}.url`], dir);
+    if (url) return url;
+  }
+  return "";
+}
+
 /** The URL the checkout's repository identity comes from ("" when not a repo
  *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; then the remote the
  *  shared index resolution matched (a fork's upstream); else
  *  the `upstream` remote over `origin`, so a fork and an upstream checkout
- *  tag their memories with one `repo:<id>`. */
+ *  tag their memories with one `repo:<id>`; else the first remote, so a
+ *  checkout that names its remotes otherwise has an identity whether or not
+ *  an index match is cached. */
 export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   const override = (process.env.LOOM_REPO_REMOTE || "").trim();
   if (override) return override;
@@ -530,7 +543,8 @@ export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   return (
     indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top) ||
     git(["config", "--get", "remote.upstream.url"], dir) ||
-    git(["config", "--get", "remote.origin.url"], dir)
+    git(["config", "--get", "remote.origin.url"], dir) ||
+    firstRemoteUrl(dir)
   );
 }
 
@@ -951,6 +965,15 @@ export function redactHead(text, max, token = resolveToken()) {
   return redactSecrets(s, token);
 }
 
+/** `redactSecrets` over the end of `text` its caller keeps (`max` chars, plus
+ *  a margin), as `redactHead` does for the start. A secret split by the cut
+ *  is not matched and stays at the very start, so the margin is dropped. */
+export function redactTail(text, max, token = resolveToken()) {
+  const s = String(text ?? "");
+  const cut = max + REDACT_MARGIN;
+  return s.length <= cut ? redactSecrets(s, token) : redactSecrets(s.slice(-cut), token).slice(REDACT_MARGIN);
+}
+
 // What a hook's `git diff` passes so the user's diff settings cannot change what is
 // sent: no external tool, colour or textconv program, git's own path prefixes, a
 // submodule as one line rather than its commit subjects, and nearby hunks kept
@@ -1072,13 +1095,24 @@ let shared = null;
  * sharing starts with the call: a scope the caller resolves before it
  * awaits the result is the one the scripts get. `payload` is `raw` as a
  * caller that read it already parsed it (`parsePayload`).
+ *
+ * `waits` is given by a caller that prints the answers: how long (ms) each
+ * script's answer is waited for, by its place in `urls`, a second short of
+ * the process's exit for a script with no wait of its own. A script still
+ * running by then has no answer, and the others keep theirs. Each main is
+ * called with a signal that is aborted then: a main that records what its
+ * answer showed reads it, since it runs on while another holds the process.
+ * Without `waits` every main runs to its end, or to the exit.
  */
-export async function runHooksTogether(raw, urls, payload) {
+export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
-  scheduleExit(0, 2 * requestTimeoutMs() + 10000);
+  const exitMs = 2 * requestTimeoutMs() + 10000;
+  scheduleExit(0, exitMs);
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
-  for (const url of urls) {
+  for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
+    // The exit prints nothing: the answers that have come are printed before it.
+    shared.waitMs = waits && (waits[i] || exitMs - 1000);
     try {
       await import(url);
     } catch (e) {
@@ -1086,13 +1120,24 @@ export async function runHooksTogether(raw, urls, payload) {
       reportSwallowed(e, shared.script);
     }
   }
-  const run = async ({ main, script }) => {
+  const run = async ({ main, script, waitMs }) => {
+    const wait = new AbortController();
+    let timer;
+    const late = new Promise((_, reject) => {
+      if (!waitMs) return;
+      timer = setTimeout(() => {
+        wait.abort();
+        reject(new Error(`no answer within ${waitMs} ms`));
+      }, waitMs);
+    });
     try {
-      return await main();
+      return await Promise.race([main(wait.signal), late]);
     } catch (e) {
-      // Swallowed, as runHookMain does: a script that throws has no answer.
+      // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);
       return undefined;
+    } finally {
+      clearTimeout(timer);
     }
   };
   const answers = await Promise.all(shared.mains.map(run));
@@ -1121,7 +1166,7 @@ function reportSwallowed(e, script) {
  */
 export function runHookMain(main) {
   if (shared) {
-    shared.mains.push({ main, script: shared.script });
+    shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
     return;
   }
   Promise.resolve()

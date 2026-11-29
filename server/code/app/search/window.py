@@ -38,6 +38,7 @@ async def _order_window(
     result, work, constrained = st.result, st.work, st.constrained
     history_units, history_section = st.history_units, st.history_section
     fan_in_explain = st.fan_in_explain
+    first = ranked[0].unit_id if ranked else ""
     # ---- history anchors: the section's PR files rise through the lift
     # shape — a file already in the window stays where the ranking put it, an absent one
     # enters at rank 1, nothing is dropped. Applied AFTER every relevance prior (the
@@ -103,7 +104,9 @@ async def _order_window(
     # (10.6% of hybrid searches returned every hit from one file). The file's BEST unit
     # is never touched — coherence above lifted it, saturation only spreads the slots
     # behind it — so the top slot cannot move. Counted before the cut whether or not it
-    # runs, so an off arm still reports how often the window was saturable.
+    # runs, so an off arm still reports how often the window was saturable. Every unit
+    # up to the last one a reranker ordered keeps the place the stages above gave it:
+    # the units after it are spread, and with none after it saturation is skipped.
     work["same_path_in_topk"] = _same_path_in_window(ranked, top_k)
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
@@ -111,12 +114,21 @@ async def _order_window(
         skip = _saturation_skip_reason(
             route=result.route, path_prefix=path_prefix, query=query, head=ranked[:top_k]
         )
+        fixed = 1 + max((i for i, u in enumerate(ranked) if u.unit_id in st.reranked), default=-1)
+        if not skip and fixed and fixed == len(ranked):
+            skip = "reranked"
         if skip:
             saturation_explain = f"saturation=skipped({skip})"
         else:
-            ranked, moved = _saturate_files(ranked, decay, top_k)
+            ranked, moved = _saturate_files(ranked, decay, top_k, fixed)
             work["saturation_moved"] = moved
-            saturation_explain = f"saturation={decay:g}"
+            saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
+
+    # The listwise pick's word is of the ranking it handed in, its first pick first: a
+    # window that serves another unit first (an anchor, the seen-set, the fan-in floor or
+    # order) carries no word.
+    if result.pick_confidence and (not ranked or ranked[0].unit_id != first):
+        result.pick_confidence = ""
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
@@ -184,22 +196,28 @@ def _saturation_skip_reason(
     return ""
 
 
-def _saturate_files(ranked: list[CodeUnit], decay: float, top_k: int) -> tuple[list[CodeUnit], int]:
+def _saturate_files(
+    ranked: list[CodeUnit], decay: float, top_k: int, fixed: int = 0
+) -> tuple[list[CodeUnit], int]:
     """Multiply the 2nd, 3rd... unit of each path by decay^excess and re-sort (stable,
     so equal scores keep fusion order). Multiplicative and only ever downward on a
     file's non-best units: relevance still decides (additive terms outgrew the usable
     score band), the best unit per file keeps the coherence lift, and the top slot never
-    moves. Returns the new order and how many of the top-k slots changed occupant."""
+    moves. The first `fixed` units keep their place and their scores: they end at the
+    last unit a reranker ordered, and it changes no score, so a sort by score would undo
+    its order.
+    Their files still count for the units after them. Returns the new order and how
+    many of the top-k slots changed occupant."""
     seen: dict[str, int] = {}
     out: list[CodeUnit] = []
-    for u in ranked:
+    for i, u in enumerate(ranked):
         excess = seen.get(u.path, 0)
         seen[u.path] = excess + 1
-        if excess:
+        if excess and i >= fixed:
             out.append(u.model_copy(update={"score": round(u.score * decay**excess, 6)}))
         else:
             out.append(u)
-    out.sort(key=lambda u: -u.score)
+    out[fixed:] = sorted(out[fixed:], key=lambda u: -u.score)
     before = [(u.path, u.start_line, u.unit_id) for u in ranked[:top_k]]
     after = [(u.path, u.start_line, u.unit_id) for u in out[:top_k]]
     moved = sum(1 for a, b in zip(before, after, strict=False) if a != b)

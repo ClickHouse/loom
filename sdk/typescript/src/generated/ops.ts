@@ -1765,7 +1765,7 @@ export interface CodeSearchInput {
   annotate?: boolean;
   /** Source response mode: auto includes source, none returns pointers. Omit to use the deployment default. */
   bodies?: "auto" | "none" | null;
-  kind_prior?: "off" | "default" | "flat" | "structural" | null;
+  kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
   embedding_model?: string;
   fresh?: boolean;
@@ -1799,6 +1799,7 @@ export interface CodeSearchOutput {
   abstain_reason?: string;
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
+  pick_confidence?: "" | "high" | "medium" | "low";
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;
@@ -7424,6 +7425,11 @@ export interface Message {
   name?: string;
 }
 
+export interface ChangedFile {
+  path: string;
+  modified_at: string;
+}
+
 export interface MemorySetFromMessagesInput {
   org: string;
   namespace: string;
@@ -7435,6 +7441,7 @@ export interface MemorySetFromMessagesInput {
   extra_tags?: string[];
   recalled_keys?: string[];
   session_values?: string[];
+  changed_files?: ChangedFile[] | null;
   max_tokens?: number;
   judge_extraction?: boolean;
   record_schema?: Record<string, string | string[]> | null;

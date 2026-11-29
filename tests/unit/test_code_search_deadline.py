@@ -324,7 +324,10 @@ def test_rerank_is_skipped_on_a_short_budget_and_cut_at_what_is_left(monkeypatch
 
     def stage(ms: int | None) -> tuple[list[Any], Any]:
         res = cs.CodeSearchResult(budget=code_deadline.start(ms))
-        out = asyncio.run(_rerank_stage("builtin:openai", "q", list(units), {}, res, prose=True))
+        out, reranked = asyncio.run(
+            _rerank_stage(("builtin:openai", 50, 300, None), "q", list(units), {}, res)
+        )
+        assert reranked == frozenset(), "no unit is named as reranked when the call did not finish"
         return out, res
 
     out, res = stage(300)  # 200 ms after the page reserve: not started

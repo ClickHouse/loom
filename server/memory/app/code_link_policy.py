@@ -1,7 +1,7 @@
 """What the link pass does with the memories a change left due: a memory whose link
-followed a rename has its text brought up to it where that is certain
-(`code_renames.revise`), and under the namespace's `revise` policy the judge is asked
-whether a changed claim still holds."""
+followed a rename or move, with its code as it was or changed, has its text brought up
+to it where that is certain (`code_renames.revise`), and under the namespace's `revise`
+policy the judge is asked whether a changed claim still holds."""
 
 from __future__ import annotations
 
@@ -11,12 +11,15 @@ from typing import Any
 
 from server.code.domain.anchor import Definition
 from server.code.domain.declaration import fingerprint_version
+from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
 from server.memory.app import code_link_judge, code_renames
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app.code_link_reads import (
     SERVED,
+    head_of,
     inputs_now,
 )
 from server.memory.domain import code_change
@@ -57,10 +60,13 @@ async def apply_policies(
 ) -> None:
     """Run the policy of each memory a change in `cns` left due and clear the marks it
     settled; what fails or is past the judgement budget stays due. A memory due for a
-    link that followed a rename has its text revised first (`code_renames.revise`): once
-    written, its links are of its old text and the link pass makes them again; a
-    revision that fails or is held stays due behind the rest (`_behind`). An org whose
-    model calls are switched off is left as it is: its links stay due, nothing written."""
+    link that sits elsewhere than its text says (`_followed`) has its text revised
+    first (`code_renames.revise`), which makes its links again from the new text and
+    keeps those to changed definitions, still due for the judge; a revision that fails
+    or is held stays due behind the rest (`_behind`). Links made from another text than
+    the head read are dropped, but those of a head committed and not yet published
+    (`_unpublished`), which wait for it. An org whose model calls are switched off is
+    left as it is: its links stay due, nothing written."""
     if await customer.switched_off(org):
         return
     # a page a few times the budget: what is left over is read by the next pass
@@ -83,18 +89,21 @@ async def apply_policies(
                 rows += store.tombstones(links[mid])  # the memory is gone: so are its links
                 continue
             want = inputs_now(org, row)
-            rows += store.tombstones([a for a in links[mid] if a["inputs_hash"] != want])
+            other = [a for a in links[mid] if a["inputs_hash"] != want]
+            if await _unpublished(org, row, other):
+                continue  # linked ahead of the head read: every mark of the memory stays
+            rows += store.tombstones(other)
             mine = [
                 a for a in links[mid] if a["inputs_hash"] == want and a["code_namespace"] == cns
             ]
             out: _Revised | None = _Revised()
-            if any(a["state"] == "moved" and a["policy_due"] for a in mine):
+            if any(a["policy_due"] and _followed(a) for a in mine):
                 if not budget.revises:
                     continue  # the link worker's: every mark of the memory stays
                 # planned over every link made from the memory as it is, waiting names too
                 made = [a for a in links[mid] + pending[mid] if a["inputs_hash"] == want]
                 try:
-                    written = await code_renames.revise(org, row, made)
+                    written = await code_renames.revise(org, row, made, files)
                 except Exception as e:  # failed or held: its memory stays due, behind the rest
                     rows += _behind(mine)
                     if isinstance(e, customer.HOLDS):
@@ -102,7 +111,7 @@ async def apply_policies(
                     raise  # counted with the memory's other failures, below
                 if written:
                     result.renamed += 1
-                    continue  # its links are of its old text: the link pass makes them again
+                    continue  # linked again from its new text: read by the next pass
             if mine:
                 policy = code_change.policy_of(policies.get(str(row["namespace"]), ""))
                 spent = budget.judgements
@@ -116,6 +125,37 @@ async def apply_policies(
         except Exception as e:  # noqa: BLE001 — one memory's failure never stops the pass
             result.errors.append(f"policy {org}/{mid}: {e}")
     await store.insert(rows)
+
+
+async def _unpublished(org: str, row: dict[str, Any], links: list[LinkRow]) -> bool:
+    """Whether some of `links`, made from another text than `row` (the head ClickHouse
+    holds), are of the head the Postgres authority holds. A revision committed with its
+    publication pending is linked at once (`code_renames.revise`), before the delivery
+    worker publishes its row: those links are of the memory as it is, not of an older
+    text, and dropping them would have the queue make them again, `fresh`."""
+    if not links or not pg.enabled():
+        return False
+    import server.memory.store as memory_repo
+
+    head = await memory_repo.get_by_id(
+        str(row["mid"]),
+        org=org,
+        namespace=str(row["namespace"]),
+        fresh=True,
+        scope=WHOLE_NAMESPACE,
+    )
+    if head is None:
+        return False
+    committed = inputs_now(org, head_of(head))
+    return any(a["inputs_hash"] == committed for a in links)
+
+
+def _followed(link: LinkRow) -> bool:
+    """The link followed its code to another path or name than its memory's text was
+    written against: `moved`, or `changed` there."""
+    return link["state"] == "moved" or (
+        link["state"] == "changed" and code_change.relocation(link) is not None
+    )
 
 
 def _behind(links: list[LinkRow]) -> list[LinkRow]:
@@ -152,9 +192,15 @@ async def _revise(
     result: link_pass.PassResult,
 ) -> _Revised | None:
     """The `revise` policy for one memory; None when the whole memory is deferred to the
-    next pass. Each changed definition is judged on its own."""
+    next pass. Each changed definition is judged on its own, and none whose judgement
+    is of the code it is at: it is due for its memory's text alone."""
     changed = [
-        a for a in links if a["state"] == "changed" and a["qualified_name"] and a["policy_due"]
+        a
+        for a in links
+        if a["state"] == "changed"
+        and a["qualified_name"]
+        and a["policy_due"]
+        and not (a["judged_hash"] and a["judged_hash"] == a["checked_hash"])
     ]
     if policy != code_change.REVISE or not changed or not _judgeable(row):
         return _Revised()

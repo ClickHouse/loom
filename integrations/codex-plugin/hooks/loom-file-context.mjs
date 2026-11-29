@@ -82,8 +82,8 @@ const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 // A read's result is held for its lookups: stdin, git and the request each
 // have a bound of their own. Started as a hook of its own, the script ends
-// its process by this whatever hangs; in the launcher the launcher's own
-// bound does (`runHooksTogether`).
+// its process by this whatever hangs; in the launcher its answer is waited
+// for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const STATE = "file-context";
 
@@ -123,8 +123,9 @@ function diskPath(abs) {
 
 /** After a read: the block of each file of the checkout the call read that
  *  this agent context has not been shown, as the hook's answer. A call that
- *  read only seen files costs no git call and no request. */
-async function afterRead(payload, token) {
+ *  read only seen files costs no git call and no request. `wait` is the
+ *  launcher's signal, aborted once it no longer waits for the answer. */
+async function afterRead(payload, token, wait) {
   scheduleExit(0, READ_EXIT_MS);
   const cwd = payload.cwd || process.cwd();
   const key = (abs) => seenKey(payload.agent_id, abs);
@@ -159,7 +160,9 @@ async function afterRead(payload, token) {
     ),
   );
   // An unanswered file stays unseen: its next read, or its edit, asks again.
-  const answered = unseen.filter((_, i) => answers[i] || (answers[i] === "" && emptyCounts));
+  // So does every file of an answer the launcher no longer waits for: the
+  // session is not shown it.
+  const answered = wait?.aborted ? [] : unseen.filter((_, i) => answers[i] || (answers[i] === "" && emptyCounts));
   remember(
     payload.session_id,
     answered.map((f) => key(f.abs)),
@@ -210,12 +213,12 @@ async function beforeEdit(payload, token) {
   return rendered ? contextPayload(rendered, { rel, teamNamespace: teamRulesNamespace(entry, scope) }) : undefined;
 }
 
-async function answer() {
+async function answer(wait) {
   if (!ENABLED) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
-  if (EVENT === "PostToolUse") return afterRead(payload, token);
+  if (EVENT === "PostToolUse") return afterRead(payload, token, wait);
   if (EVENT !== "PreCompact") return beforeEdit(payload, token);
   // The blocks go with the compacted context: every file is unseen again.
   // The session's lookup counts stay.
@@ -224,9 +227,9 @@ async function answer() {
   return undefined;
 }
 
-async function main() {
+async function main(wait) {
   try {
-    return await answer();
+    return await answer(wait);
   } finally {
     scheduleExit(0);
   }

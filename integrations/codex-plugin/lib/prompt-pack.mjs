@@ -100,8 +100,8 @@ export function codeLookup(prompt, token) {
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
-export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
+export function lookupBody(repo, lookup, { topK = 3, token, pick = false } = {}) {
+  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token, pick });
   const name = String(lookup.name || "");
   if (
     !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
@@ -172,9 +172,10 @@ function wrappedBlock(p) {
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. */
-export function searchBody(repo, prompt, { topK = 3, token } = {}) {
-  return {
+ *  keeps it in loom.code_search_trace. With the install's pick option (`pick`)
+ *  a query that reads as a bug report asks for the listwise pick. */
+export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
+  const body = {
     org: repo.org,
     namespace: repo.namespace,
     query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
@@ -186,6 +187,63 @@ export function searchBody(repo, prompt, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (pick && issueShaped(body.query)) body.rerank = PICK;
+  return body;
+}
+
+// The listwise pick: the server's pick model chooses the pointers among its ranked
+// results and says how sure it is (`pick_confidence`).
+export const PICK = "builtin:pick";
+// The most pointers a picked answer sends: the gate's precision was measured on three.
+export const PICK_CAP = 3;
+// The server's reading of a bug report, the only query it runs the pick for: twelve
+// words or more, or a word that starts like one of these
+// (tests/fixtures/search-intent.json holds both sides to one rule).
+export const ISSUE_MIN_WORDS = 12;
+export const ISSUE_WORD_PREFIXES = [
+  "error",
+  "exception",
+  "stack",
+  "trace",
+  "backtrace",
+  "segfault",
+  "sigsegv",
+  "crash",
+  "abort",
+  "assert",
+  "fail",
+  "bug",
+  "wrong",
+  "incorrect",
+  "unexpected",
+  "regression",
+  "hang",
+  "leak",
+  "timeout",
+  "corrupt",
+  "logical_error",
+  "cannot",
+  "panic",
+  "broken",
+];
+
+/** Whether the server reads `query` as a bug report. */
+export function issueShaped(query) {
+  const q = String(query || "").trim();
+  if (!q.includes(" ")) return false;
+  if (q.split(/\s+/).length >= ISSUE_MIN_WORDS) return true;
+  return (q.toLowerCase().match(/[a-z_]+/g) || []).some((word) =>
+    ISSUE_WORD_PREFIXES.some((prefix) => word.startsWith(prefix)),
+  );
+}
+
+/** Whether an answer the pick was asked for may be sent: only when the model
+ *  said it is confident its first pick is a definition the fix changes. A
+ *  server that made no pick (no pick model, a failed call, an older release)
+ *  and a `medium` or `low` answer send none. An answer the pick was not asked
+ *  for is not held to it. */
+export function pickHolds(body, res) {
+  return body?.rerank !== PICK || res?.pick_confidence === "high";
 }
 
 /** Gate on the index's own verdict, not on the caller's optimism: the answer
@@ -209,10 +267,14 @@ export function accept(res, minConfidence = null) {
 // functions and classes the index chunks one by one. There a `function`, a
 // `class_skeleton` and the `symbol` an exact-name search returns name a place
 // to edit; the `file_header` (leading comments and imports) and `other`
-// (module-level code) do not. A unit of any other file is that file's content
-// and counts whatever its kind: a section of a document (`comment_block`), a
-// line window of a file the index reads as text, a notebook's cells, a
-// component's template, a schema, a shell script, configuration.
+// (module-level code) do not. For a query that asks for tests `other` counts
+// too: the index chunks a pytest fixture and a CI definition written as
+// assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
+// paths, and its ranking applies no kind prior to such a query for that
+// reason. A unit of any other file is that file's content and counts whatever
+// its kind: a section of a document (`comment_block`), a line window of a file
+// the index reads as text, a notebook's cells, a component's template, a
+// schema, a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
@@ -280,16 +342,18 @@ export function asksForTests(query) {
 /** Whether a search answer to `query` holds a pointer worth carrying. `accept`
  *  says the index holds code about the query; the model re-reads the pointers
  *  on every later request, so an answer of only these sends none: tests the
- *  query did not ask for, and what is not a definition in source the hook
- *  holds to definitions. Documentation counts: the index ranks it below source
- *  for a query that does not ask for it, so documentation among the first
- *  three is what the index holds on the query. */
+ *  query did not ask for, and in source the hook holds to definitions a file's
+ *  preamble and, unless the query asks for tests, its module-level code.
+ *  Documentation counts: the index ranks it below source for a query that does
+ *  not ask for it, so documentation among the first three is what the index
+ *  holds on the query. */
 export function worthSending(res, query) {
   const tests = asksForTests(query);
   return (res?.results || []).some((unit) => {
     const path = String(unit.path || "");
     if (TEST_PATH_RE.test(path)) return tests;
-    return DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path);
+    if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+    return tests && unit.kind === "other";
   });
 }
 

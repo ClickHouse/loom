@@ -1,14 +1,13 @@
 // The instruction block Loom's setup writes into a repository's instruction
 // file: CLAUDE.md for Claude Code, AGENTS.md for Codex. An agent follows what
 // its project's instruction file says and rarely acts on a tool listing or a
-// server's instructions alone, so a repository without the block is one where
-// Loom's code index is connected and not called. The block is one text, kept
-// between two markers so setup can replace or remove it and nothing else. It
-// names a code tool only: the hooks already put Loom's memory in a session.
+// server's instructions alone. The block is one text, kept between two
+// markers so setup can replace or remove it and nothing else. It names a code
+// tool only: the hooks already put Loom's memory in a session.
 //
-// Every request of every session re-reads the block: each sentence states one
-// fact the agent acts on (the call to make first, what the index does not
-// hold, that results need checking, that a failed call is no reason to stop).
+// Every request of every session re-reads the block: each line states one
+// fact the agent acts on (where the index's answer to a prompt is, when a
+// search of its own is worth a request, that results need checking).
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -19,32 +18,29 @@ import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 const START = "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->";
 const END = "<!-- loom:end -->";
 /** The block as a file holds it, whatever the start marker's note says. The
- *  match never runs past a second start marker: a start marker that lost its
- *  end is not paired with a later block's, which would take in the text
- *  between them. */
-const BLOCK_RE = /<!-- loom:start[^>]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
-const MARKER_RE = /<!-- loom:(?:start[^>]*|end) -->/;
+ *  start marker is one line, and the match never runs past a second one: a
+ *  start marker that lost its `-->` or its end is not paired with a later
+ *  block's, which would take in the text between them. */
+const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
+/** A marker's opening, whole or cut short: outside a block it is unpaired. */
+const MARKER_RE = /<!-- loom:(?:start|end)/;
 
-// The call line says the call comes first and that it still applies when the
-// agent thinks it knows the answer: an agent that reads "for a code task,
-// call X" exempts the task whose file it already knows and greps instead. It
-// names the argument, so the call works on a tool whose schema is not loaded.
+// The prompt hook has searched the index with the prompt before the agent
+// reads it (`lib/prompt-pack.mjs`), so the block asks for no first call: a
+// search for the same task is one more request for an answer whose pointers
+// the prompt already carries. It names the tool for a task they do not cover.
 const LINES = [
-  "- For a task that involves this repository's code, make `loom_code_search` (the task as " +
-    "`query`) your first code lookup, before any search or file read, also when you already know " +
-    "the file or symbol: it returns the matching definitions with paths and line ranges.",
-  "- The index holds committed code as of its last indexed commit: use your own tools for " +
-    "working-copy changes and files it lacks.",
-  "- What Loom returns is a starting point, not a complete or current account: check it against the files.",
-  "- If a Loom call fails or returns nothing useful, continue without it.",
+  "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: " +
+    "paths and line ranges to read.",
+  "- Call `loom_code_search` only when none came or none fits the task.",
+  "- The index holds committed code: check what it returns against the files.",
 ];
 
 /** The block, markers included, with no final newline. The blank lines
  *  inside the markers are the ones a Markdown formatter adds, so formatting
  *  the file leaves the block as setup wrote it. */
 export function instructionBlock() {
-  const subject = "Loom's code index is connected here as the `loom_*` tools.";
-  return [START, "", "## Loom", "", subject, "", ...LINES, "", END].join("\n");
+  return [START, "", "## Loom", "", ...LINES, "", END].join("\n");
 }
 
 /** `text` holding `block`: in place of the block it has, else after its last
@@ -84,6 +80,24 @@ function read(file) {
     return readFileSync(file, "utf8");
   } catch {
     return "";
+  }
+}
+
+/** The file's text for a write, "" where there is no file. Throws for a file
+ *  that cannot be read and for bytes that are not UTF-8: a write from either
+ *  would change what is outside the markers. A byte order mark stays. */
+function readWhole(file) {
+  let bytes;
+  try {
+    bytes = readFileSync(file);
+  } catch (e) {
+    if (e.code === "ENOENT") return "";
+    throw e;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error(`${file} is not UTF-8 text, so setup cannot change it and keep the rest as it is`);
   }
 }
 
@@ -131,17 +145,21 @@ export function instructionStatus(root, client) {
  *  "updated", "unchanged", "removed" or "absent". A file left empty by the
  *  removal is deleted. Throws, with the file untouched, when it holds a
  *  marker outside a whole block (a start marker whose end was lost, or the
- *  reverse): where that block ends is the person's to say. Throws when the
- *  file cannot be written. */
+ *  reverse) or more than one block: where the block ends, and which one
+ *  stays, is the person's to say. Throws when the file cannot be read as
+ *  UTF-8 text or cannot be written. */
 export function applyInstructions(root, { client, remove = false }) {
   const file = instructionFile(root, client);
-  const text = read(file);
-  if (MARKER_RE.test(text.replace(new RegExp(BLOCK_RE, "g"), ""))) {
+  const text = readWhole(file);
+  const blocks = new RegExp(BLOCK_RE, "g");
+  if (MARKER_RE.test(text.replace(blocks, ""))) {
     throw new Error(
       `${file} holds a Loom marker without its pair (a \`<!-- loom:start\` line with no ` +
         `\`${END}\` line after it, or the reverse); delete that line and run setup again`,
     );
   }
+  const count = (text.match(blocks) || []).length;
+  if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
   if (remove) {
     if (state === "missing") return { file, action: "absent" };

@@ -4,12 +4,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   INTENT_HEAD_LEXEMES,
+  ISSUE_MIN_WORDS,
+  ISSUE_WORD_PREFIXES,
   LONG_QUERY_LEXEMES,
+  PICK,
   TEST_WORDS,
   accept,
   asksForTests,
   codeLookup,
+  issueShaped,
   lookupBody,
+  pickHolds,
   renderPack,
   searchBody,
   searchQuery,
@@ -122,6 +127,24 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
   // A name that only contains the word is a source file.
   for (const path of ["src/contest.py", "src/latest/retry.py", "src/attestation.go", "src/testing_utils.py"])
     assert.equal(speaks([unit("function", path)]), true, path);
+});
+
+test("module-level code of held source counts when the prompt asks for tests", () => {
+  // The index chunks a pytest fixture and a CI definition written as assignments as
+  // module-level code, on paths that are not test paths.
+  const fixture = "which pytest fixture builds the temporary database";
+  const workflow = "which CI workflow runs the integration suite";
+  for (const kind of INTENT.test_intent_kinds) {
+    assert.equal(speaks([unit(kind, "conftest.py"), unit(kind, "src/app/conftest.py")], fixture), true, kind);
+    assert.equal(speaks([unit(kind, "ci/workflows/pull_request.py")], workflow), true, kind);
+    for (const path of INTENT.definition_source_paths) {
+      assert.equal(speaks([unit(kind, path)], fixture), true, path);
+      assert.equal(speaks([unit(kind, path)]), false, path);
+    }
+  }
+  // Leading comments and imports name no fixture, whatever the prompt asks for.
+  assert.equal(speaks([unit("file_header", "conftest.py")], fixture), false);
+  assert.equal(speaks([{ path: "conftest.py", start_line: 1 }], fixture), false);
 });
 
 test("the hook reads whether a query asks for tests as the index does", () => {
@@ -260,4 +283,33 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.top_k, 2);
   assert.equal(body.namespace, "code-x");
   assert.equal(body.include_lessons, false); // the hook renders pointers only
+});
+
+test("the hook reads a bug report as the search does", () => {
+  assert.equal(ISSUE_MIN_WORDS, INTENT.issue_min_words);
+  assert.deepEqual(ISSUE_WORD_PREFIXES, INTENT.issue_word_prefixes);
+  for (const { query, issue } of INTENT.issue) assert.equal(issueShaped(query), issue, query);
+});
+
+test("the pick is asked for a bug report with the option on, and its answer is held to its confidence", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const report = "why does the upload crash on an empty bucket name";
+  const plain = searchBody(repo, report, { token: "" });
+  // off, the request is the one sent without the option
+  assert.equal("rerank" in plain, false);
+  assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
+  const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
+  assert.deepEqual(asked, { ...plain, rerank: PICK });
+  // a question is not a bug report: the server would not pick for it
+  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  // a typed lookup has no pick
+  const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
+  assert.equal("rerank" in typed, false);
+
+  assert.equal(pickHolds(asked, { ...RES, pick_confidence: "high" }), true);
+  for (const word of ["medium", "low", "", undefined])
+    assert.equal(pickHolds(asked, { ...RES, pick_confidence: word }), false, String(word));
+  assert.equal(pickHolds(asked, null), false);
+  // an answer the pick was not asked for is not held to it
+  assert.equal(pickHolds(plain, RES), true);
 });

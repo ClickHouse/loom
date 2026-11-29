@@ -2118,10 +2118,11 @@
             "off",
             "default",
             "flat",
-            "structural"
+            "structural",
+            "functions_first"
           ],
           "type": "string",
-          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; off disables it."
+          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; functions_first applies flat's and ranks an issue body functions first; off disables it."
         },
         "code_search_llm_leg_grace_ms": {
           "default": 0,
@@ -2167,6 +2168,11 @@
           "default": 1500,
           "type": "integer",
           "description": "A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files)."
+        },
+        "code_search_pick_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. \"\" = off: such a request keeps the plain ranking."
         },
         "code_search_pr_leg": {
           "default": "issue",
@@ -2216,7 +2222,7 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, and a test or documentation word asks for tests or docs only among the first 16 lexemes). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
         },
         "code_search_rerank_default": {
           "default": "",
@@ -3953,6 +3959,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
+        },
+        "mcp_skills_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on the Claude Code plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods."
         },
         "mcp_toolset": {
           "default": "core",

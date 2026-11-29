@@ -7853,7 +7853,9 @@ class CodeSearchInput(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7892,7 +7894,9 @@ class CodeSearchBody(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7937,6 +7941,7 @@ class CodeSearchOutput(TypedDict, total=False):
     abstain_reason: NotRequired[str]
     retrieval_risk: NotRequired[Literal["low", "medium", "high", "abstain"]]
     retrieval_confidence: NotRequired[float]
+    pick_confidence: NotRequired[Literal["", "high", "medium", "low"]]
     route_agreement: NotRequired[float]
     calibration_explanation: NotRequired[str]
     tokens_returned: NotRequired[int]
@@ -16334,6 +16339,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     recalled_keys: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
+    changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -16357,6 +16363,11 @@ class Message(TypedDict, total=False):
     name: NotRequired[str]
 
 
+class ChangedFile(TypedDict, total=False):
+    path: Required[str]
+    modified_at: Required[str]
+
+
 class MemorySetFromMessagesBody(TypedDict, total=False):
     "Run LLM extraction on `messages` and write the extracted facts."
 
@@ -16370,6 +16381,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     recalled_keys: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
+    changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]

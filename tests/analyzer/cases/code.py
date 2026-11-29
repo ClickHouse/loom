@@ -70,6 +70,10 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.definition_chunks(
         ORG, NS, MODEL, [("src/a.py", "pkg.a::Query::combine")], scope=scope
     )
+    # and the functions a pasted traceback's frames name, by file and bare name
+    await repo.function_chunks_in_files(
+        ORG, NS, MODEL, ["src/a.py"], ["combine"], limit=400, scope=scope
+    )
     await repo.symbol_names_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.scope_file_count(ORG, NS, MODEL, scope or _scope("globs"), path_prefix=prefix)
     regex = c["scope"] == "regex"
@@ -165,6 +169,10 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The example read: test call sites, a module's own test files first
     await repo.edges_for_symbols(
         ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
+    )
+    # The annotation's callee read: the callees the namespace defines, ahead of the cap
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", per_match=24, own_first=True
     )
     await repo.live_edges_to_symbols(
         ORG,

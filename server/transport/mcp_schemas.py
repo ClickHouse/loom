@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import functools
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from pydantic import BaseModel
@@ -409,6 +410,10 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            A plugin installed for one plane adds `?mode=memory` or `?mode=code`
 #            (`plugin_profile`): a toolset with a `coding` part then lists that
 #            plane alone, and its paragraph says that plane's sentence.
+#            A plugin whose prompt hook brings the index's pointers with the
+#            prompt sends `X-Loom-Tool-Loading: on-demand` (`loads_on_demand`):
+#            the listing then marks no schema to load upfront, and the paragraph
+#            says nothing about the code tools.
 
 SCHEMA_PROFILES = ("standard", "full", "compact")
 DEFAULT_SCHEMA_PROFILE = "standard"
@@ -416,6 +421,26 @@ PLUGIN_SCHEMA_PROFILE = "plugin"
 # The plugin profile of a connection that lists one plane, by the URL's `?mode=`.
 PLUGIN_PLANE_PROFILES = {"memory": "plugin-memory", "code": "plugin-code"}
 PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values())
+
+
+# The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
+# its prompt hook brings the index's pointers with the prompt and nothing tells the
+# agent to call a Loom tool first, so a schema loaded upfront is read on every request
+# of a session that rarely calls it.
+_ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
+
+
+def set_tool_loading(value: object) -> None:
+    """Publish the request's `X-Loom-Tool-Loading` header; any value but `on-demand`
+    (none, a typo) leaves the listing's own loading."""
+    _ON_DEMAND.set(str(value or "").strip().lower() == "on-demand")
+
+
+def loads_on_demand(schema_profile: str | None) -> bool:
+    """Whether this request asks a plugin connection to load every tool schema through
+    the client's tool search. Only a plugin profile reads the header: the other
+    profiles' instructions name their upfront tools whatever a client sends."""
+    return _ON_DEMAND.get() and str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
 
 
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:
