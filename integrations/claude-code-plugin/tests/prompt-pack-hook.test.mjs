@@ -62,7 +62,15 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
           abstain: false,
           retrieval_confidence: 0.6,
           retrieval_risk: "low",
-          results: [{ path: "src/Merge/Executor.h", start_line: 10, end_line: 40, symbol: "DB::Executor" }],
+          results: [
+            {
+              path: "src/Merge/Executor.h",
+              start_line: 10,
+              end_line: 40,
+              symbol: "DB::Executor",
+              kind: "class_skeleton",
+            },
+          ],
         }),
       );
     });
@@ -145,6 +153,7 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
   return {
     seen,
     dir,
+    replies,
     ask: (prompt) =>
       run(
         { session_id: "contract", prompt_id: `p-${++promptId}`, cwd: dir, hook_event_name: "UserPromptSubmit", prompt },
@@ -198,6 +207,62 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.equal(quiet.seen.length, 1);
   const named = await contractFixture(t, replies, { LOOM_PROMPT_PACK_MIN_CONF: "0.4" });
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
+});
+
+test("a search answer injects its pointers only when one of them is worth carrying", async (t) => {
+  const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
+  const prompt = "How are nested record prefixes combined before validation?";
+  const preambles = await contractFixture(
+    t,
+    answer([
+      { path: "src/parser.py", start_line: 1, end_line: 8, kind: "file_header" },
+      { path: "setup.py", start_line: 10, end_line: 30, kind: "other" },
+      { path: "src/parser.h", start_line: 1, end_line: 12, kind: "file_header" },
+    ]),
+  );
+  // No placeholder: the hook prints nothing at all.
+  assert.deepEqual(await preambles.ask(prompt), { code: 0, out: "", err: "" });
+  assert.deepEqual(
+    preambles.seen.map((s) => s.op),
+    ["code.search"],
+  );
+  // A confidence the caller names replaces the risk label, not this condition.
+  const named = await contractFixture(t, preambles.replies, { LOOM_PROMPT_PACK_MIN_CONF: "0" });
+  assert.equal((await named.ask(prompt)).out, "");
+
+  const tests = await contractFixture(
+    t,
+    answer([{ path: "tests/test_parser.py", start_line: 3, end_line: 9, symbol: "test_prefixes", kind: "function" }]),
+  );
+  assert.equal((await tests.ask(prompt)).out, "");
+  const context = async (fixture, ask) => JSON.parse((await fixture.ask(ask)).out).hookSpecificOutput.additionalContext;
+  assert.match(
+    await context(tests, "Which tests cover how nested record prefixes are combined?"),
+    /tests\/test_parser\.py:3-9 test_prefixes/,
+  );
+  // Documentation and source the hook does not hold to definitions are the file's content.
+  const pages = await contractFixture(
+    t,
+    answer([
+      { path: "docs/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
+      { path: "CHANGES", start_line: 1, end_line: 40, kind: "other" },
+    ]),
+  );
+  assert.match(
+    await context(pages, "Update the record settings page to mention the new prefix default"),
+    /- docs\/settings\/records\.md:12-40\n- CHANGES:1-40/,
+  );
+  const ruby = await contractFixture(
+    t,
+    answer([
+      { path: "app/services/record_parser.rb", start_line: 1, end_line: 120, kind: "other" },
+      { path: "app/services/record_parser.rb", start_line: 121, end_line: 240, kind: "other" },
+    ]),
+  );
+  assert.match(
+    await context(ruby, prompt),
+    /app\/services\/record_parser\.rb:1-120\n- app\/services\/record_parser\.rb:121-240/,
+  );
 });
 
 for (const kind of ["calls", "overrides", "inherits"]) {
