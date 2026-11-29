@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.core.datetimes import to_naive_utc
 from server.identity.app.request_scope import request_scope
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import fix_record
@@ -22,7 +24,7 @@ _MAX_STEPS = 400  # not a setting: a read bound; a record needs only the latest 
 
 async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
     """The stored values of the latest tool observations of the capture's session, in
-    the order of its tool calls."""
+    the order of its tool calls, each with the second the client saw the call (`at`)."""
     session_id = str(state.session_id)
     rows = await memory_repo.list_by_namespace(
         memory_repo.Identity(
@@ -46,22 +48,39 @@ async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
     # `observe.crystallize` rewrites them, each with a new version: after it the order
     # of two steps of one second is not known.
     in_order = sorted(rows, key=lambda r: (r.valid_at or r.created_at, r.created_at, r.version))
-    return [r.value for r in in_order if isinstance(r.value, dict)]
+    return [
+        {**r.value, "at": to_naive_utc(r.valid_at or r.created_at)}
+        for r in in_order
+        if isinstance(r.value, dict)
+    ]
+
+
+def _changed(state: WorkflowState) -> list[fix_record.Change] | None:
+    """The files the capture's client found changed in the checkout when the session
+    ended; None when it reported none. A time that cannot be read is a ValueError."""
+    if state.changed_files is None:
+        return None
+    return [
+        fix_record.Change(path, to_naive_utc(datetime.fromisoformat(at)))
+        for path, at in state.changed_files
+    ]
 
 
 async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
-    """What the tool observations of the capture's session show: its edits and the test
-    commands that passed after the last one. None when they show no such change, when
-    the capture names no session, and when they cannot be read: no record is written
-    for a change nobody saw pass."""
+    """What the capture's session changed and the test commands that passed after its
+    last change: the changed files its client reports, else its edits, and the runs
+    among its tool observations. None when they show no such change, when the capture
+    names no session, and when the observations or a reported time cannot be read: no
+    record is written for a change nobody saw pass."""
     if str(state.session_id or "-") == "-":
         return None
     try:
+        changed = _changed(state)
         steps = await session_steps(state)
     except Exception as e:  # noqa: BLE001 — an unread session writes no record, and the capture goes on
-        log.warning("fix record: the session's observations were not read: %s", e)
+        log.warning("fix record: the session's changes or observations were not read: %s", e)
         return None
-    return fix_record.session_activity(steps)
+    return fix_record.session_activity(steps, changed)
 
 
 def settle(
