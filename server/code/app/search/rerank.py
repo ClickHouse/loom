@@ -9,6 +9,7 @@ import logging
 import re
 from typing import Any
 
+from server.code.app.search_legs import MODEL_LEG_MIN_MS
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
 from server.core.llm_free import reads_llm_free
@@ -53,7 +54,8 @@ async def _rerank_stage(
     # under a budget: skipped when what is left cannot pay for it, cut at what is left
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
-    if budget is not None and left_ms is not None and left_ms < _RERANK_MIN_MS:
+    floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS
+    if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
     with code_span("search.rerank", results=min(len(ranked), top)):
@@ -90,7 +92,8 @@ async def _rerank_stage(
 
 
 # Under a request budget: what the page after the rerank keeps back, and the least a
-# rerank call is started with.
+# cross-encoder call is started with. The pick is a model call of two to three seconds
+# and takes the model legs' floor (`MODEL_LEG_MIN_MS`).
 _PAGE_RESERVE_MS = 100
 
 
@@ -249,15 +252,22 @@ def _header_line(index: int, unit: CodeUnit) -> str:
 
 def _parse_picks(text: str, candidates: int) -> tuple[list[int], str]:
     """(the reply's distinct candidate numbers in its order, at most `_PICK_MAX`; its
-    confidence word). ValueError when the reply is not that JSON object."""
+    confidence word). ValueError when the reply is not that JSON object, or when its
+    word has no candidate to be about: `high` is said of the first number, which must
+    then be a candidate, and `medium` of the picks, one of which must be. `low` with no
+    candidate is an answer."""
     reply = json.loads(text[text.find("{") : text.rfind("}") + 1])
     said = reply.get("confidence") if isinstance(reply, dict) else None
     if said not in _PICK_WORDS:
         raise ValueError("no confidence word")
     picks: list[int] = []
-    for item in reply.get("picks") or []:
+    first = False  # the reply's first number is a candidate
+    for at, item in enumerate(reply.get("picks") or []):
         if type(item) is int and 0 <= item < candidates and item not in picks:
             picks.append(item)
+            first = first or at == 0
+    if (said == "high" and not first) or (said == "medium" and not picks):
+        raise ValueError(f"{said!r} of no candidate")
     return picks[:_PICK_MAX], str(said)
 
 

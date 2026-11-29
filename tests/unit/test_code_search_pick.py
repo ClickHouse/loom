@@ -2,8 +2,9 @@
 call of the deployment's pick model reads a header line for each of the first ranked
 units and names the definitions a fix changes, with how sure it is. The picks are
 served first in the model's order, through the window, and the reply carries the
-confidence word. With no pick model, on a query that is not a bug report, on an
-LLM-free read or after a failed call the search is the one without it."""
+confidence word while the model's first pick is the first result. With no pick model,
+on a query that is not a bug report, on an LLM-free read, in a namespace over its LLM
+cap, over several namespaces or after a failed call the search is the one without it."""
 
 from __future__ import annotations
 
@@ -175,6 +176,43 @@ def test_a_confidence_word_with_no_pick_is_carried_and_orders_nothing() -> None:
     assert "below_reranked" not in result.score_explanation
 
 
+def test_a_window_that_serves_another_unit_first_carries_no_word() -> None:
+    # the seen-set drops the model's first pick: its word was of that unit
+    result = _search(_picks(2, 1), rerank_endpoint="builtin:pick", exclude_unit_ids=["a3"])
+    assert _page(result)[0] == "a2" and result.pick_confidence == ""
+    # a later pick dropped: the first pick is still the first result
+    result = _search(_picks(2, 1), rerank_endpoint="builtin:pick", exclude_unit_ids=["a2"])
+    assert _page(result)[0] == "a3" and result.pick_confidence == "high"
+
+
+def test_a_budget_shorter_than_a_model_call_skips_the_pick() -> None:
+    from server.code.domain import deadline
+
+    units = [CodeUnit(unit_id=f"u{i}", path="a.py", start_line=i, end_line=i) for i in range(3)]
+    model = _picks(2)
+
+    def stage(ms: int) -> tuple[list[CodeUnit], Any]:
+        result = cs.CodeSearchResult(budget=deadline.start(ms))
+        with (
+            patch.object(settings, "code_search_pick_model", "pick-model"),
+            patch("server.llm.client.get_llm_client_without_fallback", lambda name, **k: model),
+        ):
+            ranked, ordered = asyncio.run(
+                cs_rerank._rerank_stage(
+                    "builtin:pick", _ISSUE, list(units), {}, result, prose=True, issue=True
+                )
+            )
+        assert len(ordered) == len(model.calls)
+        return ranked, result
+
+    # a cross-encoder call starts with this much left; the pick's call takes longer
+    ranked, result = stage(2000)
+    assert model.calls == [] and ranked == units and result.pick_confidence == ""
+    assert result.partial_reason == "deadline 2000 ms: rerank skipped"
+    ranked, result = stage(5000)
+    assert ranked[0].unit_id == "u2" and result.pick_confidence == "high" and not result.partial
+
+
 def test_no_pick_model_is_the_search_without_the_pick() -> None:
     plain = _search(_picks(), rerank_endpoint="")
     model = _picks(2, 1)
@@ -220,6 +258,12 @@ def test_the_deployment_default_never_names_the_pick() -> None:
         "I would pick the first one.",
         '{"picks": [2, 1]}',
         '{"picks": [2], "confidence": "sure"}',
+        # a word with no candidate to be about: line numbers, or numbers past the list
+        '{"picks": [140, 212], "confidence": "high"}',
+        '{"picks": [140, 212], "confidence": "medium"}',
+        '{"picks": [], "confidence": "high"}',
+        # `high` is said of the first number, and the first number is not a candidate
+        '{"picks": [140, 2], "confidence": "high"}',
     ],
 )
 def test_a_reply_that_is_not_the_object_keeps_the_ranking_and_says_so(reply: str) -> None:
@@ -249,6 +293,15 @@ def test_only_candidate_numbers_count_and_at_most_eight() -> None:
     assert parse(many, 100) == (list(range(8)), "high")
     # a model that wraps the object in prose or a fence is still read
     assert parse('```json\n{"picks": [1], "confidence": "low"}\n```', 4) == ([1], "low")
+    # `medium` is said of the picks together, `low` of none of them
+    assert parse('{"picks": [140, 2], "confidence": "medium"}', 4) == ([2], "medium")
+    assert parse('{"picks": [140], "confidence": "low"}', 4) == ([], "low")
+    for reply in (
+        '{"picks": [true, 1], "confidence": "high"}',
+        '{"picks": 3, "confidence": "high"}',
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            parse(reply, 4)
 
 
 def test_the_pool_is_the_first_hundred_distinct_units() -> None:
@@ -278,7 +331,9 @@ def test_a_header_line_shows_the_line_that_declares_the_unit() -> None:
     assert line("def send(" + "a, " * 80 + "):").endswith("a, " * 37)
 
 
-def _handle(monkeypatch: Any, model: Any, **kw: Any) -> tuple[dict[str, Any], list[Any]]:
+def _handle(
+    monkeypatch: Any, model: Any, *, over_cap: bool = False, **kw: Any
+) -> tuple[dict[str, Any], list[Any]]:
     """The registered op's reply over `_Repo`, and what it wrote to the memo."""
     import server.operations  # noqa: F401 — handlers import wire models lazily
     from server.code.app import search_memo as memo
@@ -308,6 +363,10 @@ def _handle(monkeypatch: Any, model: Any, **kw: Any) -> tuple[dict[str, Any], li
     async def thresholds(org: str, ns: str) -> tuple[float, float, float]:
         return 0.30, 0.22, 0.62
 
+    async def cap(org: str, ns: str, **k: Any) -> bool:
+        return over_cap
+
+    monkeypatch.setattr("server.observability.budget.namespace_over_cap", cap)
     monkeypatch.setattr(memo, "enabled", lambda _input: True)
     monkeypatch.setattr(memo, "get", no_hit)
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
@@ -337,6 +396,58 @@ def test_the_reply_carries_the_confidence_and_a_failed_pick_is_not_replayed(
     failed, puts = _handle(monkeypatch, _Model("no object"), rerank="builtin:pick")
     assert failed["results"] == plain["results"] and "pick_confidence" not in failed
     assert failed["retrieval_work"]["pick_failed"] == 1 and puts == []
+
+
+def test_a_namespace_over_its_llm_cap_makes_no_pick_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain, plain_puts = _handle(monkeypatch, _picks(2, 1), rerank="none")
+    model = _picks(2, 1)
+    capped, puts = _handle(monkeypatch, model, rerank="builtin:pick", over_cap=True)
+    assert model.calls == [] and capped["results"] == plain["results"]
+    assert "pick_confidence" not in capped and "pick_failed" not in capped["retrieval_work"]
+    # the answer is the one a request for no reranker gets, under that request's memo key
+    assert [put[2] for put in puts] == [put[2] for put in plain_puts]
+    # under the cap the same request is picked, under its own key
+    picked, puts = _handle(monkeypatch, model, rerank="builtin:pick")
+    assert len(model.calls) == 1 and picked["pick_confidence"] == "high"
+    assert puts[0][2] != plain_puts[0][2]
+
+
+def test_a_search_of_several_namespaces_makes_no_pick_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import search_fanout
+
+    asked: list[str] = []
+
+    async def allowed(org: str, namespaces: list[str], **k: Any) -> None:
+        return None
+
+    async def single(request: CodeSearchInput) -> CodeSearchOutput:
+        asked.append(request.rerank)
+        return CodeSearchOutput(results=[], route="hybrid")
+
+    monkeypatch.setattr(search_fanout, "authorize", allowed)
+    request = CodeSearchInput(org="o", query=_ISSUE, namespaces=["a", "b"], rerank="builtin:pick")
+    out = asyncio.run(search_fanout.fan_out(request, single))
+    assert asked == ["none", "none"] and out.pick_confidence == ""
+
+
+def test_a_later_page_searched_again_carries_no_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.search import handler
+
+    async def searched(request: CodeSearchInput) -> CodeSearchOutput:
+        units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", body="b") for i in range(4)]
+        return CodeSearchOutput(results=units, route="hybrid", pick_confidence="high")
+
+    monkeypatch.setattr(handler, "handle_code_search", searched)
+    request = CodeSearchInput(org="o", namespace="n", query=_ISSUE, top_k=2, rerank="builtin:pick")
+    page = asyncio.run(handler._page_by_research(request, offset=2, reason="pool_not_found"))
+    # the word is of the first unit, which this page does not hold
+    assert [u.unit_id for u in page.results] == ["c2", "c3"] and page.pick_confidence == ""
+    first = asyncio.run(handler._page_by_research(request, offset=0, reason="pool_not_found"))
+    assert [u.unit_id for u in first.results] == ["c0", "c1"] and first.pick_confidence == "high"
 
 
 def test_only_code_search_takes_the_pick_and_an_empty_confidence_is_off_the_wire() -> None:

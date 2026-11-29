@@ -709,17 +709,25 @@ word for how sure it is:
 - **`pick_confidence`** in the reply is the model's word: `high` when it is confident
   its first pick is a definition the fix changes, `medium` when one of its picks
   probably is, `low` when probably none is. A caller that sends the results on only
-  when the word is `high` sends fewer lists and fewer wrong ones.
+  when the word is `high` sends fewer lists and fewer wrong ones. The word is of the
+  model's first pick served first: a reply whose first result is another unit (a
+  history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
+  `sort_by: "fan_in"`) carries none, and neither does a later page of a cursor.
 - **It is off unless the deployment names a model.** `LOOM_CODE_SEARCH_PICK_MODEL` is
   empty by default, and the request then gets the ranking as it is, as does a query
   that does not read as a bug report and an LLM-free read. The deployment's default
-  reranker never names the pick, and a search of several namespaces carries no
-  `pick_confidence`.
+  reranker never names the pick, and a search of several namespaces makes no pick call:
+  each namespace is searched as with `rerank: "none"`.
 - **A failed call keeps the ranking.** `retrieval_work.pick_failed` is `1` when the call
-  failed or its reply was not the object asked for, and that answer is not memoized.
+  failed or its reply was not the object asked for, and that answer is not memoized. A
+  reply whose word has no candidate to be about is such a reply: `high` when its first
+  number is not on the list, `high` or `medium` when none of its numbers is.
 - **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
-  two to three seconds on a provider's smallest model. Under `deadline_ms` it is
-  skipped or cut like any reranker.
+  two to three seconds on a provider's smallest model. Under `deadline_ms` it is skipped
+  when less than 2.5 seconds are left, the floor of the search's other model calls, and
+  cut at the deadline otherwise. A namespace over its LLM cost cap makes no pick call
+  and gets the answer of `rerank: "none"`. A cursor whose stored ranking is gone is
+  searched again, with a second pick call.
 
 The pick was measured on bug reports of public repositories that a model may know.
 About three quarters of its gain was on reports where the model could name the changed

@@ -275,9 +275,12 @@ class CodeSearchOutput(_LessonsOut):
     # What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first:
     # high = it is confident the first one is a definition the fix changes, medium = one
     # of its picks probably is, low = probably none is. Empty (and off the wire) when no
-    # pick answered: the request named none, the deployment names no pick model, the
-    # query does not read as a bug report, the call failed, or several namespaces were
-    # searched.
+    # pick answered (the request named none, the deployment names no pick model, the
+    # query does not read as a bug report, the namespace is over its LLM cap, the
+    # request's budget left the call no time, the call failed or its word had no
+    # candidate to be about, several namespaces were searched), when the window served
+    # another unit first than the pick's first (a history anchor, `exclude_unit_ids`,
+    # `min_fan_in`, `sort_by: "fan_in"`), and on a later page of a cursor.
     pick_confidence: Literal["", "high", "medium", "low"] = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
     # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
