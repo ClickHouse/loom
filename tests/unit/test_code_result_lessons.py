@@ -1119,3 +1119,10 @@ def test_a_lesson_keeps_the_links_the_code_moved_to() -> None:
     moved = [{"path": "b.py", "symbol": "g", "state": "moved", "was_path": "a.py"}]
     [kept] = code_lessons.validate_python([{"memory_key": "k", "code_moved": moved}])
     assert kept["code_moved"] == moved
+
+
+def test_a_lesson_keeps_its_revision_and_first_written_time() -> None:
+    from server.code.domain.lesson import code_lessons
+
+    [kept] = code_lessons.validate_python([{"memory_key": "k", "rev": "2", "first_written": "t0"}])
+    assert (kept["rev"], kept["first_written"]) == ("2", "t0")

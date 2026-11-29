@@ -6032,6 +6032,8 @@ class CodeLesson(TypedDict, total=False):
     path: NotRequired[str]
     changed_since: NotRequired[str]
     code_moved: NotRequired[list[dict[str, Any]]]
+    rev: NotRequired[str]
+    first_written: NotRequired[str]
     supersedes_key: NotRequired[str]
     suggestion: NotRequired[str]
     owner_symbol: NotRequired[str]

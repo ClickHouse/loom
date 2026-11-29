@@ -466,6 +466,8 @@ export interface CodeLesson {
   path?: string;
   changed_since?: string;
   code_moved?: Array<Record<string, unknown>>;
+  rev?: string;
+  first_written?: string;
   supersedes_key?: string;
   suggestion?: string;
   owner_symbol?: string;

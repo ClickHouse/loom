@@ -16,6 +16,8 @@ class CodeLesson(TypedDict, total=False):
     path: str
     changed_since: str
     code_moved: list[dict[str, Any]]
+    rev: str
+    first_written: str
     supersedes_key: str
     suggestion: str
     owner_symbol: str
