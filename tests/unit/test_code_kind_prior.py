@@ -200,38 +200,59 @@ def test_a_report_whose_opening_asks_for_tests_is_not_reordered() -> None:
 def test_a_report_whose_opening_asks_for_documentation_keeps_the_bounded_prior() -> None:
     table = _KIND_PRIOR_TABLES["flat"]
     page = [
-        _u("docs/guides/query-cache.md", "other", 0.040),
+        _u("docs/guides/query-cache.md", "comment_block", 0.040),
         _u("src/cache/read.py", "function", 0.030, "read::lookup"),
         _u("src/cache/evict.py", "function", 0.010, "evict::sweep"),
     ]
     out, explain = _apply_kind_prior(page, f"Which guide documents this? {_REPORT}", table)
-    # the page it asks for is prose, an `other` chunk: scaled by the table and no further
+    # the page it asks for is a Markdown section: scaled by the table and no further
     assert explain == "kind_prior=flat"
     assert [u.path for u in out] == [u.path for u in page]
-    assert out[0].score == pytest.approx(0.040 * table["other"])
+    assert out[0].score == pytest.approx(0.040 * table["comment_block"])
     # the same word past the opening names where the fault showed
     out, explain = _apply_kind_prior(page, f"{_REPORT} The guide says otherwise.", table)
     assert explain == "kind_prior=flat:functions_first" and out[-1].path == page[0].path
 
 
 def test_a_report_that_names_a_line_chunked_file_skips_the_prior() -> None:
-    # YAML, SQL and documents are cut into line windows: `other` chunks, never a function
+    # SQL, a config file, a document and a language with no parser (Kotlin): no language
+    # parser cuts these extensions into functions
     page = [
         _u("deploy/chart/values.yaml", "other", 0.040),
         _u("server/cache/read.py", "function", 0.030, "read::lookup"),
         _u("schemas/migrations/0042_cache_version.sql", "other", 0.020),
         _u("server/cache/evict.py", "function", 0.010, "evict::sweep"),
     ]
-    for name in ("values.yaml", "schemas/migrations/0042_cache_version.sql", "README.md"):
+    for name in (
+        "values.yaml",
+        "schemas/migrations/0042_cache_version.sql",
+        "README.md",
+        "MainActivity.kt",
+    ):
         out, explain = _apply_kind_prior(
             page, f"{_REPORT} It is set in {name} here.", _KIND_PRIOR_TABLES["flat"]
         )
         assert out == page and explain == "kind_prior=flat:skip_file", name
-    # with a parsed file beside it the report still names a file with no function chunk
+    # with a parsed file beside it the report still names one that is not
     out, explain = _apply_kind_prior(
         page, f"{_REPORT} See read.py and values.yaml here.", _KIND_PRIOR_TABLES["flat"]
     )
     assert out == page and explain == "kind_prior=flat:skip_file"
+
+
+def test_no_other_unit_is_rounded_above_the_lowest_function() -> None:
+    # reciprocal-rank sums as the ranking holds them with the fusion signals off: the
+    # lowest function's score has more than six decimal places
+    page = [
+        _u("lint/checkers/classes.py", "class_skeleton", 1 / 61, "ClassChecker"),
+        _u("lint/expand.py", "function", 1 / 62, "expand::is_ignored"),
+        _u("lint/run.py", "function", 1 / 65, "run::main"),
+    ]
+    out, _ = _apply_kind_prior(page, _REPORT, _KIND_PRIOR_TABLES["flat"])
+    assert out[2].kind == "class_skeleton" and out[2].score <= out[1].score == 1 / 65
+    # a stage that sorts by score keeps both functions ahead
+    served, _ = _saturate_files(out, 0.5, 3)
+    assert [u.kind for u in served] == ["function", "function", "class_skeleton"]
 
 
 def test_a_report_keeps_the_bounded_prior_without_a_table_or_before_a_reranker() -> None:

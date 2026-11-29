@@ -2,7 +2,8 @@
 (path noise, stem affinity, embedded identifiers, file coherence, the fan-in
 prior, the settings-catalogue penalty), the chunk-kind prior, the outcome boost
 and the personal tie-break. Each multiplies a relevance score by a bounded
-factor; none decides abstention."""
+factor, except the kind prior's functions-first order of a long question; none
+decides abstention."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import re
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
+from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
@@ -345,9 +347,10 @@ def _apply_fusion_signals(
 # the file gate and the phrasing rule do not apply to it. Three things turn the rule
 # off, and the question then takes the path of a shorter one:
 #   - its opening asks for tests (the gate above) or for documentation: prose is
-#     `other` chunks, and the prose penalty is already off for it;
-#   - it names a file the chunker cuts into line windows (see _names_line_chunked_file):
-#     that file has no function chunk to serve first;
+#     section and line-window chunks, and the prose penalty is already off for it;
+#   - it names a file whose extension no language parser cuts into functions (see
+#     _names_line_chunked_file): most such files are line windows of kind `other`,
+#     with no function chunk to serve first;
 #   - the search has a reranker to call: it reads the first units of the ranking and
 #     orders them itself, so the skeletons among them stay in its reach. The bounded
 #     prior stays when that call is then skipped under a budget, cut or fails open.
@@ -420,11 +423,13 @@ def query_names_file(query: str) -> bool:
 
 
 def _names_line_chunked_file(query: str) -> bool:
-    """True when the query names a file the chunker cuts into line windows of kind
-    `other` and never into functions: SQL, a config file or a document
-    ("values.yaml", "0042_add_column.sql", "README.md")."""
+    """True when the query names a file whose extension no language parser cuts into
+    functions: SQL, a config file, a document, or a language with no parser
+    ("0042_add_column.sql", "values.yaml", "README.md", "MainActivity.kt"). Most such
+    files are line windows of kind `other`; the extension is all that is read."""
     return any(
-        lang_for_path(m.group(1)) in {"sql", "config", "doc"}
+        (lang_for_path(m.group(1)) or detect_by_extension(m.group(1)))
+        in {"", "sql", "config", "doc"}
         for m in _FILE_MENTION_RE.finditer(query)
     )
 
@@ -444,16 +449,20 @@ def structural_kind(query: str) -> str:
 def _functions_first(ranked: list[CodeUnit], table: dict[str, float]) -> list[CodeUnit]:
     """The functions in their order, then every other unit in the table's order. The
     others share one factor that puts the best of them at the lowest function's score,
-    so a later stage that sorts by score keeps every function it does not scale down
-    ahead: per-file saturation leaves a file's best function there and can put its
-    later ones, which it multiplies by the decay, behind the others."""
+    and none is rounded above it, so a later stage that sorts by score keeps every
+    function it does not scale down ahead: per-file saturation leaves a file's best
+    function there and can put its later ones, which it multiplies by the decay,
+    behind the others."""
     functions = [u for u in ranked if u.kind == "function"]
     rest = [(u, u.score * table.get(u.kind, 1.0)) for u in ranked if u.kind != "function"]
     rest.sort(key=lambda pair: -pair[1])
+    low = min((u.score for u in functions), default=math.inf)
     scale = 1.0
     if functions and rest and rest[0][1] > 0:
-        scale = min(1.0, min(u.score for u in functions) / rest[0][1])
-    return functions + [u.model_copy(update={"score": round(s * scale, 6)}) for u, s in rest]
+        scale = min(1.0, low / rest[0][1])
+    return functions + [
+        u.model_copy(update={"score": min(low, round(s * scale, 6))}) for u, s in rest
+    ]
 
 
 def _apply_kind_prior(

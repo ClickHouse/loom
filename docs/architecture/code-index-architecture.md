@@ -721,20 +721,29 @@ the length is read, so a design question or a task prompt past the cap is ranked
 same way.
 
 - **Order.** The functions keep their order. Every other unit follows in the table's
-  order, scaled by one factor that puts the best of them at the lowest function's
-  score. Per-file saturation, which sorts by score, keeps a file's best function ahead
-  of them; a file's later function that the decay takes below the lowest function is
-  served after them, and so is a function the outcome signal scales down.
-  `score_explanation` reads `kind_prior=<table>:functions_first`.
+  order, scaled by one factor that puts the best of them level with the lowest
+  function, never above it. `score_explanation` reads
+  `kind_prior=<table>:functions_first`. Three later stages read those scores:
+  - The outcome signal. A function it scales down is served after the other units it
+    then scores below. A unit of another kind that it scales up, by at most 35%, is
+    served ahead of the functions it then outscores, the lowest ones.
+  - The personal tie-break. It serves the best unit of another kind ahead of the
+    lowest function when, of the two, only that unit is in a directory of the caller's
+    recent work.
+  - Per-file saturation, which sorts by score. It keeps a file's best function ahead
+    of the other kinds; a file's later function that the decay takes below the lowest
+    function is served after them.
 - **Named definitions keep their places.** A class the report names is what it asks
   about: its skeleton is served directly after the first unit, as on every page.
 - **A kind word or the name of a parsed file does not change it.** In a pasted report
   they say where the fault showed, so they neither skip the prior nor boost a kind.
 - **Unchanged.** These keep the path of a shorter question:
   - a long question whose opening asks for tests or for documentation: a
-    documentation page is an `other` chunk and stays under the bounded prior;
-  - a long question that names a file the chunker cuts into line windows (`.sql`,
-    `.yaml`, `.yml`, `.xml`, `.md`): the file has no function chunk, and the prior
+    documentation page is section and line-window chunks, which stay under the
+    bounded prior;
+  - a long question that names a file whose extension no language parser cuts into
+    functions (`.sql`, `.yaml`, `.yml`, `.xml`, `.md`, and `.kt`, which has no
+    parser): most such files are line windows with no function chunk, and the prior
     is skipped as for any question that names a file;
   - the `structural` table;
   - a search with a reranker to call, which orders the first units itself, the
