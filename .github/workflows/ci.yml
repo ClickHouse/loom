@@ -116,6 +116,10 @@ jobs:
       # bytes and the executable bit.
       - name: codex plugin copies are current (bytes and executable bit)
         run: python scripts/codegen/agent_plugin_sync.py --check
+      # The standalone skill bundles are the plugin's memory, code and status
+      # skills made portable; a change to one of those skills must regenerate them.
+      - name: standalone skill bundles are current
+        run: python scripts/codegen/standalone_skills.py --check
       # docs/reference/ (configuration and the generated tables) and
       # server/operations/reach_manifest.py are generated too; the unit suite
       # checks them, this step fails faster.

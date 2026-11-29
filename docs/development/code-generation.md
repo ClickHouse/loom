@@ -1,7 +1,8 @@
 # Code generation
 
 Several files in the repository are derived from the code: the SDKs' operation tables
-and wire types, the reference pages, the Codex plugin's copies, the op reach manifest,
+and wire types, the reference pages, the Codex plugin's copies, the standalone skill
+bundles, the op reach manifest,
 the schema dump. Each is committed, so a reader sees it without running anything, and
 the generators marked below have a `--check` mode that exits 1 when the committed file
 differs from what it would write. `make lint` runs each of those checks, and CI runs them
@@ -29,6 +30,7 @@ ruff formatting, an atomic write, and the write-or-check protocol).
 | `sdk_rb_gen.py`             | `sdk/ruby/lib/clickhouse/loom/generated/`: `ops.rb` (the `OPS` table, one class per op group, one method per op) and `errors.rb` (one `Error` subclass per server code)                                                | `server.operations.registry.ALL_OPERATIONS`; the error codes as `docs_reference.py` collects them                                                                                                     | yes                        |
 | `sdk_rust_gen.py`           | `sdk/rust/src/wire_models.rs`: serde contracts, constructors, setters, request `send` methods and replay declarations                                                                                                  | the full registry, Pydantic schemas and collection defaults; names and numeric types are defined in the generator                                                                                     | yes                        |
 | `agent_plugin_sync.py`      | the Codex plugin's copies of the hook scripts (`hooks/*.mjs`), the shared library (`lib/*.mjs`), the skills and the listing icon (`assets/`), byte-identical with the executable bit                                   | `integrations/claude-code-plugin/`                                                                                                                                                                    | yes                        |
+| `standalone_skills.py`      | `integrations/standalone-skills/skills/`: the memory, code and status skills as bundles for a client without the plugin; `--zip` writes the zips a release attaches                                                    | `integrations/claude-code-plugin/skills/`, the edits in `scripts/codegen/portable_skills.py` and the server's version                                                                                 |
 | `settings_reference.py`     | the generated [configuration reference](../reference/configuration.md)                                                                                                                                                 | `server/settings/catalog.py`: each field's env var, type, default, and the comment above it                                                                                                           | yes                        |
 | `settings_schema.py`        | `schemas/loom-settings.schema.json`, the JSON Schema of the YAML settings file                                                                                                                                         | the settings fields' types, bounds, defaults and comments, secrets left out                                                                                                                           | yes                        |
 | `settings_example.py`       | `loom.example.yaml`, the settings-file template: every setting but the secrets, commented out at its default under its description, by area                                                                            | the settings catalog's fields, defaults, comments and live marks                                                                                                                                      | yes                        |
@@ -132,6 +134,31 @@ The two coding-agent plugins differ only in their manifests and hook wiring
 plugin is a self-contained directory a marketplace can check out on its own. After adding a
 hook script or a skill to the Claude Code plugin, run the sync and commit the copies; wire
 a new hook into the Codex `hooks.json` by hand if Codex should run it.
+
+### standalone_skills
+
+A person without the plugin installs Loom's `loom-memory`, `loom-code` and `loom-status`
+skills by hand ([skills without the plugin](../features/integrations/standalone-skills.md)).
+The bundles are the plugin's skills with the text that holds only inside the plugin
+replaced: what a hook captures or shows, the session primer, a slash command, a script, a
+skill the bundle does not carry. `scripts/codegen/portable_skills.py` holds those
+replacements as exact-text edits (`EDITS`), so they are written once for every generator
+that publishes a plugin skill outside the plugin. An edit whose anchor the source no
+longer holds stops the generator and names the anchor, and so does output that still names
+a hook, the primer, the plugin, a slash command or a script: a plugin-only sentence added
+to one of the three skills fails the check until an edit covers it. The generator adds the
+frontmatter a chat client's upload accepts, with a description under 200 characters, and
+the Loom version with the instruction to compare it with the server's.
+
+After changing one of those three skills, run it beside `agent_plugin_sync.py` and commit
+the bundles:
+
+```bash
+python scripts/codegen/standalone_skills.py
+```
+
+`scripts/release/prepare.py bump` moves the version in the committed bundles, and the
+release workflow builds the zips with `--zip` and checks them with `--check --zip`.
 
 ### op_reach_census
 

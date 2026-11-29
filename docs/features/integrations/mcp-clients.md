@@ -160,7 +160,9 @@ install commands. For one repository, put the entry in `<repo>/.mcp.json`:
 ```
 
 Without the plugin's skills, add the [agent instructions](agent-instructions.md) block to
-the repository's `CLAUDE.md`, or to its `AGENTS.md` with `@AGENTS.md` in `CLAUDE.md`.
+the repository's `CLAUDE.md`, or to its `AGENTS.md` with `@AGENTS.md` in `CLAUDE.md`. The
+memory, code and status skills install on their own as
+[standalone bundles](standalone-skills.md).
 
 ## Codex without the plugin
 
@@ -175,7 +177,8 @@ profile. The command also prints the equivalent TOML block, writes `url` and `to
 `~/.loom/config.json` for the plugin's hooks, and prints the plugin install commands.
 With the plugin installed, read [codex.md](codex.md#the-server) first: an entry under the
 same name replaces the plugin's. Without the plugin, add the
-[agent instructions](agent-instructions.md) block to `AGENTS.md`.
+[agent instructions](agent-instructions.md) block to `AGENTS.md`; the memory, code and
+status skills install on their own as [standalone bundles](standalone-skills.md).
 
 ## Choosing a toolset
 

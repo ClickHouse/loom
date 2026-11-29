@@ -32,6 +32,11 @@ SKILLS = sorted(ROOT / p for p in TRACKED if re.fullmatch(r"\.claude/skills/[^/]
 RULES = sorted(ROOT / p for p in tracked(".claude/rules") if p.endswith(".md"))
 AGENTS = sorted(ROOT / p for p in tracked(".claude/agents") if p.endswith(".md"))
 INSTRUCTIONS = [ROOT / "AGENTS.md", ROOT / "CLAUDE.md", *RULES, *AGENTS, *SKILLS]
+# The standalone skill bundles: instructions a person installs where no plugin hook
+# corrects a stale name (scripts/codegen/standalone_skills.py).
+BUNDLES = sorted(
+    ROOT / p for p in tracked("integrations/standalone-skills/skills") if p.endswith(".md")
+)
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The open skill format caps a description at 1024 characters.
 MAX_DESCRIPTION = 1024
@@ -166,14 +171,14 @@ def test_rule_paths_match_tracked_files(rule: Path) -> None:
         assert any(re.fullmatch(pattern, p) for p in TRACKED), f"{glob} matches no tracked file"
 
 
-@pytest.mark.parametrize("doc", INSTRUCTIONS, ids=lambda p: str(p.relative_to(ROOT)))
+@pytest.mark.parametrize("doc", [*INSTRUCTIONS, *BUNDLES], ids=lambda p: str(p.relative_to(ROOT)))
 def test_named_paths_exist(doc: Path) -> None:
     relative = str(doc.relative_to(ROOT))
     stale = [f.ref.value for f in lint_text(relative, doc.read_text(), TRACKED).stale]
     assert not stale, f"{relative} names paths that do not exist: {stale}"
 
 
-@pytest.mark.parametrize("doc", INSTRUCTIONS, ids=lambda p: str(p.relative_to(ROOT)))
+@pytest.mark.parametrize("doc", [*INSTRUCTIONS, *BUNDLES], ids=lambda p: str(p.relative_to(ROOT)))
 def test_named_make_targets_and_modules_exist(doc: Path) -> None:
     text = doc.read_text()
     code = _code(doc)
@@ -188,6 +193,36 @@ def test_named_make_targets_and_modules_exist(doc: Path) -> None:
     for module in re.findall(r"-m ((?:scripts|tests|server)\.[\w.]+)", text):
         base = ROOT / module.replace(".", "/")
         assert base.with_suffix(".py").is_file() or (base / "__init__.py").is_file(), module
+
+
+def test_every_bundle_file_is_checked() -> None:
+    from scripts.codegen import standalone_skills
+
+    assert {str(p.relative_to(standalone_skills.TARGET)) for p in BUNDLES} == set(
+        standalone_skills.bundles()
+    )
+
+
+@pytest.mark.parametrize("doc", BUNDLES, ids=lambda p: str(p.relative_to(ROOT)))
+def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
+    """A bundle is used with Loom's MCP tools or HTTP API and nothing else."""
+    from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME, is_hidden
+
+    code = " ".join(_code(doc))
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    dotted = set(re.findall(r"\b[a-z_]+(?:\.[a-z_]+)+\b", code))
+    ops = {name for name in dotted if name.split(".")[0] in groups}
+    assert ops, f"{doc.relative_to(ROOT)} names no op"
+    assert ops <= OPERATIONS_BY_NAME.keys(), (
+        f"no such op: {sorted(ops - OPERATIONS_BY_NAME.keys())}"
+    )
+    # An op kept off MCP is named only where the text says it is not served there.
+    assert {op for op in ops if is_hidden(op)} <= {"conflicts.resolve"}
+    tools = {op.mcp_tool_name for op in ALL_OPERATIONS if not is_hidden(op.name)}
+    named = set(re.findall(r"\bloom_[a-z_]+\b", code)) - {"loom_deploy_window"}  # an example key
+    unknown = named - tools - {LOOM_OP_TOOL_NAME}
+    assert not unknown, f"no such MCP tool: {sorted(unknown)}"
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:

@@ -1,6 +1,6 @@
 # Release process
 
-Loom follows SemVer: the server, both SDKs, the web app, the root skills (`loom-code`, `loom`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 2).
+Loom follows SemVer: the server, both SDKs, the web app, the root skills (`loom-code`, `loom`), the standalone skill bundles, the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 2).
 
 ## Where the version lives
 
@@ -13,6 +13,7 @@ Loom follows SemVer: the server, both SDKs, the web app, the root skills (`loom-
 | TypeScript SDK                | `sdk/typescript/package.json`, `sdk/typescript/package-lock.json`, `sdk/typescript/src/version.ts`                                                                                                                                                                                      |
 | Web app                       | `frontend/package.json` and `frontend/package-lock.json`                                                                                                                                                                                                                                |
 | Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom-code/SKILL.md` and `skills/loom/SKILL.md`                                                                                                                          |
+| Standalone skill bundles      | `integrations/standalone-skills/skills/loom-memory/SKILL.md`, `integrations/standalone-skills/skills/loom-code/SKILL.md`, `integrations/standalone-skills/skills/loom-status/SKILL.md` (`metadata.version` and the line under the title)                                                |
 | Gemini CLI extension          | `gemini-extension.json`                                                                                                                                                                                                                                                                 |
 | Helm chart                    | `deploy/helm/loom/Chart.yaml`: `appVersion` (the default tag of the server and extractor images, and the chart's `app.kubernetes.io/version` label) and the chart's own `version`: a minor for a major or minor release, a patch for a patch release                                    |
 | Claude Code and Codex plugins | `integrations/claude-code-plugin/.claude-plugin/plugin.json`, `integrations/codex-plugin/.codex-plugin/plugin.json` (their own version; bump it on a behaviour change to any file the plugin ships: `hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`) |
@@ -228,13 +229,16 @@ there costs a candidate number, not a final version.
 4. `build` writes the version into the Python SDK sources (in its PEP 440 form, `X.Y.ZrcN`
    for a candidate) and the TypeScript SDK sources, and builds the Python SDK wheel and
    sdist, the npm tarball (after the TypeScript SDK's `check:dist`), and zips of the two
-   plugins (`loom-claude-code-plugin-vX.Y.Z.zip`, `loom-codex-plugin-vX.Y.Z.zip`); it also
+   plugins (`loom-claude-code-plugin-vX.Y.Z.zip`, `loom-codex-plugin-vX.Y.Z.zip`) and of the
+   standalone skill bundles (`loom-memory.zip`, `loom-code.zip`, `loom-status.zip` and
+   `loom-skills.zip`, which holds all three; `scripts/codegen/standalone_skills.py --zip`); it also
    builds the source-free Compose bundle and its SHA-256 file (naming that ClickHouse
    release), the release's `install.sh`, which installs this version, and
    `agent-setup.txt`, the [agent setup contract](../getting-started/agent-setup.md) with
    this version and commit filled in (`scripts/release/agent_setup.py`);
 5. `verify` checks those exact files: their names and embedded versions, the plugin
-   manifests, no tests in the Claude Code zip, the executable bits git records, and
+   manifests, no tests in the Claude Code zip, the executable bits git records, that the
+   skill zips hold what the tag's plugin skills generate, and
    that the bundle names the ClickHouse release the `clickhouse` job checked,
    `install.sh` installs this version and `agent-setup.txt` pins it, and smoke-tests
    the wheel in a clean venv (`scripts/gates/sdk_wheel_smoke.py`);
@@ -438,6 +442,8 @@ npm install ./clickhouse-loom-*.tgz
 ```
 
 The coding-agent plugins install from the repository's marketplaces (`claude plugin marketplace add ClickHouse/loom`, `codex plugin marketplace add ClickHouse/loom`). The zips are for machines without access to the repository.
+
+The skill zips are for a client without the plugin: [skills without the plugin](../features/integrations/standalone-skills.md) has the install steps.
 
 ## Listings
 
