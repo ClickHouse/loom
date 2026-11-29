@@ -183,6 +183,7 @@ async def test_unit_body_keeps_approval_only_for_reviewed_content(monkeypatch, b
         hit.version = 42
     digest = served_content_sha256("reviewed text")
     hit._guidance_content_sha256 = digest
+    hit._guidance_head_version = 42
     hit.use_guidance = guidance_for_row(
         {
             "status": "active",
