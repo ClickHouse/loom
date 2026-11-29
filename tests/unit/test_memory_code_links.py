@@ -2817,8 +2817,12 @@ async def test_a_full_recheck_after_a_lost_head_resumes_as_one(monkeypatch) -> N
     async def has(self, commit):
         return commit != "gone"
 
+    async def no_cover(org, rows, head):
+        return None
+
     _stub_reads(monkeypatch, every)
     monkeypatch.setattr(code_link_recheck, "_recheck", recheck)
+    monkeypatch.setattr(code_link_recheck, "_write_covered", no_cover)
     monkeypatch.setattr(code_link_pass.RepoReads, "has", has)
     budget, result = code_link_pass.Budget(0), code_link_pass.PassResult()
     with pytest.raises(TimeoutError):
@@ -7238,3 +7242,62 @@ async def test_a_link_checked_past_the_head_is_rechecked_and_covered_at_it(monke
         cover=True,  # type: ignore[arg-type]
     )
     assert [a["memory_id"] for a in written] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_a_follow_without_a_range_covers_the_links_that_did_not_move(monkeypatch) -> None:
+    from collections import defaultdict as _dd  # noqa: F401
+
+    unmoved = _full({"memory_id": "a", "path": "a.py", "checked_commit": "B", "covered": 1})
+    failed_row = _full({"memory_id": "b", "path": "b.py", "checked_commit": "B", "covered": 1})
+    covered: list[Any] = []
+
+    class Files:
+        async def range(self, a, b):
+            return None  # a rewind: the range from B back to A is unknown
+
+    async def in_ns(org, cns):
+        return [unmoved, failed_row]
+
+    async def recheck_paths(org, cns, by_path, part, changed, head, files, unparsed, failed):
+        assert changed is None
+        unparsed.add("b.py")
+        return []
+
+    async def current(org, moves):
+        return moves
+
+    async def write_moves(moves, head):
+        return None
+
+    async def write_covered(org, rows, head):
+        covered.extend(rows)
+
+    async def no_unparsed(org, cns):
+        return set()
+
+    async def set_unparsed(org, cns, paths):
+        return None
+
+    async def cursor(name):
+        return {}
+
+    monkeypatch.setattr(code_links.store, "in_code_namespace", in_ns)
+    monkeypatch.setattr(code_link_recheck, "_recheck_paths", recheck_paths)
+    monkeypatch.setattr(code_link_recheck, "_current_moves", current)
+    monkeypatch.setattr(code_link_recheck, "_write_moves", write_moves)
+    monkeypatch.setattr(code_link_recheck, "_write_covered", write_covered)
+    monkeypatch.setattr(code_link_recheck, "_unparsed", no_unparsed)
+    monkeypatch.setattr(code_link_recheck, "_set_unparsed", set_unparsed)
+    monkeypatch.setattr(code_link_pass.Cursor, "read", lambda self: cursor(""))
+    monkeypatch.setattr(code_link_pass.Cursor, "write", lambda self, v: cursor(""))
+    monkeypatch.setattr(code_link_pass.Cursor, "clear", lambda self: cursor(""))
+    await code_link_recheck._follow(
+        "o",
+        "code-a",
+        "B",
+        "A",
+        Files(),
+        code_link_pass.PassResult(),  # type: ignore[arg-type]
+    )
+    assert [a["memory_id"] for a in covered] == ["a"]  # the unparsed path stays as it was

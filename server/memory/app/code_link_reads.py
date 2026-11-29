@@ -184,6 +184,10 @@ def _current(a: LinkRow, proof: tuple[str, set[str]], kept: Mapping[tuple[str, s
     )
 
 
+# git ancestry reads one guidance call runs at once
+_HISTORY_READS = 4
+
+
 async def _on_history(
     org: str, coverage: Mapping[str, Any], links: Sequence[LinkRow]
 ) -> dict[tuple[str, str], bool]:
@@ -204,8 +208,15 @@ async def _on_history(
             log.debug("Guidance link history unavailable: %s", type(e).__name__)
             return False
 
-    done = await asyncio.gather(*(one(*p) for p in sorted(pairs)))
-    return dict(zip(sorted(pairs), done, strict=True))
+    # a few git processes at once: a rewind leaves few such commits, but nothing bounds them
+    gate = asyncio.Semaphore(_HISTORY_READS)
+
+    async def bounded(pair: tuple[str, str]) -> bool:
+        async with gate:
+            return await one(*pair)
+
+    ordered = sorted(pairs)
+    return dict(zip(ordered, await asyncio.gather(*map(bounded, ordered)), strict=True))
 
 
 async def _confirm(

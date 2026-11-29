@@ -231,6 +231,21 @@ async def _follow(
             org, cns, by_path, part, changed, head, files, unparsed, failed
         )
         await _write_moves(await _current_moves(org, moves), head)
+        if changed is None:
+            # no range (a rewind, a force-push): every link was checked at the head, so the
+            # ones that did not move are covered at it, not left on a commit off its history
+            moved = {id(m.row) for m in moves}
+            await _write_covered(
+                org,
+                [
+                    a
+                    for p in part
+                    if p not in unparsed | failed
+                    for a in by_path[p]
+                    if id(a) not in moved
+                ],
+                head,
+            )
         result.rechecked += len(moves)
         if len(unparsed) > known:  # owed before the cursor moves past them
             await _set_unparsed(org, cns, unparsed)

@@ -906,3 +906,25 @@ async def test_unloaded_code_registry_keeps_recall_guidance_unknown(monkeypatch)
     monkeypatch.setattr(code_link_reads, "code_namespace_for", unavailable)
     row = _excerpt("m1", "readable memory") | {"namespace": "code-a"}
     assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+
+
+async def test_history_reads_run_a_few_at_a_time(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import code_link_reads
+
+    running = peak = 0
+
+    async def descends(org, ns, ancestor, descendant):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(12)]
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert len(out) == 12 and all(out.values())
+    assert peak <= code_link_reads._HISTORY_READS
