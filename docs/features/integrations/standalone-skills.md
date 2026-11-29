@@ -19,8 +19,8 @@ An agent run through an SDK or a headless command reads skills from the folders 
 settings load. It does not read a guide the server serves unless its prompt calls
 `mentor.guide`, so the skills folder is the route that puts Loom's guidance in such a run.
 
-Use one route per client. The plugin and the skills folder each carry a skill named
-`loom-code`, and a client with both lists both.
+Use one route per client. The plugin and the skills folder carry skills of the same
+names, and a client with both lists each one twice.
 
 ## The skills
 
