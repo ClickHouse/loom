@@ -176,6 +176,42 @@ second line
     assert_equal @server.base_url, c.base_url
   end
 
+  # A provider whose origin can change after the client is built.
+  class Moving
+    attr_accessor :origin
+
+    def initialize(origin, move_on_refresh_to: nil)
+      @origin = origin
+      @move_on_refresh_to = move_on_refresh_to
+    end
+
+    def token(refused)
+      return "first" unless refused
+
+      @origin = @move_on_refresh_to if @move_on_refresh_to
+      "fresh"
+    end
+  end
+
+  def test_a_provider_that_moves_after_construction_is_refused_at_dispatch
+    provider = Moving.new(@server.base_url)
+    c = client(token_provider: provider)
+    provider.origin = "https://other.example"
+    respond_json(200, { found: false })
+    error = assert_raises(ArgumentError) { c.get("k") }
+    assert_match(/refusing to send the token provider's token to 127\.0\.0\.1/, error.message)
+    assert_empty @server.requests
+  end
+
+  def test_a_provider_that_moves_while_refreshing_after_a_401_is_refused
+    provider = Moving.new(@server.base_url, move_on_refresh_to: "https://other.example")
+    respond_json(401, UNAUTHORIZED)
+    respond_json(200, { found: false })
+    assert_raises(ArgumentError) { client(token_provider: provider).get("k") }
+    assert_equal 1, @server.requests.length
+    assert_equal "Bearer first", auth(sent)
+  end
+
   def test_a_provider_bound_to_this_origin_is_used
     provider = Struct.new(:origin) { def token(_) = "t" }.new(@server.base_url)
     respond_json(200, { found: false })

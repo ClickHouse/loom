@@ -230,10 +230,13 @@ module ClickHouse
 
       # Sets the Authorization header from the provider before an attempt: a fresh token
       # after a 401, and none when the provider has nothing to send. A provider with no
-      # fresh token (it returns the refused one) leaves the 401 standing.
+      # fresh token (it returns the refused one) leaves the 401 standing. The provider's
+      # origin is checked again after each token it hands out, so a provider that moved to
+      # another server since construction never has its token sent here.
       def provider_bearer(headers, state)
         refused = state.delete(:refused)
         bearer = Credentials.provider_token(@token_provider, refused)
+        Credentials.check_origin!(@token_provider, @base_url)
         raise state[:refusal] if refused && bearer == refused
 
         state[:bearer] = bearer
