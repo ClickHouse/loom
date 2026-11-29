@@ -433,7 +433,8 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         async def live_symbols_for_paths(self, org, ns, paths, tier):
             _Repo.calls += 1
             assert paths == sorted(python_frame_paths("/venv/site-packages/pkg/query.py"))
-            rows = [sym("combine", 60, 70), sym("alias", 80, 82), sym("alias", 83, 90)]
+            nested = {**sym("wrapper", 5, 9), "qualified_name": "pkg.query::cached::wrapper"}
+            rows = [sym("combine", 60, 70), sym("alias", 80, 82), sym("alias", 83, 90), nested]
             return {"src/pkg/query.py": rows} if tier == "treesitter" else {}
 
     def frame(function: str, line: int) -> dict:
@@ -452,6 +453,7 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         frame("alias", 500),
         frame("gone", 65),
         frame("RawQuery.combine", 65),  # the class the frame prints is not the file's
+        frame("cached.<locals>.wrapper", 7),  # a nested function, as a notebook prints it
     ]
     out, _units = asyncio.run(_resolve_frames(_Repo(), "o", "n", frames))  # type: ignore[arg-type]
     # the only definition of a name is the frame's whatever line the reporter's version
@@ -462,5 +464,6 @@ def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:
         (False, None),
         (False, None),
         (False, None),
+        (True, "wrapper:5"),
     ]
     assert _Repo.calls == 2  # one read a tier for every frame

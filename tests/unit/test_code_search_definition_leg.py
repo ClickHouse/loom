@@ -18,7 +18,6 @@ import pytest
 from server.code.app import search as cs
 from server.code.app.search.definitions import (
     _CONTINUED,
-    _MAX_FRAME_CHUNKS,
     _MAX_FRAMES,
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
@@ -552,6 +551,11 @@ def test_a_name_the_file_defines_twice_needs_the_class_the_source_line_or_the_li
     assert served(65, "combine", "x") == ["pkg.query::Query::combine"]
     # a number in neither is the reporter's version: the frame names nothing
     assert served(300, "combine", "x") == []
+    # a nested function prints `<locals>` where the index qualifies it by its parent
+    nested = [_fn("pkg/query.py", "pkg.query::cached::wrapper", 5, 9)]
+    report = frame.format(line=7, name="cached.<locals>.wrapper", code="x")
+    rows = frame_definitions(_traces(report)[0], nested, asks_tests=False)
+    assert [row["scope"] for row in rows] == ["pkg.query::cached::wrapper"]
 
 
 def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:
@@ -598,7 +602,7 @@ def test_a_read_that_stops_at_its_bound_drops_the_definition_it_cut() -> None:
             scope=None,
         )
     )
-    assert _MAX_FRAME_CHUNKS == 400 and rows == []
+    assert rows == []
 
 
 def test_the_frames_looked_up_are_bounded_from_the_innermost_of_the_first_traceback() -> None:

@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable
 from typing import Any
 
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
+    python_frame_name,
     python_frame_paths,
     python_frames,
+    qualified_name_ends_with,
     text_outside_python_traces,
 )
 from server.code.domain.idents import spelled_names
@@ -92,11 +93,7 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
     (`qs.filter()`), a class that inherits the member."""
     if len(name) == 1:
         return rows
-    return [
-        row
-        for row in rows
-        if tuple(re.split(r"::|\.", str(row["qualified_name"]))[-len(name) :]) == name
-    ]
+    return [row for row in rows if qualified_name_ends_with(str(row["qualified_name"]), name)]
 
 
 def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
@@ -155,11 +152,9 @@ def frame_definitions(
     for trace in traces:
         found: dict[tuple[str, str, int], dict[str, Any]] = {}
         for frame in trace:
-            name = tuple(frame["function"].split("."))
+            name = python_frame_name(frame["function"])
             path = next((p for p in python_frame_paths(frame["path"]) if p in paths), "")
-            named = [
-                d for d in by_def if d[0] == path and tuple(d[1].split("::")[-len(name) :]) == name
-            ]
+            named = [d for d in by_def if d[0] == path and qualified_name_ends_with(d[1], name)]
             if len(named) > 1 and frame["code"]:
                 named = [
                     d for d in named if any(frame["code"] in str(r["content"]) for r in by_def[d])

@@ -168,16 +168,25 @@ def _capped(frames: list[dict[str, Any]], max_frames: int) -> list[dict[str, Any
     """At most `max_frames` of `frames`, in their order. A Python traceback prints its
     innermost frame last and a native backtrace prints it first, so the Python frames
     dropped are the earliest and the others the latest, Python ones first."""
-    over = len(frames) - max_frames
-    if over <= 0:
+    if len(frames) <= max_frames:
         return frames
     python = [n for n, f in enumerate(frames) if f["kind"] == "function"]
-    other = [n for n, f in enumerate(frames) if f["kind"] != "function"]
-    kept_other = other[:max_frames]
-    kept_python = (
-        python[-max(max_frames - len(kept_other), 0) :] if len(kept_other) < max_frames else []
-    )
-    return [frames[n] for n in sorted(kept_other + kept_python)]
+    kept = [n for n, f in enumerate(frames) if f["kind"] != "function"][:max_frames]
+    room = max_frames - len(kept)
+    return [frames[n] for n in sorted(kept + (python[-room:] if room else []))]
+
+
+def python_frame_name(function: str) -> tuple[str, ...]:
+    """The parts of the name a Python frame prints, as the index qualifies a
+    definition: `Query.combine`, and `outer.inner` for the `outer.<locals>.inner` of a
+    nested function."""
+    return tuple(part for part in function.split(".") if part != "<locals>")
+
+
+def qualified_name_ends_with(qualified_name: str, parts: tuple[str, ...]) -> bool:
+    """Whether a definition's qualified name (`pkg.query::Query::combine`) ends with
+    `parts`, the name a text spells or a frame prints."""
+    return tuple(re.split(r"::|\.", qualified_name)[-len(parts) :]) == parts
 
 
 def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
@@ -287,13 +296,13 @@ def _resolve_python_frame(
     one, in the longest indexed path the printed path ends with, compiler tier first.
     The line is of the reporter's version: it chooses only among several definitions
     of the name, by the one that holds it."""
-    name = tuple(f["function"].split("."))
+    name = python_frame_name(f["function"])
     for by_path in by_tier:
         for path in python_frame_paths(f["path"]):
             named = [
                 r
                 for r in by_path.get(path, [])
-                if tuple(re.split(r"::|\.", str(r["qualified_name"]))[-len(name) :]) == name
+                if qualified_name_ends_with(str(r["qualified_name"]), name)
             ]
             hit = named[0] if len(named) == 1 else _innermost(named, f["line"])
             if hit is not None:
