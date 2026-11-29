@@ -68,12 +68,13 @@ def settle(
     state: WorkflowState, activity: fix_record.Activity | None, repository: Sequence[str]
 ) -> None:
     """Leave at most one fix record among the capture's extracted facts, completed from
-    `activity` and keyed within the capture's `repository` tags. A record whose key
-    another session holds is written like any row of a shared key: the same bytes
-    reinforce the stored row, and another value is a second row, which the conflict
-    resolver judges and under `newest_wins` retires the older one."""
+    `activity` and keyed within the capture's `repository` tags and its session. No
+    other session's record has its key, so no conflict policy reads the two as one
+    attribute; a later capture of the same session is written like any row of a key
+    its writer holds: the same bytes reinforce the stored row, and another value
+    revises it."""
     state.extracted_facts, dropped = fix_record.settle(
-        state.extracted_facts or [], activity, repository
+        state.extracted_facts or [], activity, repository, str(state.session_id)
     )
     if dropped:
         log.info(

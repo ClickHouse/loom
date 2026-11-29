@@ -175,28 +175,78 @@ without a model:
   no code fence and no line that starts with `-` or `+`;
 - its `files` are the paths its own text names, so the
   [code link pass](../../use-cases/memory-linked-to-code.md) links it to the definitions
-  in them, follows their renames and marks it when they change;
+  in them, follows their renames and marks it when they change
+  ([when it is linked](#the-record-and-the-code-on-trunk));
 - its key is `fix_record_`, the definitions after the last "Fixed in", and a hash of
-  them, of the files that clause names and of the capture's `repo:` tags (its `project:`
-  tags when it has none): a record that names the same definitions and files has the same
-  key in every session, and the same name in another file or repository has another. A
-  record of the same change that names other files is a second row beside the first;
-- its last sentence lists up to three test commands that passed after the last edit, as
-  the session ran them. Nothing checks that those tests exercise the changed definitions.
+  them, of the files that clause names, of the capture's `repo:` tags (its `project:`
+  tags when it has none) and of the session: the key is one session's fix of those
+  definitions, and no other session's record has it
+  ([two records of the same code](#two-records-of-the-same-code));
+- its last sentence lists up to three test commands that passed after the last edit. A
+  shell tool's argv array is listed as the command it runs, without a leading `sh -c` or
+  `bash -lc`. A command of several lines is listed by its lines that run tests, without
+  the text of a here-document, and a run whose runner is named only inside such text
+  counts as a run and is not listed: a session whose only passing run is one gets no
+  record. Nothing checks that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
 among the capture's facts as an ordinary one, since the extractor was told to state it
-nowhere else.
+nowhere else. A cause that holds a code fence or a line that starts with `-` or `+` is
+not kept either.
 
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
-trajectory replay, is judged like every fact. The record is written through `memory.bulk_set` like every
-extracted fact, with the capture's actor and source class. A record whose key another
-session holds is settled there as any
-[key two sessions share](../../architecture/memory-architecture.md#same-key-another-session):
-the same bytes reinforce the stored row, and another value is a second row, which the
-conflict resolver judges and under `newest_wins` retires the older one.
+trajectory replay, is judged like every fact. The record is written through
+`memory.bulk_set` like every extracted fact, with the capture's actor and source class.
+
+#### The record and the code on trunk
+
+The code link pass links a memory against the repository's trunk, and a record is
+written when its session ends, which is usually before its change is merged. Trunk then
+has the definitions after "Fixed in" as they were before the change, or does not define
+them yet. Those names wait, as
+[pending names](../../concepts/memory.md#memories-linked-to-code) do, and each is linked
+at the first indexed commit whose text of the definition is not the one trunk had when
+the record was first read, or that defines it at all:
+
+| When                                                                               | What the record reads                                                                                                                                                       |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before the change is merged                                                        | The definitions that only its cause names are linked as trunk has them, and each file whose only named definitions wait gets a file link. The waiting names are not served. |
+| Once the change is on trunk                                                        | Each changed or added definition is linked `fresh` at that commit, and the file link beside it is dropped.                                                                  |
+| After a later edit                                                                 | `changed`, as for any memory.                                                                                                                                               |
+| The change is not on trunk within `memory_code_links_pending_days` (14 by default) | The names are dropped, and the record keeps its other links.                                                                                                                |
+
+A commit that changes the file and leaves the definition's text as it was is not the
+change. Trunk's text is the only evidence read: an edit of the definition by someone
+else that lands first is taken for the change, and the record's own change then reads
+`changed`. A record whose change was already on trunk when the pass first read it (the
+session merged it before it ended) waits for the next edit of those definitions, and is
+linked to its files until then. A record rewritten after its names were linked is
+linked like any rewritten memory, at the head of that time.
+
+#### Two records of the same code
+
+The key holds the session, so a later session that fixes another bug in the same
+definitions writes a second record, and no rule about a shared key joins the two: under
+`newest_wins` the later one does not retire the earlier one, and the shared-key mark of
+`auto_reinforce` and `manual_review` has nothing to mark. A plugin's capture names no
+user, so that mark would not apply to it in any case. The write compares a record with
+the stored rows by text, as it does any memory
+([conflicts and refusal](conflicts-and-refusal.md)):
+
+| Policy                     | A record close in text to an earlier session's record                                                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto_reinforce` (default) | Both are flagged `conflicted` and stay served. The conflict resolver clears a compatible pair and retires the earlier one only for an update it is sure of.                                        |
+| `manual_review`            | Both are flagged and stay served. The conflict resolver clears a compatible pair and retires neither.                                                                                              |
+| `newest_wins`              | No key is shared, so nothing is retired by key. By text, as under `auto_reinforce`; a record that is the earlier one's sentence with one value replaced retires it (`refines`), as for any memory. |
+| `append_only`              | Each is written with no verdict.                                                                                                                                                                   |
+
+Two sessions that record the same fix leave two rows unless that check finds the later
+one a merge or a duplicate: `loom.verify_durable`, whose restatement check reinforces a
+stored memory in place of a new row, never sees a record. A later capture of the same
+session has the same key and identity, so it writes no second row: another wording
+revises the session's row.
 
 ## Rules the assistant states about itself
 

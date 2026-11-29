@@ -11,11 +11,11 @@ The record is written only for a session whose observations show an edit and, af
 last edit, a test run that passed. The extractor is then asked for one fact that states
 the cause and names the changed definitions beside their files, which is what the code
 link pass links a memory by; `settle` keeps at most one, checks it against the edits,
-keys it by the definitions it names and ends it with the commands that passed (nothing
-checks that those tests exercise the changed definitions). A record it leaves out stays
-as its cause, an ordinary fact. A run whose result the observation does not show (its
-output was cut before the summary) counts as no pass: a record that claims a pass nobody
-saw costs the next session more than a missing one.
+keys it by its session and the definitions it names and ends it with the commands that
+passed (nothing checks that those tests exercise the changed definitions). A record it
+leaves out stays as its cause, an ordinary fact. A run whose result the observation does
+not show (its output was cut before the summary) counts as no pass: a record that claims
+a pass nobody saw costs the next session more than a missing one.
 """
 
 from __future__ import annotations
@@ -38,11 +38,17 @@ _SLUG_CHARS = 44
 _MAX_COMMANDS = 3  # not a setting: a record's stored text is built from it
 _COMMAND_CHARS = 240
 
+# One string of a JSON array, and the comma before it.
+_ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
+_SHELL = re.compile(r"(?:^|/)(?:ba|z|da)?sh$")
+# Where a line opens a here-document, and the word that ends it.
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)")
 _INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
 _OUTPUT = re.compile(r"\noutput: (.*)\Z", re.S)
-# A command that runs tests: a runner by name, or a build tool's test target.
+# A command that runs tests: a runner by name, or a build tool's test target, also as
+# the first word of a quoted script (`bash -lc "pytest -q"`).
 _TEST_RUNNER = re.compile(
-    r"(?:^|[\s;&|(/.])(?:"
+    r"(?:^|[\s;&|(/.\"'])(?:"
     r"pytest|py\.test|tox|nox|unittest|runtests(?:\.py)?|manage\.py\s+test"
     r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|jest|vitest|mocha|node\s+--test"
     r"|go\s+test|cargo\s+(?:nextest|test)|ctest|make\s+(?:check|test)[\w-]*"
@@ -85,31 +91,77 @@ class Activity:
     commands: tuple[str, ...]
 
 
+def _unescaped(text: str) -> str:
+    """The text of a JSON string's body."""
+    try:
+        return str(json.loads(f'"{text}"'))
+    except ValueError:  # cut inside the string: the marker's line feed is not JSON
+        return text.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
+
 def _json_string(payload: str, name: str) -> str:
     """The string under `name` in a JSON payload, read even when the payload was cut
     short; '' when it holds none."""
     found = re.search(rf'"{name}"\s*:\s*"((?:[^"\\]|\\.)*)', payload)
-    if not found:
-        return ""
-    try:
-        return str(json.loads(f'"{found[1]}"'))
-    except ValueError:  # cut inside the string: the marker's line feed is not JSON
-        return found[1].replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+    return _unescaped(found[1]) if found else ""
+
+
+def _json_strings(payload: str, name: str) -> list[str]:
+    """The strings of the array under `name` in a JSON payload, the last one read even
+    when the payload was cut inside it; none when it holds no such array."""
+    found = re.search(rf'"{name}"\s*:\s*\[', payload)
+    out: list[str] = []
+    at = found.end() if found else 0
+    while found and (item := _ARGUMENT.match(payload, at)):
+        out.append(_unescaped(item[1]))
+        at = item.end()
+    return out
+
+
+def _command(payload: str) -> str:
+    """The shell command of a tool's input: the string under `command` or `cmd`, or
+    the argv array there joined, without a leading `sh -c` or `bash -lc` (a client's
+    shell tool may send either shape); '' when the payload names none."""
+    for name in ("command", "cmd"):
+        if text := _json_string(payload, name):
+            return text
+        if argv := _json_strings(payload, name):
+            wrapped = len(argv) > 2 and _SHELL.search(argv[0]) and argv[1] in ("-c", "-lc")
+            return " ".join(argv[2:] if wrapped else argv)
+    return ""
+
+
+def _listed(command: str) -> str:
+    """`command` as a record lists it, on one line: its lines that run tests, without
+    the text of a here-document. What a command writes into a file is code, which a
+    record does not hold. '' when no line outside such text names a runner."""
+    lines: list[str] = []
+    until = ""  # the word that ends the here-document being passed over
+    for line in command.replace("\\\n", " ").splitlines():
+        if until:
+            until = "" if line.strip() == until else until
+            continue
+        opened = _HEREDOC.search(line)
+        until = opened[1] if opened else ""
+        if _TEST_RUNNER.search(line):
+            lines.append(line)
+    return " ".join(" ".join(lines).split())
 
 
 def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
-    """The test command of a command step and whether it passed (None when its output
-    shows neither a clean summary nor a failure); None for any other step."""
+    """The test command of a command step as a record lists it (`_listed`) and whether
+    it passed (None when its output shows neither a clean summary nor a failure); None
+    for any other step."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
     if kind not in ("command_run", "error") or not asked:
         return None
     # A client sends the tool's input as JSON or as the command line itself.
-    command = _json_string(asked[1], "command") or _json_string(asked[1], "cmd") or asked[1]
-    command = " ".join(command.split())
-    if not _TEST_RUNNER.search(command):
+    command = _command(asked[1]) or asked[1]
+    if not _TEST_RUNNER.search(" ".join(command.split())):
         return None
+    command = _listed(command)
     if kind == "error" or step.get("error"):
         return command, False
     shown = _OUTPUT.search(narrative)
@@ -127,7 +179,7 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
 def session_activity(steps: Sequence[Mapping[str, Any]]) -> Activity | None:
     """The activity of a session from its tool observations, oldest first (the stored
     value of each: `kind`, `narrative`, `file_paths`): None unless it edited a file and
-    the last test run after its last edit passed."""
+    the last test run after its last edit passed, with a command a record can list."""
     edited: dict[str, None] = {}
     last_edit = -1
     for i, step in enumerate(steps):
@@ -142,8 +194,8 @@ def session_activity(steps: Sequence[Mapping[str, Any]]) -> Activity | None:
     runs = [run for step in steps[last_edit + 1 :] if (run := _test_run(step))]
     if not edited or not runs or runs[-1][1] is not True:
         return None
-    passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok)
-    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:])
+    passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok and command)
+    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:]) if passed else None
 
 
 def is_fix_record(fact: Mapping[str, Any]) -> bool:
@@ -170,20 +222,32 @@ def _definitions(clause: str) -> list[str]:
     return sorted({m.name.lower() for m in mentions(clause, cap=64) if not m.in_prose})
 
 
-def record_key(value: str, repository: Sequence[str] = ()) -> str:
-    """The key of a record: the definitions it fixed, so a record that names the same
-    definitions and files has the same key in any session and wording. Their names as
-    far as the key has room, then a hash of all of them, of the files the clause names
-    them in (the files of the whole value when it names none) and of the `repository`
-    tags of the capture: two long lists never share a key, nor does one name in two
-    files or two repositories. A record of the same change that names other files has
-    another key and is a second row: the files are what tell one name in two places
-    apart, and a key two unrelated records share lets the newer retire the older."""
+def waiting_names(tags: Sequence[Any], value: str) -> frozenset[str]:
+    """The names of a fix record's text that the code link pass holds back: the
+    definitions after its last "Fixed in", which its session changed or added. Trunk
+    has them as they were before the change, or not at all, until the change lands, so
+    each is linked at the first text of it that differs from the one trunk had when the
+    record was read. None for a memory without the record's tag."""
+    if FIX_RECORD_TAG not in [str(t).lower() for t in tags]:
+        return frozenset()
+    return frozenset(m.name for m in mentions(_parts(value)[1], cap=64) if not m.in_prose)
+
+
+def record_key(value: str, repository: Sequence[str] = (), session: str = "") -> str:
+    """The key of a record: one fix, which is one session's change to the definitions
+    it names. Their names as far as the key has room, then a hash of all of them, of
+    the files the clause names them in (the files of the whole value when it names
+    none), of the `repository` tags of the capture and of its `session`: two long lists
+    never share a key, nor does one name in two files or two repositories, nor do two
+    sessions that fixed two bugs in the same definitions. A key two sessions shared
+    would be read as one attribute: under `newest_wins` the later fix would retire the
+    record of the earlier one, which is still true. A later capture of the same session
+    has the same key and revises the session's own row."""
     clause = _parts(value)[1]
     names = _definitions(clause)
     files = detect_value_files(clause) or detect_value_files(value)
     slug = re.sub(r"[^a-z0-9]+", "_", "_".join(names)).strip("_")[:_SLUG_CHARS].rstrip("_")
-    identity = [*names, "", *sorted(files), "", *sorted(repository)]
+    identity = [*names, "", *sorted(files), "", *sorted(repository), "", session]
     digest = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:8]
     return f"{KEY_PREFIX}{slug}_{digest}"
 
@@ -203,25 +267,28 @@ def _refused(value: str, files: Sequence[str], activity: Activity | None) -> str
 
 def _cause_fact(fact: Mapping[str, Any]) -> dict[str, Any] | None:
     """A record that is not written, as the ordinary fact its cause is: the text before
-    "Fixed in", without the record's tag. None when it states no cause."""
+    "Fixed in", without the record's tag. None when it states no cause, or states it
+    with patch text: what a record may not hold is not stored under another tag."""
     cause = _parts(str(fact.get("value") or ""))[0].strip().rstrip(",;:")
     tags = [t for t in fact.get("tags") or [] if str(t).lower() != FIX_RECORD_TAG]
-    return {**fact, "value": cause, "tags": tags} if cause else None
+    kept = bool(cause) and not _PATCH_TEXT.search(cause)
+    return {**fact, "value": cause, "tags": tags} if kept else None
 
 
 def settle(
     facts: Sequence[Mapping[str, Any]],
     activity: Activity | None,
     repository: Sequence[str] = (),
+    session: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """`facts` with at most one fix record, and the records left out, each with the
     reason under `_fix_record`. Without an `activity` none is kept. The record kept is
     the last that names a file the session edited and a definition and quotes no patch
     (a long session is extracted in segments, and its last one holds the summary); it
-    gets its key (`record_key`, with the capture's `repository` tags), the files its own
-    text names, and the test commands that passed as its last sentence. A record left
-    out stays in its place as its cause (`_cause_fact`): the extractor was told to state
-    the cause nowhere else."""
+    gets its key (`record_key`, with the capture's `repository` tags and `session`), the
+    files its own text names, and the test commands that passed as its last sentence. A
+    record left out stays in its place as its cause (`_cause_fact`): the extractor was
+    told to state the cause nowhere else."""
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     chosen = False
@@ -243,7 +310,7 @@ def settle(
         kept.append(
             {
                 **fact,
-                "key": record_key(value, repository),
+                "key": record_key(value, repository, session),
                 "value": f"{value}{ending} Tests passed after the change: {ran}.",
                 "files": files,
             }
