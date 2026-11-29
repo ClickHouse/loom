@@ -258,6 +258,15 @@ test("the cut sends no more than before and leaves a short text and other tools'
     assert.ok(ran({ stdout, stderr: "" }).tool_output.length <= 800);
     assert.ok(ran({ stdout, stderr: "e".repeat(5000) }).tool_output.length <= 800);
   }
+  // Two long streams share the room: still the tool's JSON, each with its end.
+  const streams = { stdout: "z".repeat(5000) + "\n2 passed in 0.03s", stderr: "e".repeat(4990) + "\nwarning: w" };
+  const both = ran(streams).tool_output;
+  assert.ok(both.length <= 800);
+  assert.match(JSON.parse(both).stdout, /^…\[5000 chars elided\]\n2 passed in 0\.03s$/);
+  assert.match(JSON.parse(both).stderr, /^…\[4990 chars elided\]\nwarning: w$/);
+  // The mark counts from the whole output, however much of it was read.
+  const long = ran("y".repeat(100_000) + "\n2 passed in 0.03s").tool_output;
+  assert.equal(long, "…[100000 chars elided]\n2 passed in 0.03s");
   // A secret in the kept end is redacted before the cut.
   const secret = "x".repeat(3000) + "\nexport GITHUB_TOKEN=ghp_" + "a1B2".repeat(9) + "\n1 passed in 0.1s";
   const sent = ran({ stdout: secret, stderr: "" }).tool_output;
@@ -285,4 +294,11 @@ test("withoutMiddle keeps whole lines at the end and counts what it left out", (
   assert.equal(withoutMiddle("abcdefghij", 0, 4), "…[6 chars elided]ghij");
   // A trailing line break is not a line of its own.
   assert.equal(withoutMiddle("abcdefghij\n", 0, 4), "…[7 chars elided]hij\n");
+  // An end that begins a line keeps that line.
+  assert.equal(withoutMiddle("aaaa\nbbbb\ncccc", 0, 9), "…[5 chars elided]bbbb\ncccc");
+  // The ends of a longer text: the mark counts what that text lost.
+  assert.equal(
+    withoutMiddle("aaaa\nbbbb\ncccc", 0, 7, (c) => c, 100),
+    "…[95 chars elided]\ncccc",
+  );
 });

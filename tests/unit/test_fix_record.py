@@ -74,6 +74,13 @@ def _shell(command: list[str], output: str, *, key: str = "command") -> dict[str
 
 _PASS = "..\n2 passed in 0.03s"
 _FAIL = "F.\n1 failed, 1 passed in 0.04s"
+# A poll of a background command's output: its input names no command.
+_POLL = {
+    "kind": "command_run",
+    "tool_name": "BashOutput",
+    "narrative": '[command_run] tool=BashOutput\ninput: {"bash_id": "bash_1"}\noutput: '
+    + json.dumps({"stdout": _PASS, "stderr": "", "status": "completed"}),
+}
 _KEY = fix_record.record_key(_CAUSE)
 _ACTIVITY = fix_record.Activity(edited=(_FILE,), commands=(_RUN,))
 
@@ -173,6 +180,15 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         [_edit(), _run(_PASS), _shell(["pytest", "-q"], _FAIL, key="cmd")],
         # The only passing command writes its test file and names no runner outside it.
         [_edit(), _run(_PASS, "python - <<'PY'\nimport pytest\npytest.main(['-q'])\nPY")],
+        # A command that only shows text ran nothing after the edit: the log of a run made
+        # before it, a file that holds a summary line, the output of a background command.
+        [_run("", "pytest -q > /tmp/t.log 2>&1"), _edit(), _run(_PASS, "tail -3 /tmp/t.log")],
+        [
+            _edit(),
+            _run(_PASS, "cd /work/repo && sleep 5; cat /tmp/t.log | grep -E '(passed|failed)'"),
+        ],
+        [_edit(), _run("+    2 passed in 0.03s", "git diff tests/unit/test_parse.py")],
+        [_run("", "pytest -q"), _edit(), _POLL],
     ],
 )
 def test_no_activity_without_an_edit_and_a_pass_seen_after_it(steps: list[dict[str, Any]]) -> None:
@@ -865,6 +881,9 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     # Nor does it take away the pass before it, whatever it printed.
     crashed = _run("Traceback (most recent call last):\nAssertionError", "python repro.py")
     assert fix_record.session_activity([_edit(), _run(_PASS), crashed]) == _ACTIVITY
+    # Nor does the log of a failed run that a later command only shows.
+    shown = _run(_FAIL, "cat /tmp/earlier.log")
+    assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
 
 
 def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:
@@ -878,9 +897,16 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
     assert fix_record.session_activity(
         [_edit(), _run("60 passed in 0.12s", script)]
     ) == fix_record.Activity(edited=(_FILE,), commands=(ran,))
-    # A line that holds the cut is not the command that ran.
-    one_line = "pytest tests/test_a.py tests/test_b.py…[900 chars elided]tests/test_z.py -q"
-    assert fix_record.session_activity([_edit(), _run(_PASS, one_line)]) is None
+    # Of a line that holds the cut, the part before it is listed when it names the runner.
+    one_line = (
+        "cd repo && pytest tests/test_a.py tests/test_b.py…[900 chars elided]tests/test_z.py -q"
+    )
+    assert fix_record.session_activity([_edit(), _run(_PASS, one_line)]) == fix_record.Activity(
+        edited=(_FILE,), commands=("cd repo && pytest tests/test_a.py tests/test_b.py",)
+    )
+    # A run known by its summary alone has no such part: its cut line is not listed.
+    unnamed = "bin/test sympy/solvers…[900 chars elided]sympy/core 2>&1 | tail -5"
+    assert fix_record.session_activity([_edit(), _run(_SYMPY_END, unnamed)]) is None
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)

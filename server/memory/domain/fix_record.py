@@ -11,10 +11,10 @@ The record is written only for a session that changed a file other than a test a
 its last change, saw a test run pass. The changed files are the ones the client found
 changed in the checkout when the session ended, each with the time it was last written,
 whatever wrote them; a client that reports none is read by its edit tool's calls. A test
-run is a command that names a runner or whose output closes with a runner's summary. The
-extractor is then asked for one fact that states
-the cause and names the changed definitions beside their files, which is what the code
-link pass links a memory by; `settle` keeps at most one, checks it against the edits,
+run is a command that names a runner, or one that does more than show text and whose
+output closes with a runner's summary. The extractor is then asked for one fact that
+states the cause and names the changed definitions beside their files, which is what the
+code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
 keys it by its session and the definitions it names and ends it with the commands that
 passed (nothing checks that those tests exercise the changed definitions). A record it
 leaves out stays as its cause, an ordinary fact. A run whose result the observation does
@@ -76,6 +76,15 @@ _SUMMARY = re.compile(
     rf"^Ran \d+ tests? in [\d.]+s\s*$|{_COUNTS}"
     r"|^\s*\d+ (?:examples?|tests?|runs?), (?:\d+ assertions, )?\d+ failures?\b",
     re.M,
+)
+# A command that runs nothing: each of its parts only shows text or waits. What it prints
+# may hold a summary (the log of an earlier run, a test file, a diff) of a run that was
+# not made by it, nor after the session's last change. A quoted word is no part of its
+# own (`grep -E "passed|failed" t.log`).
+_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+_PART = re.compile(r"&&|\|\||[;|\n]")
+_SHOWS = re.compile(
+    r"\s*(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait)(?:\s|$)"
 )
 # The summary a runner closes a clean run with. A line it prints for one test, file or
 # package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
@@ -173,7 +182,9 @@ def _listed(command: str, named: bool = True) -> str:
     the text of a here-document. What a command writes into a file is code, which a
     record does not hold. '' when no line outside such text names a runner. A run known
     by its summary alone (not `named`) has no such line, and is listed by all of them.
-    A line the client cut is left out: it is not the command that ran."""
+    Of a line the client cut, the part before the cut is listed when it names the
+    runner (a command with more test ids than the client stores); the rest of it, and
+    a cut line of a run known by its summary alone, is not the command that ran."""
     lines: list[str] = []
     until = ""  # the word that ends the here-document being passed over
     for line in command.replace("\\\n", " ").splitlines():
@@ -182,8 +193,9 @@ def _listed(command: str, named: bool = True) -> str:
             continue
         opened = _HEREDOC.search(line)
         until = opened[1] if opened else ""
-        if (not named or _TEST_RUNNER.search(line)) and not _CUT.search(line):
-            lines.append(line)
+        whole = _CUT.split(line, maxsplit=1)[0]
+        if _TEST_RUNNER.search(whole) if named else whole == line:
+            lines.append(whole)
     return " ".join(" ".join(lines).split())
 
 
@@ -196,11 +208,20 @@ def _printed(narrative: str, failed: bool) -> str:
     return _COLOUR.sub("", "\n".join(text for text in streams if text) or payload)
 
 
+def _shows_only(command: str) -> bool:
+    """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
+    /tmp/t.log`, `cd repo && git diff`), or it is a tool's input that names no command
+    (a poll of a background command's output, listed as its JSON)."""
+    parts = _PART.split(_QUOTED.sub("''", command))
+    return command.startswith("{") or all(_SHOWS.match(part) for part in parts if part.strip())
+
+
 def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     """The test command of a command step as a record lists it (`_listed`) and whether
     it passed (None when its output shows neither a clean summary nor a failure); None
     for any other step. A command is a test run when it names a runner, or when what it
-    printed closes with a runner's summary (`_SUMMARY`)."""
+    printed closes with a runner's summary (`_SUMMARY`) and it does more than show text
+    (`_shows_only`)."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
@@ -213,7 +234,7 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     output = _printed(narrative, failed)
     cuts = list(_CUT.finditer(output))
     closing = output[cuts[-1].end() :] if cuts else output
-    if not named and not _SUMMARY.search(closing):
+    if not named and (_shows_only(command) or not _SUMMARY.search(closing)):
         return None
     command = _listed(command, named)
     if failed or _FAILED.search(output):

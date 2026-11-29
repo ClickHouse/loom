@@ -152,12 +152,25 @@ session. Paths and times are sent, never content. From that list:
 - which tool wrote a file does not matter: an edit tool, `sed -i`, a here-document,
   `git apply`;
 - an edit that left no file changed does not count: a test file changed for a run and
-  put back after it, a note written outside the checkout.
+  put back after it, a note written outside the checkout;
+- a file that a pull, a merge, a rebase or a branch switch rewrote during the session
+  counts as changed by it;
+- a file of another repository inside the checkout (a submodule, a nested clone, a linked
+  worktree) is not in the list, since git names that repository's folder and not its
+  files.
 
 A capture carries no `changed_files` when it comes from another client, and from a
-plugin when the session's folder is not a checkout, no commit is older than the session,
-a git call fails, a changed file was deleted, more than 50 files changed, or an edit
-tool wrote a file outside the checkout. The session's changes are then its edit-tool
+plugin when:
+
+- the session's folder is not a checkout, no commit is older than the session, or a git
+  call fails;
+- a changed file was deleted, or more than 50 files changed;
+- another repository's folder inside the checkout was itself written during the session;
+- an edit tool wrote a file the list would leave out: one outside the checkout, one git
+  ignores, or one of another repository inside it. The plugins read the edit-tool calls
+  from a Claude Code transcript, so a Codex session's list is sent without this check.
+
+Without the list, the session's changes are its edit-tool
 calls among its tool observations, each for the file the tool was given (the first file
 of a patch that changes several), and its test runs are the ones after the last such
 call. A file changed through the shell is then not seen: a session that edits only that
@@ -174,6 +187,15 @@ failures`. A project's own runner script and a runner started from `python -c` a
 runs that way. A script that prints `All tests passed` and no such summary is not one:
 what it ran is not known, so its success writes no record and its failure after the last
 passing run takes none away.
+
+A command that only shows text is not a test run by what it prints, since the summary in
+its output is an earlier run's: `tail -3 /tmp/test.log`, a `git diff` of a test file. That
+is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, starts with
+`cat`, `tail`, `head`, `less`, `more`, `grep`, `rg`, `wc`, `ls`, `git`, `sed -n`, `echo`,
+`cd`, `sleep` or `wait`, and a tool call whose input names no command (a poll of a
+background command's output). A summary shown any other way (`python -c`, a script that
+prints a log) is read as a run, and the record then lists a pass that may have been seen
+before the last change.
 
 The last run must show the summary a runner closes a clean run with: `2 passed`,
 unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
@@ -224,9 +246,9 @@ without a model:
   without the text of a here-document, and a run whose runner is named only inside such
   text counts as a run and is not listed: a session whose only passing run is one gets
   no record. A run known by its summary alone is listed by all its lines outside such
-  text. The plugins keep both ends of a command longer than 800 characters, and a line
-  that holds the cut is not listed. Nothing checks that those tests exercise the changed
-  definitions.
+  text. The plugins keep both ends of a command longer than 800 characters. Of a line
+  that holds the cut, the part before it is listed when it names the runner, and nothing
+  of it otherwise. Nothing checks that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
 among the capture's facts as an ordinary one, since the extractor was told to state it

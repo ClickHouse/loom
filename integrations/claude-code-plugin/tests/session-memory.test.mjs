@@ -1,10 +1,12 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   changedFiles,
   sessionMemoryBody,
@@ -13,6 +15,7 @@ import {
   transcriptTurns,
 } from "../lib/session-memory.mjs";
 import { journalTurns, parseJournal } from "../lib/turn-journal.mjs";
+import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
@@ -497,7 +500,105 @@ test("changedFiles: null when the session's change is not known from the checkou
     changedFiles(dir, since).map((c) => c.path),
     ["src/a.py"],
   );
+  // The session's edit tool wrote a file git ignores, which no list names.
+  fs.mkdirSync(path.join(dir, "build"));
+  fs.writeFileSync(path.join(dir, "build/gen.py"), "x");
+  assert.equal(changedFiles(dir, since, ["src/a.py", "build/gen.py"]), null);
+  // A scratch file it wrote and removed left nothing to name.
+  assert.deepEqual(
+    changedFiles(dir, since, ["src/a.py", "repro.py"]).map((c) => c.path),
+    ["src/a.py"],
+  );
+  // Another repository inside the checkout: git names its folder, not its files.
+  const nested = path.join(dir, "vendor/lib");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "x.py"), "x");
+  for (const args of [
+    ["init", "-q"],
+    ["add", "-A"],
+    ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x"],
+  ])
+    execFileSync("git", args, { cwd: nested });
+  // Left as it was before the session, its folder is passed over; a file in it the edit tool wrote is not.
+  fs.utimesSync(nested, new Date(since - 1000), new Date(since - 1000));
+  assert.deepEqual(
+    changedFiles(dir, since, ["src/a.py"]).map((c) => c.path),
+    ["src/a.py"],
+  );
+  assert.equal(changedFiles(dir, since, ["src/a.py", "vendor/lib/x.py"]), null);
+  // Written during the session, the folder is a change whose files are not known.
+  fs.utimesSync(nested, new Date(), new Date());
+  assert.equal(changedFiles(dir, since), null);
+  fs.rmSync(path.join(dir, "vendor"), { recursive: true });
   // More files than the bound.
   for (let i = 0; i < 51; i++) fs.writeFileSync(path.join(dir, `gen${i}.py`), "x");
   assert.equal(changedFiles(dir, since), null);
+});
+
+test("the SessionEnd hook posts the changed files with the capture, and none when they are not known", async () => {
+  const { dir } = checkout();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-session-memory-hook-"));
+  const posts = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      posts.push({ url: req.url, body: JSON.parse(body) });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const env = hostEnv({
+    ...process.env,
+    TMPDIR: tmp,
+    HOME: tmp,
+    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    LOOM_NAMESPACE: "coding",
+    LOOM_PROJECT_NAME: "x",
+  });
+  // The session began a minute ago; its edit tool wrote `edited`.
+  const began = new Date(Date.now() - 60_000).toISOString();
+  const sent = async (session_id, edited) => {
+    const transcript = path.join(tmp, `${session_id}.jsonl`);
+    const reply = [
+      { type: "text", text: "Fixed: parse_header returns an empty tuple." },
+      { type: "tool_use", id: "t1", name: "Edit", input: { file_path: edited } },
+    ];
+    const rows = [
+      { type: "user", timestamp: began, message: { role: "user", content: "Fix the crash on an empty header." } },
+      { type: "assistant", timestamp: began, message: { role: "assistant", content: reply } },
+    ];
+    fs.writeFileSync(transcript, rows.map((o) => JSON.stringify(o)).join("\n") + "\n");
+    const hook = fileURLToPath(new URL("../hooks/loom-session-memory.mjs", import.meta.url));
+    const child = spawn(process.execPath, [hook, "SessionEnd"], { env, stdio: ["pipe", "ignore", "ignore"] });
+    child.stdin.end(JSON.stringify({ session_id, transcript_path: transcript, cwd: dir }));
+    const post = () => posts.find((p) => p.url === "/v1/memory.set_from_messages" && p.body.session_id === session_id);
+    for (const deadline = Date.now() + 20_000; !post() && Date.now() < deadline; )
+      await new Promise((r) => setTimeout(r, 20));
+    assert.ok(post(), `no capture posted for ${session_id}`);
+    return post().body;
+  };
+  try {
+    fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+    const written = new Date(fs.statSync(path.join(dir, "src/a.py")).mtimeMs).toISOString();
+    const inside = await sent("s-inside", path.join(dir, "src/a.py"));
+    assert.equal(inside.messages.length, 2);
+    assert.deepEqual(inside.changed_files, [{ path: "src/a.py", modified_at: written }]);
+    // An edit outside the checkout: the capture goes without the field.
+    const outside = await sent("s-outside", path.join(tmp, "elsewhere.py"));
+    assert.equal(outside.messages.length, 2);
+    assert.equal("changed_files" in outside, false);
+  } finally {
+    server.close();
+    // The flusher removes its job once the post is answered.
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+      if (!fs.readdirSync(tmp).some((name) => name.startsWith("loom-flush-"))) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

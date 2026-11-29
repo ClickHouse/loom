@@ -45,8 +45,10 @@ end of this section are the exceptions. The plugin sends:
   conversation logging on;
 - the session's last turns (up to 200), to `memory.set_from_messages`, which keeps them as
   source evidence for the facts it extracts whatever the logging setting is, with up to
-  80,000 characters of the session's Loom tool arguments and results
-  (`LOOM_SESSION_MEMORY=off` stops it);
+  80,000 characters of the session's Loom tool arguments and results, and with the paths
+  and last-write times, never the content, of the checkout's files that changed since
+  the session began: tracked files and untracked files git does not ignore, whatever
+  wrote them, at most 50 (`LOOM_SESSION_MEMORY=off` stops all of it);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary
@@ -76,8 +78,9 @@ end of this section are the exceptions. The plugin sends:
   `/oauth/token`, in exchange for a Loom token.
 
 The plugin's [mode](#modes) narrows the list. In `code` mode the hooks send no tool call's
-input, output or error, no chat turn, no session turns for extraction, no working-memory
-note and no brief, and fetch no recalled memory. They still send each prompt's text as a
+input, output or error, no chat turn, no session turns for extraction and no list of
+changed files, no working-memory note and no brief, and fetch no recalled memory. They
+still send each prompt's text as a
 code-index search (`code.search`; `LOOM_PROMPT_PACK=off` stops it), the run record (the
 first prompt and the last reply; `LOOM_RUN_LEDGER=off` stops it), token usage and the
 model name (`LOOM_USAGE=off` stops it), and the code-index items above: a redirected

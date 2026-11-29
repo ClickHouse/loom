@@ -46,7 +46,7 @@ const ASK_FIELDS = new Set([
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
  *  turns start with "<"), assistant text blocks joined. Sidechains skipped. */
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -68,18 +68,30 @@ const MAX_CHANGED_FILES = 50; // a session that changed more reports none
  *  what git names changed against the newest commit made before the session
  *  (so what the session committed counts too) and the untracked files git
  *  does not ignore, without the ones last written before the session (a tree
- *  left dirty before it). Paths and times, never content: the server reads
+ *  left dirty before it); a file a pull or a branch switch rewrote during
+ *  the session is among them. Paths and times, never content: the server reads
  *  from them which files a session changed, whatever tool wrote them, and
  *  whether its tests ran after the last write. null when that is not known:
  *  no start time, no checkout, no commit older than the session, a git call
  *  that failed or ran out of time, a changed file with no time (a deleted
- *  one), more than MAX_CHANGED_FILES of them, or an edit-tool call of the
- *  session (`edited`) on a file outside the checkout, which this list would
- *  leave out. The server then reads the session's edit-tool calls instead. */
+ *  one), more than MAX_CHANGED_FILES of them, a changed entry that is a
+ *  folder (another repository inside the checkout, which git names and does
+ *  not look into), or an edit-tool call of the session (`edited`) on a file
+ *  this list would leave out: one outside the checkout, one git ignores, one
+ *  of another repository inside it. The server then reads the session's
+ *  edit-tool calls instead. */
 export function changedFiles(cwd, since, edited = []) {
   const root = since ? gitToplevel(cwd) : "";
-  if (!root || edited.some((p) => pathUnder(root, resolve(String(cwd), String(p))) === null)) return null;
+  const wrote = root ? edited.map((p) => pathUnder(root, resolve(String(cwd), String(p)))) : [null];
+  if (wrote.includes(null)) return null;
   const ask = (args) => git(args, root, { timeoutMs: 1000, raw: true, fallback: null });
+  // The edit tool's files that are still there are each a file git lists here,
+  // tracked or untracked: an ignored one and one in a nested repository are not.
+  const kept = wrote.filter((rel) => existsSync(join(root, rel)));
+  const known = kept.length
+    ? ask(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...kept])
+    : "";
+  if (known === null || kept.some((rel) => !known.split("\0").includes(rel))) return null;
   const base = (ask(["rev-list", "-1", `--before=${Math.floor(since / 1000)}`, "HEAD"]) || "").trim();
   const lists = base
     ? [ask(["diff", "--name-only", "-z", base]), ask(["ls-files", "-z", "--others", "--exclude-standard"])]
@@ -88,15 +100,15 @@ export function changedFiles(cwd, since, edited = []) {
   const token = resolveToken();
   const out = [];
   for (const rel of new Set(lists.flatMap((names) => names.split("\0").filter(Boolean)))) {
-    let at;
+    let file;
     try {
-      at = statSync(join(root, rel)).mtimeMs;
+      file = statSync(join(root, rel));
     } catch {
       return null;
     }
-    if (at < since) continue;
-    if (out.length >= MAX_CHANGED_FILES) return null;
-    out.push({ path: redactHead(rel, 1024, token), modified_at: new Date(at).toISOString() });
+    if (file.mtimeMs < since) continue;
+    if (file.isDirectory() || out.length >= MAX_CHANGED_FILES) return null;
+    out.push({ path: redactHead(rel, 1024, token), modified_at: new Date(file.mtimeMs).toISOString() });
   }
   return out;
 }

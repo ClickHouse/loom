@@ -410,10 +410,11 @@ record: the run and its usage counters.
   outputs truncated to 800 characters, the session's run id attached). Of
   what a shell command printed, and of its error text, the end is kept, from
   a line start, after `…[N chars elided]`: a test runner's verdict is in its
-  last lines. The tool's answer stays the JSON it was, and its longest string
-  is the one cut. A long command keeps both ends, since the line that runs
-  the tests comes after the script that writes a file. Every other tool's
-  text keeps its start;
+  last lines. The tool's answer stays the JSON it was: its short strings stay
+  whole and its long ones share the room that leaves, so two long streams
+  both keep their end. A long command keeps both ends, since the line that
+  runs the tests comes after the script that writes a file. Every other
+  tool's text keeps its start;
   input, output and error pass through client-side secret redaction first
   (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
   `password=`-style assignments: best effort, not a guarantee);
@@ -583,13 +584,19 @@ record: the run and its usage counters.
   content), from which the server decides the session's fix record whatever
   tool wrote them: what `git diff --name-only` lists against the newest
   commit made before the session began and the untracked files git does not
-  ignore, without the ones last written before the session. That is three
-  git calls of at most a second each. The list is left out, and the server
-  reads the session's edit-tool calls instead, when the session's folder is
-  no checkout, no commit is older than the session, a git call fails, a
-  changed file is deleted, more than 50 files changed, or an edit tool wrote
-  a file outside the checkout. The field needs the next server release; an
-  older server ignores it. The
+  ignore, without the ones last written before the session. A file that a
+  pull, a merge, a rebase or a branch switch rewrote during the session is
+  among them. That is at most four git calls of at most a second each. The
+  list is left out, and the server reads the session's edit-tool calls
+  instead, when the session's folder is no checkout, no commit is older than
+  the session, a git call fails, a changed file is deleted, more than 50
+  files changed, another repository's folder inside the checkout (a
+  submodule, a nested clone, a linked worktree) was written during the
+  session, or an edit tool wrote a file the list would leave out: one outside
+  the checkout, one git ignores, one of another repository inside it. The
+  edit-tool calls are read from a Claude Code transcript; a Codex session's
+  list is sent without that check. The field needs the next server release;
+  an older server ignores it. The
   hook removes the session's recalled-key stash, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;

@@ -142,8 +142,9 @@ const CUT_MARK_CHARS = 24;
  *  text (`written`: the text itself, or its JSON string body) are at most
  *  `headRoom` and `tailRoom` characters, the end from a line start when it
  *  holds one, around a mark that says how much was left out (the mark the
- *  server writes where it cuts). `text` itself when it fits. */
-export function withoutMiddle(text, headRoom, tailRoom, written = (s) => s) {
+ *  server writes where it cuts): of `total` characters, when `text` is
+ *  itself the ends of a longer one. `text` itself when it fits. */
+export function withoutMiddle(text, headRoom, tailRoom, written = (s) => s, total = text.length) {
   let end = 0;
   for (let used = 0; end < text.length; end++) {
     used += written(text[end]).length;
@@ -155,9 +156,11 @@ export function withoutMiddle(text, headRoom, tailRoom, written = (s) => s) {
     if (used > tailRoom) break;
   }
   if (start <= end) return text;
-  const line = text.indexOf("\n", start);
+  // An end that begins a line is kept whole; one inside a line gives that line up.
+  const line = text[start - 1] === "\n" ? -1 : text.indexOf("\n", start);
   if (line >= 0 && line < text.length - 1) start = line;
-  return `${text.slice(0, end)}…[${start - end} chars elided]${text.slice(start)}`;
+  const left = Math.max(start - end, total - end - (text.length - start));
+  return `${text.slice(0, end)}…[${left} chars elided]${text.slice(start)}`;
 }
 
 /** What a command tool was given or what it printed, as text of at most `max`
@@ -166,24 +169,35 @@ export function withoutMiddle(text, headRoom, tailRoom, written = (s) => s) {
  *  and the line that runs the tests is the last of a command that first
  *  writes a file. `head` is the share of the room the start keeps: none of
  *  an output, half of a command. A string is cut as it is; an object stays
- *  the JSON it was, and its longest string (the output stream, the command)
- *  is the one cut. Redacted as `scrubbed` does, each string and then the
- *  JSON, before the cut. */
+ *  the JSON it was, and its strings (the output streams, the command) are
+ *  the ones cut: the short ones stay whole and the long ones share the room
+ *  that leaves, so two long streams both keep their end. Redacted as
+ *  `scrubbed` does, each string and then the JSON, before the cut. */
 function scrubbedEnds(value, max, head = 0, token = resolveToken()) {
   const ends = (v) => {
     const [first, last] = [head ? redactHead(v, max, token) : "", redactTail(v, max, token)];
     return first === last ? last : first + last;
   };
-  const cut = (v, room, written) => withoutMiddle(v, Math.floor(room * head), room - Math.floor(room * head), written);
-  if (typeof value === "string") return cut(ends(value), max - CUT_MARK_CHARS);
+  // `total`: the length of the text `v` is the ends of, which the mark counts from.
+  const cut = (v, room, total, written) =>
+    withoutMiddle(v, Math.floor(room * head), room - Math.floor(room * head), written, total);
+  if (typeof value === "string") return cut(ends(value), max - CUT_MARK_CHARS, value.length);
   const safe = JSON.parse(JSON.stringify(value ?? "", (_, v) => (typeof v === "string" ? ends(v) : v)));
   const text = (v) => redactHead(JSON.stringify(v), max, token);
-  const strings = Object.entries(safe && !Array.isArray(safe) ? safe : {}).filter(([, v]) => typeof v === "string");
-  const whole = text(safe);
-  if (whole.length <= max || !strings.length) return truncate(whole, max);
-  const [key, longest] = strings.reduce((a, b) => (b[1].length > a[1].length ? b : a));
-  const room = max - CUT_MARK_CHARS - text({ ...safe, [key]: "" }).length;
-  return truncate(text({ ...safe, [key]: cut(longest, room, (c) => JSON.stringify(c).slice(1, -1)) }), max);
+  const written = (v) => JSON.stringify(v).slice(1, -1);
+  const strings = Object.keys(safe && !Array.isArray(safe) ? safe : {}).filter((k) => typeof safe[k] === "string");
+  if (text(safe).length <= max || !strings.length) return truncate(text(safe), max);
+  // Shortest first: each takes what it needs of an equal share of the room left.
+  strings.sort((a, b) => written(safe[a]).length - written(safe[b]).length);
+  let room = max - text({ ...safe, ...Object.fromEntries(strings.map((k) => [k, ""])) }).length;
+  strings.forEach((key, i) => {
+    const share = Math.floor(room / (strings.length - i));
+    if (written(safe[key]).length > share) {
+      safe[key] = cut(safe[key], share - CUT_MARK_CHARS, String(value[key]).length, written);
+    }
+    room -= written(safe[key]).length;
+  });
+  return truncate(text(safe), max);
 }
 
 export function buildObservation(event, payload, scope) {
