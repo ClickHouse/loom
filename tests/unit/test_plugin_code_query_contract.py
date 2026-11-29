@@ -15,7 +15,7 @@ from server.code.api.models_symbol import (
     CodeSymbolOutput,
 )
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
-from server.code.app.search import priors
+from server.code.app.search import priors, shape
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.settings import Settings
@@ -94,6 +94,17 @@ def test_prompt_pack_reads_a_query_as_the_search_ranking_does():
     assert wire["intent_head_lexemes"] == priors._INTENT_HEAD_LEXEMES
     for case in wire["intent"]:
         assert priors.asks_for_tests(case["query"]) == case["tests"], case["query"]
+
+
+def test_prompt_pack_reads_a_bug_report_as_the_search_does():
+    """The hook asks for the listwise pick, and holds the answer to its confidence, only
+    for a query the search runs the pick for."""
+    wire = _intent()
+    assert wire["issue_min_words"] == shape._ISSUE_MIN_WORDS
+    assert tuple(wire["issue_word_prefixes"]) == shape._ISSUE_TOKEN_PREFIXES
+    for case in wire["issue"]:
+        read = shape.classify_query_shape(case["query"]) == "issue"
+        assert read == case["issue"], case["query"]
 
 
 def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():

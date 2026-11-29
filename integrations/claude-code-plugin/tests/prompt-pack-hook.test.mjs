@@ -209,6 +209,50 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
 });
 
+test("with the pick option on, a bug report's pointers are sent only on the model's high confidence", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  const question = "How are nested record prefixes combined before validation?";
+  const results = [1, 2, 3, 4].map((n) => ({
+    path: `src/parser${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `combine${n}`,
+    kind: "function",
+  }));
+  const answer = (pick) => ({
+    "code.search": { ...REPLIES["code.search"], results, ...(pick ? { pick_confidence: pick } : {}) },
+  });
+  const context = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
+
+  // off: the request and the answer are the ones without the option
+  const off = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
+  assert.match(context(await off.ask(report)), /src\/parser4\.py:10-14 combine4/);
+  assert.equal("rerank" in off.seen[0].body, false);
+
+  for (const option of [{ LOOM_PROMPT_PACK_PICK: "on" }, { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }]) {
+    const sure = await contractFixture(t, answer("high"), { ...option, LOOM_PROMPT_PACK_TOP_K: "4" });
+    const sent = context(await sure.ask(report));
+    assert.equal(sure.seen[0].body.rerank, "builtin:pick");
+    // at most three pointers of a picked answer, whatever the page holds
+    assert.match(sent, /src\/parser3\.py:10-14 combine3/);
+    assert.doesNotMatch(sent, /parser4/);
+    // a question is not a bug report: no pick is asked and the answer is sent as before
+    assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
+    assert.equal("rerank" in sure.seen[1].body, false);
+  }
+  // not sure, or a server that made no pick: nothing is sent for the report
+  for (const pick of ["medium", "low", ""]) {
+    const quiet = await contractFixture(t, answer(pick), { LOOM_PROMPT_PACK_PICK: "on" });
+    assert.deepEqual(await quiet.ask(report), { code: 0, out: "", err: "" }, pick);
+    assert.equal(quiet.seen[0].body.rerank, "builtin:pick");
+  }
+  // the environment outranks the install option
+  const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
+  const stays = await contractFixture(t, answer(""), env);
+  assert.match(context(await stays.ask(report)), /src\/parser1\.py:10-14 combine1/);
+  assert.equal("rerank" in stays.seen[0].body, false);
+});
+
 test("a search answer injects its pointers only when one of them is worth carrying", async (t) => {
   const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
   const prompt = "How are nested record prefixes combined before validation?";

@@ -38,6 +38,7 @@ async def _order_window(
     result, work, constrained = st.result, st.work, st.constrained
     history_units, history_section = st.history_units, st.history_section
     fan_in_explain = st.fan_in_explain
+    first = ranked[0].unit_id if ranked else ""
     # ---- history anchors: the section's PR files rise through the lift
     # shape — a file already in the window stays where the ranking put it, an absent one
     # enters at rank 1, nothing is dropped. Applied AFTER every relevance prior (the
@@ -122,6 +123,12 @@ async def _order_window(
             ranked, moved = _saturate_files(ranked, decay, top_k, fixed)
             work["saturation_moved"] = moved
             saturation_explain = f"saturation={decay:g}" + ("(below_reranked)" if fixed else "")
+
+    # The listwise pick's word is of the ranking it handed in, its first pick first: a
+    # window that serves another unit first (an anchor, the seen-set, the fan-in floor or
+    # order) carries no word.
+    if result.pick_confidence and (not ranked or ranked[0].unit_id != first):
+        result.pick_confidence = ""
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]

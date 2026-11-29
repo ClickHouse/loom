@@ -173,12 +173,13 @@ Install either this plugin or `loom-code-skill`, not both; the plugin already sh
 `loom-code` skill. Update with `claude plugin update loom@loom`: hooks ship with the
 plugin, not the server.
 
-| Option        | Default                                        | Meaning                                                                   |
-| ------------- | ---------------------------------------------- | ------------------------------------------------------------------------- |
-| `server_url`  | `$LOOM_BASE_URL`, else `http://localhost:7777` | Loom base URL, no trailing slash                                          |
-| `token`       | empty                                          | a writer JWT, stored as a sensitive value                                 |
-| `mode`        | `both`                                         | `both`, `memory` or `code`: the planes the session uses ([Modes](#modes)) |
-| `local_first` | `false`                                        | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)    |
+| Option             | Default                                        | Meaning                                                                                                                                                       |
+| ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server_url`       | `$LOOM_BASE_URL`, else `http://localhost:7777` | Loom base URL, no trailing slash                                                                                                                              |
+| `token`            | empty                                          | a writer JWT, stored as a sensitive value                                                                                                                     |
+| `mode`             | `both`                                         | `both`, `memory` or `code`: the planes the session uses ([Modes](#modes))                                                                                     |
+| `local_first`      | `false`                                        | `true` stands the code shunt down (same as `LOOM_CODE_LOCAL_FIRST=on`)                                                                                        |
+| `prompt_pack_pick` | `false`                                        | `true` has the server's pick model choose a bug report's code pointers (same as `LOOM_PROMPT_PACK_PICK=on`; [below](#model-picked-pointers-for-a-bug-report)) |
 
 Every option is optional; Claude Code asks once, and an empty answer falls back to the
 [lookups below](#configuration).
@@ -250,9 +251,11 @@ context again. Setup therefore writes nothing, and says why, in two cases:
 The call line says two things beyond the tool's name. The call comes first, and it still
 applies when the agent thinks it knows the answer: an agent told only to "call the index
 for a code task" exempts the task whose file it already knows, and searches with its own
-tools. The line also names the argument. The plugin's MCP entry loads `loom_code_search`
-up front, because an agent skips a call it must first load through tool search; a server
-older than the plugin leaves it to tool search.
+tools. The line also names the argument. In a project that holds the block the plugin's
+MCP entry loads `loom_code_search` up front, because an agent skips a call it must first
+load through tool search; a server older than the plugin leaves it to tool search. In a
+project without the block nothing asks for that call, so the entry loads no tool schema
+up front ([below](#the-mcp-entry-and-its-header-helper)).
 
 - **Idempotent.** A second run changes nothing. After a plugin update changes the
   wording, the same command replaces the block in place.
@@ -326,16 +329,30 @@ Other toolsets, a union such as `coding+tracker` included, request upfront
 loading for `loom_code_search`, `loom_code_grep`, `loom_code_symbol`,
 `loom_search` and `loom_op` where listed. The published plugin's entry names
 `schema_profile=plugin` on the `coding` toolset: every tool of the toolset in
-the compact shapes. A session loads three code tools up front: those two and
-`loom_code_search`, the call [the instruction block](#the-instruction-block)
-names as a task's first code lookup. An agent skips a call whose schema it has
-to load before it can make it. The session finds the others, the memory tools
-among them, through tool search. In [code mode](#modes) the entry lists the
-code tools alone, with the same three up front; in memory mode it lists no code
-tool and loads none up front. The entry's startup instructions ask for a first
-call only to the code tools loaded up front, since a call to a deferred tool
-costs a tool-search request first; where a deployment loads none up front, they
-ask for no first call.
+the compact shapes. In a project whose instruction file holds
+[the instruction block](#the-instruction-block), a session loads three code
+tools up front: those two and `loom_code_search`, the call the block names as a
+task's first code lookup. An agent skips a call whose schema it has to load
+before it can make it. The session finds the others, the memory tools among
+them, through tool search. In [code mode](#modes) the entry lists the code
+tools alone, with the same three up front; in memory mode it lists no code tool
+and loads none up front. The entry's startup instructions ask for a first call
+only to the code tools loaded up front, since a call to a deferred tool costs a
+tool-search request first; where a deployment loads none up front, they ask for
+no first call.
+
+In a project without the block, nothing tells the agent to call a Loom tool
+first, and every request of the session would re-read three schemas it rarely
+uses. The entry's header helper then asks the server to load none up front
+(`X-Loom-Tool-Loading: on-demand`): every tool stays listed for tool search,
+the first Loom call of such a session costs one tool-search request, and the
+startup instructions say nothing about the code tools (in code mode there are
+none). Measured on a scripted session with nothing to say, the plugin then adds
+about 1,700 bytes to the first request in code mode: the three skill
+descriptions, the tool names and the checkout's line. The three schemas are
+about 4,100 bytes more. Run `/loom:loom-setup` to write the block and have them
+loaded up front. A server older than this plugin ignores the header and loads
+the three.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
 list of operations such as `code.symbol` or synthetic tool names such as `loom_op`
@@ -609,6 +626,11 @@ sends:
   resolves to. The server applies it to every `code.*` call that names no namespace, so
   the model does not have to pass one. `LOOM_MCP_CODE_SCOPE=off` disables it, and an
   entry in memory mode sends none and looks no repository up.
+- `X-Loom-Tool-Loading: on-demand`, when the project's instruction file (`CLAUDE.md` at
+  the root or under `.claude/`, or the `AGENTS.md` it imports) holds no
+  [instruction block](#the-instruction-block). The server then marks no tool schema to
+  load up front. A file that holds the block, current or from an older plugin, sends no
+  such header, and neither does an entry in memory mode.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. A GitHub fork with no index of its own resolves to its
@@ -741,28 +763,56 @@ or another user's file. At SessionEnd the session-memory hook removes its recall
 stash; the turn journal is kept for cleanup at a later session start. Retention and what
 the hooks redact before sending are in [data handling](#data-handling).
 
+### Model-picked pointers for a bug report
+
+Off by default. With `--config prompt_pack_pick=true` at install, or
+`LOOM_PROMPT_PACK_PICK=on`, a prompt that reads as a bug report (twelve words or more,
+or the vocabulary of a failure) is searched with `rerank: "builtin:pick"`: one call of
+the server's pick model reads the prompt against one line for each of the first 100
+ranked units, puts the definitions it would change first and says how sure it is
+([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
+The hook sends at most three of those pointers, and only when the reply's
+`pick_confidence` is `high`. Any other prompt is searched and sent as without the
+option.
+
+- **The server names the model.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's
+  smallest model. A server without it makes no pick, and a bug report then gets no
+  pointers.
+- **It waits for a model call.** Such a prompt waits two to three seconds for the
+  pointers, up to `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s), and the server pays for
+  about 7,000 input tokens.
+- **Fewer lists are sent.** A `medium` or `low` answer and a failed call send none. On
+  the bug reports it was measured on, about three lists in ten were sent, and about
+  four in five of those held a definition the fix changed.
+- **It was measured on public repositories a model may know.** About three quarters
+  of the pick's gain was on reports where the model could name the changed function
+  with no index, so the gain on private code is unconfirmed. The predicted effect on
+  a session's total cost is small, about 1% on the measured tasks.
+
 ### Tuning knobs
 
 Beyond the off switches in the table:
 
-| Variable                       | Default                   | Effect                                                                                     |
-| ------------------------------ | ------------------------- | ------------------------------------------------------------------------------------------ |
-| `LOOM_CONTEXT_TOKEN_BUDGET`    | `1200`                    | token budget of the SessionStart primer                                                    |
-| `LOOM_CODE_MAP_TOKEN_BUDGET`   | `0`                       | token budget of the code map in the primer; `0` leaves the map out                         |
-| `LOOM_CONTEXT_RUNS`            | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them               |
-| `LOOM_PROMPT_RECALL_MIN_CONF`  | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                   |
-| `LOOM_PROMPT_RECALL_MAX_CHARS` | `1200`                    | cap on the injected recall                                                                 |
-| `LOOM_PROMPT_PACK_TOP_K`       | `3`                       | pointers per prompt (`LOOM_PROMPT_PACK=off` turns the pack off)                            |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`  | `2500`                    | what a prompt waits for the code pointers at most: their repository lookup and answer      |
-| `LOOM_PROMPT_PACK_MIN_CONF`    | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label  |
-| `LOOM_FILE_CONTEXT_TTL_MIN`    | `30`                      | minutes before an edit fetches the same file's context again                               |
-| `LOOM_BLAST_DEPTH`             | `1`                       | `code.impact` depth for the blast-radius line                                              |
-| `LOOM_TEST_GATE`               | unset                     | `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate   |
-| `LOOM_TEST_GATE_DEPTH`         | `2`                       | hops the test gate follows (1–3)                                                           |
-| `LOOM_OBSERVE_DEDUPE_S`        | `60`                      | a repeated read in this window is not observed again; `0` disables                         |
-| `LOOM_OBSERVE_SKIP_TOOLS`      | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                    |
-| `LOOM_PLUGIN_SCRATCHPAD`       | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block |
-| `LOOM_SESSION_BRIEF_KEY`       | `auto/<project>/<branch>` | the key the session brief is saved under                                                   |
+| Variable                           | Default                   | Effect                                                                                              |
+| ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
+| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer                                                             |
+| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                  |
+| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                        |
+| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                            |
+| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1200`                    | cap on the injected recall                                                                          |
+| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt (`LOOM_PROMPT_PACK=off` turns the pack off)                                     |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | what a prompt waits for the code pointers at most: their repository lookup and answer               |
+| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label           |
+| `LOOM_PROMPT_PACK_PICK`            | `off`                     | `on` asks the server's pick model to choose a bug report's pointers, sent only when it is confident |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | what a prompt the pick is asked for waits at most: the answer includes a model call                 |
+| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                        |
+| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                       |
+| `LOOM_TEST_GATE`                   | unset                     | `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate            |
+| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                    |
+| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                  |
+| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                             |
+| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block          |
+| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                            |
 
 `integrations/claude-code-plugin/README.md` documents the remaining knobs.
 
@@ -797,8 +847,10 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
   runner and finished no earlier than the newest write among the code files the session
   changed. A documentation or prose file (`.md`, `.rst`, a changelog, a `.txt` file under `docs/`)
   written after the run holds nothing. The gate reads that command for a runner's name only. Which tests ran and how they went cannot be read
-  reliably from shell commands, so that judgement stays with the agent and with CI. The
-  plugin README lists the runners under **Stops that pass**.
+  reliably from shell commands, so that judgement stays with the agent and with CI. A
+  repository's own runner counts when the command starts it, as in
+  `python tests/runtests.py app.tests` or `bin/test pkg/core`. The plugin README lists
+  the runners under **Stops that pass**.
 
 To hold the stop until the named tests ran on the final tree, set `LOOM_TEST_GATE=block`
 in the environment Claude Code starts in. The gate then prints nothing at edit time, and

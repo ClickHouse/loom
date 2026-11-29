@@ -101,6 +101,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     code_only_listing,
     lists_follow_code_scope,
+    tools_follow_loading_header,
 )
 
 log = logging.getLogger(__name__)
@@ -285,8 +286,13 @@ async def _list_result(
     the request's repository header, so only the client keeps those, bound or
     not. Bound, it lists the code tools alone, and no prompt and no resource:
     both offer memory routing, through tools that listing leaves out. So does a
-    plugin connection in code mode, whose lists follow its URL alone."""
-    scope = "private" if lists_follow_code_scope(toolset, schema_profile) else "public"
+    plugin connection in code mode, whose prompts and resources follow its URL
+    alone. A plugin connection's `tools/list` follows its `X-Loom-Tool-Loading`
+    header, so only the client keeps that list."""
+    private = lists_follow_code_scope(toolset, schema_profile) or (
+        method == "tools/list" and tools_follow_loading_header(schema_profile)
+    )
+    scope = "private" if private else "public"
     if method == "tools/list":
         listed: dict[str, Any] = {
             "tools": await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)

@@ -70,6 +70,7 @@ from server.transport.mcp_schemas import (
     _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
+    loads_on_demand,
     model_schema,
     plugin_plane,
     resolve_schema_profile,
@@ -530,6 +531,10 @@ def listed_ops(toolset: str | None) -> list[Operation]:
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
+    if loads_on_demand(profile):
+        # Nothing in this plugin's checkout asks for a Loom call: no schema is read
+        # on every request of a session that may never make one.
+        return set()
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
@@ -623,6 +628,14 @@ def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> 
         resolve_toolset(toolset, settings.mcp_toolset) == "coding"
         and str(schema_profile or "").lower() == "compact"
     )
+
+
+def tools_follow_loading_header(schema_profile: str | None) -> bool:
+    """Whether this connection's `tools/list` depends on the request's
+    `X-Loom-Tool-Loading` header, which decides the schemas a plugin connection's
+    listing marks to load upfront (`loads_on_demand`). The header is the request's,
+    so no shared cache may keep either answer."""
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
 
 
 async def _tools_descriptor(

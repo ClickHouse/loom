@@ -981,6 +981,28 @@ test("any test run that finished since the change counts, whatever it ran and ho
     "pip install -e . \\\n  && pytest",
     // A line continuation joins the run to its tool.
     "make \\\n  test",
+    // A repository's own runner, started as a script or called from an inline one.
+    "python runtests.py app.test_writer --parallel=1 2>&1 | tail -15",
+    "cd /repo/tests && python runtests.py app schema 2>&1 | grep -E 'OK|FAIL'",
+    "python -W ignore tests/runtests.py app.test_writer",
+    "python3.11 /repo/tests/run_tests.py -k writer",
+    "./runtests.py app_views",
+    "tests/runtests.py app_views",
+    // The script's name ends where the shell ends a word.
+    "./runtests.py; echo done",
+    "./runtests.py|tail -3",
+    "(cd tests && ./runtests.py)",
+    "bash run-tests.sh",
+    "bin/test pkg/solvers",
+    "python bin/test pkg/core",
+    "python -c \"import pkg; pkg.test('pkg/solvers/tests/test_core.py')\" 2>&1 | tail -10",
+    'python -c "\nimport pkg\npkg.test()\n"',
+    // The interpreter named by its path.
+    ".venv/bin/python tests/runtests.py app.test_writer",
+    "/usr/bin/python3 -W ignore tests/runtests.py -k writer",
+    "$VIRTUAL_ENV/bin/python bin/test pkg/core",
+    "/bin/bash run-tests.sh",
+    '.venv/bin/python -c "import pkg; pkg.test()"',
   ]) {
     assert.equal(testedSince(bash(command, FAILED), since), true, command);
     assert.equal(testedSince(call("PowerShell", { command }), since), true, command);
@@ -1040,6 +1062,23 @@ test("any test run that finished since the change counts, whatever it ran and ho
     "make install test",
     "make ci test",
     "mvn clean install test",
+    // A command that reads a runner script, or names one in an argument, starts none.
+    "head -60 /repo/tests/runtests.py",
+    "grep -n parallel tests/runtests.py",
+    "git log -1 -- tests/runtests.py",
+    "sed -n 1,20p bin/test",
+    "ls bin/test",
+    "python scripts/myruntests_helper.py",
+    "python -c \"print(open('tests/runtests.py').read())\"",
+    "python -c \"import re; print(re.compile('a').match('a'))\"",
+    // The shell's file test is no runner, and neither is a script whose name is not one of the three.
+    "/usr/bin/test -f setup.py && echo ok",
+    "[ -d src ] && /bin/test -d build",
+    "./run_test.sh",
+    "/bin/bash /usr/bin/test -f setup.py",
+    "./scripts/push.sh tests/runtests.py",
+    // A test function named after the inline script has ended is not called from it.
+    'python -c "print(1)" && grep -n "re.test(" src/a.js',
   ]) {
     assert.equal(testedSince(bash(command, ""), since), false, command);
   }
@@ -1098,6 +1137,13 @@ test("a tool and its argument are read up to 256 characters apart, and a long li
   const before = process.cpuUsage();
   assert.equal(ran(`x install ${"make test ".repeat(2000)}`), true);
   assert.equal(ran(`${" npm".repeat(44)} rm${" tests".repeat(18)}`.repeat(70)), false);
+  // A repository's own runner is looked for behind each interpreter and inside each inline script.
+  assert.equal(ran("python -x ".repeat(2000)), false);
+  assert.equal(ran(`python -c "${"a.b(".repeat(5000)}"`), false);
+  assert.equal(ran("python -c x ".repeat(1700)), false);
+  assert.equal(ran(`python -c "x `.repeat(1500)), false);
+  // Blank lines, however a line ends: each starts a command.
+  for (const end of ["\n", "\r", "\u2028", "  \n"]) assert.equal(ran(`${end.repeat(20000)}x`), false);
   assert.ok(process.cpuUsage(before).user < 2e6);
 });
 
@@ -1172,6 +1218,12 @@ test("the hook holds the stop of a session that ran no test since its last code 
   }
   fs.appendFileSync(path.join(dir, "src/a.py"), "def g():\n    return 2\n");
   const ranBefore = bash(SUITE, PASSED);
+  // Runner commands the shell refused, one of them before the runner was installed.
+  const refusedBefore = [
+    [bash("pytest tests -q", "bash: pytest: command not found"), bash("pip install pytest", "Successfully installed")],
+    [bash("pytest tests/test_a.py -q", "bash: pytest: command not found")],
+    [bash("npm test", "sh: 1: jest: not found")],
+  ];
   const change = call("Edit", { file_path: path.join(dir, "src/a.py") }, "updated");
   // The change is as old as the session's first row, until something rewrites a file.
   const touch = (file, when) => fs.utimesSync(path.join(dir, file), when, when);
@@ -1221,6 +1273,10 @@ test("the hook holds the stop of a session that ran no test since its last code 
     assert.match(await stop("d-never-ran", [change], ""), /"decision":"block".*pytest tests\/test_a\.py/);
     assert.equal(await stop("d-never-ran", [change], ""), "");
     assert.match(await stop("d-ran-before", [ranBefore, change], ""), /"decision":"block"/);
+    // So is one whose runner was refused before the change: nothing ran on the changed code.
+    for (const [i, refused] of refusedBefore.entries()) {
+      assert.match(await stop(`d-refused-${i}`, [...refused, change], ""), /"decision":"block"/);
+    }
     assert.match(await stop("d-only-read", [change, bash("cat tests/test_a.py", "")], ""), /"decision":"block"/);
     // Any run since the change passes: one that failed, ran another file, or was followed by more commands.
     const asked = requests.length;
@@ -1235,6 +1291,9 @@ test("the hook holds the stop of a session that ran no test since its last code 
       return edited;
     };
     assert.equal(await stop("d-doc-after-run", [...ran, later("docs/guide.md")], ""), "");
+    // So does a run of the repository's own runner.
+    const own = bash("python tests/runtests.py app.test_writer 2>&1 | tail -20", "Ran 46 tests in 0.151s\n\nOK");
+    assert.equal(await stop("d-own-runner", [change, own], ""), "");
     assert.equal(requests.length, asked, "a stop that passes on a test run asks the server nothing");
     // A second code file written after the run is: the run saw the first one only.
     assert.match(await stop("d-run-between", [...ran, later("src/b.py")], ""), /"decision":"block"/);

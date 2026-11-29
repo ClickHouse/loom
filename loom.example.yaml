@@ -359,6 +359,13 @@ settings:
   # file cards) — fused as a capped lexical list. "" = off. [restart]
   # code_search_concept_expand_model: ""
 
+  # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
+  # issue-shaped query it reads one line for each of the first 100 ranked units and
+  # names the definitions a fix changes, with how sure it is. The provider's smallest
+  # model is the one measured. "" = off: such a request keeps the plain ranking.
+  # [restart]
+  # code_search_pick_model: ""
+
   # code.bisect_candidates' one-call rerank of the fused top 20. [restart]
   # code_bisect_llm_rerank_model: "gpt-6-luna"
 
@@ -1975,8 +1982,9 @@ settings:
 
   # Long-question trim: past this many lexemes the question is treated as an issue body
   # (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words
-  # embed, and a test or documentation word asks for tests or docs only among the first
-  # 16 lexemes). Under the cap nothing changes. 0 = off. [restart]
+  # embed, a test or documentation word asks for tests or docs only among the first 16
+  # lexemes, and the functions_first kind prior ranks functions first). Under the cap
+  # nothing changes. 0 = off. [restart]
   # code_search_query_max_tokens: 48
 
   # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
@@ -2111,7 +2119,8 @@ settings:
   # code_search_prose_penalty: 0.25
 
   # Chunk-kind ranking prior when the request names none: structural boosts the kind
-  # named by the question; flat/default apply fixed tables; off disables it. [restart]
+  # named by the question; flat/default apply fixed tables; functions_first applies
+  # flat's and ranks an issue body functions first; off disables it. [restart]
   # code_search_kind_prior: "flat"
 
   # The question kinds `code_search_catalogue_penalty` applies to. [restart]
