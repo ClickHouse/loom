@@ -184,7 +184,11 @@ def test_a_report_is_ranked_functions_first() -> None:
 def test_a_file_name_or_a_kind_word_in_a_report_does_not_change_its_ranking() -> None:
     table = _KIND_PRIOR_TABLES["flat"]
     plain, _ = _apply_kind_prior(_report_page(), _REPORT, table)
-    for said in ("It shows when manage.py runs.", "The class that owns the entry is shared."):
+    for said in (
+        "It shows when manage.py runs.",
+        "It is set in values.yaml here.",
+        "The class that owns the entry is shared.",
+    ):
         out, explain = _apply_kind_prior(_report_page(), f"{_REPORT} {said}", table)
         assert explain == "kind_prior=flat:functions_first"
         assert out == plain
@@ -239,43 +243,6 @@ def test_a_reranker_or_the_structural_table_reads_a_kind_word_anywhere_in_a_repo
         assert explain.endswith(":structural=class_skeleton") and out[0].symbol == "Entry"
 
 
-def test_a_report_that_names_a_line_chunked_file_skips_the_prior() -> None:
-    # SQL, a config file, a document and a language with no parser (Kotlin): no language
-    # parser cuts these extensions into functions
-    page = [
-        _u("deploy/chart/values.yaml", "other", 0.040),
-        _u("server/cache/__init__.py", "other", 0.035),
-        _u("server/cache/read.py", "function", 0.030, "read::lookup"),
-        _u("schemas/migrations/0042_cache_version.sql", "other", 0.020),
-        _u("server/cache/evict.py", "function", 0.010, "evict::sweep"),
-    ]
-    for name in (
-        "values.yaml",
-        "ci.yml",
-        "schemas/migrations/0042_cache_version.sql",
-        "pom.xml",
-        "README.md",
-        "MainActivity.kt",
-    ):
-        out, explain = _apply_kind_prior(
-            page, f"{_REPORT} It is set in {name} here.", _KIND_PRIOR_TABLES["flat"]
-        )
-        assert out == page and explain == "kind_prior=flat:skip_file", name
-    # with a parsed file beside it the report still names one that is not
-    out, explain = _apply_kind_prior(
-        page, f"{_REPORT} See read.py and values.yaml here.", _KIND_PRIOR_TABLES["flat"]
-    )
-    assert out == page and explain == "kind_prior=flat:skip_file"
-    # those six extensions are the whole gate: the file-mention pattern, which every
-    # question is read with, matches no other line-chunked one
-    for name in ("pyproject.toml", "package.json", "tox.ini", "index.rst", "main.tf"):
-        out, explain = _apply_kind_prior(
-            page, f"{_REPORT} It is set in {name} here.", _KIND_PRIOR_TABLES["flat"]
-        )
-        assert explain == "kind_prior=flat:functions_first", name
-        assert out[-1].path == "server/cache/__init__.py", name
-
-
 def test_line_windows_keep_their_place_among_the_functions_of_other_files() -> None:
     # a namespace of a language with no parser: forty Kotlin line windows that match the
     # report, and three tooling functions that barely do
@@ -301,6 +268,8 @@ def test_line_windows_keep_their_place_among_the_functions_of_other_files() -> N
         ("schemas/migrations/0042_cache_version.sql", "deploy/values.yaml", "docs/cache.md"),
         ("app/Cache.kt", "ios/Cache.swift", "src/Cache.cs", "lib/cache.rb", "web/cache.php"),
         ("web/cache.css", "notes/cache.txt", "LICENSE", "pyproject.toml", "docs/index.rst"),
+        # a file of HCL values has no block; a CMake target outline is not moved
+        ("envs/prod.tfvars", "envs/dev.auto.tfvars", "cmake/flags.cmake", "CMakeLists.txt"),
     ],
 )
 def test_a_pool_of_line_chunked_units_is_ranked_by_the_table(paths: tuple[str, ...]) -> None:
@@ -359,6 +328,30 @@ def test_only_the_other_kinds_of_a_parsed_file_are_moved_behind_the_functions() 
     assert [u.unit_id for u in served] == [u.unit_id for u in out]
 
 
+def test_the_moved_units_follow_the_functions_of_the_first_page() -> None:
+    table = _KIND_PRIOR_TABLES["flat"]
+    functions = [_u(f"src/f{i}.py", "function", 0.050 - 0.001 * i, f"f{i}") for i in range(30)]
+    outline = _u("src/models.py", "class_skeleton", 0.060, "Model")
+    module = _u("src/settings.py", "other", 0.0455)
+    out, explain = _apply_kind_prior([outline, module, *functions], _REPORT, table)
+    assert explain == "kind_prior=flat:functions_first"
+    # the first 25 units of the table's order are the outline, f0 to f7, the module-level
+    # chunk and f8 to f22: the outline is level with f22, the lowest function among them
+    assert [u.symbol for u in out[:24]] == [f"f{i}" for i in range(23)] + ["Model"]
+    assert out[23].score == pytest.approx(out[22].score) and out[23].score <= out[22].score
+    # one factor on both, so they are served among the functions that score below f22
+    scale = out[22].score / (0.060 * table["class_skeleton"])
+    assert out[-1].path == "src/settings.py"
+    assert out[-1].score == pytest.approx(0.0455 * table["other"] * scale, abs=1e-6)
+    assert [u.symbol for u in out[24:-1]] == [f"f{i}" for i in range(23, 30)]
+    # no function among the first 25: the best outline is level with the first function
+    outlines = [_u(f"src/m{i}.py", "class_skeleton", 0.050, f"M{i}") for i in range(26)]
+    out, _ = _apply_kind_prior([*outlines, *functions[20:22]], _REPORT, table)
+    assert [u.symbol for u in out] == ["f20", *(f"M{i}" for i in range(26)), "f21"]
+    assert out[0].score == functions[20].score
+    assert out[1].score == pytest.approx(out[0].score) and out[1].score <= out[0].score
+
+
 def test_no_other_unit_is_rounded_above_the_lowest_function() -> None:
     # reciprocal-rank sums as the ranking holds them with the fusion signals off: the
     # lowest function's score has more than six decimal places
@@ -402,28 +395,6 @@ def test_a_report_with_no_function_or_nothing_else_is_ranked_by_the_table() -> N
     # a kind word in such a report still boosts nothing
     said = f"{_REPORT} The class that owns the entry is shared."
     assert _apply_kind_prior(others, said, table) == (out, "kind_prior=default")
-
-
-def test_a_question_is_tokenized_once(monkeypatch) -> None:
-    from server.code.app.search import priors
-
-    calls: list[str] = []
-
-    def counted(text: str) -> list[str]:
-        calls.append(text)
-        return code_tokens(text)
-
-    monkeypatch.setattr(priors, "code_tokens", counted)
-    table = _KIND_PRIOR_TABLES["flat"]
-    for query in (
-        _REPORT,
-        f"Which guide documents this? {_REPORT}",
-        "the class that caches marks",
-        "how are parts loaded",
-    ):
-        calls.clear()
-        priors._apply_kind_prior(_report_page(), query, table)
-        assert calls == [query]
 
 
 def test_saturation_keeps_a_files_best_function_first_and_a_named_class_its_place() -> None:

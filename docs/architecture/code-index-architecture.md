@@ -721,50 +721,54 @@ read, so a design question or a task prompt past the cap is ranked the same way.
 
 - **Order.** Every unit takes the table's score. The other kinds of a file a language
   parser cuts into functions (its class skeletons, module-level chunks, comment blocks
-  and header) are then moved behind every function, scaled by one factor that puts the
-  best of them level with the lowest function, never above it. `score_explanation`
-  reads `kind_prior=<table>:functions_first` when a unit was moved, and
-  `kind_prior=<table>` when the ranking holds no function or no unit to move. Three
+  and header) are then moved behind the functions of the first page: one factor puts
+  the best of them level with the lowest function among the first 25 units, never
+  above it, or with the first function when those units hold none. They follow those
+  functions and are served among the functions that score below. 25 is the largest
+  page a request can ask for, so the anchor is the same for every `top_k`.
+  `score_explanation` reads `kind_prior=<table>:functions_first` when the ranking
+  holds a function and such a unit, and `kind_prior=<table>` when it does not. Three
   later stages read those scores:
   - The outcome signal. A function it scales down is served after the moved units it
     then scores below. A moved unit that it scales up, by at most 35%, is served ahead
-    of the functions it then outscores, the lowest ones.
-  - The personal tie-break. It serves the best moved unit ahead of the lowest function
-    when, of the two, only that unit is in a directory of the caller's recent work.
+    of the functions it then outscores, the last ones of those 25 units.
+  - The personal tie-break. It serves the best moved unit ahead of the function it is
+    level with when, of the two, only that unit is in a directory of the caller's
+    recent work.
   - Per-file saturation, which sorts by score. It keeps a file's best function ahead
-    of the moved units; a file's later function that the decay takes below the lowest
-    function is served after them.
+    of the moved units; a file's later function that the decay takes below their score
+    is served after them. A moved unit that follows a function of its own file takes
+    the decay too.
 - **A line-chunked file keeps the table's order.** No language parser cuts these
-  into functions: SQL, a config file (YAML, JSON, TOML, XML, INI, CMake), a document
-  (Markdown, reStructuredText, MDX, HTML), a style sheet, a file with no extension,
-  and a language with no parser (Kotlin, Swift, C#, Ruby, PHP). A unit of such a file
-  has no function of its own file to follow, so it stays where the table scores it,
-  among the functions. A namespace whose main language has no parser is therefore
-  ranked as for a shorter question. The path's extension is all that is read.
+  into functions: SQL, a config file (YAML, JSON, TOML, XML, INI), a document
+  (Markdown, reStructuredText, MDX, HTML), a style sheet, a file of Terraform values
+  (`.tfvars`), a file with no extension, and a language with no parser (Kotlin, Swift,
+  C#, Ruby, PHP). A unit of such a file has no function of its own file to follow, so
+  it stays where the table scores it, among the functions. A namespace whose main
+  language has no parser is therefore ranked as for a shorter question. A CMake file
+  is read as a config file although its functions and macros are function chunks: its
+  target outlines are not moved. The path's extension is all that is read.
 - **Named definitions keep their places.** A class the report names is what it asks
   about: its skeleton is served directly after the first unit, as on every page.
-- **A kind word or the name of a parsed file does not change it.** In a pasted report
-  they say where the fault showed, so they neither skip the prior nor boost a kind.
+- **A kind word or the name of a file does not change it.** In a pasted report they
+  say where the fault showed, so they neither skip the prior nor boost a kind.
 - **Unchanged.** These are not ranked functions first:
   - a long question whose opening asks for tests, which skips the prior, or for
     documentation, which keeps the bounded table. Under that table a kind word boosts
     its kind only when the opening holds it;
-  - a long question that names a line-chunked file by an extension the file-name
-    pattern matches: `.sql`, `.yaml`, `.yml`, `.xml`, `.md` or `.kt`. The prior is
-    skipped as for any question that names a file. The pattern is the one a shorter
-    question is read with, so a file of another line-chunked extension
-    (`pyproject.toml`, `index.rst`) is not read as named;
   - the `structural` table;
   - a search with a reranker to call, which orders the first units itself, the
     skeletons among them. The path of a shorter question stays when that call is then
     skipped under a request budget, cut at the deadline or fails open.
-- **Cost.** A changed class skeleton or module-level chunk of a parsed file is served
-  after every function of the pool, unless a definition place holds it. Those places
-  hold at most three chunks: the frames of a pasted traceback first, then the first
-  name spelled as code outside it that has a definition. A module-level chunk has no
-  name to spell. Through HTTP or an SDK, `kind_prior: "structural"` reaches such a
-  unit; through MCP, whose compact tool schema omits `kind_prior`, only a shorter
-  question does.
+- **Cost.** A changed class skeleton or module-level chunk of a parsed file that
+  scores among the first 25 units is served after the functions among them, unless a
+  definition place holds it. It can leave the first page for a later one, which the
+  `cursor` of a continuation serves up to the 100th unit. The definition places hold
+  at most three chunks: the frames of a pasted traceback first, then the first name
+  spelled as code outside it that has a definition. A module-level chunk has no name
+  to spell. Through HTTP or an SDK, `kind_prior: "structural"` serves such a unit
+  where the fusion scored it; through MCP, whose compact tool schema omits
+  `kind_prior`, a shorter question or the `cursor` of a continuation does.
 
 ### Symbol bodies
 

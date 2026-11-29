@@ -344,16 +344,14 @@ def _apply_fusion_signals(
 # bound: the fix of a report most often edits a function, and a class skeleton or a
 # module-level chunk that repeats the report's words scores above that function by more
 # than a bounded factor takes back. Only the other kinds of a file a language parser
-# cuts into functions are moved behind the functions: a unit of a line-chunked file
-# (see _line_chunked) has no function of its own file to follow, so it keeps the
-# table's score, as in a namespace whose main language has no parser. A kind word or
-# the name of a parsed file in a pasted report is where the fault showed, not what is
-# asked for: the file gate does not apply to it, and the phrasing rule reads its
-# opening only. Three things turn the rule off:
+# cuts into functions are moved, behind the functions of the first page (see
+# _functions_first): a unit of a line-chunked file (see _line_chunked) has no function
+# of its own file to follow, so it keeps the table's score, as in a namespace whose main
+# language has no parser. A kind word or the name of a file in a pasted report is where
+# the fault showed, not what is asked for: the file gate does not apply to it, and the
+# phrasing rule reads its opening only. Two things turn the rule off:
 #   - its opening asks for tests (the gate above) or for documentation: the bounded
 #     table stays, and the prose penalty is already off for it;
-#   - it names a line-chunked file (see _names_line_chunked_file): the prior is
-#     skipped, as for a shorter question that names a file;
 #   - the search has a reranker to call: it reads the first units of the ranking and
 #     orders them itself, so the skeletons among them stay in its reach. The question
 #     then takes the path of a shorter one, as it does under the `structural` table,
@@ -426,28 +424,23 @@ def query_names_file(query: str) -> bool:
     return bool(_FILE_MENTION_RE.search(query))
 
 
-# The language tags of a path no language parser cuts into functions: SQL, a config
-# file, a document, a style sheet, and "" for a language with no parser (Kotlin, Swift,
-# C#, Ruby, PHP) or a file with no extension.
+# The language tags of a path whose units are not moved behind the functions: SQL, a
+# config file, a document, a style sheet, and "" for a language with no parser (Kotlin,
+# Swift, C#, Ruby, PHP) or a file with no extension. No language parser cuts these into
+# functions. A CMake file carries the config tag and is the exception: its lane cuts
+# functions and macros into function chunks, and its target outlines keep the table's
+# score among them.
 _LINE_CHUNKED_LANGS = frozenset({"", "sql", "config", "doc", "css"})
 
 
 def _line_chunked(path: str) -> bool:
-    """True when no language parser cuts `path` into functions (see
+    """True when a unit of `path` is not moved behind the functions (see
     `_LINE_CHUNKED_LANGS`). Most such files are line windows of kind `other`; a
-    Markdown file is cut by its sections and a manifest by its documents. The
+    Markdown file is cut by its sections and a manifest by its documents. A `.tfvars`
+    file is one too: the HCL lane cuts blocks, and a file of values has none. The
     extension is all that is read."""
-    return (lang_for_path(path) or detect_by_extension(path)) in _LINE_CHUNKED_LANGS
-
-
-def _names_line_chunked_file(query: str) -> bool:
-    """True when the query names a line-chunked file (see `_line_chunked`) by one of the
-    extensions `_FILE_MENTION_RE` matches, the pattern every question is read with:
-    `.sql`, `.yaml`, `.yml`, `.xml`, `.md` and `.kt` ("0042_add_column.sql",
-    "values.yaml", "README.md", "MainActivity.kt"). A file of another line-chunked
-    extension (`pyproject.toml`, `index.rst`) is not read as named, in a long question
-    as in a short one."""
-    return any(_line_chunked(m.group(1)) for m in _FILE_MENTION_RE.finditer(query))
+    lang = lang_for_path(path) or detect_by_extension(path)
+    return lang in _LINE_CHUNKED_LANGS or path.lower().endswith(".tfvars")
 
 
 def structural_kind(tokens: Iterable[str]) -> str:
@@ -471,27 +464,37 @@ def _by_table(ranked: list[CodeUnit], table: dict[str, float]) -> list[CodeUnit]
     return out
 
 
+# How many units of the table's order hold the functions put first: the largest page a
+# request can ask for.
+_FUNCTIONS_FIRST_DEPTH = 25
+
+
 def _functions_first(
     ranked: list[CodeUnit], table: dict[str, float]
 ) -> tuple[list[CodeUnit], bool]:
-    """The table's order with the other kinds of a parsed file moved behind every
-    function, and whether there was one to move: none when the ranking holds no
-    function, or nothing but functions and units of line-chunked files (see
-    `_line_chunked`), which keep the table's score among the functions. The moved units
-    share one factor that puts the best of them at the lowest function's score, and none
-    is rounded above it, so a later stage that sorts by score keeps every function it
-    does not scale down ahead of them: per-file saturation leaves a file's best function
-    there and can put its later ones, which it multiplies by the decay, behind them."""
+    """The table's order with the other kinds of a parsed file moved behind the
+    functions of the first page, and whether there was one to move: none when the
+    ranking holds no function, or nothing but functions and units of line-chunked files
+    (see `_line_chunked`), which keep the table's score among the functions. The moved
+    units share one factor that puts the best of them at the score of the lowest
+    function among the first `_FUNCTIONS_FIRST_DEPTH` units (the first function when
+    they hold none), and none is rounded above it: they follow those functions and are
+    served among the ones that score below. A later stage that sorts by score keeps
+    each of those functions it does not scale down ahead of them: per-file saturation
+    leaves a file's best function there and can put its later ones, which it multiplies
+    by the decay, behind them."""
     by_table = _by_table(ranked, table)
     stays = [u.kind == "function" or _line_chunked(u.path) for u in by_table]
-    low = min((u.score for u in by_table if u.kind == "function"), default=None)
-    if low is None or all(stays):
+    functions = [u.score for u in by_table if u.kind == "function"]
+    if not functions or all(stays):
         return by_table, False
+    head = sum(u.kind == "function" for u in by_table[:_FUNCTIONS_FIRST_DEPTH])
+    low = functions[max(head, 1) - 1]
     behind = [u for u, stay in zip(by_table, stays, strict=True) if not stay]
     scale = min(1.0, low / behind[0].score) if behind[0].score > 0 else 1.0
     out = [u for u, stay in zip(by_table, stays, strict=True) if stay]
     out += [u.model_copy(update={"score": min(low, round(u.score * scale, 6))}) for u in behind]
-    out.sort(key=lambda u: -u.score)  # stable: the lowest function stays ahead of its level
+    out.sort(key=lambda u: -u.score)  # stable: a function stays ahead of its level
     return out, True
 
 
@@ -501,18 +504,16 @@ def _apply_kind_prior(
     """Multiply each unit's score by the table's factor for its kind (or by
     1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort; a long
     question under a table is ranked functions first instead, unless a reranker is to
-    read the ranking (`reranked`), its opening asks for documentation or it names a
-    line-chunked file. Returns the reordered list and the score_explanation fragment,
-    which names functions first when a unit was moved behind a function."""
+    read the ranking (`reranked`) or its opening asks for documentation. Returns the
+    reordered list and the score_explanation fragment, which names functions first when
+    the ranking held a unit to move behind a function."""
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
     tokens = code_tokens(query)  # read once: the length, both intents and the kind word
     intent = _intent_lexemes(tokens)
     report = bool(table) and not reranked and _is_long(tokens)
-    functions_first = (
-        report and not intent & _DOC_INTENT_TOKENS and not _names_line_chunked_file(query)
-    )
+    functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"
     if intent & _TEST_INTENT_TOKENS:
