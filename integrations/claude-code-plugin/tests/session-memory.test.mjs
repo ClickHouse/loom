@@ -444,7 +444,7 @@ function checkout() {
 }
 
 test("changedFiles: what differs from the checkout's state when the session began, whatever wrote it", () => {
-  const { dir, g } = checkout();
+  const { dir } = checkout();
   const since = Date.now() - 60_000;
   // Nothing changed yet: an empty list, which is not "unknown".
   assert.deepEqual(changedFiles(dir, since), []);
@@ -477,7 +477,6 @@ test("changedFiles: what differs from the checkout's state when the session bega
       .sort(),
     ["src/a.py", "src/b.py", "src/new.py"],
   );
-  g("status", "--short");
 });
 
 test("changedFiles: null when the session's change is not known from the checkout", () => {

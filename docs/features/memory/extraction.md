@@ -173,15 +173,15 @@ plugin when:
 - another repository's folder inside the checkout was itself written during the session;
 - an edit tool wrote a file the list would leave out: one outside the checkout (a plan
   or a note under the home folder), one git ignores, or one of another repository inside
-  it. The plugins read the edit-tool calls
-  from a Claude Code transcript, so a Codex session's list is sent without this check.
+  it. The plugins read the edit-tool calls from a Claude Code transcript, so a Codex
+  session's list is sent without this check.
 
-Without the list, the session's changes are its edit-tool
-calls among its tool observations, each for the file the tool was given (the first file
-of a patch that changes several), and its test runs are the ones after the last such
-call. A file changed through the shell is then not seen: a session that edits only that
-way gets no record, and after a shell change that follows the last passing run the record
-still says the tests passed.
+Without the list, the session's changes are its edit-tool calls among its tool
+observations, each for the file the tool was given (the first file of a patch that
+changes several), and its test runs are the ones after the last such call. A file changed
+through the shell is then not seen: a session that edits only that way gets no record,
+and after a shell change that follows the last passing run the record still says the
+tests passed.
 
 **What ran its tests.** The test runs are read from the session's tool observations
 (`observe.record`, which the plugins send after each tool call), in the order of the
@@ -219,6 +219,11 @@ unchanged, when:
   800 characters of what a command printed, from a line start, and the server the start
   and the end of a longer output a client sends whole. A runner that prints more than
   that after its verdict (a line for each of many parallel workers) shows no pass;
+- the output of its last run was cut and its command may have run the tests again after
+  a run that failed, whose failure is then in the part that was not stored: a loop
+  (`for`, `while`, `until`), or two runs that anything but `&&` joins, as in
+  `pytest a; pytest b` and in `pytest a | tail -5 && pytest b`, where the pipe hides the
+  first run's status;
 - its runner prints no closing summary for the run (`go test` prints one line per
   package).
 

@@ -80,11 +80,11 @@ end of this section are the exceptions. The plugin sends:
 The plugin's [mode](#modes) narrows the list. In `code` mode the hooks send no tool call's
 input, output or error, no chat turn, no session turns for extraction and no list of
 changed files, no working-memory note and no brief, and fetch no recalled memory. They
-still send each prompt's text as a
-code-index search (`code.search`; `LOOM_PROMPT_PACK=off` stops it), the run record (the
-first prompt and the last reply; `LOOM_RUN_LEDGER=off` stops it), token usage and the
-model name (`LOOM_USAGE=off` stops it), and the code-index items above: a redirected
-grep's symbol, the read and grep records, diff outlines and the repository's identity.
+still send each prompt's text as a code-index search (`code.search`;
+`LOOM_PROMPT_PACK=off` stops it), the run record (the first prompt and the last reply;
+`LOOM_RUN_LEDGER=off` stops it), token usage and the model name (`LOOM_USAGE=off` stops
+it), and the code-index items above: a redirected grep's symbol, the read and grep
+records, diff outlines and the repository's identity.
 In `memory` mode they send nothing to the code index: no remote's owner and name to
 `code.repos`, no redirect, no read or grep record and no diff outline.
 

@@ -186,9 +186,10 @@ class MemorySetFromMessagesInput(_Identity):
     # with the time each was last written (the plugin reads them from git at
     # SessionEnd). A session capture's fix record takes the session's changes from
     # them. None = not known: the changes are then read from the session's edit-tool
-    # observations.
+    # observations. At most 50, the most a plugin sends: one whose session changed more
+    # sends none.
     changed_files: list[_ChangedFile] | None = Field(
-        default=None, max_length=200, json_schema_extra=MCP_HIDDEN
+        default=None, max_length=50, json_schema_extra=MCP_HIDDEN
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)

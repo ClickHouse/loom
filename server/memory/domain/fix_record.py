@@ -18,9 +18,10 @@ code link pass links a memory by; `settle` keeps at most one, checks it against 
 keys it by its session and the definitions it names and ends it with the commands that
 passed (nothing checks that those tests exercise the changed definitions). A record it
 leaves out stays as its cause, an ordinary fact. A run whose result the observation does
-not show (its summary lies in the part of the output that was not stored) counts as no
-pass: a record that claims a pass nobody saw costs the next session more than a missing
-one.
+not show (its summary lies in the part of the output that was not stored, or the
+command ran the tests more than once and only the end of its output was stored) counts as
+no pass: a record that claims a pass nobody saw costs the next session more than a
+missing one.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 
 from server.code.domain.anchor import mentions
@@ -86,6 +88,8 @@ _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
     r"\s*(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait)(?:\s|$)"
 )
+# A part that opens a loop, whose body runs once for each of its items.
+_LOOP = re.compile(r"\s*(?:for|while|until)\s")
 # The summary a runner closes a clean run with. A line it prints for one test, file or
 # package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
 # may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.
@@ -133,7 +137,7 @@ class Activity:
     # the files it changed: the ones that are no test, as the client names them in the
     # checkout, else the paths its edits name, as the tool was given them
     edited: tuple[str, ...]
-    # the test commands that passed after the last edit, oldest first
+    # the test commands that passed after the last change, oldest first
     commands: tuple[str, ...]
 
 
@@ -177,6 +181,21 @@ def _command(payload: str) -> str:
     return ""
 
 
+def _script(command: str) -> list[str]:
+    """The lines of `command` that the shell runs: without the text of a here-document,
+    and a line a backslash continues as one."""
+    lines: list[str] = []
+    until = ""  # the word that ends the here-document being passed over
+    for line in command.replace("\\\n", " ").splitlines():
+        if until:
+            until = "" if line.strip() == until else until
+            continue
+        opened = _HEREDOC.search(line)
+        until = opened[1] if opened else ""
+        lines.append(line)
+    return lines
+
+
 def _listed(command: str, named: bool = True) -> str:
     """`command` as a record lists it, on one line: its lines that run tests, without
     the text of a here-document. What a command writes into a file is code, which a
@@ -187,13 +206,7 @@ def _listed(command: str, named: bool = True) -> str:
     inside the last word, which is then no path that was run. The rest of the line, and
     a cut line of a run known by its summary alone, is not the command that ran."""
     lines: list[str] = []
-    until = ""  # the word that ends the here-document being passed over
-    for line in command.replace("\\\n", " ").splitlines():
-        if until:
-            until = "" if line.strip() == until else until
-            continue
-        opened = _HEREDOC.search(line)
-        until = opened[1] if opened else ""
+    for line in _script(command):
         whole, *cut = _CUT.split(line, maxsplit=1)
         if cut and not whole[-1:].isspace():
             whole = whole[: whole.rfind(" ") + 1]
@@ -213,37 +226,62 @@ def _printed(narrative: str, failed: bool) -> str:
 
 def _shows_only(command: str) -> bool:
     """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
-    /tmp/t.log`, `cd repo && git diff`), or it is a tool's input that names no command
-    (a poll of a background command's output, listed as its JSON)."""
+    /tmp/t.log`, `cd repo && git diff`)."""
     parts = _PART.split(_QUOTED.sub("''", command))
-    return command.startswith("{") or all(_SHOWS.match(part) for part in parts if part.strip())
+    return all(_SHOWS.match(part) for part in parts if part.strip())
+
+
+def _runs_again(command: str, named: bool) -> bool:
+    """Whether `command` may run tests again after a run that failed: it holds a loop, or
+    two runs that something other than `&&` joins (`;`, a line end, `||`, or the pipe
+    that hands a run's status to `tail`: `pytest a | tail -5 && pytest b`). A run is a
+    part that names a runner and does more than show text, also inside a quoted script;
+    of a command known by its summary alone, every part outside quotes that does more
+    than show text, since any of them may be the run."""
+    script = "\n".join(_script(command))
+    script = script if named else _QUOTED.sub("''", script)
+    parts, joints = _PART.split(script), _PART.findall(script)
+    runs = [
+        i
+        for i, part in enumerate(parts)
+        if part.strip() and not _SHOWS.match(part) and (not named or _TEST_RUNNER.search(part))
+    ]
+    apart = any(set(joints[a:b]) != {"&&"} for a, b in pairwise(runs))
+    return apart or any(_LOOP.match(part) for part in parts)
 
 
 def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     """The test command of a command step as a record lists it (`_listed`) and whether
-    it passed (None when its output shows neither a clean summary nor a failure); None
-    for any other step. A command is a test run when it names a runner, or when what it
-    printed closes with a runner's summary (`_SUMMARY`) and it does more than show text
-    (`_shows_only`)."""
+    it passed (None when its output shows neither a clean summary nor a failure, and
+    when a cut output shows no failure of a command that may have run the tests more
+    than once: its end is the verdict of the last run alone); None for any other step.
+    A command is a test run when it names a runner, or when what it printed closes with
+    a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
+    tool input that is JSON and names no command ran none: a poll of a background
+    command's output."""
     kind = str(step.get("kind") or "")
     narrative = str(step.get("narrative") or "")
     asked = _INPUT.search(narrative)
     if kind not in ("command_run", "error") or not asked:
         return None
     # A client sends the tool's input as JSON or as the command line itself.
-    command = _command(asked[1]) or asked[1]
+    stated = _command(asked[1])
+    command = stated or asked[1]
+    polled = not stated and command.startswith(('{"', "{}"))
     named = bool(_TEST_RUNNER.search(" ".join(command.split())))
     failed = kind == "error" or bool(step.get("error"))
     output = _printed(narrative, failed)
     cuts = list(_CUT.finditer(output))
     closing = output[cuts[-1].end() :] if cuts else output
-    if not named and (_shows_only(command) or not _SUMMARY.search(closing)):
+    if not named and (polled or _shows_only(command) or not _SUMMARY.search(closing)):
         return None
-    command = _listed(command, named)
+    listed = _listed(command, named)
     if failed or _FAILED.search(output):
-        return command, False
+        return listed, False
+    if cuts and _runs_again(command, named):
+        return listed, None
     passed = _PASSED.search(closing) or (not cuts and _PASSED_SO_FAR.search(output))
-    return command, True if passed else None
+    return listed, True if passed else None
 
 
 def _edits(steps: Sequence[Mapping[str, Any]]) -> tuple[dict[str, None], int]:
