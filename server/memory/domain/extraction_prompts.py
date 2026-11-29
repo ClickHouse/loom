@@ -1978,6 +1978,32 @@ entry is not stored as a memory; do not also emit the rule as a normal fact.
 """
 
 
+# Added to the prompt of a session whose tool observations show an edit and a test run
+# that passed after it (`server.memory.domain.fix_record`), and of no other: the one
+# fact that may report the session's own change. The cause and the changed definitions
+# come from the messages; the server appends the test commands, which they do not hold.
+_FIX_RECORD_RULES = """\
+FIX RECORD, ONE PER SESSION. This session's tool calls show that it
+edited files and that its tests passed afterwards. Besides the facts
+above, emit exactly ONE fact that records the change. It is the only
+exception to "what this session changed":
+  "tags": ["fix-record", "code"], and a "key" as for any other fact;
+  "value": two sentences and nothing else. First the cause: what in the
+    code as it was BEFORE the edits was wrong or missing, and what
+    that made happen. Then "Fixed in" and every definition the
+    session changed or added for it, each in backticks next to its file
+    (`parse_header` in http/parse.py), a test it added among them.
+Name only the definitions and files the messages name. No line number,
+no code, no diff, and no test command or result: the server appends the
+commands that passed. Do not also emit the cause as a fact of its own.
+Emit no record when the messages do not say what was changed.
+For the example above: "`Request.__init__` in http/request.py indexed
+the result of `parse_header` in http/parse.py without a None check, so a
+None from `parse_header` crashed request construction. Fixed in
+`parse_header` in http/parse.py and `test_empty_header`."
+
+"""
+
 # The whole extraction prompt of a coding plugin's session capture. The prompt
 # above is written for conversations: its code rule asks for the concrete diff
 # and a `File.cpp:123` location, and under it a coding session yields its own
@@ -1988,7 +2014,10 @@ entry is not stored as a memory; do not also emit the rule as a normal fact.
 # schema only the fields a coding fact uses and the two that end a state the
 # user bounds (the parser defaults the rest).
 CODING_SESSION_ANCHOR = "CODING SESSION — REUSABLE CODEBASE KNOWLEDGE ONLY"
-_CODING_SESSION_SYSTEM_PROMPT = f"""\
+
+
+def _coding_session_prompt(fix_record: str = "") -> str:
+    return f"""\
 Role: evidence-bound memory extractor. The messages are one AI coding
 session in a repository. Later sessions in the same repository search
 this memory so that they do not have to read the same code again. Extract
@@ -2074,7 +2103,7 @@ an empty tuple and added `test_empty_header`."
   `parse_header` in http/parse.py without a None check, so a None from
   `parse_header` crashes request construction."
 
-==============================================================
+{fix_record}==============================================================
 EXISTING MEMORIES
 ==============================================================
 
@@ -2138,6 +2167,10 @@ The example's fact in this schema:
 reusable about the code and in which the user stated nothing durable.
 No markdown. No commentary. Only the JSON object.
 """
+
+
+_CODING_SESSION_SYSTEM_PROMPT = _coding_session_prompt()
+_CODING_SESSION_FIX_PROMPT = _coding_session_prompt(_FIX_RECORD_RULES)
 
 _JUDGE_SYSTEM_PROMPT = """You judge extracted memorable facts against
 the source messages they were extracted from.

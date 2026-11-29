@@ -12,6 +12,9 @@ from typing import Any
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched
 
+# `coverage_rows_for` reads this many paths; a caller with more knows its read was cut.
+COVERAGE_ROW_PATHS = 50
+
 
 class CoverageMixin(CodeRepoBase):
     async def live_coverage_pairs(self, org: str, ns: str) -> set[tuple[str, str]]:
@@ -41,7 +44,7 @@ class CoverageMixin(CodeRepoBase):
     async def coverage_rows_for(
         self, org: str, ns: str, paths: list[str], *, limit: int = 2000
     ) -> list[dict[str, Any]]:
-        """The `coverage` test-map rows of the first 50 `paths`, most specific
+        """The `coverage` test-map rows of the first `COVERAGE_ROW_PATHS` paths, most specific
         first (the order total): the claim filters them by the subject's span,
         so it reads them all rather than the flat strongest page."""
         if not paths:
@@ -56,7 +59,7 @@ class CoverageMixin(CodeRepoBase):
             ORDER BY confidence DESC, src_path, test_path
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "paths": paths[:50], "limit": limit},
+            {"org": org, "ns": ns, "paths": paths[:COVERAGE_ROW_PATHS], "limit": limit},
         )
 
     async def coverage_files_for(

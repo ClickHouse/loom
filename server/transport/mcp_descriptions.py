@@ -1339,16 +1339,25 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.test_gate": (
         "BEFORE you say done: pass your changed files (and/or the unified "
-        "diff) and get the two pre-PR obligations in one call — the tests "
-        "that reach the change, in evidence order (a test you edited, the "
-        "stem partner of a file you changed, the mined test map, then "
-        "call-graph hops), each with WHY it is listed and a `run` command "
-        "when the harness is derivable from the path (never guessed: "
-        "run_unknown says so) — and `untested`: the touched functions no "
-        "test reaches at all. `obligations` is true while either list is "
-        "non-empty: run the tests, then rely on green; write a test for the "
-        "untested rows or say why not. Counts are floors (the graph misses "
-        "dynamic dispatch), so an empty list means none the index can see."
+        "diff against the indexed revision) and get the pre-PR obligations "
+        "in one call — the tests to run, in evidence order, each with WHY it "
+        "is listed (`changed_test`: a test you edited; `coverage`: a "
+        "coverage run measured it executing a touched definition; "
+        "`static_call`: a call chain links it to one, named in `links_to`; "
+        "`stem_partner`: named after a file you changed; `test_map`: mined "
+        "history about the file; `file_neighbor`: it calls other definitions "
+        "of the edited files, listed only to fill a list shorter than four) "
+        "and a `run` command when the harness is "
+        "derivable from the path (never guessed: run_unknown says so) — "
+        "`untested`: the touched definitions a coverage run measured "
+        "unexecuted, and `unlinked`: the ones no coverage run measured and "
+        "no call chain links a test to. `obligations` is true while `tests` "
+        "or `untested` is non-empty: run the tests; write a test for the "
+        "untested rows or say why not. A green `stem_partner`, `test_map` or "
+        "`file_neighbor` test is about the file and may not run the changed "
+        "code. `unlinked` is not proof that no test runs a definition (tests "
+        "reach code through fixtures and entry points the graph has no edge "
+        "for): read it as 'the index cannot say'."
     ),
     "code.trace": (
         "Paste a stack trace / fatal-log backtrace / sanitizer report and "
@@ -1585,7 +1594,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.impact": (
         "Blast radius of changing a symbol: reverse edges (depth<=2), the "
-        "tests mapped to the impacted files, and files that historically "
+        "tests linked to it, each with the evidence in `why`, "
+        "and files that historically "
         "co-change with it in merged PRs. `epistemic` ('exact' | "
         "'lower_bound' + `causes`) says whether the radius is the whole "
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
@@ -2178,7 +2188,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.
     "code.impact": (
-        "Change impact for a symbol or diff: callers up to two hops, mapped tests, "
+        "Change impact for a symbol or diff: callers up to two hops, linked tests, "
         "and files that co-change. `epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR."

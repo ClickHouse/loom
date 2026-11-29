@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.settings import settings
-from server.transport import mcp_primer
+from server.transport import mcp_primer, mcp_tools
 
 PROFILE = "<section label='persona'>" + "be terse. " * 600 + "</section>"
 NAMESPACE = "agent-a-long-default-namespace-name"
@@ -50,9 +51,9 @@ def wired_caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 
 
 def _split(text: str) -> tuple[str, str]:
-    """The text before the profile and the profile."""
-    at = text.index("**My always-loaded context")
-    return text[:at], text[at:]
+    """The text before the profile and the profile, '' for a text that carries none."""
+    before, mark, profile = text.partition("**My always-loaded context")
+    return before, mark + profile
 
 
 @pytest.mark.parametrize(
@@ -103,8 +104,8 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules = rules.strip()
     assert len(rules) <= 320 and "\n" not in rules
     for part in (
-        "Use Loom first for unchanged indexed code and tests",
-        "`loom_code_search`",
+        "Use `loom_code_edit_context` or `loom_code_search` or `loom_code_grep` first for "
+        "unchanged indexed code",
         "`loom_search` recalls saved memory",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
@@ -135,6 +136,36 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     )
 
 
+def test_a_plugin_connection_is_asked_to_call_first_only_a_tool_loaded_upfront(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client that defers tool schemas pays a tool-search request before a call to a
+    deferred tool, so the paragraph asks for a first call only to the tools the listing
+    marks to load upfront, and for none when the deployment loads none upfront."""
+
+    def sentence_and_upfront(profile: str) -> tuple[str, set[str]]:
+        text = asyncio.run(
+            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+        )
+        tools = asyncio.run(mcp_tools._tools_descriptor(schema_profile=profile, toolset="coding"))
+        upfront = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
+        return _split(text)[0].strip(), upfront
+
+    for configured in ("auto", "code.search,code.symbol", "code.callers,memory.set"):
+        monkeypatch.setattr(settings, "mcp_always_load_tools", configured)
+        for profile in ("plugin", "plugin-code"):
+            text, upfront = sentence_and_upfront(profile)
+            first = text.split(" first for unchanged indexed code")[0]
+            named = set(re.findall(r"`(loom_code_\w+)`", first))
+            assert named and named == {t for t in upfront if t.startswith("loom_code_")}, text
+    monkeypatch.setattr(settings, "mcp_always_load_tools", "")
+    for profile in ("plugin", "plugin-code"):
+        text, upfront = sentence_and_upfront(profile)
+        assert not upfront
+        assert " first " not in text and "loom_code_" not in text, text
+        assert text.startswith("Loom's code tools search and read unchanged indexed code")
+
+
 def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -149,7 +180,9 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
         for profile in ("plugin", "plugin-memory", "plugin-code")
     )
     assert both == f"{code} {memory}"
-    assert code.startswith("Use Loom first for unchanged indexed code")
+    assert code.startswith(
+        "Use `loom_code_edit_context` or `loom_code_search` or `loom_code_grep` first"
+    )
     assert "loom_search" not in code
     assert memory.startswith("`loom_search` recalls saved memory") and "loom_code" not in memory
 
@@ -168,6 +201,31 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     assert "namespace" not in texts["plugin-code"]
 
 
+def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[Any]) -> None:
+    """Code mode reads no memory at `initialize`: its sentence is the whole text and the
+    caller's profile is not rendered. Every other plugin connection ends with the
+    profile, and so does a toolset with no `coding` part, which keeps its own rules."""
+
+    def text(toolset: str, profile: str) -> str:
+        return asyncio.run(
+            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+        )
+
+    code = text("coding", "plugin-code")
+    assert " first for unchanged indexed code" in code and "loom_search" not in code
+    assert _split(code) == (code, "") and "be terse." not in code
+    assert wired_caller == []  # no profile render, so no restricted-access check
+    assert not mcp_primer.inlines_profile("coding", "plugin-code")
+    for toolset, profile in (
+        ("coding", "plugin"),
+        ("coding", "plugin-memory"),
+        ("core", "plugin-code"),
+    ):
+        assert "be terse." in _split(text(toolset, profile))[1], (toolset, profile)
+        assert mcp_primer.inlines_profile(toolset, profile), (toolset, profile)
+    assert not mcp_primer.inlines_profile("assistant", None)
+
+
 def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     full = asyncio.run(
         mcp_primer._initialize_instructions(object(), "coding", schema_profile="standard")
@@ -180,9 +238,13 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     assert len(compact) < len(full)
     assert "repository bound to this connection" in rules
     assert "`loom_code_edit_context`" in rules
-    edit_read = "If the editor needs a local read first, start with one line near the edit."
-    assert edit_read in rules
-    assert edit_read in _split(full)[0]
+    # what an edit needs in context; every request of the connection carries these bytes
+    for text, following in ((rules, "Use `loom_code_search`"), (_split(full)[0], "Inspect a")):
+        pre_edit = text[text.index("Before editing, ") : text.index(following)]
+        assert pre_edit.endswith(
+            "; read a definition if replies omit its signature, docstring or edit lines. "
+        )
+        assert len(pre_edit.encode()) <= 156
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` to read known line ranges together" in rules
     assert "unindexed paths" in rules

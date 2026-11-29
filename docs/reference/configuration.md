@@ -641,7 +641,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_CONTEXT_DESCRIPTION_PROMPT` | `'oneliner' \| 'questions'` | `'oneliner'` |  | Shape of the embedded chunk description: `oneliner` (what the code does) or `questions` (file card + chunk → what it does and the questions it answers). Changing it re-texts new rows only. |
 | `LOOM_CODE_DESCRIBE_CONCURRENCY` | `int` | `8` |  | A file's chunk descriptions in flight at once; 1 = serial. |
 | `LOOM_CODE_INGEST_ROUND_MODEL_CONCURRENCY` | `int` | `16` |  | Model calls one round runs at once. |
-| `LOOM_CODE_INGEST_ROUND_WRITE_ROWS` | `int` | `2000` |  | Buffered rows at which an ingest round writes a table early. A round writes one INSERT per table, flushed when a read could see the rows, at this row count, or at round end. |
+| `LOOM_CODE_INGEST_ROUND_WRITE_ROWS` | `int` | `2000` |  | Buffered rows at which an ingest round writes a table early. A round writes one INSERT per table, flushed when a read could see the rows, at this row count, or at round end. Also the most vectors a backfill round reads at once from the namespace it copies them from; a round with more reads them per file. |
 
 ### Bot authors
 

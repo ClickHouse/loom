@@ -5,23 +5,59 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { LOOKUPS, RECORDERS } from "../hooks/loom-record.mjs";
+import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
+import { parsePayload } from "../lib/loom-client.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(path.join(here, "..", "hooks", "hooks.json"), "utf8"));
 
-/** The script names hooks.json wires under `event`. */
-function wired(event) {
-  return manifest.hooks[event].flatMap((g) => g.hooks).map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1]);
+/** The script names hooks.json wires under `event`, for `tool` when it names one. */
+function wired(event, tool) {
+  return manifest.hooks[event]
+    .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
+    .flatMap((g) => g.hooks)
+    .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1]);
 }
+
+const TOOLS = [
+  "Read",
+  "Grep",
+  "Glob",
+  "Bash",
+  "PowerShell",
+  "Edit",
+  "Write",
+  "MultiEdit",
+  "NotebookEdit",
+  "Task",
+  "WebFetch",
+  "mcp__plugin_loom_loom__loom_search",
+  "mcp__other__tool",
+];
+
+test("the host starts at most one process per event, and per tool call before and after it", () => {
+  // Hooks of one event run side by side, each a node process the host waits
+  // for: a second one costs a session a process start whatever it does.
+  for (const event of Object.keys(manifest.hooks)) {
+    const perTool = /ToolUse/.test(event);
+    for (const tool of perTool ? TOOLS : [undefined]) {
+      assert.ok(wired(event, tool).length <= 1, `${event} ${tool || ""}: ${wired(event, tool)}`);
+    }
+  }
+  for (const event of ["UserPromptSubmit", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
+    assert.deepEqual(wired(event), ["loom-record"], event);
+  }
+  for (const tool of TOOLS) assert.deepEqual(wired("PostToolUse", tool), ["loom-record"], tool);
+});
 
 test("a script the launcher runs is never wired beside it", () => {
   // The launcher runs an event's recording scripts in one process (a
-  // detached one, or its own at SessionEnd) and its lookups in its own; one
-  // wired directly as well would run twice and hold the host for its request.
-  for (const [event, scripts] of Object.entries(RECORDERS)) {
+  // detached one, or its own at SessionEnd and before a compaction) and the
+  // scripts the host waits for in its own; one wired directly as well would
+  // run twice and hold the host for its request.
+  for (const event of new Set([...Object.keys(RECORDERS), ...Object.keys(WAITED)])) {
     const names = wired(event);
-    const run = [...scripts, ...(LOOKUPS[event] || [])];
+    const run = [...(RECORDERS[event] || []), ...(WAITED[event] || []).map((row) => row.script)];
     assert.equal(names.filter((n) => n === "loom-record").length, 1, `${event}: the launcher is wired once`);
     assert.deepEqual(
       names.filter((n) => run.includes(n)),
@@ -29,11 +65,6 @@ test("a script the launcher runs is never wired beside it", () => {
       `${event}: wired beside the launcher`,
     );
   }
-  assert.deepEqual(
-    Object.keys(LOOKUPS).filter((event) => !Object.hasOwn(RECORDERS, event)),
-    [],
-    "a lookup's event is one the launcher is wired for",
-  );
 });
 
 test("a prompt starts one process, which opens the session's run", () => {
@@ -41,42 +72,61 @@ test("a prompt starts one process, which opens the session's run", () => {
   assert.ok(RECORDERS.UserPromptSubmit.includes("loom-run"));
 });
 
-test("the Stop gates are wired directly: the host reads what they print", () => {
-  assert.deepEqual(wired("Stop"), ["loom-record", "loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
-});
-
-test("one hook names a changed file's tests per tool: the blast radius after an edit tool, the test gate after a shell", () => {
-  // Both print additional context for the call; a tool that started both would get the tests line twice.
-  const tools = (script) =>
-    manifest.hooks.PostToolUse.filter((g) => g.hooks.some((h) => h.args[0].endsWith(`/hooks/${script}.mjs`))).flatMap(
-      (g) => g.matcher.split("|"),
-    );
-  assert.deepEqual(tools("loom-blast-radius"), ["Edit", "Write", "MultiEdit"]);
-  assert.deepEqual(tools("loom-test-gate"), ["Bash", "PowerShell"]);
-  const gate = manifest.hooks.PostToolUse.flatMap((g) => g.hooks).find((h) => h.args[0].endsWith("loom-test-gate.mjs"));
-  assert.equal(gate.args[1], "PostToolUse", "the script reads its event from this argument");
-});
-
-test("the file context is wired after a read, before an edit and at a compaction", () => {
-  // After a read it adds the file's memory to the tool result, and a call the
-  // shunt refused never gets there; a compaction drops the blocks, so the
-  // script forgets which files it showed.
-  const groups = (event) =>
-    manifest.hooks[event].filter((g) => g.hooks.some((h) => h.args[0].endsWith("/hooks/loom-file-context.mjs")));
-  assert.deepEqual(
-    groups("PostToolUse").map((g) => g.matcher),
-    ["Read|Grep|Bash"],
-  );
+test("the launcher runs each waited script for the tools it is for, in a mode that has its plane", () => {
+  const after = (tool, mode) => waitedScripts("PostToolUse", { tool_name: tool }, { LOOM_MODE: mode });
+  // One script names a changed file's tests per tool: the blast radius after an
+  // edit tool, the test gate after a shell. A tool that ran both would get the
+  // tests line twice.
+  assert.deepEqual(after("Edit", "both"), ["loom-blast-radius"]);
+  assert.deepEqual(after("Write", "both"), ["loom-blast-radius"]);
+  assert.deepEqual(after("MultiEdit", "both"), ["loom-blast-radius"]);
+  assert.deepEqual(after("NotebookEdit", "both"), []);
+  assert.deepEqual(after("PowerShell", "both"), ["loom-test-gate"]);
+  // After a read the file context adds the file's memory to the tool result:
+  // the reads the shunt judges.
   const shunt = manifest.hooks.PreToolUse.find((g) => g.hooks.some((h) => h.args[0].endsWith("loom-code-shunt.mjs")));
-  assert.equal(groups("PostToolUse")[0].matcher, shunt.matcher, "the reads the shunt judges");
+  assert.equal(WAITED.PostToolUse.find((row) => row.script === "loom-file-context").tools, shunt.matcher);
+  assert.deepEqual(after("Bash", "both"), ["loom-file-context", "loom-test-gate"]);
+  assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
+  assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
+  assert.deepEqual(after("mcp__plugin_loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
+  assert.deepEqual(after("mcp__other__tool", "both"), []);
+  assert.deepEqual(after("Glob", "both"), []);
+  // A mode loads its own plane's scripts alone.
+  assert.deepEqual(after("Bash", "code"), ["loom-test-gate"]);
+  assert.deepEqual(after("Read", "code"), []);
+  assert.deepEqual(after("Edit", "code"), ["loom-blast-radius"]);
+  assert.deepEqual(after("mcp__plugin_loom_loom__loom_code_grep", "code"), []);
+  assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
+  assert.deepEqual(after("Edit", "memory"), []);
+  const at = (event, mode) => waitedScripts(event, {}, { LOOM_MODE: mode });
+  assert.deepEqual(at("Stop", "both"), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
+  assert.deepEqual(at("Stop", "code"), ["loom-test-gate"]);
+  assert.deepEqual(at("Stop", "memory"), ["loom-validate-gate", "loom-namespace-health"]);
+  assert.deepEqual(at("UserPromptSubmit", "both"), ["loom-prompt-pack", "loom-prompt-recall"]);
+  assert.deepEqual(at("UserPromptSubmit", "code"), ["loom-prompt-pack"]);
+  assert.deepEqual(at("UserPromptSubmit", "memory"), ["loom-prompt-recall"]);
+  // A payload that names no tool starts no script wired for one.
+  assert.deepEqual(waitedScripts("PostToolUse", parsePayload("not json"), { LOOM_MODE: "both" }), []);
+  assert.deepEqual(at("SessionEnd", "both"), []);
+});
+
+test("the file context is wired before an edit and forgets its files at a compaction", () => {
+  // A compaction drops the blocks, so the script forgets which files it showed.
+  const groups = manifest.hooks.PreToolUse.filter((g) =>
+    g.hooks.some((h) => h.args[0].endsWith("/hooks/loom-file-context.mjs")),
+  );
   assert.deepEqual(
-    groups("PreToolUse").map((g) => g.matcher),
+    groups.map((g) => g.matcher),
     ["Edit|Write|MultiEdit|NotebookEdit"],
   );
-  assert.equal(groups("PreCompact").length, 1);
-  for (const event of ["PostToolUse", "PreToolUse", "PreCompact"]) {
-    const h = groups(event)[0].hooks.find((x) => x.args[0].endsWith("loom-file-context.mjs"));
-    assert.equal(h.args[1], event, "the script reads its event from this argument");
+  assert.equal(groups[0].hooks[0].args[1], "PreToolUse", "the script reads its event from this argument");
+  assert.ok(RECORDERS.PreCompact.includes("loom-file-context"));
+});
+
+test("the launcher's event is the one it is wired under: its scripts read theirs from the same argument", () => {
+  for (const [event, groups] of Object.entries(manifest.hooks)) {
+    for (const h of groups.flatMap((g) => g.hooks)) assert.equal(h.args[1], event, h.args[0]);
   }
 });
 

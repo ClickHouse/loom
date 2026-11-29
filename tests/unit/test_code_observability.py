@@ -577,6 +577,12 @@ class _GraphRepo:
     async def test_map_for(self, org, ns, paths):
         return [{"test_path": "tests/t.cpp", "src_path": "src/A.cpp", "confidence": 0.9}]
 
+    async def test_files_calling(self, org, ns, definitions, *, limit):
+        return []
+
+    async def coverage_files_for(self, org, ns, paths):
+        return {}
+
     async def pr_history_for(self, org, ns, *, paths, limit):
         return []
 

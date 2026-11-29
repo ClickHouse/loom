@@ -1,10 +1,12 @@
 """Reads over loom.code_edges, loom.code_call_sites_unresolved and
 loom.code_caller_guards: call edges in both directions, declined call
-sites, caller guards, caller counts and include edges.
+sites, caller guards, caller counts, the test files calling a set of
+definitions and include edges.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN
@@ -474,6 +476,7 @@ class EdgesMixin(CodeRepoBase):
         tests_only: bool = False,
         caller_revision: str = "",
         sites_per_caller: int = 1,
+        first_paths: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -515,6 +518,10 @@ class EdgesMixin(CodeRepoBase):
         cannot crowd out test examples. `caller_revision` reads live incoming
         edges at one revision and keeps up to `sites_per_caller` per caller ID.
         With `tests_only`, that read also excludes fixture and data paths.
+
+        `first_paths` are call-site paths ordered ahead of tier and confidence, so
+        `limit` cuts the other paths' sites first: the test modules named after the
+        definition's module, for the example read.
         """
         if not symbol_ids:
             return []
@@ -534,6 +541,7 @@ class EdgesMixin(CodeRepoBase):
         if tests_only and caller_revision:
             tests_sql += " AND NOT match(path, {payload_path_pattern:String})"
         current_sql = "AND indexed_commit = {source_revision:String}" if caller_revision else ""
+        first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
@@ -549,8 +557,8 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY tier DESC, confidence DESC, path, line, to_qualified_name, from_qualified_name,
-                     to_symbol_id, from_symbol_id
+            ORDER BY {first_sql} tier DESC, confidence DESC, path, line,
+                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,
@@ -573,6 +581,7 @@ class EdgesMixin(CodeRepoBase):
                     else {}
                 ),
                 **({"per_match": int(per_match)} if per_match else {}),
+                **({"first_paths": list(first_paths)} if first_paths else {}),
             },
         )
         return rows
@@ -620,6 +629,47 @@ class EdgesMixin(CodeRepoBase):
             }
             for r in rows
         }
+
+    async def test_files_calling(
+        self, org: str, ns: str, definitions: dict[str, str], *, limit: int
+    ) -> list[dict[str, Any]]:
+        """Test files with a live `calls` edge into `definitions` (edge target id -> the
+        definition it is an id of; the first 1,000 ids in the caller's order), each with
+        how many of the definitions it calls (`callees`), most first, then by path. One
+        grouped read on the edge table's (org, namespace, tier, to_symbol_id) prefix; the
+        test-path filter runs before the cap, so production callers take none of it."""
+        ids = [s for s in definitions if s][:1000]
+        if not ids:
+            return []
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            """
+            SELECT path,
+                   uniqExact(transform(to_symbol_id, {ids:Array(String)},
+                                       {names:Array(String)}, to_symbol_id)) AS callees
+            FROM (
+                SELECT tier, to_symbol_id, from_symbol_id, path, line,
+                       argMax(tombstoned_at IS NULL, version) AS is_live
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND to_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
+                  AND match(path, {test_path_pattern:String})
+                GROUP BY tier, to_symbol_id, from_symbol_id, path, line
+                HAVING is_live = 1
+            )
+            GROUP BY path
+            ORDER BY callees DESC, path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "ids": ids,
+                "names": [definitions[s] for s in ids],
+                "test_path_pattern": TEST_PATH_PATTERN,
+                "limit": int(limit),
+            },
+        )
+        return rows
 
     async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
         """(from_path, include_target) pairs, live, both tiers."""

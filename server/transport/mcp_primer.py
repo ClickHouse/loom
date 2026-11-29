@@ -52,6 +52,7 @@ from server.transport.mcp_tools import (
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
+    upfront_ops,
 )
 
 log = logging.getLogger("server.transport.mcp")
@@ -561,7 +562,8 @@ async def _initialize_instructions(
     paragraph, since its hooks carry the routing. Clients control display and
     context limits. The profile comes only with a verified
     bearer: an anonymous probe (discovery_only / open modes) must not read
-    profile content.
+    profile content. A plugin's connection in code mode reads no memory at
+    `initialize`, so its paragraph is the whole text (`inlines_profile`).
     """
     from server.settings import settings
 
@@ -571,7 +573,8 @@ async def _initialize_instructions(
     defaults = await _caller_defaults(auth)
     coding = "coding" in toolset_parts(toolset)
     if coding and _plugin_connection(schema_profile):
-        profile = await _profile_section(auth, defaults) if auth is not None else ""
+        inlined = auth is not None and inlines_profile(toolset, schema_profile)
+        profile = await _profile_section(auth, defaults) if inlined else ""
         return _plugin_instructions(toolset, defaults, schema_profile) + profile
     rules = (
         _coding_instructions(toolset, defaults, schema_profile=schema_profile)
@@ -601,6 +604,15 @@ async def _initialize_instructions(
     return keep_first_marks(rules + scope_line + workspace + mentor) + profile
 
 
+def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether a verified caller's `initialize` ends with their authored profile: not
+    the assistant's, and not a coding-agent plugin's in code mode, which reads no
+    memory at `initialize`."""
+    if assistant_connection(toolset):
+        return False
+    return not (_plugin_connection(schema_profile) and code_only_listing(toolset, schema_profile))
+
+
 def _plugin_connection(schema_profile: str | None) -> bool:
     """Whether the URL names the plugin profile: a coding-agent plugin's connection."""
     return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
@@ -618,10 +630,7 @@ def _plugin_instructions(
     (``schema_profile``, the URL's own value) gets that plane's sentence alone."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
-    code = (
-        f"Use Loom first for unchanged indexed code and tests ({tool['code.search']} finds "
-        "behavior), local tools for edits, tests, Git and working-copy changes."
-    )
+    code = _plugin_code_sentence(tool, upfront_ops(toolset, schema_profile))
     if plane == "code":
         return name_ops_for_toolset(code, toolset, schema_profile)
     save = tool["memory.set"]
@@ -639,6 +648,20 @@ def _plugin_instructions(
             else " This token can read no namespace."
         )
     return name_ops_for_toolset(text, toolset, schema_profile)
+
+
+def _plugin_code_sentence(tool: dict[str, str | None], upfront: set[str]) -> str:
+    """A plugin connection's sentence about the code tools. It asks for a first call
+    only to a tool whose schema the listing loads upfront: a deferred one costs the
+    client a tool-search request before the call. With none loaded upfront it asks
+    for no first call."""
+    local = "local tools for edits, tests, Git and working-copy changes."
+    first = [
+        ref for name, ref in tool.items() if name.startswith("code.") and name in upfront and ref
+    ]
+    if not first:
+        return f"Loom's code tools search and read unchanged indexed code and tests; use {local}"
+    return f"Use {' or '.join(first)} first for unchanged indexed code and tests, {local}"
 
 
 def _coding_workspace_line(defaults: dict[str, Any] | None) -> str:
@@ -680,8 +703,8 @@ def _coding_instructions(
         and (not compact or name in {"code.search", "code.grep", "code.read", "code.callers"})
     ]
     definition_hint = (
-        f"Before editing, use {tool['code.edit_context']} with a definition or literal clues. "
-        "If the editor needs a local read first, start with one line near the edit. "
+        f"Before editing, use {tool['code.edit_context']} with a definition or literal clues; "
+        "read a definition if replies omit its signature, docstring or edit lines. "
         if tool["code.edit_context"]
         else ""
     )

@@ -8670,13 +8670,18 @@ fn code_symbol() {
     );
     assert_eq!(
         encoded["uses"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:uses"
     );
     assert_eq!(
         encoded["uses_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.symbol:uses_truncated"
+    );
+    assert_eq!(
+        encoded["uses_skipped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.symbol:uses_skipped"
     );
     assert_eq!(
         encoded["uses_tokens"],
@@ -8775,13 +8780,18 @@ fn code_edit_context() {
     );
     assert_eq!(
         encoded["uses"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.edit_context:uses"
     );
     assert_eq!(
         encoded["uses_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.edit_context:uses_truncated"
+    );
+    assert_eq!(
+        encoded["uses_skipped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.edit_context:uses_skipped"
     );
     assert_eq!(
         encoded["uses_tokens"],
@@ -9200,6 +9210,11 @@ fn code_test_gate() {
         "code.test_gate:untested"
     );
     assert_eq!(
+        encoded["unlinked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.test_gate:unlinked"
+    );
+    assert_eq!(
         encoded["changed_files"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.test_gate:changed_files"
@@ -9225,6 +9240,11 @@ fn code_test_gate() {
         "code.test_gate:untested_total"
     );
     assert_eq!(
+        encoded["unlinked_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:unlinked_total"
+    );
+    assert_eq!(
         encoded["tests_capped"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.test_gate:tests_capped"
@@ -9233,6 +9253,11 @@ fn code_test_gate() {
         encoded["untested_capped"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.test_gate:untested_capped"
+    );
+    assert_eq!(
+        encoded["unlinked_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.test_gate:unlinked_capped"
     );
     assert_eq!(
         encoded["counts_floor"],

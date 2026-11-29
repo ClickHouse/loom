@@ -6438,8 +6438,9 @@ class CodeSymbolOutput(TypedDict, total=False):
     candidates: NotRequired[list[dict[str, Any]]]
     tokens_returned: NotRequired[int]
     trace_run_id: NotRequired[str]
-    uses: NotRequired[Union[list[dict[str, Any]], dict[str, Any]]]
+    uses: NotRequired[Union[list[dict[str, Any]], dict[str, Any], None]]
     uses_truncated: NotRequired[bool]
+    uses_skipped: NotRequired[str]
     uses_tokens: NotRequired[int]
     picked_by: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -6471,6 +6472,8 @@ class CodeUnit(TypedDict, total=False):
     score: NotRequired[float]
     recent_prs: NotRequired[list[dict[str, Any]]]
     examples: NotRequired[list[dict[str, Any]]]
+    tests: NotRequired[list[dict[str, Any]]]
+    test_link_state: NotRequired[str]
     lessons: NotRequired[list[dict[str, Any]]]
     lessons_unread: NotRequired[bool]
     churn: NotRequired[int]
@@ -8091,7 +8094,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
 
 
 class CodeTestGateInput(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8105,7 +8108,7 @@ class CodeTestGateInput(TypedDict, total=False):
 
 
 class CodeTestGateBody(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8121,13 +8124,16 @@ class CodeTestGateBody(TypedDict, total=False):
 class CodeTestGateOutput(TypedDict, total=False):
     tests: NotRequired[list[dict[str, Any]]]
     untested: NotRequired[list[dict[str, Any]]]
+    unlinked: NotRequired[list[dict[str, Any]]]
     changed_files: NotRequired[list[str]]
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
     untested_total: NotRequired[int]
+    unlinked_total: NotRequired[int]
     tests_capped: NotRequired[bool]
     untested_capped: NotRequired[bool]
+    unlinked_capped: NotRequired[bool]
     counts_floor: NotRequired[bool]
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
