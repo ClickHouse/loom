@@ -132,16 +132,23 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-status` and `improve-loom-for-my-repo`, described in
+`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
 [claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
 name (`$loom-status`) or let its description trigger it.
 
-## AGENTS.md without the plugin
+## AGENTS.md
 
-With the plugin, the skills above carry the contract and `AGENTS.md` needs none. Codex
-without the plugin reads the block in [agent instructions](agent-instructions.md) from
-`AGENTS.md` at the repository root: the block names that repository's namespaces, so
-it does not belong in the global `~/.codex/AGENTS.md`.
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
+writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
+the repository root; without that block the agent rarely searches Loom's code index. It
+writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
+`$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
+checkout has none.
+
+Codex without the plugin reads the longer block in
+[agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that
+block names the repository's namespaces, so it does not belong in the global
+`~/.codex/AGENTS.md`.
 
 ## Headless
 
@@ -170,7 +177,8 @@ The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI
   dashboard's **Settings → Tokens** tab.
 - After one session: the dashboard's Conversations page shows the conversation (when logging
   is on for the namespace), `run.get` on `cx-<session_id>` shows the run's observations,
-  and the next primer starts from the working-memory note.
+  and the next primer starts from the working-memory note, unless a new session's
+  checkout is on another branch than the note names.
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
   `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
   `loom doctor --client` (operator CLI) adds the wiring checks.

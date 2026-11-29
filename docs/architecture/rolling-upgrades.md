@@ -985,14 +985,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     A build that marks neither, or only the `moved` one, clears in its policy step a
     mark N wrote without revising what it does not revise, so a rename followed during
     the rollout can leave its memory's text as written: `namespace.validate` lists the
-    edit of a `moved` link, as before. A link that was at its new place before N served
-    is never marked, so its memory's text also stays as written: no backfill marks it.
-    The revision is a `memory.update_by_id` write, which N-1 reads as any other version;
-    N also writes the row's `files`, an existing column. N links the revised memory
-    itself, and writes a `changed` link under the revised text with the baseline it had:
-    rows of the link table as any other, under the inputs hash of the memory as it is,
-    so N-1's linker finds the memory linked and makes no link again. `renamed` is one
-    more number in the pass outcome. No gate holds the rollout.
+    edit of a `moved` link, as before. A link that read `moved` before N served is
+    marked only when a recheck next rewrites it (its file changed and its lines shifted,
+    for one): until then its memory's text stays as written and listed, and no backfill
+    marks it. A link that read `changed` at its new place before N served is marked
+    only when it moves again. The revision is a `memory.update_by_id` write, which N-1
+    reads as any other version; N also writes the row's `files`, an existing column. N
+    links the revised memory itself, and writes a `changed` link under the revised text
+    with the baseline it had: rows of the link table as any other, under the inputs hash
+    of the memory as it is, so N-1's linker finds the memory linked and makes no link
+    again. `renamed` is one more number in the pass outcome. No gate holds the rollout.
 
 ## What checks them
 

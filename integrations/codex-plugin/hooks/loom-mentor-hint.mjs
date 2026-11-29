@@ -44,9 +44,8 @@ async function main() {
   }
   writeJsonFile(cp, decision.cache);
 
-  const out = hintPayload(renderHint(hint, toolName));
-  if (out) process.stdout.write(JSON.stringify(out) + "\n");
   scheduleExit(0);
+  return hintPayload(renderHint(hint, toolName));
 }
 
 runHookMain(main);

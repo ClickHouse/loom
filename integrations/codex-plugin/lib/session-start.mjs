@@ -10,7 +10,7 @@
 import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
-import { blockKeyFor } from "./working-memory.mjs";
+import { blockKeyFor, noteBranch } from "./working-memory.mjs";
 
 /** The recent-runs shortlist in the session-start primer, off unless
  *  LOOM_CONTEXT_RUNS=on: it changes every session (each one adds its own run), and the
@@ -25,9 +25,29 @@ export function runsLimit(env = process.env) {
   return n >= 1 ? Math.floor(n) : 8;
 }
 
+/** Whether the session opens a conversation of its own: the host names a new
+ *  one `startup` and a cleared one `clear`. A `resume`, a `compact` and a start
+ *  that names no source continue one. */
+export function opensConversation(payload) {
+  return payload.source === "startup" || payload.source === "clear";
+}
+
+/** The branch the project's bookmark names in a pack's answer; "" when the
+ *  answer holds no such note or the note names none (noteBranch). */
+export function bookmarkBranch(result, project) {
+  const rendered = result && typeof result.rendered === "string" ? result.rendered : "";
+  const open = `<working-memory block="${blockKeyFor(project)}">`;
+  const at = rendered.indexOf(open);
+  return at < 0 ? "" : noteBranch(rendered.slice(at + open.length).split("</working-memory>")[0]);
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
- *  session ("" when none). */
-export function startPackBody(scope, payload, { tokenBudget = 1200, runId = "", env = process.env } = {}) {
+ *  session ("" when none); `bookmark: false` asks for no project's bookmark. */
+export function startPackBody(
+  scope,
+  payload,
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true } = {},
+) {
   const sessionId = payload.session_id || "";
   const body = {
     org: scope.org,
@@ -40,9 +60,9 @@ export function startPackBody(scope, payload, { tokenBudget = 1200, runId = "", 
     mode: "startup",
     token_budget: tokenBudget,
     top_k: 5,
-    // Only this project's Stop-hook bookmark, not every
-    // repository's the agent has worked in.
-    session_block: blockKeyFor(scope.project),
+    // Only this project's Stop-hook bookmark, not every repository's the
+    // agent has worked in; "-" asks for none. Never empty, which serves all.
+    session_block: bookmark ? blockKeyFor(scope.project) : "-",
     // The session's own id and the run hook's run id (sessionRunId), so
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),

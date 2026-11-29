@@ -187,6 +187,7 @@ class _SymbolLegs:
         # the compact block: asked for; one declaration only; an explicit `uses`
         # (the full list) wins
         want_brief = input.uses_brief and not input.uses
+        self.brief_declined = want_brief and not _uses_brief.single_declaration(head)
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -197,7 +198,7 @@ class _SymbolLegs:
                     mention_leg=_mention_leg,
                 )
             )
-            if want_brief and _uses_brief.single_declaration(head)
+            if want_brief and not self.brief_declined
             else None
         )
         self.enrich = asyncio.ensure_future(
@@ -922,7 +923,7 @@ async def handle_code_symbol(
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
         uses_leg = legs.uses
-        uses_pair = await uses_leg if uses_leg is not None else ([], False)
+        uses_read = await uses_leg if uses_leg is not None else (None, False, "")
     except BaseException:
         legs.cancel()
         raise
@@ -953,13 +954,16 @@ async def handle_code_symbol(
     )
     if read_sources:
         tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
-    uses: list[dict[str, Any]] | dict[str, Any]
-    uses, uses_truncated = uses_pair
+    # `uses` stays off the wire unless a read answered: an empty list says it found none
+    uses: list[dict[str, Any]] | dict[str, Any] | None
+    uses, uses_truncated, uses_skipped = uses_read
     uses_truncated |= brief_omitted
-    if uses_leg is not None:
+    if uses is not None:
         tokens += estimate_json_tokens(uses)
     elif brief:
         uses = brief
+    elif legs.brief_declined:
+        uses_skipped = "several_definitions"
     route = (
         "symbol_exact+uses"
         if input.uses
@@ -1019,6 +1023,7 @@ async def handle_code_symbol(
         trace_run_id=trace_run_id,
         uses=uses,
         uses_truncated=uses_truncated,
+        uses_skipped=uses_skipped,
         uses_tokens=uses_tokens,
         picked_by=picked_by,
         resolved_by=resolved_by_of(rows),

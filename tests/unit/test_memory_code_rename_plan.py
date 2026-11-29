@@ -16,11 +16,13 @@ from fastapi import HTTPException
 from server.code.domain.anchor import Definition
 from server.core.errors import BackendUnavailableError, ModelCallRefused, PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.pg_lease import PublicationPending
 from server.llm import customer
 from server.memory.api.models_crud import MemoryUpdateByIdOutput
 from server.memory.app import code_link_reads, code_renames, update
 from server.memory.app import provenance as app_provenance
 from server.memory.domain.code_rename import REASONS, Plan, plan, revised, written_as
+from server.memory.store import key_write_lock
 
 RULES = "rules-1"
 PATH = "src/io/reader.py"
@@ -329,6 +331,32 @@ def test_a_changed_link_is_revised_only_by_the_writer_that_keeps_it(link: dict) 
     assert _plan(text, links=[RENAMED, edited], defs=defs).reason == "link_not_settled"
     kept = _revised(text, links=[RENAMED, edited], defs=defs, keeps_links=True)
     assert kept == "`fetch_rows` retries and `Writer.flush` runs."
+
+
+def test_a_changed_link_renamed_beside_another_bearer_of_its_old_name_withholds() -> None:
+    """Followed on a close text, not token for token: a definition that still bears the
+    old bare name (a copy kept, the definition nested in a new one, a sibling class's
+    method) may be the one the memory is about."""
+    text = "`src.io.reader.Reader.read_rows` retries twice."
+    copy = _d("src/io/legacy.py", "src.io.legacy::Reader::read_rows")
+    defs = [_d(PATH, NEW), copy]
+    planned = _plan(text, links=[EDITED], defs=defs, keeps_links=True)
+    assert planned.reason == "old_name_still_defined"
+    renamed = "`src.io.reader.Reader.fetch_rows` retries twice."
+    # its tokens tell it: a `moved` link, and a method its class carried as it was written
+    assert _revised(text, links=[RENAMED], defs=defs) == renamed
+    assert _revised(text, links=[CARRIED], defs=defs, keeps_links=True) == renamed
+    # carried and edited: its class's successor is the only evidence
+    carried = CARRIED | {"checked_hash": "h2"}
+    planned = _plan(text, links=[carried], defs=defs, keeps_links=True)
+    assert planned.reason == "old_name_still_defined"
+    # its name inside the module tells one moved with an edit
+    there = "src.io.read::Reader::read_rows"
+    moved = _link("src/io/read.py", there, was=(PATH, OLD)) | {"state": "changed"}
+    moved |= {"checked_hash": "h2"}
+    kw: dict[str, Any] = {"links": [moved], "defs": [_d("src/io/read.py", there), copy]}
+    kept = _revised(text, gone=(PATH,), keeps_links=True, **kw)
+    assert kept == "`src.io.read.Reader.read_rows` retries twice."
 
 
 @pytest.mark.parametrize(
@@ -861,7 +889,8 @@ async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> Non
     assert written["files"] is None
     (memory,) = writer["linked"]
     assert json.loads(memory["value"]) == "`fetch_rows` retries twice."
-    assert memory["sha"] == "revised" and memory["inputs"] != "inputs"
+    assert memory["sha"] == served_content_sha256("`fetch_rows` retries twice.")
+    assert memory["inputs"] != "inputs"
     (link,) = writer["stored"]
     assert (link["state"], link["inputs_hash"]) == ("fresh", memory["inputs"])
 
@@ -1051,3 +1080,30 @@ async def test_a_revision_that_fails_raises_so_the_memory_stays_due(
     writer["refusal"] = failure
     with pytest.raises(type(failure)):
         await _revise(writer)
+
+
+@pytest.mark.asyncio
+async def test_a_revision_committed_with_its_publication_pending_is_written(writer: dict) -> None:
+    """Under the Postgres authority the text is committed and the delivery worker
+    publishes its rows: the memory is revised, not failed and not to be written again."""
+    writer["refusal"] = PublicationPending()
+    assert await _revise(writer, link=EDITED)
+    # its links are made again all the same: left to the queue, the changed one would
+    # read `fresh`
+    (kept,) = writer["stored"]
+    assert (kept["state"], kept["inputs_hash"]) == ("changed", writer["linked"][0]["inputs"])
+
+
+@pytest.mark.asyncio
+async def test_a_revision_that_lost_the_keys_lock_raises_so_the_memory_stays_due(
+    writer: dict,
+) -> None:
+    """Another conditional write held the key past the lock's wait. That is the write's
+    409 too, and nothing about the memory forbids the revision."""
+    with pytest.raises(PreconditionFailedError) as busy:
+        async with key_write_lock.KeyWriteLocks(wait_s=0).hold("o", "code", "-", "-", "-", "k"):
+            pass
+    writer["refusal"] = busy.value
+    with pytest.raises(key_write_lock.KeyBusy):
+        await _revise(writer)
+    assert writer["written"] == []

@@ -53,7 +53,8 @@ REASONS = (
     "old_name_remains",  # an old name or path stays where no edit reaches it
     "names_several",  # one written name is the old name of more than one link
     "receiver_form",  # `self.name`, and the memory's files do not name its file
-    "old_name_still_defined",  # the name as written names a definition at the head
+    "old_name_still_defined",  # the name as written names a definition at the head, or
+    # the old bare name does and the link's code changed as it was renamed
     "new_name_present",  # the text already holds the new name or path
     "dated_claim",  # the memory, or the sentence, is about a point in time
     "about_naming",  # the sentence is about the name or the place itself
@@ -174,7 +175,8 @@ def plan(
     applying an edit makes the link pass link the memory again from its new text, and a
     link made again reads `fresh`. With `keeps_links` the write is the link pass's own,
     which keeps a link to a definition whose text changed as it is and writes `files`:
-    that link is revised and settled too (`_kept`), and an entry of `files` that names a
+    that link is revised and settled too (`_kept`) unless another definition may be the
+    one its memory is about (`_has_another_heir`), and an entry of `files` that names a
     gone old path is swapped for the new one (`_refiled`, the plan's `files`)."""
     if text is None:
         return Plan(reason="not_text")
@@ -186,11 +188,13 @@ def plan(
     listed = [str(f) for f in memory.get("files") or []]
     spans, quoted = code_spans(text)
     edits: dict[tuple[int, int], Edit] = {}
-    moves = [
-        m
-        for a in links
-        if (a["state"] == "moved" or _kept(a, rules, keeps_links)) and (m := _move(a))
-    ]
+    moves: list[_Move] = []
+    for a in links:
+        kept = _kept(a, rules, keeps_links)
+        if (a["state"] == "moved" or kept) and (m := _move(a)):
+            moves.append(m)
+            if kept and _has_another_heir(a, m, by_name):
+                why.add("old_name_still_defined")
     files = _refiled(listed, moves, gone) if keeps_links else listed
     for m in moves:
         alive = m.was_path not in gone
@@ -237,6 +241,26 @@ def _kept(link: Mapping[str, Any], rules: str, keeps_links: bool) -> bool:
         and link["state"] == "changed"
         and bool(link["qualified_name"])
         and link["fingerprint_version"] == rules
+    )
+
+
+def _has_another_heir(
+    link: Mapping[str, Any], m: _Move, by_name: Mapping[str, Sequence[Definition]]
+) -> bool:
+    """A definition whose text changed as it took another name inside its module was
+    followed on a close text or with its class, not token for token: another definition
+    at the head that bears its old bare name may be the one the memory is about (a copy
+    kept under the old name, the definition nested in a new one, the same method of a
+    sibling class). Not asked of a definition that kept its name inside its module, nor
+    of a method its renamed class carried with its own text as written: the name, or the
+    tokens, tell it."""
+    if local_name(m.was_name, m.was_path) == local_name(m.name, m.path):
+        return False
+    if link["carried"] and link["body_hash"] == link["checked_hash"]:
+        return False
+    return any(
+        (d.path, d.qualified_name) != (m.path, m.name)
+        for d in by_name.get(bare_name(m.was_name), ())
     )
 
 
