@@ -60,6 +60,7 @@ def _edge(
         "tier": tier,
         "edge_kind": "calls",
         "confidence": conf,
+        "own": 1,  # a callee read marks its rows: the namespace defines every target here
     }
 
 
@@ -136,7 +137,16 @@ class _Repo:
         return [s for s in self.symbols if s["path"] in paths][:limit]
 
     async def edges_for_symbols(
-        self, org, ns, ids, *, direction, edge_kinds=None, limit=200, per_match=None
+        self,
+        org,
+        ns,
+        ids,
+        *,
+        direction,
+        edge_kinds=None,
+        limit=200,
+        per_match=None,
+        own_first=False,
     ):
         self.calls.append((direction, sorted(ids)))
         rows = self.callers if direction == "callers" else self.callees
@@ -162,11 +172,6 @@ class _Repo:
     async def symbols_by_ids(self, org, ns, ids):
         self.calls.append(("symbols_by_ids", sorted(ids)))
         return [s for s in self.symbols if s["symbol_id"] in ids]
-
-    async def symbol_spans_by_ids(self, org, ns, ids):
-        # the callee read's definition check: every callee here is the repository's
-        self.calls.append(("definitions", sorted(ids)))
-        return [{"symbol_id": i} for i in ids]
 
     async def symbol_paths_by_ids(self, org, ns, ids):
         # The commit refresh's reached set, path-only

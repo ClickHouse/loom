@@ -225,9 +225,8 @@ async def _edge_facts(
     file. Per-target capped (`LIMIT n BY <match column>`, ordered first), so a target's
     rows are the same whichever other ids share the statement and the flat `limit`
     (per_match x ids) can never cut a row; 500 ids per statement, the read's bound. The
-    callee rows are the ones the repository defines, as in the live read."""
+    callee read marks the callees the repository defines, as the live read does."""
     from server.code.app import risk as code_risk
-    from server.code.app.own_callees import own_callees
     from server.code.store.index.sql import _batched
 
     callers: list[dict[str, Any]] = []
@@ -251,10 +250,11 @@ async def _edge_facts(
                 edge_kinds=["calls"],
                 limit=code_risk.CALLEES_PER_SOURCE_READ * len(batch),
                 per_match=code_risk.CALLEES_PER_SOURCE_READ,
+                own_first=True,
             ),
         )
         callers += a
-        callees += await own_callees(repo, org, ns, b)
+        callees += b
     return callers, callees
 
 

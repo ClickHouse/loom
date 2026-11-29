@@ -19,6 +19,21 @@ from server.code.store.index.sql import _batched
 # Python predicate in server/code/domain/extract/registration.py.
 REGISTRAR_NAME_RE = r"^(REGISTER_[A-Z0-9_]+|register[A-Z]\w*)$"
 
+# `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
+# namespace. Only the compiler tier writes edges to names the index does not define, so
+# only its targets are looked up: they come from the `by_from` projection for the
+# statement's own sources (`tier` is the key column ahead of the source id there), and
+# the id table sorts by (org, namespace, symbol_id). A parser edge is `own` unread.
+_OWN_TARGET_SQL = """(tier != 'scip' OR to_symbol_id IN (
+                       SELECT symbol_id FROM loom.code_symbol_ids
+                       WHERE org = {org:String} AND namespace = {ns:String}
+                         AND symbol_id IN (
+                             SELECT to_symbol_id FROM loom.code_edges
+                             WHERE org = {org:String} AND namespace = {ns:String}
+                               AND tier = 'scip'
+                               AND from_symbol_id IN {ids:Array(String)}
+                               AND edge_kind IN {kinds:Array(String)})))"""
+
 
 class EdgesMixin(CodeRepoBase):
     """Call edges, declined call sites and caller guards."""
@@ -477,6 +492,7 @@ class EdgesMixin(CodeRepoBase):
         caller_revision: str = "",
         sites_per_caller: int = 1,
         first_paths: Sequence[str] = (),
+        own_first: bool = False,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -522,9 +538,21 @@ class EdgesMixin(CodeRepoBase):
         `first_paths` are call-site paths ordered ahead of tier and confidence, so
         `limit` cuts the other paths' sites first: the test modules named after the
         definition's module, for the example read.
+
+        `own_first` (callees) adds `own` to each row: 1 when the namespace holds a
+        definition row for the target, and for every parser edge. The compiler tier
+        writes an edge for every call it resolves, built-ins and libraries included,
+        so a function's first rows by line are mostly those. `own` rows are ordered
+        ahead within a tier, so `per_match` cuts the calls to names the index does
+        not define first. The test reads the id table by key for the compiler targets
+        of this read's own sources: about one granule of that table per target, none
+        for a parser edge. It does not look at tombstones, so a deleted definition's
+        id still counts.
         """
         if not symbol_ids:
             return []
+        if own_first and direction != "callees":
+            raise ValueError("own_first reads callees")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
             raise ValueError(
                 "Revision-scoped caller reads require incoming revisioned edges without per_match"
@@ -542,13 +570,15 @@ class EdgesMixin(CodeRepoBase):
             tests_sql += " AND NOT match(path, {payload_path_pattern:String})"
         current_sql = "AND indexed_commit = {source_revision:String}" if caller_revision else ""
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
+        own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
+        own_order_sql = "own DESC," if own_first else ""
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
                    argMax(from_qualified_name, version) AS from_qualified_name,
                    argMax(to_qualified_name, version) AS to_qualified_name,
                    argMax(confidence, version) AS confidence,
-                   argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}
+                   argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}{own_sql}
             FROM loom.code_edges
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
@@ -557,7 +587,7 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY {first_sql} tier DESC, confidence DESC, path, line,
+            ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
                      to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
             {per_match_sql}
             LIMIT {{limit:UInt32}}

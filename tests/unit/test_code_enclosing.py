@@ -331,6 +331,7 @@ def _edge(frm, to, frm_name, to_name, tier="scip", conf=1.0, line=1):
         "path": "src/X.cpp",
         "line": line,
         "confidence": conf,
+        "own": 1,  # a callee read marks its rows: this namespace indexes its libraries too
     }
 
 
@@ -400,6 +401,7 @@ class _GraphRepo(_FakeRepo):
         limit=200,
         min_confidence=0.0,
         per_match=None,
+        own_first=False,
     ):
         self.edge_calls.append(
             {
@@ -415,10 +417,6 @@ class _GraphRepo(_FakeRepo):
         rows = CALLERS if direction == "callers" else CALLEES
         col = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[col] in ids]
-
-    async def symbol_spans_by_ids(self, org, ns, ids):
-        # the callee read's definition check: this namespace indexes its libraries too
-        return [{"symbol_id": i} for i in ids]
 
     async def test_map_for(self, org, ns, paths, *, limit=30):
         self.test_paths = list(paths)

@@ -34,10 +34,8 @@ not to mutate units on a partial failure mid-way (it stages, then applies).
 Placement contract. The five reads fall in two rounds: the PATH facts (churn per path,
 the function symbols of each path) need only the candidate paths, and the UNIT facts
 (mapped tests, callers, callees) need the served units' symbols, which come from the
-path round; compiler-tier callee rows add one keyed read of their targets' definitions,
-chained on the callee read. `RiskPrefetch.start()` runs the path round on the ranked
-pool's head (top_k x 2 plus the history anchors) from inside `search()` once the
-in-memory priors have
+path round. `RiskPrefetch.start()` runs the path round on the ranked pool's head (top_k
+x 2 plus the history anchors) from inside `search()` once the in-memory priors have
 settled the order, beside the outcome read, the diversity pass and the body budget that
 follow; the handler's `annotate()` then runs the unit round for exactly the served units
 and attaches. The output is byte-identical to the sequential read's: the unit round IS
@@ -75,12 +73,13 @@ logger = logging.getLogger("loom.code_risk")
 CHURN_WINDOW_DAYS = 365
 CALLEES_PER_UNIT = 3
 # Rows read per source symbol for the callee slice: CALLEES_PER_UNIT plus
-# headroom for the three filters applied after the read (anonymous-namespace
+# headroom for the filters applied after the read (anonymous-namespace
 # names dropped, parser rows dropped where the compiler saw the same call,
 # compiler rows to a name the repository does not define dropped).
 # Both tiers can contribute up to this many rows each, ordered compiler
-# first, so the cap never removes a scip row in favour of a parser row.
-# A function's own callees past this many compiler rows are not read.
+# first, so the cap never removes a scip row in favour of a parser row, and
+# within a tier the rows to a defined name first, so it never removes one
+# of those in favour of a call to a built-in or a library.
 CALLEES_PER_SOURCE_READ = CALLEES_PER_UNIT * 8
 # Per-unit reservation estimate: 3 short ints + bool (~14 tok) plus
 # CALLEES_PER_UNIT compact rows (~18 tok each). Used by the handler to
@@ -171,26 +170,13 @@ async def _read_unit_facts(
     few tests reads True even when a file with many more is served beside it. The two
     hops are reads of one table; the callee read is capped per source symbol in SQL so
     one hub cannot spend the flat limit on itself while the other units get nothing,
-    and keeps only the callees the repository defines."""
-    from server.code.app.own_callees import own_callees
+    and marks the callees the repository defines, ordered ahead of the cap."""
 
     async def _none() -> list[dict[str, Any]]:
         return []
 
     async def _no_paths() -> set[str]:
         return set()
-
-    async def _callees() -> list[dict[str, Any]]:
-        rows = await repo.edges_for_symbols(
-            org,
-            ns,
-            symbol_ids,
-            direction="callees",
-            edge_kinds=["calls"],
-            limit=CALLEES_LIMIT,
-            per_match=CALLEES_PER_SOURCE_READ,
-        )
-        return await own_callees(repo, org, ns, rows)
 
     tests, callers, callees = await asyncio.gather(
         repo.tested_paths(org, ns, paths) if paths else _no_paths(),
@@ -204,7 +190,18 @@ async def _read_unit_facts(
         )
         if symbol_ids
         else _none(),
-        _callees() if symbol_ids else _none(),
+        repo.edges_for_symbols(
+            org,
+            ns,
+            symbol_ids,
+            direction="callees",
+            edge_kinds=["calls"],
+            limit=CALLEES_LIMIT,
+            per_match=CALLEES_PER_SOURCE_READ,
+            own_first=True,
+        )
+        if symbol_ids
+        else _none(),
     )
     return tests, callers, callees
 
@@ -224,6 +221,7 @@ def stage_units(
     """The attach's arithmetic, pure: (unit, churn, amp, tested, callees) per unit from
     the path facts and the unit facts. The live read and the precomputed table both go
     through here, so a row equals what the reads would have attached."""
+    from server.code.app.own_callees import own_callees
     from server.code.store.index import prefer_scip_edges
 
     unit_syms = symbols_of(units, symbol_rows)
@@ -233,7 +231,7 @@ def stage_units(
         callers_by_target.setdefault(str(r["to_symbol_id"]), set()).add(
             str(r["from_qualified_name"])
         )
-    for r in prefer_scip_edges(callee_raw):
+    for r in own_callees(callee_raw):
         if "$anonymous" in str(r["to_qualified_name"]):
             continue  # mangled anon-namespace names are noise to an agent
         lst = callees_by_source.setdefault(str(r["from_symbol_id"]), [])

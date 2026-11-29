@@ -110,6 +110,7 @@ CALLEES = [
         "confidence": 1.0,
         "from_qualified_name": "DB::Foo::bar",
         "to_qualified_name": "DB::Z::go",
+        "own": 1,  # as the callee read marks a parser edge
     },
     # plumbing: a constructor call every function makes — filtered from callees
     {
@@ -122,6 +123,7 @@ CALLEES = [
         "confidence": 1.0,
         "from_qualified_name": "DB::Foo::bar",
         "to_qualified_name": "DB::Exception::Exception",
+        "own": 1,  # as the callee read marks a parser edge
     },
     # external: never shown
     {
@@ -134,6 +136,7 @@ CALLEES = [
         "confidence": 1.0,
         "from_qualified_name": "DB::baz",
         "to_qualified_name": "std::vector::push_back",
+        "own": 0,  # as the callee read marks it: the namespace does not define it
     },
 ]
 TESTS = [
@@ -204,6 +207,7 @@ class _Repo:
         limit=200,
         min_confidence=0.0,
         per_match=None,
+        own_first=False,
     ):
         self.edge_reads.append(
             {
@@ -219,10 +223,6 @@ class _Repo:
         rows = CALLERS if direction == "callers" else CALLEES
         col = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[col] in ids]
-
-    async def symbol_spans_by_ids(self, org, ns, ids):
-        # the callee read's definition check: this namespace indexes its libraries too
-        return [{"symbol_id": i} for i in ids]
 
     async def test_map_for(self, org, ns, paths, *, limit=30):
         return [t for t in TESTS if t["src_path"] in paths]
