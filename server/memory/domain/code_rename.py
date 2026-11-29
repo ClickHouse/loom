@@ -7,7 +7,9 @@ spelled and on the sentence around it, not on the link: the same rename is unamb
 as a full dotted name, ambiguous as a bare word another definition also bears, and
 wrong in any spelling when the sentence is about the name, the place or a past state.
 `plan` offers an edit only for a name written as code (`anchor.code_spans`) or a whole
-path, and withholds the whole memory for the first of `REASONS` that applies. Nothing
+path, and withholds the whole memory for the first of `REASONS` that applies. A path
+whose file is still there is edited only where the text writes it as the address of a
+definition that left it (`_vacated`): any other mention may be about the file. Nothing
 here writes: the link pass applies the edits of a memory of the repository's code
 namespace that nobody holds (`server.memory.app.code_renames.revise`), and a principal
 applies any other's with memory.update and `if_match_sha256`.
@@ -95,6 +97,15 @@ _SENTENCE_END = re.compile(
     r"(?<!\W[A-Za-z]\.)(?<=[.!?])\s+|\n[ \t\r]*\n\s*|\n(?=[ \t]*(?:[-*+]|\d+[.)])[ \t])"
 )
 _JOIN = re.compile(r"::|\.")
+# how a text joins a name to the path that follows it as its file: `name` in `path`,
+# `name` (in `path`), `name` (defined in `path`), `name` (`path`); group 1 is the bracket
+_IN_FILE = re.compile(
+    r"(?:\(\))?`?(?:\s+in\s+|\s*(\()\s*(?:(?:(?:defined|declared)\s+)?in\s+)?)`?", re.IGNORECASE
+)
+_CLOSED = re.compile(r"`?\s*\)")
+# and to the path before it: In `path`, `name`
+_IN = re.compile(r"(?<!\w)in\s+`?$", re.IGNORECASE)
+_THEN_NAME = re.compile(r"`?,\s+`?")
 # the ordinal the index gives the second and later definitions of one name in a scope
 _ORDINAL = re.compile(r"(?<=[^:.])#\d+(?=$|::|\.)")
 # the columns that date a memory: its validity ended, or it is about an event
@@ -169,9 +180,11 @@ def plan(
 
     `memory` is its head (`files`, `memory_key`, `tags`, the columns that date it) and
     `links` the links made from it as it is now. `by_name` holds the index's definitions
-    at the head under every bare name the text mentions and every new name; `gone` the
-    old paths the head no longer has; `rules` the fingerprint rules in force. Which
-    links are revised depends on what the writer does with them, `keeps_links`:
+    at the head under every bare name the text mentions and every old and new name;
+    `gone` the old paths the head no longer has; `rules` the fingerprint rules in force.
+    An old path the text writes only as the address of definitions that left it is
+    edited as a gone one is (`_vacated`). Which links are revised depends on what the
+    writer does with them, `keeps_links`:
 
     - False, a principal's write: it makes every link again from the new text, where a
       link reads `fresh`, and keeps `files`. A link in state `moved` is revised, when
@@ -198,9 +211,10 @@ def plan(
             moves.append(m)
             if kept and _has_another_heir(a, m, by_name):
                 why.add("old_name_still_defined")
-    files = _refiled(listed, moves, gone) if keeps_links else listed
+    left = {*gone, *_vacated(text, moves, spans, by_name)}
+    files = _refiled(listed, moves, left) if keeps_links else listed
     for m in moves:
-        alive = m.was_path not in gone
+        alive = m.was_path not in left
         why |= _in_labels(memory, m, alive)
         if m.name:
             why |= _renamed(text, m, moves, spans, quoted, by_name, files, edits)
@@ -208,7 +222,7 @@ def plan(
             why |= _repathed(text, m, quoted, files, alive, edits)
     why |= _old_modules(text, moves, list(edits), spans, quoted, by_name)
     if edits:
-        why |= _about(text, memory, edits.values())
+        why |= _about(text, memory, edits.values(), spans)
         why |= _unlinked(revised(text, list(edits.values())), links, by_name, files)
     elif why <= _UNWRITTEN:
         return Plan(reason=UNNAMED)
@@ -267,16 +281,18 @@ def _has_another_heir(
     )
 
 
-def _refiled(files: Sequence[str], moves: Sequence[_Move], gone: Collection[str]) -> list[str]:
-    """`files` with each entry that names an old path of `moves` the head no longer has
-    (`gone`) naming the path those links are at now. An entry whose links went to more
-    than one file stays as it is, and withholds the memory (`named_in_files`)."""
+def _refiled(files: Sequence[str], moves: Sequence[_Move], left: Collection[str]) -> list[str]:
+    """`files` with each entry that names an old path of `moves` the memory no longer
+    holds (`left`: the head has no such file, or the text names it only as the address
+    of definitions that left it) naming the path those links are at now. An entry whose
+    links went to more than one file stays as it is, and withholds the memory
+    (`named_in_files`)."""
     out = []
     for f in files:
         to = {
             m.path
             for m in moves
-            if m.was_path in gone and path_matches(m.was_path, f) and not path_matches(m.path, f)
+            if m.was_path in left and path_matches(m.was_path, f) and not path_matches(m.path, f)
         }
         out.append(to.pop() if len(to) == 1 else f)
     return list(dict.fromkeys(out))
@@ -345,11 +361,13 @@ def _renamed(
         # one of several under its name: withheld where the text writes the old one
         return {"overloaded"} if mine or (old != new and _word(old).search(text)) else set()
     why: set[str] = set()
+    housed = _address(text, m.was_path, [m], spans).names
     for s in mine:
         to = _respelled(s.name, m)
         if s.receiver and not any(path_matches(p, f) for f in files for p in (m.was_path, m.path)):
             why.add("receiver_form")
-        if _names_another(s.name, m, by_name):
+        within = (m.was_path, m.path) if (s.start, s.end) in housed else ()
+        if _names_another(s.name, m, by_name, within):
             why.add("old_name_still_defined")
         at = resolve(to, by_name.get(new, ()), files)
         if at is None or (at.path, at.qualified_name) != (m.path, m.name):
@@ -373,13 +391,98 @@ def _renamed(
     return why
 
 
-def _names_another(name: str, m: _Move, by_name: Mapping[str, Sequence[Definition]]) -> bool:
-    """`name` as written names a definition at the head other than the one `m` is at."""
+def _names_another(
+    name: str, m: _Move, by_name: Mapping[str, Sequence[Definition]], within: Collection[str] = ()
+) -> bool:
+    """`name` as written names a definition at the head other than the one `m` is at. A
+    name the text gives a file (`_address`) names only a definition of the files
+    `within`: the one it was written in and the one `m` is in now."""
     return any(
         names_symbol(name, _plain(d.qualified_name), d.path)
         for d in by_name.get(bare_name(name), ())
-        if (d.path, d.qualified_name) != (m.path, m.name)
+        if (d.path, d.qualified_name) != (m.path, m.name) and (not within or d.path in within)
     )
+
+
+class _Address(NamedTuple):
+    """How a text writes one old path: the names it gives that path as their file (their
+    spans), and whether it writes the path whole at least once and never otherwise."""
+
+    names: frozenset[tuple[int, int]]
+    only: bool
+
+
+def _whole_path(path: str) -> re.Pattern[str]:
+    """`path` written whole: not in a longer one, before a line number or in a test id."""
+    return re.compile(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w|:\d|::)")
+
+
+def _address(text: str, path: str, went: Sequence[_Move], spans: Sequence[Span]) -> _Address:
+    """How `text` writes `path`, the old path of the definition links `went`. The path
+    is the address of a name where the text joins the two: `name` in `path`, `name`
+    (`path`), `name` (defined in `path`), In `path`, `name`, the name written as code
+    and spelling an old definition of `went`; or `path:name`, where no edit reaches
+    the name, so it must spell that definition where it is now as well. Any other
+    mention of the path (alone, in a list, after `see`) may be about the file."""
+    mine = [s for s in spans if any(names_symbol(s.name, _plain(m.was_name), path) for m in went)]
+    after_colon = _held_spellings(went)
+    names: set[tuple[int, int]] = set()
+    found = joined = 0
+    for o in _whole_path(path).finditer(text):
+        found += 1
+        closed = _CLOSED.match(text, o.end()) is not None
+        led = _IN.search(text, 0, o.start()) is not None
+        mates = [
+            s
+            for s in mine
+            if ((j := _IN_FILE.fullmatch(text, s.end, o.start())) and (closed or not j[1]))
+            or (led and _THEN_NAME.fullmatch(text, o.end(), s.start - len(s.receiver)))
+        ]
+        names.update((s.start, s.end) for s in mates)
+        joined += bool(mates or (after_colon and after_colon.match(text, o.end())))
+    return _Address(frozenset(names), 0 < found == joined)
+
+
+def _held_spellings(went: Sequence[_Move]) -> re.Pattern[str] | None:
+    """`:name` for each spelling inside its module that a definition of `went` has both
+    where it was written and where it is: its name with as many of its scopes as the
+    move kept. None when no definition kept its name."""
+    spelled: set[str] = set()
+    for m in went:
+        was = local_name(_plain(m.was_name), m.was_path).split(".")
+        now = local_name(_plain(m.name), m.path).split(".")
+        kept = 0
+        while kept < min(len(was), len(now)) and was[-1 - kept] == now[-1 - kept]:
+            kept += 1
+        spelled.update(r"(?:\.|::)".join(map(re.escape, was[-n:])) for n in range(1, kept + 1))
+    if not spelled:
+        return None
+    return re.compile(rf":(?:{'|'.join(sorted(spelled, key=len, reverse=True))})(?!\w|\.\w|::)")
+
+
+def _vacated(
+    text: str,
+    moves: Sequence[_Move],
+    spans: Sequence[Span],
+    by_name: Mapping[str, Sequence[Definition]],
+) -> set[str]:
+    """The old paths of `moves` that `text` writes only as the address of definitions
+    that left them (`_address`), all for one other file, while the file at that path
+    defines none of their old bare names at the head. The text names such a path for
+    the definition and not for the file, so the path follows the definition as one the
+    head no longer has: it is edited, and the link pass swaps its entry of `files`."""
+    out = set()
+    for path in {m.was_path for m in moves if m.was_path != m.path}:
+        went = [m for m in moves if m.was_path == path]
+        named = {bare_name(m.was_name) for m in went}
+        if (
+            all(m.name for m in went)
+            and len({m.path for m in went}) == 1
+            and not any(d.path == path for n in named for d in by_name.get(n, ()))
+            and _address(text, path, went, spans).only
+        ):
+            out.add(path)
+    return out
 
 
 def _plain(qualified_name: str) -> str:
@@ -472,15 +575,15 @@ def _repathed(
     alive: bool,
     edits: dict[tuple[int, int], Edit],
 ) -> set[str]:
-    """Add to `edits` the whole old path of `m` wherever `text` writes it, when the head
-    no longer has that file (`alive` False); the reasons its path withholds. A path in
-    a longer one, before a line number or in a test id, and the old file's bare name,
-    are left over; so is every one while the old file is still there, where the text
-    may be about the file."""
+    """Add to `edits` the whole old path of `m` wherever `text` writes it, when the
+    memory no longer holds that file (`alive` False: the head has none, or the text
+    names it only as the address of definitions that left it); the reasons its path
+    withholds. A path in a longer one, before a line number or in a test id, and the
+    old file's bare name, are left over; so is every one while the old file is still
+    there and the text may be about the file."""
     why: set[str] = set()
-    whole = re.compile(rf"(?<![\w./-]){re.escape(m.was_path)}(?![\w/-]|\.\w|:\d|::)")
     mine: list[tuple[int, int]] = []
-    for o in () if alive else whole.finditer(text):
+    for o in () if alive else _whole_path(m.was_path).finditer(text):
         within = _inside(quoted, *o.span())
         # a backticked path is quoted as a whole: it is the token
         ticked = within == (o.start() - 1, o.end() + 1) and text[o.start() - 1] == "`"
@@ -529,14 +632,19 @@ def _sentence(text: str, at: int) -> str:
     return text[start : end.start() if end else len(text)]
 
 
-def _about(text: str, memory: Mapping[str, Any], edits: Collection[Edit]) -> set[str]:
+def _about(
+    text: str, memory: Mapping[str, Any], edits: Collection[Edit], spans: Sequence[Span]
+) -> set[str]:
     """The reasons the sentences `edits` change, or the memory's own dates, withhold
-    them: a claim about a point in time, or about the name itself, is right as it is."""
+    them: a claim about a point in time, or about the name itself, is right as it is.
+    `spans` are the names the text writes as code."""
     why: set[str] = set()
     if any(memory.get(column) for column in _DATES):
         why.add("dated_claim")
-    # without the names themselves: a path under `v2/` dates nothing
-    rest = revised(text, [e._replace(new=" " * (e.end - e.start)) for e in edits])
+    # without the names themselves, edited or not: a path under `v2/` dates nothing,
+    # and a module called `legacy` says nothing about the name
+    names = {(e.start, e.end) for e in edits} | {(s.start, s.end) for s in spans}
+    rest = revised(text, [Edit(a, b, "", " " * (b - a)) for a, b in names])
     for sentence in {_sentence(rest, e.start) for e in edits}:
         if _DATED.search(sentence):
             why.add("dated_claim")
