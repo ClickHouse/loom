@@ -90,7 +90,9 @@ def test_text_only_the_plugin_can_honour_never_reaches_a_served_skill(
     sentence: str, names: str
 ) -> None:
     with pytest.raises(ServedSkillError, match=names):
-        gen.transform(f"# T\n\n{sentence}\n", Served(), unserved=("loom-status",), where="x/SKILL.md")
+        gen.transform(
+            f"# T\n\n{sentence}\n", Served(), unserved=("loom-status",), where="x/SKILL.md"
+        )
 
 
 def test_tool_names_and_section_tags_are_not_mistaken_for_plugin_text() -> None:
@@ -102,7 +104,9 @@ def test_tool_names_and_section_tags_are_not_mistaken_for_plugin_text() -> None:
 
 
 def test_the_frontmatter_is_written_as_a_name_and_a_one_line_description() -> None:
-    source = '---\nname: loom-x\ndescription: >\n  Use it: "always".\n  NOT otherwise.\n---\n\n# X\n'
+    source = (
+        '---\nname: loom-x\ndescription: >\n  Use it: "always".\n  NOT otherwise.\n---\n\n# X\n'
+    )
     text, frontmatter = gen.skill_md(source, "loom-x")
     assert frontmatter == {"name": "loom-x", "description": 'Use it: "always". NOT otherwise.'}
     assert text == (

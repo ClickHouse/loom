@@ -192,9 +192,7 @@ def _drop_section(text: str, heading: str, where: str) -> str:
         raise ServedSkillError(f"{where}: heading {heading!r} occurs {len(starts)} times, not once")
     level = len(heading) - len(heading.lstrip("#"))
     closes = re.compile(rf"#{{1,{level}}} ")
-    end = next(
-        (i for i in range(starts[0] + 1, len(lines)) if closes.match(lines[i])), len(lines)
-    )
+    end = next((i for i in range(starts[0] + 1, len(lines)) if closes.match(lines[i])), len(lines))
     return "\n".join(lines[: starts[0]] + lines[end:])
 
 
@@ -248,7 +246,9 @@ def check_sizes(skills: list[dict[str, Any]], files: dict[str, bytes]) -> None:
         sizes = {path: len(data) for path, data in files.items() if path.startswith(f"{name}/")}
         for path, size in sizes.items():
             if size > FILE_BYTES_MAX:
-                raise ServedSkillError(f"{path} is {size} bytes; a file is at most {FILE_BYTES_MAX}")
+                raise ServedSkillError(
+                    f"{path} is {size} bytes; a file is at most {FILE_BYTES_MAX}"
+                )
         if sum(sizes.values()) > SKILL_BYTES_MAX:
             raise ServedSkillError(
                 f"{name} is {sum(sizes.values())} bytes; a skill is at most {SKILL_BYTES_MAX}"
@@ -263,7 +263,9 @@ def check_sizes(skills: list[dict[str, Any]], files: dict[str, bytes]) -> None:
 
 def build(source: Path = SOURCE) -> dict[str, bytes]:
     """Every generated file's bytes by its path under `TARGET`, the manifest included."""
-    unserved = tuple(sorted(d.name for d in source.iterdir() if d.is_dir() and d.name not in SERVED))
+    unserved = tuple(
+        sorted(d.name for d in source.iterdir() if d.is_dir() and d.name not in SERVED)
+    )
     files: dict[str, bytes] = {}
     skills: list[dict[str, Any]] = []
     for name, specs in SERVED.items():
@@ -281,7 +283,8 @@ def build(source: Path = SOURCE) -> dict[str, bytes]:
                 "files": [
                     {
                         "path": filename,
-                        "digest": "sha256:" + hashlib.sha256(files[f"{name}/{filename}"]).hexdigest(),
+                        "digest": "sha256:"
+                        + hashlib.sha256(files[f"{name}/{filename}"]).hexdigest(),
                         "size": len(files[f"{name}/{filename}"]),
                     }
                     for filename in specs

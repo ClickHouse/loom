@@ -29,6 +29,7 @@ ruff formatting, an atomic write, and the write-or-check protocol).
 | `sdk_rb_gen.py`             | `sdk/ruby/lib/clickhouse/loom/generated/`: `ops.rb` (the `OPS` table, one class per op group, one method per op) and `errors.rb` (one `Error` subclass per server code)                                                | `server.operations.registry.ALL_OPERATIONS`; the error codes as `docs_reference.py` collects them                                                                                                     | yes                        |
 | `sdk_rust_gen.py`           | `sdk/rust/src/wire_models.rs`: serde contracts, constructors, setters, request `send` methods and replay declarations                                                                                                  | the full registry, Pydantic schemas and collection defaults; names and numeric types are defined in the generator                                                                                     | yes                        |
 | `agent_plugin_sync.py`      | the Codex plugin's copies of the hook scripts (`hooks/*.mjs`), the shared library (`lib/*.mjs`), the skills and the listing icon (`assets/`), byte-identical with the executable bit                                   | `integrations/claude-code-plugin/`                                                                                                                                                                    | yes                        |
+| `served_skills.py`          | `server/transport/served_skills/`: the skills the MCP transport serves and `manifest.json`, each file's SHA-256 digest and size                                                                                        | the `loom-memory` and `loom-code` skills of `integrations/claude-code-plugin/skills/`                                                                                                                 |
 | `settings_reference.py`     | the generated [configuration reference](../reference/configuration.md)                                                                                                                                                 | `server/settings/catalog.py`: each field's env var, type, default, and the comment above it                                                                                                           | yes                        |
 | `settings_schema.py`        | `schemas/loom-settings.schema.json`, the JSON Schema of the YAML settings file                                                                                                                                         | the settings fields' types, bounds, defaults and comments, secrets left out                                                                                                                           | yes                        |
 | `settings_example.py`       | `loom.example.yaml`, the settings-file template: every setting but the secrets, commented out at its default under its description, by area                                                                            | the settings catalog's fields, defaults, comments and live marks                                                                                                                                      | yes                        |
@@ -132,6 +133,17 @@ The two coding-agent plugins differ only in their manifests and hook wiring
 plugin is a self-contained directory a marketplace can check out on its own. After adding a
 hook script or a skill to the Claude Code plugin, run the sync and commit the copies; wire
 a new hook into the Codex `hooks.json` by hand if Codex should run it.
+
+### served_skills
+
+The MCP transport serves the Claude Code plugin's `loom-memory` and `loom-code` skills
+to clients without the plugin ([MCP reference](../reference/mcp.md#skills)). A served
+file is the plugin's file with the text that holds only beside the plugin's hooks taken
+out: the `SERVED` table in the script names, per file, the sections dropped and the
+passages replaced. After editing one of those two skills, run the generator and commit
+its output. It fails, naming the passage, when an edit touches text the table replaces,
+when the result names a hook, the plugin, a slash command or a skill that is not
+served, and when a file, a skill or the listing passes its size limit.
 
 ### op_reach_census
 

@@ -4,7 +4,7 @@ extension (`io.modelcontextprotocol/skills`).
 A client that declares the extension is answered with it; `skills/list` and
 `skills/get` carry each skill's frontmatter and the digest and size of every
 file, and `resources/read` returns the bytes they describe. A client that does
-not declare it, a coding-agent plugin's connection and a deployment with the
+not declare it, a connection that names the plugin profile and a deployment with the
 setting off get the answers the transport gives without skills. A skill is
 served only where the connection lists the tool it routes to.
 
@@ -37,7 +37,7 @@ PRIMITIVES = {"tools": {}, "prompts": {}, "resources": {}}
 DECLARES = {"capabilities": {"roots": {}, "extensions": {SKILLS_EXTENSION: {}}}}
 MEMORY = "skill://loom-memory/SKILL.md"
 CODE = "skill://loom-code/SKILL.md"
-# The profiles `plugin_profile` gives a coding-agent plugin's connection.
+# The profiles `plugin_profile` gives a connection whose URL names the plugin profile.
 PLUGIN_PROFILES = ("plugin", "Plugin", "plugin-memory", "plugin-code")
 
 
@@ -171,7 +171,8 @@ def test_get_returns_the_listed_entry_by_the_uri_of_its_skill_file() -> None:
 
 
 @pytest.mark.parametrize(
-    "uri", ["skill://loom-status/SKILL.md", "skill://loom-memory/reference.md", "loom://primer", None]
+    "uri",
+    ["skill://loom-status/SKILL.md", "skill://loom-memory/reference.md", "loom://primer", None],
 )
 def test_get_of_a_uri_that_is_no_served_skill_is_invalid_params(uri: str | None) -> None:
     error = _rpc("skills/get", {} if uri is None else {"uri": uri})["error"]
@@ -225,7 +226,7 @@ def test_a_listing_of_the_code_tools_alone_is_served_the_code_skill_privately() 
     assert _rpc("skills/list", schema_profile="compact")["result"]["cacheScope"] == "private"
 
 
-# ---- a coding-agent plugin's connection, and the setting ----
+# ---- a connection that names the plugin profile, and the setting ----
 
 
 def _unserved(**connection: Any) -> None:

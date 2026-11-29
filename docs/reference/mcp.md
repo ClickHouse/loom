@@ -152,35 +152,39 @@ guidance the plugin installs: `loom-memory` (what is a durable fact, the shape o
 write, how to read the answer) and `loom-code` (which code tool answers which
 question). Each is a `SKILL.md` and a `reference.md`.
 
-| Request                                           | Answer                                                                                                                                                    |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize` or `server/discover`                 | `capabilities.extensions` names the extension when the client's own capabilities name it.                                                                 |
-| `skills/list`                                     | `skills`: each skill's `uri` (`skill://<name>/SKILL.md`), its `frontmatter` (`name`, `description`) and `resources`, every file's `uri`, `digest` and `size`. |
-| `skills/get` with `uri`                           | `skill`: the same entry for one `SKILL.md` URI. Another URI is error `-32602`.                                                                            |
-| `resources/read` with a file's `skill://` `uri`   | The file as `text/markdown`. Its UTF-8 bytes have the listed `size` and SHA-256 `digest`.                                                                 |
+| Request                                         | Answer                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize` or `server/discover`               | `capabilities.extensions` names the extension when the client's own capabilities name it.                                                                     |
+| `skills/list`                                   | `skills`: each skill's `uri` (`skill://<name>/SKILL.md`), its `frontmatter` (`name`, `description`) and `resources`, every file's `uri`, `digest` and `size`. |
+| `skills/get` with `uri`                         | `skill`: the same entry for one `SKILL.md` URI. Another URI is error `-32602`.                                                                                |
+| `resources/read` with a file's `skill://` `uri` | The file as `text/markdown`. Its UTF-8 bytes have the listed `size` and SHA-256 `digest`.                                                                     |
 
 - **Negotiation.** The extension is specified for protocol revision `2026-07-28`,
   which this transport does not serve. On the revisions it serves, the extension is
   negotiated in the handshake: the client lists it under `capabilities.extensions` in
   `initialize` and the answer lists it back. `server/discover` reads the client's
-  capabilities from the request's `_meta`. A client that does not name the extension
-  gets the answers it gets with skills off. A client that loads served skills only on
-  a `2026-07-28` connection loads none from Loom.
+  capabilities from the request's `_meta`. To a client that does not name the
+  extension, `initialize`, `server/discover` and every list answer as they do with
+  skills off. A client that loads served skills only on a `2026-07-28` connection
+  loads none from Loom.
 - **Which connection.** A skill is served where `tools/list` shows the tool it routes
   to: `loom-memory` with `loom_memory_set`, `loom-code` with `loom_code_search`. The
-  default `core` toolset serves `loom-memory`, and `loom-code` too with
-  `LOOM_MCP_CODE_TOOLS` on; `coding` serves both; `readonly` serves neither. A
-  connection whose URL names the `plugin` profile is served none, because the plugin
-  installs the same skills. A connection served no skill answers `skills/list` and
-  `skills/get` as unknown methods.
+  default `core` toolset serves `loom-memory` and `coding` serves both. `readonly`
+  lists no write tool and serves no `loom-memory`. With `LOOM_MCP_CODE_TOOLS` on,
+  `core` and `readonly` serve `loom-code` too. A connection whose URL names the
+  `plugin` profile, as the Claude Code plugin's does, is served none, because the
+  plugin installs the same skills. A connection served no skill answers `skills/list`
+  and `skills/get` as unknown methods.
 - **Content.** The files are generated from the Claude Code plugin's skills
   (`scripts/codegen/served_skills.py`) without the text that depends on its hooks.
   They are the same for every caller and hold no tenant data and no script. The
   digests are in the generated manifest, so a changed file shows as a changed digest.
+  A file is at most 100,000 bytes, a skill 400,000, and the names and descriptions
+  together 700 characters: the generator fails past any of them.
 - **Not listed as resources.** `resources/list` does not name the skill files: that
   listing is not negotiated, and a client reads a file only when it loads the skill.
 - **Authentication.** These methods need a bearer where every other method does
-  ([Authentication](#authentication)).
+  ([Authentication](#authentication)): on every request by default.
 - **Off switch.** `LOOM_MCP_SKILLS_ENABLED=false` serves no skill.
 
 What a client gets with and without a plugin is in

@@ -8,7 +8,7 @@ URI. The files and their manifest are generated from the Claude Code plugin's sk
 (`scripts/codegen/served_skills.py`): product text, the same for every tenant.
 
 Which connection is served what:
-  • none, when `mcp_skills_enabled` is off, and on a coding-agent plugin's connection
+  • none, when `mcp_skills_enabled` is off, and on the Claude Code plugin's connection
     (its URL names the plugin profile): that client already has the plugin's skills;
   • a skill only where `tools/list` shows the tool it routes to, so a connection is
     never told to call a tool it does not list.
@@ -128,7 +128,9 @@ def answer(
         if entry is None:
             return _err(req_id, INVALID_PARAMS, f"No skill is served at {uri!r}")
         return _ok(req_id, {"resultType": "complete", "skill": entry, **hints})
-    if not any(r["uri"] == uri for e in entries for r in e["resources"]):
+    if not isinstance(uri, str) or not any(
+        r["uri"] == uri for e in entries for r in e["resources"]
+    ):
         return None
     content = {"uri": uri, "mimeType": "text/markdown", "text": _shipped()[1][uri]}
     return _ok(req_id, {"contents": [content], **hints})
