@@ -328,6 +328,7 @@ lint:
 	$(PYTHON) scripts/codegen/sdk_rb_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --fixtures --check
+	$(PYTHON) scripts/codegen/sdk_go_gen.py --check
 	$(PYTHON) scripts/codegen/agent_plugin_sync.py --check
 	$(PYTHON) scripts/codegen/settings_reference.py --check
 	$(PYTHON) scripts/codegen/settings_schema.py --check

@@ -1,0 +1,332 @@
+"""Generate Go wire types from the operation registry.
+
+python scripts/codegen/sdk_go_gen.py
+python scripts/codegen/sdk_go_gen.py --check
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+from pydantic.json_schema import (
+    GenerateJsonSchema,
+    JsonSchemaMode,
+    JsonSchemaValue,
+    models_json_schema,
+)
+from pydantic_core import core_schema
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:  # run as a file
+    sys.path.insert(0, str(ROOT))
+
+from scripts.codegen.common import GeneratedFile, generator_main  # noqa: E402
+from server.operations.read_projection import ProjectedRow  # noqa: E402
+
+COMMAND = "python scripts/codegen/sdk_go_gen.py"
+TARGET = GeneratedFile(ROOT / "sdk/go/wire/models.gen.go", COMMAND)
+
+_WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Za-z][a-z0-9]*|[0-9]+")
+_INITIALISMS = frozenset(
+    (
+        "ACL AI API ASCII CPU CSV DAG DNS GPU HTML HTTP HTTPS ID IP JSON JWT LLM MCP "
+        "RPM RPC SDK SHA SHA1 SHA256 SLA SQL SSH TLS TTL UI URI URL UUID UTC UTF8 XML YAML"
+    ).split()
+)
+_SCALARS = {"string": "string", "integer": "int64", "number": "float64", "boolean": "bool"}
+_RAW = "json.RawMessage"
+_REF_PREFIX = "#/$defs/"
+_HTTP_SUFFIX = "-HTTPResponse"
+_HTTP_FIELDS = {
+    "ignored_args": {"type": "array", "items": {"type": "string"}},
+    "did_you_mean": {"type": "object", "additionalProperties": {"type": "string"}},
+    "mirrored": {"type": "boolean"},
+}
+# These factories build constants or copy static collections.
+_STATIC_FACTORIES = {
+    ("CodeBisectCandidatesInput", "wideners"),
+    ("CodeOutlineInput", "kinds"),
+    ("CostSummaryInput", "group_by"),
+    ("InboxRegisterInput", "accept_disclosure"),
+    ("InspectSettings", "extraction_instructions_refs"),
+    ("TrackerSimilarInput", "kinds"),
+    ("WebhookRegisterInput", "events"),
+}
+
+
+def _name(wire_name: str) -> str:
+    words = _WORDS.findall(wire_name)
+    name = "".join(
+        "ETag" if w.upper() == "ETAG" else w.upper() if w.upper() in _INITIALISMS else w.title()
+        for w in words
+    )
+    return name if name[:1].isalpha() else f"Field{name}"
+
+
+def _ref_key(ref: str) -> str:
+    if not ref.startswith(_REF_PREFIX) or "/" in ref[len(_REF_PREFIX) :]:
+        raise ValueError(f"unsupported Go schema reference: {ref}")
+    return ref[len(_REF_PREFIX) :].replace("~1", "/").replace("~0", "~")
+
+
+def _factory_defaults(model: type[BaseModel]) -> dict[str, Any]:
+    defaults: dict[str, Any] = {}
+    for name, field in model.model_fields.items():
+        factory = field.default_factory
+        if factory is None or field.default_factory_takes_validated_data:
+            continue
+        if factory in (list, dict, set, tuple) or (model.__name__, name) in _STATIC_FACTORIES:
+            defaults[name] = field.get_default(call_default_factory=True)
+        elif not (isinstance(factory, type) and issubclass(factory, BaseModel)):
+            raise ValueError(f"{model.__name__}.{name}: classify the Go schema default factory")
+        # Nested models have their own schemas; do not run their constructors.
+    return defaults
+
+
+class WireSchema(GenerateJsonSchema):
+    def generate_inner(self, schema: Any) -> JsonSchemaValue:
+        if self.mode == "serialization" and schema["type"] == "model":
+            serializer = schema.get("serialization", {})
+            returns = serializer.get("return_schema", {})
+            if (
+                serializer.get("type") == "function-wrap"
+                and returns.get("type") == "dict"
+                and returns.get("keys_schema", {}).get("type") == "str"
+                and returns.get("values_schema", {}).get("type") == "any"
+            ):
+                # These wrappers filter the dumped fields. Their dict annotation
+                # would hide the types of every declared field from the SDK.
+                schema = {key: value for key, value in schema.items() if key != "serialization"}
+        return super().generate_inner(schema)
+
+    def model_schema(self, schema: core_schema.ModelSchema) -> JsonSchemaValue:
+        model = schema["cls"]
+        by_alias = self.by_alias
+        if self.mode == "serialization":
+            # HTTP calls model_dump(mode="json") without an alias override.
+            self.by_alias = model.model_config.get("serialize_by_alias", False)
+        else:
+            self.by_alias = model.model_config.get("validate_by_alias", True)
+        try:
+            result = super().model_schema(schema)
+        finally:
+            self.by_alias = by_alias
+        if self.mode == "serialization" and issubclass(model, ProjectedRow):
+            result.pop("required", None)
+        if defaults := _factory_defaults(model):
+            result["x-loom-factory-defaults"] = self.encode_default(defaults)
+        return result
+
+
+def _nested_refs(schema: Any) -> set[str]:
+    if isinstance(schema, dict):
+        if "$ref" in schema:
+            return {_ref_key(schema["$ref"])}
+        children = schema.values()
+    elif isinstance(schema, list):
+        children = schema
+    else:
+        return set()
+    return set().union(*map(_nested_refs, children))
+
+
+def _http_responses(
+    definitions: dict[str, Any], output_keys: set[str], input_keys: set[str]
+) -> dict[str, str]:
+    """Add transport fields to top-level response objects only."""
+    shared = input_keys | _nested_refs(definitions)
+    keys = {}
+    for key in sorted(output_keys):
+        schema = definitions[key]
+        props = schema.get("properties")
+        if props is None:
+            keys[key] = key  # Open maps already retain the metadata.
+            continue
+        target = key
+        if key in shared:
+            target = key + _HTTP_SUFFIX
+            if target in definitions:
+                raise ValueError(f"duplicate Go response schema {target}")
+        definitions[target] = {**schema, "properties": {**_HTTP_FIELDS, **props}}
+        keys[key] = target
+    return keys
+
+
+class Emitter:
+    """Render one shared set of Pydantic definitions and bind each op to its models."""
+
+    def __init__(self, defs: dict[str, Any], public: dict[str, str]) -> None:
+        self.names: dict[str, str] = {}
+        used = {*public, "Optional", "Null", "Some"}
+        for key in sorted(defs):
+            name = _name(key)
+            if key.endswith(_HTTP_SUFFIX):
+                op_name = _name(key.removesuffix(_HTTP_SUFFIX))
+                if public.get(op_name) == key:
+                    name = op_name
+            if public.get(name) == key:
+                self.names[key] = name
+                continue
+            if name in used:
+                name = f"Model{name}"
+            if name in used:
+                raise ValueError(f"duplicate Go model name {name} for {key}")
+            used.add(name)
+            self.names[key] = name
+
+    def render(self, schema: dict[str, Any]) -> str:
+        if "$ref" in schema:
+            return self.names[_ref_key(schema["$ref"])]
+        if "anyOf" in schema:
+            branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
+            if len(branches) == 1 and len(branches) < len(schema["anyOf"]):
+                inner = self.render(branches[0])
+                return inner if inner == _RAW else f"*{inner}"
+            return _RAW
+        if schema.get("type") == "object":
+            return self._object(schema)
+        if schema.get("type") == "array":
+            return self._array(schema)
+        if scalar := _SCALARS.get(schema.get("type")):
+            return scalar
+        if schema.get("type") == "null" or not schema.keys() - {
+            "default",
+            "description",
+            "examples",
+            "title",
+        }:
+            return _RAW
+        raise ValueError(f"unsupported Go wire schema: {schema}")
+
+    def _array(self, schema: dict[str, Any]) -> str:
+        if "prefixItems" not in schema:
+            return f"[]{self.render(schema.get('items', {}))}"
+        items = schema["prefixItems"]
+        types = {self.render(item) for item in items}
+        if len(types) == 1 and len(items) == schema.get("minItems") == schema.get("maxItems"):
+            return f"[{len(items)}]{types.pop()}"
+        return _RAW
+
+    def _object(self, schema: dict[str, Any]) -> str:
+        props = schema.get("properties", {})
+        extra = schema.get("additionalProperties", True)
+        if "patternProperties" in schema or (props and isinstance(extra, dict)):
+            raise ValueError(f"unsupported Go object schema: {schema}")
+        if not props:
+            if extra is False or ("properties" in schema and "additionalProperties" not in schema):
+                return "struct{}"
+            return f"map[string]{self.render(extra if isinstance(extra, dict) else {})}"
+
+        required = set(schema.get("required", ()))
+        fields = []
+        used = set()
+        for key, field in props.items():
+            name = _name(key)
+            if name in used:
+                raise ValueError(f"duplicate Go field name {name} for {key}")
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]+", key) or key == "-":
+                raise ValueError(f"unsupported Go JSON field name: {key!r}")
+            used.add(name)
+            go_type = self.render(field)
+            tag = key
+            if key not in required:
+                tag += ",omitempty"
+                if go_type.startswith("*"):
+                    go_type = f"Optional[{go_type[1:]}]"
+                elif go_type != _RAW:
+                    go_type = f"*{go_type}"
+            fields.append(f'{name} {go_type} `json:"{tag}"`')
+        return "struct {\n" + "\n".join(fields) + "\n}"
+
+    def declaration(self, key: str, schema: dict[str, Any]) -> str:
+        name = self.names[key]
+        body = self.render(schema)
+        alias = "" if body.startswith("struct") else "= "
+        return f"type {name} {alias}{body}"
+
+
+def _format(source: str) -> str:
+    gofmt = shutil.which("gofmt")
+    if not gofmt:
+        raise SystemExit("Go SDK generation needs gofmt on PATH (install Go)")
+    return subprocess.run(
+        [gofmt], input=source, text=True, stdout=subprocess.PIPE, check=True
+    ).stdout
+
+
+def build_source() -> str:
+    from server.operations.registry import ALL_OPERATIONS
+
+    bindings: list[tuple[str, str, type[BaseModel], JsonSchemaMode]] = []
+    for op in sorted(ALL_OPERATIONS, key=lambda item: item.name):
+        bindings.extend(
+            (
+                (op.name, "Input", op.input_model, "validation"),
+                (op.name, "Output", op.output_model, "serialization"),
+            )
+        )
+    models = sorted(
+        {(model, mode) for _, _, model, mode in bindings},
+        key=lambda pair: (pair[0].__module__, pair[0].__name__, pair[1]),
+    )
+    roots, schema = models_json_schema(models, schema_generator=WireSchema)
+    definitions = schema["$defs"]
+    responses = _http_responses(
+        definitions,
+        {_ref_key(roots[m, mode]["$ref"]) for m, mode in models if mode == "serialization"},
+        {_ref_key(roots[m, mode]["$ref"]) for m, mode in models if mode == "validation"},
+    )
+    public = {}
+    op_types = []
+    for op, suffix, model, mode in bindings:
+        name = f"{_name(op)}{suffix}"
+        key = _ref_key(roots[model, mode]["$ref"])
+        if mode == "serialization":
+            key = responses[key]
+        if name in public:
+            raise ValueError(f"duplicate Go op type {name} for {op}")
+        public[name] = key
+        op_types.append((name, key, op, suffix))
+
+    emitter = Emitter(definitions, public)
+    descriptions = {
+        name: f"{name} is the {'request to' if suffix == 'Input' else 'response from'} {op}."
+        for name, _, op, suffix in op_types
+    }
+    decls = {
+        emitter.names[key]: emitter.declaration(key, value) for key, value in definitions.items()
+    }
+    for name, key, _, _ in op_types:
+        if name != emitter.names[key]:
+            decls[name] = f"type {name} = {emitter.names[key]}"
+
+    # A bound, static default or enum can change without changing the Go field type.
+    digest = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+    parts = [
+        "// Code generated by scripts/codegen/sdk_go_gen.py; DO NOT EDIT.\n"
+        f"// Registry model schema SHA-256: {digest}\n\n"
+        "// Package wire contains the Go requests and responses for Loom operations.\n"
+        "package wire"
+    ]
+    if any(_RAW in declaration for declaration in decls.values()):
+        parts.append('import "encoding/json"')
+    for name, declaration in sorted(decls.items()):
+        desc = descriptions.get(name, f"{name} is a model used by Loom operations.")
+        parts.append(f"// {desc}\n{declaration}")
+    return "\n\n".join(parts) + "\n"
+
+
+def build() -> str:
+    return _format(build_source())
+
+
+if __name__ == "__main__":
+    sys.exit(generator_main(__doc__, TARGET, build, None))

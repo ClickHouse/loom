@@ -1,0 +1,91 @@
+import re
+
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic.json_schema import models_json_schema
+
+from scripts.codegen.sdk_go_gen import WireSchema, build_source
+from server.memory.api.models_crud import MemoryGetOutput
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.tracker.api.models import TrackerSimilarInput
+from server.transport.arg_check import response_body
+
+
+class _NestedOutput(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    amount: int = Field(serialization_alias="wire_amount")
+
+    @field_serializer("amount", when_used="json")
+    def _amount_text(self, value: int) -> str:
+        return str(value)
+
+
+class _DirectionalModel(BaseModel):
+    value: int = Field(validation_alias="accepted", serialization_alias="unused")
+    nested: _NestedOutput
+
+
+def test_schema_follows_http_input_and_output_aliases() -> None:
+    roots, schema = models_json_schema(
+        [(_DirectionalModel, "validation"), (_DirectionalModel, "serialization")],
+        schema_generator=WireSchema,
+    )
+    model = _DirectionalModel.model_validate({"accepted": 1, "nested": {"amount": 2}})
+    defs = schema["$defs"]
+    request = defs[roots[_DirectionalModel, "validation"]["$ref"].split("/")[-1]]
+    response = defs[roots[_DirectionalModel, "serialization"]["$ref"].split("/")[-1]]
+    nested = defs[response["properties"]["nested"]["$ref"].split("/")[-1]]
+
+    assert request["required"] == ["accepted", "nested"]
+    dumped = model.model_dump(mode="json")
+    assert response["properties"].keys() == dumped.keys()
+    assert nested["properties"].keys() == dumped["nested"].keys()
+    assert nested["properties"]["wire_amount"]["type"] == "string"
+
+
+def test_projected_output_keeps_declared_fields_that_may_be_absent() -> None:
+    roots, schema = models_json_schema(
+        [(MemoryGetOutput, "serialization")], schema_generator=WireSchema
+    )
+    name = roots[MemoryGetOutput, "serialization"]["$ref"].split("/")[-1]
+    output = schema["$defs"][name]
+
+    assert output["properties"]["found"]["type"] == "boolean"
+    assert "memory_id" in output["properties"]
+    assert "memory_id" not in output.get("required", [])
+
+
+def test_generated_response_retains_http_argument_feedback() -> None:
+    body = response_body(
+        OPERATIONS_BY_NAME["memory.get"],
+        {"memory_keey": "key"},
+        MemoryGetOutput(found=False),
+    )
+    assert body["ignored_args"] == ["memory_keey"]
+    assert body["did_you_mean"] == {"memory_keey": "memory_key"}
+
+    generated = build_source()
+    output = generated.split("type MemoryGetOutput struct {", 1)[1].split("\n}", 1)[0]
+    for key in ("ignored_args", "did_you_mean"):
+        assert f'json:"{key},omitempty"' in output
+    row = generated.split("type MemoryBulkGetOutput struct {", 1)[1].split("\n}", 1)[0]
+    nested = re.search(r'map\[string\](\w+) `json:"results', row)
+    assert nested is not None, row
+    row_fields = generated.split(f"type {nested[1]} struct {{", 1)[1].split("\n}", 1)[0]
+    assert 'json:"did_you_mean' not in row_fields
+
+
+def test_static_factory_default_change_changes_generated_bytes(monkeypatch) -> None:
+    before = build_source()
+    field = TrackerSimilarInput.model_fields["kinds"]
+    request = {"org": "org", "namespace": "ns", "text": "a report"}
+    assert TrackerSimilarInput.model_validate(request).kinds == ["issue", "pr"]
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(field, "default_factory", lambda: ["issue"])
+            TrackerSimilarInput.model_rebuild(force=True)
+            assert TrackerSimilarInput.model_validate(request).kinds == ["issue"]
+            after = build_source()
+    finally:
+        TrackerSimilarInput.model_rebuild(force=True)
+    assert before != after
