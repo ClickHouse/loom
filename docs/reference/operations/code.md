@@ -1832,7 +1832,7 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `trace` | `str` | required | The stack trace or backtrace text; qualified `a::b` names and C/C++ `dir/file.cpp:N` locations are read as frames (`std::`, `boost::`, `absl::`, `__*` frames skipped). |
+| `trace` | `str` | required | The stack trace or backtrace text; qualified `a::b` names, C/C++ `dir/file.cpp:N` locations and Python `File "dir/file.py", line N, in name` frames are read as frames (`std::`, `boost::`, `absl::`, `__*` frames skipped). |
 | `max_frames` | `int` | `15` | Resolve at most this many distinct frames, in trace order (1..40). |
 | `token_budget` | `int` | `0` | Estimated-token cap on definitions; 0 (default) is unlimited. |
 

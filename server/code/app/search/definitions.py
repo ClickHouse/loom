@@ -1,6 +1,8 @@
-"""The definition leg: the definitions of the first name a query spells out as code,
-read from the symbol table and served directly after the first unit of the ranking.
-The lexical leg scores a chunk that defines a name like any chunk that calls it."""
+"""The definition leg: the definitions a query names, served directly after the first
+unit of the ranking. They are the functions of the innermost stack frames of a pasted
+Python traceback, read by file and name, and the definitions of the first name the
+rest of the query spells out as code, read from the symbol table. The lexical leg
+scores a chunk that defines a name like any chunk that calls it."""
 
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ from typing import Any
 
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
+from server.code.app.symbol.trace import _parse_trace_frames, text_outside_python_traces
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
@@ -24,6 +27,21 @@ _SYMBOLS_PER_NAME = 32
 # definition served takes one place after the first unit. The value is a judgement: no
 # measurement separates it from one or two.
 _MAX_DEFINITIONS_PER_NAME = 3  # not a setting: what an ambiguous name is, not a capacity
+# The places after the first unit, shared by the frames and the name: they come out of
+# the page the ranking fills.
+_MAX_PLACES = _MAX_DEFINITIONS_PER_NAME
+# A traceback is printed outermost frame first and the fix is most often in its last
+# frames inside the repository: 32% of the innermost ones name a definition the fix
+# changes, 14% of the next, under 9% of any deeper one (141 bug reports with such a frame).
+_MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
+# Frames read from one query, and the innermost ones of a traceback that are looked up.
+_MAX_FRAMES = 64  # not a setting: a bound on one query's reads
+_FRAMES_PER_TRACE = 8
+# Directories of a frame's path tried as the indexed path: an installed copy prints
+# `…/site-packages/pkg/mod.py` for the repository's `pkg/mod.py`, `src/pkg/mod.py` or
+# `lib/pkg/mod.py`.
+_MAX_PATH_PARTS = 8
+_SOURCE_ROOTS = ("", "src/", "lib/")
 
 
 def named_definitions(
@@ -76,6 +94,130 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
     ]
 
 
+def _frame_paths(path: str) -> list[str]:
+    """The indexed paths a frame's file may have, longest first: each tail of at least
+    two parts of the printed path, as written or under a source root."""
+    parts = [part for part in re.split(r"[\\/]", path) if part]
+    tails = ["/".join(parts[-n:]) for n in range(min(len(parts), _MAX_PATH_PARTS), 1, -1)]
+    return [root + tail for tail in tails for root in _SOURCE_ROOTS]
+
+
+def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
+    """The Python tracebacks of `query`, each as its innermost frames from the innermost
+    out, and the query without their lines. A frame of module level, a lambda or a
+    comprehension names no definition."""
+    frames = _parse_trace_frames(query, _MAX_FRAMES)
+    by_trace: dict[int, list[dict[str, Any]]] = {}
+    for f in frames:
+        if f["kind"] == "function" and not f["function"].startswith("<"):
+            by_trace.setdefault(f["trace"], []).append(f)
+    traces = [trace[::-1][:_FRAMES_PER_TRACE] for trace in by_trace.values()]
+    return traces, text_outside_python_traces(query, frames)
+
+
+def frame_definitions(
+    traces: list[list[dict[str, Any]]], chunks: list[dict[str, Any]], *, asks_tests: bool
+) -> list[dict[str, Any]]:
+    """The chunks of the first `_MAX_FRAME_DEFINITIONS` definitions the frames of one
+    traceback name, innermost frame first: the first of `traces` with a frame inside
+    the repository, since a later traceback of a chained exception is raised while
+    the first is handled. A frame names the function of its name in its file, on the
+    longest indexed path its printed path ends with. Where the file defines the name
+    more than once, the class the frame prints decides, then the source line printed
+    under it, then its line number when one definition holds it: the number is of the
+    reporter's version, so it never decides alone and such a frame is dropped. The
+    path gate is the name lookup's."""
+    by_def: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in chunks:
+        path = str(row["path"])
+        if asks_tests or not _noise_path(path):
+            by_def.setdefault((path, str(row["scope"])), []).append(row)
+    for trace in traces:
+        found: dict[tuple[str, str], dict[str, Any]] = {}
+        for frame in trace:
+            name = tuple(frame["function"].split("."))
+            path = next(
+                (p for p in _frame_paths(frame["path"]) if any(d[0] == p for d in by_def)), ""
+            )
+            named = [
+                d for d in by_def if d[0] == path and tuple(d[1].split("::")[-len(name) :]) == name
+            ]
+            if len(named) > 1 and frame["code"]:
+                named = [
+                    d for d in named if any(frame["code"] in str(r["content"]) for r in by_def[d])
+                ] or named
+            if len(named) > 1:
+                named = [
+                    d
+                    for d in named
+                    if int(by_def[d][0]["start_line"])
+                    <= frame["line"]
+                    <= int(by_def[d][-1]["end_line"])
+                ]
+            if len(named) == 1:
+                found.setdefault(named[0], by_def[named[0]][0])
+        if found:
+            return list(found.values())[:_MAX_FRAME_DEFINITIONS]
+    return []
+
+
+async def _frame_leg(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    traces: list[list[dict[str, Any]]],
+    *,
+    asks_tests: bool,
+    path_prefix: str,
+    scope: SearchScope | None,
+) -> list[dict[str, Any]]:
+    """The chunks the frames of `traces` name under `path_prefix`: one keyed read."""
+    frames = [frame for trace in traces for frame in trace]
+    chunks = await repo.function_chunks_in_files(
+        org,
+        ns,
+        model,
+        [p for f in frames for p in _frame_paths(f["path"]) if p.startswith(path_prefix)],
+        [f["function"].rpartition(".")[2] for f in frames],
+        scope=scope,
+    )
+    return frame_definitions(traces, chunks, asks_tests=asks_tests)
+
+
+async def _name_leg(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    names: list[tuple[str, ...]],
+    *,
+    asks_tests: bool,
+    path_prefix: str,
+    scope: SearchScope | None,
+) -> list[dict[str, Any]]:
+    """The chunks that define the first of `names` that has one (a field or a constant
+    has a symbol row and no chunk of its own). One name, because the order of mention
+    ranks nothing and each definition takes a place from the legs' answers. Two keyed
+    reads; `scope` filters the chunks after the names are counted."""
+    if not names:
+        return []
+    symbols = await repo.symbols_named(
+        org,
+        ns,
+        sorted({name[-1] for name in names}),
+        qualified=sorted({".".join(name) for name in names if len(name) > 1}),
+        per_name=_SYMBOLS_PER_NAME,
+    )
+    wanted = named_definitions(names, symbols, path_prefix=path_prefix, asks_tests=asks_tests)
+    found = await repo.definition_chunks(
+        org, ns, model, [d for name in wanted for d in name], scope=scope
+    )
+    chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
+    hits = ([chunk[d] for d in name if d in chunk] for name in wanted)
+    return next((hit for hit in hits if hit), [])
+
+
 async def _definition_leg(
     repo: CodeRepo,
     org: str,
@@ -88,39 +230,52 @@ async def _definition_leg(
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
-    """The definition leg: the chunks that define the first name `query` spells out
-    that has one (a field or a constant has a symbol row and no chunk of its own). One
-    name, because the order of mention ranks nothing and each definition takes a place
-    from the legs' answers. Two keyed reads, no embedding; `scope` is the constraint's
-    predicate, None when unconstrained, and filters the chunks after the names are
-    counted."""
-    names = spelled_names(query, _MAX_NAMES) if run else []
-    if not names:
+    """The definition leg: the chunks of the definitions `query` names, at most
+    `_MAX_PLACES`. The frames of a pasted traceback come first, then the first name
+    spelled out as code that has a definition; the name is read outside the traceback,
+    whose first code-shaped name is its outermost frame. Keyed reads, no embedding;
+    `scope` is the constraint's predicate, None when unconstrained."""
+    if not run:
         return []
-    rows: list[dict[str, Any]] = []
+    traces, prose = _traces(query)
+    names = spelled_names(prose, _MAX_NAMES)
+    if not names and not traces:
+        return []
+    frames: list[dict[str, Any]] = []
+    named: list[dict[str, Any]] = []
+    asks_tests = asks_for_tests(query)
     with code_span("search.definition_leg") as sp:
         try:
-            symbols = await repo.symbols_named(
+            if traces:
+                frames = await _frame_leg(
+                    repo,
+                    org,
+                    ns,
+                    model,
+                    traces,
+                    asks_tests=asks_tests,
+                    path_prefix=path_prefix,
+                    scope=scope,
+                )
+            named = await _name_leg(
+                repo,
                 org,
                 ns,
-                sorted({name[-1] for name in names}),
-                qualified=sorted({".".join(name) for name in names if len(name) > 1}),
-                per_name=_SYMBOLS_PER_NAME,
+                model,
+                names,
+                asks_tests=asks_tests,
+                path_prefix=path_prefix,
+                scope=scope,
             )
-            wanted = named_definitions(
-                names, symbols, path_prefix=path_prefix, asks_tests=asks_for_tests(query)
-            )
-            found = await repo.definition_chunks(
-                org, ns, model, [d for name in wanted for d in name], scope=scope
-            )
-            chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
-            hits = ([chunk[d] for d in name if d in chunk] for name in wanted)
-            rows = next((hit for hit in hits if hit), [])
         except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
             logger.warning("code.search definition leg failed: %s", e)
+        seen = {str(row["chunk_id"]) for row in frames}
+        rows = (frames + [row for row in named if str(row["chunk_id"]) not in seen])[:_MAX_PLACES]
         span_attrs(sp, results=len(rows))
-    if rows:
-        work["named_definitions"] = len(rows)
+    if frames:
+        work["frame_definitions"] = len(frames)
+    if len(rows) > len(frames):
+        work["named_definitions"] = len(rows) - len(frames)
     return rows
 
 

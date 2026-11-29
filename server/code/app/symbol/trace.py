@@ -40,12 +40,75 @@ _TRACE_FILELINE_RE = re.compile(
 )
 
 
+# A Python frame as the interpreter, a notebook and a test runner print it: a file, its
+# line where printed, and the function. A notebook prints the line under the frame, on
+# the row its arrow marks. Each is read from the start of a line, so a line costs one pass.
+# At least one directory, read once: a file name holds no separator.
+_PY_PATH = r"(?:[A-Za-z]:)?(?:[\w.+~-]*+[\\/])++[\w.+-]+\.py"
+_PY_FRAME_RES = (
+    re.compile(r'\s*File "([^"\n]+\.py)", line (\d+), in ([\w.<>]+)'),
+    re.compile(r"\s*File (\S+\.py):(\d+), in ([\w.<>]+)"),
+    re.compile(rf"\s*({_PY_PATH}):(\d+): in ([\w.<>]+)"),
+    re.compile(rf"\s*({_PY_PATH})() in ([\w.<>]+)\("),
+)
+_PY_TRACE_HEAD = "Traceback (most recent call last)"
+_PY_ARROW_RE = re.compile(r"\s*-+>\s*(\d+)\s(.*)")
+_PY_CONTEXT_RE = re.compile(r"\s*(?:-+>\s*)?\d+(?:\s|$)|\s*[~^]+\s*$")
+_PY_RAISED_RE = re.compile(r"[A-Za-z_][\w.]*(?:Error|Exception|Warning)\b")
+
+
+def _python_frame(lines: list[str], at: int, trace: int) -> dict[str, Any] | None:
+    """The Python frame printed on line `at`, with the source line printed under it and
+    the last line it takes. None for a line that is no frame. A frame of module level,
+    a lambda or a comprehension prints `<module>`, `<lambda>` or `<listcomp>`."""
+    if ".py" not in lines[at]:
+        return None
+    found = next((m for m in (rx.match(lines[at]) for rx in _PY_FRAME_RES) if m), None)
+    if found is None:
+        return None
+    line, code, end = int(found.group(2) or 0), "", at
+    for below in lines[at + 1 : at + 16]:
+        arrow = _PY_ARROW_RE.match(below)
+        if arrow:
+            line, code = line or int(arrow.group(1)), arrow.group(2).strip()
+        elif _PY_CONTEXT_RE.match(below):
+            pass  # a numbered source line of a notebook, or the interpreter's `^^^` marks
+        elif end == at and below[:1].isspace() and below.strip():
+            code = below.strip()  # the interpreter prints the line itself, indented
+        else:
+            break
+        end += 1
+    path, function = found.group(1), found.group(3)
+    return {
+        "frame": f"{path}:{line} in {function}",
+        "kind": "function",
+        "path": path,
+        "line": line,
+        "function": function,
+        "code": code,
+        "trace": trace,
+        "lines": (at, end),
+    }
+
+
 def _parse_trace_frames(trace: str, max_frames: int) -> list[dict[str, Any]]:
-    """Ordered, deduped frames: {'frame', 'kind': 'symbol'|'file'}. Trace
-    order is preserved — it IS the diagnostic artifact."""
+    """Ordered, deduped frames: {'frame', 'kind': 'symbol'|'file'|'function'}. Trace
+    order is preserved — it IS the diagnostic artifact. A Python frame ('function')
+    carries its file, its function, the source line printed under it and the count of
+    traceback headers above it, which is the same for the frames of one traceback."""
     frames: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for line in trace.splitlines():
+    lines = trace.splitlines()
+    python_trace, python_until = 0, -1
+    for at, line in enumerate(lines):
+        if _PY_TRACE_HEAD in line:
+            python_trace += 1
+        python = _python_frame(lines, at, python_trace) if at > python_until else None
+        if python is not None:
+            python_until = python["lines"][1]
+            if python["frame"] not in seen:
+                seen.add(python["frame"])
+                frames.append(python)
         for m in _TRACE_SYMBOL_RE.finditer(line):
             name = m.group(1)
             # skip stdlib / abseil / boost frames: they resolve to nothing and pad the
@@ -66,6 +129,29 @@ def _parse_trace_frames(trace: str, max_frames: int) -> list[dict[str, Any]]:
         if len(frames) >= max_frames:
             break
     return frames[:max_frames]
+
+
+def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
+    """`text` without the lines of its Python tracebacks: each header, each frame with
+    the source printed under it, and the exception line that closes a traceback. `text`
+    itself when `frames` holds no Python frame."""
+    taken: set[int] = set()
+    lines = text.splitlines()
+    for f in frames:
+        if f["kind"] != "function":
+            continue
+        first, last = f["lines"]
+        taken.update(range(first, last + 1))
+        closing = next(
+            (n for n in range(last + 1, min(last + 4, len(lines))) if lines[n].strip()), -1
+        )
+        if closing >= 0 and _PY_RAISED_RE.match(lines[closing]):
+            taken.add(closing)
+    if not taken:
+        return text
+    return "\n".join(
+        line for n, line in enumerate(lines) if n not in taken and _PY_TRACE_HEAD not in line
+    )
 
 
 async def handle_code_trace(input: CodeTraceInput) -> CodeTraceOutput:
@@ -127,7 +213,7 @@ async def handle_code_trace(input: CodeTraceInput) -> CodeTraceOutput:
 async def _resolve_frame(
     repo: CodeRepo, org: str, ns: str, f: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """The definition one frame names: a symbol frame by name, a bare `file:line` by the
+    """The definition one frame names: a symbol frame by name, a `file:line` by the
     innermost symbol enclosing the line, compiler tier first. None when nothing matches."""
     if f["kind"] == "symbol":
         rows = await repo.symbols_by_name(org, ns, f["frame"], limit=5)
@@ -140,8 +226,11 @@ async def _resolve_frame(
     path = f["path"]
     if "src/" in path and not path.startswith("src/"):
         path = "src/" + path.split("src/", 1)[1]
+    # A Python frame prints its function: only a definition of that name holds its line.
+    name = f["function"].rpartition(".")[2] if f["kind"] == "function" else ""
     for tier in ("scip", "treesitter"):
-        hit = _innermost(await repo.live_symbols_for_path(org, ns, path, tier), f["line"])
+        rows = await repo.live_symbols_for_path(org, ns, path, tier)
+        hit = _innermost([r for r in rows if not name or str(r["name"]) == name], f["line"])
         if hit is not None:
             return hit
     return None

@@ -284,3 +284,87 @@ def test_overlapping_hunks_cost_one_walk_of_the_file() -> None:
     # a hunk whose lines sit in no definition does not hide behind the others
     gap = Hunk("", ((41, 50),), (Insertion(45),))
     assert _touched_rows_for_diff(rows, {"pkg/m.py": [gap] * 3})[2] == 11
+
+
+# ---- Python frames --------------------------------------------------------------------
+
+_PY_TRACE = """\
+It fails on save:
+
+Traceback (most recent call last):
+  File "/home/me/app.py", line 3, in <module>
+    run()
+  File "/venv/lib/python3.11/site-packages/pkg/models/query.py", line 88, in combine
+    return self._merge(other)
+           ^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.11/site-packages/pkg/models/query.py", line 120, in _merge
+    raise ValueError("cannot merge")
+ValueError: cannot merge
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/venv/lib/python3.11/site-packages/pkg/api.py", line 12, in send
+    return call()
+RuntimeError: gave up
+
+What should `Query.combine` do here?
+"""
+
+_NOTEBOOK_TRACE = """\
+AttributeError                            Traceback (most recent call last)
+File ~/env/lib/site-packages/pkg/figure.py:340, in Figure.draw(self, renderer)
+    338 for ax in self.axes:
+    339     pass
+--> 340 ax.apply_aspect(locator(ax, None))
+
+C:\\Users\\me\\env\\lib\\site-packages\\pkg\\locator.py in __call__(self, ax, renderer)
+     71 def __call__(self, ax, renderer):
+---> 73     bbox = self.get_window_extent(renderer)
+
+AttributeError: 'NoneType' object has no attribute '_get_renderer'
+"""
+
+
+def _python(trace: str) -> list[dict]:
+    return [f for f in _parse_trace_frames(trace, 40) if f["kind"] == "function"]
+
+
+def test_python_frames_carry_file_function_line_and_printed_source() -> None:
+    frames = _python(_PY_TRACE)
+    # in the order printed, with the traceback each is in
+    assert [(f["function"], f["line"], f["code"], f["trace"]) for f in frames] == [
+        ("<module>", 3, "run()", 1),
+        ("combine", 88, "return self._merge(other)", 1),
+        ("_merge", 120, 'raise ValueError("cannot merge")', 1),
+        ("send", 12, "return call()", 2),
+    ]
+    assert frames[1]["path"] == "/venv/lib/python3.11/site-packages/pkg/models/query.py"
+    # the notebook forms: the class a frame prints, and the line its arrow marks
+    assert [(f["function"], f["line"], f["code"]) for f in _python(_NOTEBOOK_TRACE)] == [
+        ("Figure.draw", 340, "ax.apply_aspect(locator(ax, None))"),
+        ("__call__", 73, "bbox = self.get_window_extent(renderer)"),
+    ]
+    # a test runner's short form
+    assert [
+        f["frame"] for f in _python("pkg/tests/test_q.py:41: in test_merge\n    q.merge()")
+    ] == ["pkg/tests/test_q.py:41 in test_merge"]
+    # prose that mentions a file is no frame
+    assert _python("see pkg/models/query.py in the combine() docs, and File menus") == []
+
+
+def test_the_text_outside_python_tracebacks_keeps_the_prose_only() -> None:
+    from server.code.app.symbol.trace import text_outside_python_traces
+
+    left = text_outside_python_traces(_PY_TRACE, _parse_trace_frames(_PY_TRACE, 40))
+    assert left.splitlines() == [
+        "It fails on save:",
+        "",
+        "",
+        "During handling of the above exception, another exception occurred:",
+        "",
+        "",
+        "What should `Query.combine` do here?",
+    ]
+    plain = "DB::A::f() failed at src/A.cpp:12"
+    assert text_outside_python_traces(plain, _parse_trace_frames(plain, 40)) is plain

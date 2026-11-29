@@ -1,6 +1,8 @@
 """code.search definition leg: the names a query spells out as code are read from the
 symbol table, and the chunks that define the first one are served directly after the
-first unit of the ranking, never above it. A plain word is never looked up, an owner is
+first unit of the ranking, never above it. The innermost frames of a pasted Python
+traceback are read by file and name and served there first, and the name is then read
+outside the traceback. A plain word is never looked up, an owner is
 kept as written, an ambiguous name is dropped, and the fusion, every stage that orders
 the ranking and the confidence of the other units are those of the same search without
 the leg."""
@@ -17,8 +19,11 @@ from server.code.app import search as cs
 from server.code.app.search.definitions import (
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
+    _frame_paths,
     _held_definitions,
     _place_definitions,
+    _traces,
+    frame_definitions,
     named_definitions,
 )
 from server.code.domain.idents import spelled_names
@@ -422,6 +427,185 @@ async def test_a_definition_both_tiers_record_counts_once() -> None:
 
 def _row(cid: str, **extra: Any) -> dict[str, Any]:
     return {"chunk_id": cid, "path": f"src/{cid}.cpp", **extra}
+
+
+# ---- the frames of a pasted traceback ------------------------------------------------
+
+_REPORT = """\
+combine() drops the alias
+
+Traceback (most recent call last):
+  File "/home/me/app.py", line 3, in <module>
+    run()
+  File "/venv/lib/python3.11/site-packages/pkg/api.py", line 12, in send
+    return query.combine(other)
+  File "/venv/lib/python3.11/site-packages/pkg/query.py", line 88, in combine
+    return self._merge(other)
+  File "/venv/lib/python3.11/site-packages/pkg/query.py", line 120, in _merge
+    raise ValueError("cannot merge")
+  File "/usr/lib/python3.11/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value)
+ValueError: cannot merge
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/venv/lib/python3.11/site-packages/pkg/tree.py", line 7, in add
+    raise
+"""
+
+
+def _fn(path: str, scope: str, start: int, end: int, content: str = "") -> dict[str, Any]:
+    return {
+        "chunk_id": f"{path}:{scope}:{start}",
+        "path": path,
+        "scope": scope,
+        "start_line": start,
+        "end_line": end,
+        "content": content,
+    }
+
+
+_CHUNKS = [
+    _fn("src/pkg/api.py", "pkg.api::send", 10, 14),
+    _fn("src/pkg/query.py", "pkg.query::Query::combine", 60, 70, "return self._merge(other)"),
+    _fn("src/pkg/query.py", "pkg.query::RawQuery::combine", 80, 95, "return rhs"),
+    _fn("src/pkg/query.py", "pkg.query::Query::_merge", 100, 110),
+    _fn("src/pkg/query.py", "pkg.query::Query::_merge", 111, 130),  # a long function's second chunk
+    _fn("src/pkg/tree.py", "pkg.tree::Node::add", 1, 9),
+]
+
+
+def _framed(report: str, chunks: list[dict[str, Any]], **kw: Any) -> list[str]:
+    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=kw.get("asks_tests", False))
+    return [row["chunk_id"] for row in rows]
+
+
+def test_a_frame_path_is_tried_as_each_tail_under_each_source_root() -> None:
+    assert _frame_paths("/venv/site-packages/pkg/query.py") == [
+        "venv/site-packages/pkg/query.py",
+        "src/venv/site-packages/pkg/query.py",
+        "lib/venv/site-packages/pkg/query.py",
+        "site-packages/pkg/query.py",
+        "src/site-packages/pkg/query.py",
+        "lib/site-packages/pkg/query.py",
+        "pkg/query.py",
+        "src/pkg/query.py",
+        "lib/pkg/query.py",
+    ]
+    # a Windows path, and a bare file name, which says nothing about where it is
+    assert _frame_paths("C:\\env\\pkg\\query.py")[-3:] == [
+        "pkg/query.py",
+        "src/pkg/query.py",
+        "lib/pkg/query.py",
+    ]
+    assert _frame_paths("query.py") == []
+
+
+def test_the_innermost_two_frames_inside_the_repository_of_the_first_traceback_are_served() -> None:
+    traces, prose = _traces(_REPORT)
+    # innermost first, the module-level frame left out
+    assert [[f["function"] for f in trace] for trace in traces] == [
+        ["raw_decode", "_merge", "combine", "send"],
+        ["add"],
+    ]
+    # the frame outside the repository is passed over; the first chunk of a function
+    # stands for it; the frame's source line picks one of the file's two `combine`
+    assert _framed(_REPORT, _CHUNKS) == [
+        "src/pkg/query.py:pkg.query::Query::_merge:100",
+        "src/pkg/query.py:pkg.query::Query::combine:60",
+    ]
+    # the name lookup reads the report without its tracebacks
+    assert "site-packages" not in prose and "ValueError" not in prose
+    assert prose.startswith("combine() drops the alias")
+    # a later traceback is read only when the first names nothing in the repository
+    assert _framed(_REPORT, [_CHUNKS[-1]]) == ["src/pkg/tree.py:pkg.tree::Node::add:1"]
+    assert _framed(_REPORT, []) == []
+
+
+def test_a_name_the_file_defines_twice_needs_the_class_the_source_line_or_the_line_number() -> None:
+    two = [
+        _fn("pkg/query.py", "pkg.query::Query::combine", 60, 70, "return lhs"),
+        _fn("pkg/query.py", "pkg.query::RawQuery::combine", 80, 95, "return rhs"),
+    ]
+    frame = 'File "/venv/site-packages/pkg/query.py", line {line}, in {name}\n    {code}\n'
+
+    def served(line: int, name: str, code: str) -> list[str]:
+        report = frame.format(line=line, name=name, code=code)
+        return [
+            row["scope"] for row in frame_definitions(_traces(report)[0], two, asks_tests=False)
+        ]
+
+    # the class a notebook prints with the function
+    assert served(1, "RawQuery.combine", "x") == ["pkg.query::RawQuery::combine"]
+    # the source line printed under the frame, whatever the line number says
+    assert served(65, "combine", "return rhs") == ["pkg.query::RawQuery::combine"]
+    # the line number, when one of the definitions holds it
+    assert served(65, "combine", "x") == ["pkg.query::Query::combine"]
+    # a number in neither is the reporter's version: the frame names nothing
+    assert served(300, "combine", "x") == []
+
+
+def test_a_frame_on_a_test_path_is_served_only_when_the_query_asks_for_tests() -> None:
+    report = 'File "/repo/tests/test_query.py", line 4, in test_combine\n    q.combine()\n'
+    chunks = [_fn("tests/test_query.py", "tests.test_query::test_combine", 1, 9)]
+    assert _framed(report, chunks) == []
+    assert _framed(report, chunks, asks_tests=True) == [
+        "tests/test_query.py:tests.test_query::test_combine:1"
+    ]
+
+
+class _Framed(_Named):
+    """The leg's reads for `_REPORT`: its frames' chunks and the symbols of `_SYMBOLS`."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.names: list[str] = []
+
+    async def function_chunks_in_files(self, org, ns, model, paths, names, *, scope):
+        self.paths, self.names = paths, names
+        return _CHUNKS
+
+    async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        self.spelled = names
+        return await super().symbols_named(org, ns, names, qualified=qualified, per_name=per_name)
+
+    async def definition_chunks(self, org, ns, model, definitions, *, scope):
+        return [
+            {"chunk_id": f"{path}:{name}", "path": path, "scope": name}
+            for path, name in definitions
+        ]
+
+
+def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> None:
+    from server.code.app.search.definitions import _definition_leg
+
+    repo, work = _Framed(), {}
+    rows = asyncio.run(
+        _definition_leg(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            "m",
+            query=_REPORT,
+            run=True,
+            work=work,
+            path_prefix="",
+            scope=None,
+        )
+    )
+    # two frames, then the first definition of the name the prose spells: three places
+    assert [row["scope"] for row in rows] == [
+        "pkg.query::Query::_merge",
+        "pkg.query::Query::combine",
+        "pkg.query::Query::combine",
+    ]
+    assert work == {"frame_definitions": 2, "named_definitions": 1}
+    # the frames are read by the tails of their paths and their bare names
+    assert "src/pkg/query.py" in repo.paths and "pkg/api.py" in repo.paths
+    assert set(repo.names) == {"raw_decode", "_merge", "combine", "send", "add"}
+    # the name is read from the prose: no frame function, no exception class
+    assert repo.spelled == ["combine"]
 
 
 def _unit(cid: str, score: float) -> CodeUnit:
