@@ -1,12 +1,13 @@
 """Write Loom's memory, code and status skills as bundles a person installs without the plugin.
 
 A client that reaches Loom only through its MCP server or HTTP API (a chat
-client, an agent with no Loom plugin) gets none of the plugin's skills. Each
-bundle under `integrations/standalone-skills/skills/` is one of them in the
-Agent Skills format: the plugin's text made portable
+client, an agent with no Loom plugin) gets none of the plugin's skills. The
+directories `skills/loom-memory/`, `skills/loom-code/` and `skills/loom-status/`
+are those skills in the Agent Skills format: the plugin's text made portable
 (`scripts/codegen/portable_skills.py`), a description short enough for a chat
-client's upload, and the Loom version it was written from with the instruction
-to compare it with the server's. A release attaches them as zips.
+client's upload, and the Loom version the copy was written from with what to
+do when the server's is newer. `skills/loom/`, the guide the server serves, is
+not generated. A release attaches the three as zips.
 
     python scripts/codegen/standalone_skills.py                 # write the bundles
     python scripts/codegen/standalone_skills.py --check         # exit 1 when one is stale (CI)
@@ -14,7 +15,7 @@ to compare it with the server's. A release attaches them as zips.
     python scripts/codegen/standalone_skills.py --check --zip DIR   # DIR holds exactly those zips
 
 A zip holds a skill's directory at its root, as a chat client's upload expects;
-`loom-skills.zip` holds all three, to unpack into a personal skills directory.
+`loom-skills.zip` holds all three, to unpack into a skills folder.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from scripts.codegen.common import write_atomic  # noqa: E402
 from scripts.codegen.portable_skills import SKILLS, portable  # noqa: E402
 from scripts.release import prepare  # noqa: E402
 
-TARGET = ROOT / "integrations" / "standalone-skills" / "skills"
+TARGET = ROOT / "skills"
 COMMAND = "python scripts/codegen/standalone_skills.py"
 ALL_ZIP = "loom-skills.zip"
 # A chat client's upload refuses a description over 200 characters, and every
@@ -57,16 +58,14 @@ DESCRIPTIONS = {
         "is current. Names one cause."
     ),
 }
-# The line `scripts/release/prepare.py` bumps, then what to do about an older copy.
+# The line `scripts/release/prepare.py` bumps, then what an older copy does.
 VERSION_LINE = "Loom version of this copy: {version}"
 STALE_NOTE = """\
-This copy does not update itself. The server's `version` is in the
-`mentor.guide` reply (`loom_op {op: "mentor.guide"}`; over HTTP,
-`GET /v1/health`). Read it when a call this file names is refused as unknown
-or answers `ignored_args`, or when the user asks whether this skill is
-current. When the server's is newer, tell the user this copy is older than
-the server, and follow the server's guide (that reply's `text`) and
-`loom_op {op: "help"}` where they differ from this file.
+When a call this file names is refused as unknown or answers `ignored_args`,
+or the user asks whether this skill is current, read the server's `version`
+(`loom_op {op: "mentor.guide"}`; over HTTP, `GET /v1/health`): if it is
+newer, say this copy is older and follow the server's guide (that reply's
+`text`) and `loom_op {op: "help"}` where they differ from this file.
 """
 
 
@@ -126,10 +125,20 @@ def _shown(path: Path) -> Path:
     return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
+def _committed() -> set[str]:
+    """The files under the bundled skills' directories; `skills/loom/` is not one."""
+    return {
+        str(p.relative_to(TARGET))
+        for skill in SKILLS
+        for p in (TARGET / skill).rglob("*")
+        if p.is_file()
+    }
+
+
 def check(zip_dir: Path | None = None) -> list[str]:
     problems: list[str] = []
     want = bundles()
-    have = {str(p.relative_to(TARGET)) for p in TARGET.rglob("*") if p.is_file()}
+    have = _committed()
     for path, text in want.items():
         if path not in have:
             problems.append(f"missing: {_shown(TARGET / path)}")
@@ -150,18 +159,13 @@ def check(zip_dir: Path | None = None) -> list[str]:
 def sync() -> int:
     want = bundles()
     n = sum(write_atomic(TARGET / path, text.encode()) for path, text in want.items())
-    for p in [p for p in TARGET.rglob("*") if p.is_file()]:
-        if str(p.relative_to(TARGET)) not in want:
-            p.unlink()
-            n += 1
+    for path in _committed() - set(want):
+        (TARGET / path).unlink()
+        n += 1
     return n
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--check", action="store_true", help="exit 1 when a bundle or zip is stale")
-    ap.add_argument("--zip", type=Path, metavar="DIR", help="write (or check) the release zips")
-    args = ap.parse_args(argv)
+def _run(args: argparse.Namespace) -> int:
     if args.check:
         problems = check(args.zip)
         for p in problems:
@@ -177,8 +181,19 @@ def main(argv: list[str] | None = None) -> int:
             (args.zip / name).write_bytes(data)
         print(f"wrote {len(SKILLS) + 1} zips into {args.zip}")
         return 0
-    print(f"wrote {sync()} file(s) into {_shown(TARGET)}")
+    print(f"wrote {sync()} file(s) under {_shown(TARGET)}")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--check", action="store_true", help="exit 1 when a bundle or zip is stale")
+    ap.add_argument("--zip", type=Path, metavar="DIR", help="write (or check) the release zips")
+    try:
+        return _run(ap.parse_args(argv))
+    except ValueError as e:  # a plugin skill's text no edit in portable_skills.py covers
+        print(f"{e}\nbring EDITS in scripts/codegen/portable_skills.py up to date", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

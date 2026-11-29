@@ -10,13 +10,11 @@ metadata:
 
 Loom version of this copy: 1.3.0
 
-This copy does not update itself. The server's `version` is in the
-`mentor.guide` reply (`loom_op {op: "mentor.guide"}`; over HTTP,
-`GET /v1/health`). Read it when a call this file names is refused as unknown
-or answers `ignored_args`, or when the user asks whether this skill is
-current. When the server's is newer, tell the user this copy is older than
-the server, and follow the server's guide (that reply's `text`) and
-`loom_op {op: "help"}` where they differ from this file.
+When a call this file names is refused as unknown or answers `ignored_args`,
+or the user asks whether this skill is current, read the server's `version`
+(`loom_op {op: "mentor.guide"}`; over HTTP, `GET /v1/health`): if it is
+newer, say this copy is older and follow the server's guide (that reply's
+`text`) and `loom_op {op: "help"}` where they differ from this file.
 
 Nothing captures this session for you: a fact you do not write is not
 kept. This skill is about the facts only you can identify — a decision,

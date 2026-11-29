@@ -15,7 +15,7 @@ on a laptop, `loom up` boots one in a few minutes: [quickstart](getting-started/
 Use the Claude Code or Codex plugins for session-start context and capture, or connect any
 other MCP client with `loom install --client <name>` (see [MCP clients](features/integrations/mcp-clients.md)).
 Boot a server via the [quickstart](getting-started/quickstart.md). Cursor gets the MCP
-entry and the `loom` and `loom-code` skills (no hooks for session-start context; not yet
+entry and the `loom`, `loom-memory`, `loom-code` and `loom-status` skills (no hooks for session-start context; not yet
 tested in Cursor); transcript capture comes from the separate `sessionEnd` hook. See
 [Connect a coding agent](getting-started/connect-a-coding-agent.md) and
 [Cursor](features/integrations/cursor.md).

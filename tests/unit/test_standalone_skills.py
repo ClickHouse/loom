@@ -1,5 +1,6 @@
-"""The standalone skill bundles: generated from the plugin's skills, portable, versioned
-and attached to a release.
+"""The standalone skill bundles (`skills/loom-memory/`, `skills/loom-code/`,
+`skills/loom-status/`): generated from the plugin's skills, portable, versioned and
+attached to a release.
 
 A person installs a bundle by hand where no Loom plugin runs, so nothing corrects it
 there: it may name no hook, slash command or script, its frontmatter must pass a chat
@@ -55,6 +56,10 @@ def test_check_names_a_missing_a_changed_and_an_orphan_file(
     assert not any(tmp_path.iterdir())  # check wrote nothing
     assert mod.sync() == len(mod.bundles())
     assert mod.check() == []
+    # A directory beside the bundles (the guide, `skills/loom/`) is not the generator's.
+    (tmp_path / "loom").mkdir()
+    (tmp_path / "loom" / "SKILL.md").write_text("kept by hand\n")
+    assert mod.check() == [] and mod.sync() == 0
     (tmp_path / "loom-code" / "SKILL.md").write_text("edited by hand\n")
     (tmp_path / "loom-code" / "extra.md").write_text("x\n")
     assert mod.check() == [
@@ -64,6 +69,7 @@ def test_check_names_a_missing_a_changed_and_an_orphan_file(
     assert mod.main(["--check"]) == 1
     assert mod.sync() == 2
     assert mod.check() == [] and mod.sync() == 0
+    assert (tmp_path / "loom" / "SKILL.md").read_text() == "kept by hand\n"
 
 
 def test_an_anchor_the_source_no_longer_holds_stops_the_generator() -> None:
@@ -105,6 +111,17 @@ def test_a_plugin_only_sentence_added_to_a_source_skill_fails(tmp_path: Path, li
     assert line in str(e.value)
 
 
+def test_plugin_text_no_edit_covers_fails_the_command_in_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(skill: str) -> dict[str, str]:
+        raise ValueError(f"{skill}/SKILL.md: still plugin-only after its edits: ['a hook']")
+
+    monkeypatch.setattr(mod, "portable", refuse)
+    assert mod.main(["--check"]) == 1  # no traceback
+    assert mod.main([]) == 1
+
+
 def test_no_bundle_names_a_hook_a_slash_command_a_script_or_an_absent_skill() -> None:
     for path, text in mod.bundles().items():
         assert portable_skills.plugin_only(text) == [], path
@@ -131,20 +148,23 @@ def test_a_bundle_is_an_agent_skill_a_chat_upload_accepts(skill: str) -> None:
 @pytest.mark.parametrize("skill", portable_skills.SKILLS)
 def test_a_bundle_states_its_version_and_what_an_older_copy_does(skill: str) -> None:
     text = (mod.TARGET / skill / "SKILL.md").read_text()
-    assert f"\nLoom version of this copy: {server.__version__}\n" in text
-    assert mod.STALE_NOTE in text
+    stated = f"\nLoom version of this copy: {server.__version__}\n\n{mod.STALE_NOTE}"
     # Before the guidance, so a client that keeps only a skill's start keeps it.
-    assert text.index(mod.STALE_NOTE) < text.index("\n## ")
+    assert text.index(stated) < text.index("\n## ")
+    # One sentence: what to read, and to prefer the server's guide when it is newer.
+    assert mod.STALE_NOTE.count(". ") == 0 and mod.STALE_NOTE.endswith("this file.\n")
 
 
 def test_the_reply_a_bundle_reads_the_servers_version_from_carries_it() -> None:
     from server.health import health_router
+    from server.insights.app.mentor_guide import _guide
     from server.operations.registry import OPERATIONS_BY_NAME
 
     fields = OPERATIONS_BY_NAME["mentor.guide"].output_model.model_fields
     assert {"version", "text"} <= fields.keys()
+    assert _guide()[0] == server.__version__  # the guide's version is the server's
     assert "/v1/health" in {route.path for route in health_router.routes}
-    for carrier in ("`mentor.guide`", "`GET /v1/health`", "`version`", '`loom_op {op: "help"}`'):
+    for carrier in ('`loom_op {op: "mentor.guide"}`', "`GET /v1/health`", "`version`", "`text`"):
         assert carrier in mod.STALE_NOTE, carrier
 
 
@@ -152,10 +172,9 @@ def test_the_release_bump_moves_a_bundles_version_as_the_generator_writes_it() -
     target = "9.9.9"
     assert target != server.__version__
     want = mod.bundles(target)
-    pins = [p for p in prepare.PINS if p.path.startswith("integrations/standalone-skills/")]
-    assert {p.path for p in pins} == {
-        f"integrations/standalone-skills/skills/{s}/SKILL.md" for s in portable_skills.SKILLS
-    }
+    paths = {f"skills/{s}/SKILL.md" for s in portable_skills.SKILLS}
+    pins = [p for p in prepare.PINS if p.path in paths]
+    assert {p.path for p in pins} == paths
     for path in sorted({p.path for p in pins}):
         text = (ROOT / path).read_text()
         for pin in [p for p in pins if p.path == path]:

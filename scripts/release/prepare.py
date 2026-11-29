@@ -51,9 +51,10 @@ _TOP_JSON = r'^  "version": "(?P<v>[^"]+)",$'
 _LOCK_ROOT = r'"packages": \{\n    "": \{\n      "name": "[^"]+",\n      "version": "(?P<v>[^"]+)"'
 _PROJECT = r'^version = "(?P<v>[^"]+)"$'
 _SKILL = r'^  version: "(?P<v>[^"]+)"$'
-# A standalone skill bundle states its version to tools and to the model that reads it.
+# A generated skill bundle states its version to tools and to the model that reads it
+# (`scripts/codegen/standalone_skills.py`).
 _BUNDLES = [
-    Pin(f"integrations/standalone-skills/skills/{skill}/SKILL.md", pattern)
+    Pin(f"skills/{skill}/SKILL.md", pattern)
     for skill in ("loom-memory", "loom-code", "loom-status")
     for pattern in (_SKILL, r"^Loom version of this copy: (?P<v>\S+)$")
 ]
@@ -77,7 +78,6 @@ FOLLOWERS = [
     Pin(".cursor-plugin/plugin.json", _TOP_JSON),
     Pin("plugin.json", _TOP_JSON),
     Pin("gemini-extension.json", _TOP_JSON),
-    Pin("skills/loom-code/SKILL.md", _SKILL),
     Pin("skills/loom/SKILL.md", _SKILL),
     *_BUNDLES,
     Pin("deploy/helm/loom/Chart.yaml", r'^appVersion: "(?P<v>[^"]+)"$'),

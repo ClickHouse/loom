@@ -35,7 +35,7 @@ INSTRUCTIONS = [ROOT / "AGENTS.md", ROOT / "CLAUDE.md", *RULES, *AGENTS, *SKILLS
 # The standalone skill bundles: instructions a person installs where no plugin hook
 # corrects a stale name (scripts/codegen/standalone_skills.py).
 BUNDLES = sorted(
-    ROOT / p for p in tracked("integrations/standalone-skills/skills") if p.endswith(".md")
+    ROOT / p for p in TRACKED if re.fullmatch(r"skills/loom-(memory|code|status)/[^/]+\.md", p)
 )
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The open skill format caps a description at 1024 characters.
@@ -211,7 +211,8 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
 
     code = " ".join(_code(doc))
     groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
-    dotted = set(re.findall(r"\b[a-z_]+(?:\.[a-z_]+)+\b", code))
+    # A dotted name, not the tail of a path or a file name (`…-agent-memory.md`).
+    dotted = set(re.findall(r"(?<![\w./-])[a-z_]+(?:\.[a-z_]+)+\b", code))
     ops = {name for name in dotted if name.split(".")[0] in groups}
     assert ops, f"{doc.relative_to(ROOT)} names no op"
     assert ops <= OPERATIONS_BY_NAME.keys(), (

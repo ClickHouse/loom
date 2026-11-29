@@ -22,7 +22,7 @@ path as `POST /v1/<op>`. The protocol is in the [MCP reference](../../reference/
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Claude Code                                                         | the [Claude Code plugin](claude-code.md)                                                     | tools, capture hooks, code shunt, skills, the code-scope header                                                                                  |
 | Codex                                                               | the [Codex plugin](codex.md)                                                                 | the same, with Codex wiring                                                                                                                      |
-| Cursor                                                              | the [Cursor plugin](cursor.md#plugin) (untested in Cursor) or `loom install --client cursor` | the tools; the `loom` and `loom-code` skills from the plugin; capture through the [`sessionEnd` hook](cursor.md#transcript-capture) you register |
+| Cursor                                                              | the [Cursor plugin](cursor.md#plugin) (untested in Cursor) or `loom install --client cursor` | the tools; every skill in the root `skills/` from the plugin; capture through the [`sessionEnd` hook](cursor.md#transcript-capture) you register |
 | Claude Desktop, VS Code, Cline, Windsurf, Zed, Gemini CLI, OpenCode | `loom install --client <name>` ([below](#wire-a-client-with-loom-install))                   | the tools; capture only through a [transcript template](index.md#transcript-capture-hooks)                                                       |
 | an orchestrator running several agents                              | one MCP mount per agent ([frameworks.md](frameworks.md))                                     | shared memory across the agents                                                                                                                  |
 
@@ -344,7 +344,7 @@ copilot plugin install ClickHouse/loom
 
 Copilot CLI installs it from the default branch. The plugin adds the `loom` MCP server at
 `http://localhost:7777/mcp?toolset=coding`, a single-user server on the same machine, and
-the `loom` and `loom-code` skills; `copilot mcp get loom` shows the entry.
+the `loom`, `loom-memory`, `loom-code` and `loom-status` skills; `copilot mcp get loom` shows the entry.
 
 - **Team server**: the URL is fixed and a user entry named `loom` does not replace it, so
   skip the plugin and add the entry from the table. To remove an installed one, run
