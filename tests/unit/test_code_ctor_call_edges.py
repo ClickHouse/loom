@@ -585,6 +585,7 @@ class _ReadRepo:
         self._scip_paths = scip_paths
         self._edges = edges or []
         self.state_reads = 0
+        self.stale_marks: set[str] = set()
 
     async def symbols_by_name(self, org, ns, name, *, limit=50):
         s = self.symbols.get(name)
@@ -606,6 +607,9 @@ class _ReadRepo:
 
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
+
+    async def scip_stale_marks(self, org, ns, tier):
+        return set(self.stale_marks) if tier == "clang" else set()
 
     async def all_state(self, org, ns):
         self.state_reads += 1
@@ -685,6 +689,26 @@ async def test_constructor_goes_back_to_exact_once_the_compiler_tier_carries_cto
         )
     assert out.epistemic == "exact" and out.causes == []
     assert "constructor" not in out.note
+
+
+async def test_a_skipped_file_withdraws_the_claim_a_clean_full_run_made(intel) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    # a clean full run set the bit; a later run skipped src/new.cpp, which may hold the
+    # only factory call and has no edge: the empty answer is a lower bound until it converts
+    repo = _ReadRepo(state={"scip_ctor_calls": "1"}, scip_paths={"src/A.cpp"})
+    repo.stale_marks = {"src/new.cpp"}
+    with (
+        patch.object(intel, "CodeRepo", return_value=repo),
+        patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
+    ):
+        out = await intel.handle_code_callers(
+            CodeCallersInput(
+                org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
+            )
+        )
+    assert out.edges == [] and out.epistemic == "lower_bound"
+    assert out.causes == [ep.CAUSE_CTOR]
 
 
 async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel) -> None:

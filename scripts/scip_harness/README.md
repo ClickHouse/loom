@@ -94,8 +94,10 @@ i.e. the checkout the harness ran in) and emits a `calls` edge to each known
 constructor overload of `T`. A `--full` run that skipped no document claims the `ctor_calls`
 feature in the delta; the server records it in `code_index_state` and `code.callers`
 stops labelling a constructor's empty answer `ctor_edges_absent` for that
-namespace. Per-merge deltas emit the edges for their files but make no
-namespace-wide claim — run `--full` once to make it.
+namespace. While a compiler-tier file is marked stale (a run skipped its document),
+`code.callers` gives the label back, since that file may hold the only factory call;
+the label lifts once a delta converts the file. Per-merge deltas emit the edges for
+their files but make no namespace-wide claim — run `--full` once to make it.
 
 ## Go
 

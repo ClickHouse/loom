@@ -150,7 +150,9 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     """(compiler tier, parser tier): does each carry constructor calls through factories?
     One code_index_state read, cached 1 h per namespace like the `overrides` probe. The
     compiler tier says so when a full index converted with its source was applied
-    (`scip_ctor_calls`); the parser tier when the namespace's edge stage has converged on
+    (`scip_ctor_calls`) and no compiler-tier file is marked stale, since a file whose
+    document a run skipped may hold the only factory call and has no edge to show it;
+    the parser tier when the namespace's edge stage has converged on
     the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
     error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S."""
     hit = _CTOR_CACHE.get((org, ns))
@@ -162,7 +164,9 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
         from server.code.domain.extract.extractor_stamp import stage_stamps
 
         state = await repo.all_state(org, ns)
-        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
+        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1" and not (
+            await repo.scip_stale_marks(org, ns, "clang")
+        )
         edge_stamp = state_value(state, "extractor_stamp_edge")
         ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
         cov = (scip_ok, ts_ok)

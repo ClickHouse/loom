@@ -991,9 +991,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_code_scip_skipped_documents.py`, a converted upload with a skipped
     document fails under a worker that applies version 1 only and applies with its mark
     under N's. A kept delta file (`scip-full --apply-delta`) is read by the CLI that
-    applies it: N-1's CLI applies a retained version-2 file without its skipped files, so
-    apply a kept file with the CLI of the build that wrote it, during a rollout or a
-    rollback. N's reader refuses a version it does not apply. No gate holds the rollout.
+    applies it: N-1's CLI applies a retained version-2 file as version 1, so a skipped
+    file's partial entry replaces its rows and no stale mark is written. Apply a kept
+    file with the CLI of the build that wrote it, during a rollout or a rollback. N's
+    reader refuses a version it does not apply. No gate holds the rollout.
 
 ## What checks them
 
