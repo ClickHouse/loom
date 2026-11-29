@@ -177,10 +177,16 @@ def _kept(link: LinkRow, inputs: str) -> LinkRow:
     """`link`, to a definition whose text changed, under the inputs of its memory's
     revised text. One that sat elsewhere than the old text said names where it is as
     what the text was written against (`code_change.written_as`), with the baseline it
-    has there: the text says that place now."""
+    has there: the text says that place now. A judgement of the old text is dropped,
+    and its link is due for the revised claim, as after a re-hash."""
     from server.memory.app.code_link_rehash import baseline_source
 
-    named: dict[str, Any] = {}
+    judged = bool(link["judged_hash"] or link["suggestion"])
+    named: dict[str, Any] = {
+        "suggestion": "",
+        "judged_hash": "",
+        "policy_due": int(bool(link["policy_due"]) or judged),
+    }
     if code_change.relocation(link):
         commit, path, name = baseline_source(link)
         here = Former(
@@ -191,7 +197,7 @@ def _kept(link: LinkRow, inputs: str) -> LinkRow:
             baseline_path=path,
             baseline_name=name,
         )
-        named = {"former": [here]}
+        named["former"] = [here]
     return store.link_row(link, follows=link["version"], inputs_hash=inputs, **named)
 
 

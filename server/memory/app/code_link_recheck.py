@@ -970,15 +970,17 @@ async def _write_moves(moves: list[Move], head: str) -> None:
                 # due for the judge (never a file link: `revise` judges definitions), or
                 # for its memory's text to be brought up to where the link now is: a
                 # `moved` link, and a definition's that lands elsewhere with its text
-                # changed
+                # changed, which stays due until a pass that revises has read it
                 policy_due=int(
                     link.state == "moved"
-                    or (link.state == "changed" and relinked and bool(link.qualified_name))
                     or (
                         link.state == "changed"
                         and bool(link.qualified_name)
-                        and (a["org"], a["namespace"]) in revised
-                        and (_edited(a, link) or bool(a["policy_due"]))
+                        and (
+                            relinked
+                            or bool(a["policy_due"])
+                            or ((a["org"], a["namespace"]) in revised and _edited(a, link))
+                        )
                     )
                 ),
             )

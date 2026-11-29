@@ -161,9 +161,15 @@ async def _revise(
     result: link_pass.PassResult,
 ) -> _Revised | None:
     """The `revise` policy for one memory; None when the whole memory is deferred to the
-    next pass. Each changed definition is judged on its own."""
+    next pass. Each changed definition is judged on its own, and none whose judgement
+    is of the code it is at: it is due for its memory's text alone."""
     changed = [
-        a for a in links if a["state"] == "changed" and a["qualified_name"] and a["policy_due"]
+        a
+        for a in links
+        if a["state"] == "changed"
+        and a["qualified_name"]
+        and a["policy_due"]
+        and not (a["judged_hash"] and a["judged_hash"] == a["checked_hash"])
     ]
     if policy != code_change.REVISE or not changed or not _judgeable(row):
         return _Revised()
