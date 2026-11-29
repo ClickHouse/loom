@@ -7246,23 +7246,27 @@ async def test_a_link_checked_past_the_head_is_rechecked_and_covered_at_it(monke
 
 @pytest.mark.asyncio
 async def test_a_follow_without_a_range_covers_the_links_that_did_not_move(monkeypatch) -> None:
-    from collections import defaultdict as _dd  # noqa: F401
+    from types import SimpleNamespace
 
     unmoved = _full({"memory_id": "a", "path": "a.py", "checked_commit": "B", "covered": 1})
     failed_row = _full({"memory_id": "b", "path": "b.py", "checked_commit": "B", "covered": 1})
+    failed_path = _full({"memory_id": "c", "path": "c.py", "checked_commit": "B", "covered": 1})
+    moved = _full({"memory_id": "m", "path": "m.py", "checked_commit": "B", "covered": 1})
     covered: list[Any] = []
+    heads: list[str] = []
 
     class Files:
         async def range(self, a, b):
             return None  # a rewind: the range from B back to A is unknown
 
     async def in_ns(org, cns):
-        return [unmoved, failed_row]
+        return [unmoved, failed_row, failed_path, moved]
 
     async def recheck_paths(org, cns, by_path, part, changed, head, files, unparsed, failed):
         assert changed is None
         unparsed.add("b.py")
-        return []
+        failed.add("c.py")
+        return [SimpleNamespace(row=moved)]
 
     async def current(org, moves):
         return moves
@@ -7272,6 +7276,7 @@ async def test_a_follow_without_a_range_covers_the_links_that_did_not_move(monke
 
     async def write_covered(org, rows, head):
         covered.extend(rows)
+        heads.append(head)
 
     async def no_unparsed(org, cns):
         return set()
@@ -7300,4 +7305,6 @@ async def test_a_follow_without_a_range_covers_the_links_that_did_not_move(monke
         Files(),
         code_link_pass.PassResult(),  # type: ignore[arg-type]
     )
-    assert [a["memory_id"] for a in covered] == ["a"]  # the unparsed path stays as it was
+    # unparsed, failed and moved rows stay as they were
+    assert [a["memory_id"] for a in covered] == ["a"]
+    assert heads == ["A"]

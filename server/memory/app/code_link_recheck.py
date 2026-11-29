@@ -235,15 +235,10 @@ async def _follow(
             # no range (a rewind, a force-push): every link was checked at the head, so the
             # ones that did not move are covered at it, not left on a commit off its history
             moved = {id(m.row) for m in moves}
+            skip = unparsed | failed
             await _write_covered(
                 org,
-                [
-                    a
-                    for p in part
-                    if p not in unparsed | failed
-                    for a in by_path[p]
-                    if id(a) not in moved
-                ],
+                [a for p in part if p not in skip for a in by_path[p] if id(a) not in moved],
                 head,
             )
         result.rechecked += len(moves)
