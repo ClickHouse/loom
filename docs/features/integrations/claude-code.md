@@ -45,8 +45,10 @@ end of this section are the exceptions. The plugin sends:
   conversation logging on;
 - the session's last turns (up to 200), to `memory.set_from_messages`, which keeps them as
   source evidence for the facts it extracts whatever the logging setting is, with up to
-  80,000 characters of the session's Loom tool arguments and results
-  (`LOOM_SESSION_MEMORY=off` stops it);
+  80,000 characters of the session's Loom tool arguments and results, and with the paths
+  and last-write times, never the content, of the checkout's files that changed since
+  the session began: tracked files and untracked files git does not ignore, whatever
+  wrote them, at most 50 (`LOOM_SESSION_MEMORY=off` stops all of it);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary
@@ -76,12 +78,13 @@ end of this section are the exceptions. The plugin sends:
   `/oauth/token`, in exchange for a Loom token.
 
 The plugin's [mode](#modes) narrows the list. In `code` mode the hooks send no tool call's
-input, output or error, no chat turn, no session turns for extraction, no working-memory
-note and no brief, and fetch no recalled memory. They still send each prompt's text as a
-code-index search (`code.search`; `LOOM_PROMPT_PACK=off` stops it), the run record (the
-first prompt and the last reply; `LOOM_RUN_LEDGER=off` stops it), token usage and the
-model name (`LOOM_USAGE=off` stops it), and the code-index items above: a redirected
-grep's symbol, the read and grep records, diff outlines and the repository's identity.
+input, output or error, no chat turn, no session turns for extraction and no list of
+changed files, no working-memory note and no brief, and fetch no recalled memory. They
+still send each prompt's text as a code-index search (`code.search`;
+`LOOM_PROMPT_PACK=off` stops it), the run record (the first prompt and the last reply;
+`LOOM_RUN_LEDGER=off` stops it), token usage and the model name (`LOOM_USAGE=off` stops
+it), and the code-index items above: a redirected grep's symbol, the read and grep
+records, diff outlines and the repository's identity.
 In `memory` mode they send nothing to the code index: no remote's owner and name to
 `code.repos`, no redirect, no read or grep record and no diff outline.
 
@@ -255,14 +258,20 @@ older than the plugin leaves it to tool search.
   wording, the same command replaces the block in place.
 - **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
   leaves empty.
-- **An unpaired marker stops it.** A file that holds a start marker with no end marker
-  after it, or the reverse, is left as it is: setup names the file and exits with an
-  error. Delete the stray marker line and run setup again.
+- **A file it cannot change safely stops it.** Setup names the file, exits with an
+  error and leaves the file as it is in four cases: a start marker with no end marker
+  after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,
+  also in your own text); more than one block; bytes that are not UTF-8; a file that
+  cannot be read. Delete the stray marker line or the extra block, or save the file as
+  UTF-8, and run setup again.
 - **Reported when missing.** SessionStart says so in one line, once a day for each
   checkout, and `/loom:loom-status` shows an `instructions` warning; both name the
-  command. Neither appears where setup writes nothing. `LOOM_SETUP_LINE=off` drops the
-  SessionStart line, for a repository that declines the block and for a harness that
-  runs each session in a fresh directory. No hook writes to the repository.
+  command. Neither appears where setup writes nothing, and the SessionStart line
+  appears only when that session's own lookup found the checkout in an index: not in a
+  checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
+  answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
+  declines the block and for a harness that runs each session in a fresh directory. No
+  hook writes to the repository.
 - **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
   The mode is the install's `mode` option as the last session saved it, else `LOOM_MODE`.
 
@@ -382,10 +391,13 @@ symbol); the file's leading comments and imports and its module-level code do no
 neither does any unit of a source file the index could not parse. A unit of any other
 file counts: documentation, a notebook, a component file, SQL, shell, configuration,
 and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift). A test counts only
-when the request asks for tests. The hook reads that as the search
-ranking does: from every search term (a word or a part of an identifier) of a request of
-at most 48 terms, and from the first 16 of a longer one, so an issue that names a test
-where the fault showed does not ask for tests. A test is a file under a `test`, `tests`,
+when the request asks for tests. For such a request module-level code, and a unit of a
+source file the index could not parse, count too: a pytest fixture in `conftest.py` and
+a CI definition written as assignments are module-level code outside any test
+directory. The hook reads whether a request asks for tests as the search ranking does:
+from every search term (a word or a part of an identifier) of a request of at most 48
+terms, and from the first 16 of a longer one, so an issue that names a test where the
+fault showed does not ask for tests. A test is a file under a `test`, `tests`,
 `__tests__`, `spec` or `specs` directory or with a test-style name, so source a
 framework keeps in a directory named `test` and design documents in a directory named
 `specs` count only when the request asks for tests.
@@ -524,8 +536,9 @@ file's token to localhost and the primer says so.
 (`LOOM_PROJECT_NAME` overrides it). With the default `LOOM_PROJECT_SCOPE=tag`, every
 project writes to one namespace and each row carries a `project:<name>` tag.
 `LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
-carry `repo:<id>`, a hash of the normalised `origin` URL (`LOOM_REPO_REMOTE` overrides
-the remote), and the file-context hook asks by the checkout's `repo:` tags (the
+carry `repo:<id>`, a hash of a remote's normalised URL: the remote the checkout's index
+matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOTE`
+overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
 file memory.
@@ -613,7 +626,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | Event                                                         | Script                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Off switch                                                                                                                         |
 | ------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | SessionStart                                                  | `loom-session-start.mjs`    | one budgeted `context.pack` primer (working-memory note, pins, profile, memories, decisions, procedures, recent runs), one line naming an indexed checkout's code namespace and the repository's memory tag, a line naming the project's saved session briefs, a task-inbox line (`task.counts`), a few lines naming the collections the token can read (`collection.list`), and a line for a checkout without [the instruction block](#the-instruction-block) | `LOOM_INJECT_CONTEXT=false`, `LOOM_CODE_MAP=false`, `LOOM_TASK_INBOX_LINE=off`, `LOOM_COLLECTIONS_LINE=off`, `LOOM_SETUP_LINE=off` |
-| UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk (or it reaches `LOOM_PROMPT_PACK_MIN_CONF`) and one pointer is worth carrying: a definition, a unit of documentation or of another file the hook does not hold to definitions, or a test the prompt asks for                                                                                                                                                  | `LOOM_PROMPT_PACK=off`                                                                                                             |
+| UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk (or it reaches `LOOM_PROMPT_PACK_MIN_CONF`) and one pointer is worth carrying: a definition, a unit of documentation or of another file the hook does not hold to definitions, or, when the prompt asks for tests, a test or module-level code                                                                                                                | `LOOM_PROMPT_PACK=off`                                                                                                             |
 | UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain                                                                                                                                                                                                                                                                                                                                 | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`                                                                                |
 | UserPromptSubmit                                              | `loom-run.mjs`              | opens the session's run (`run.begin`, `run_id = cc-<session_id>`, goal = the first prompt); the prompt does not wait for it                                                                                                                                                                                                                                                                                                                                    | `LOOM_RUN_LEDGER=off`                                                                                                              |
 | PreToolUse (Read, Grep, Bash)                                 | `loom-code-shunt.mjs`       | the code shunt and the tracker shunt ([next section](#the-code-shunt))                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_CODE_SHUNT=off`, `LOOM_TRACKER_SHUNT=off`                                                                                    |
@@ -676,7 +689,8 @@ that knows its outcome calls `run.complete` itself.
   prompt the two lookups (the code pointers and the recall), after a tool call the file's
   memory, the mentor hint, the blast radius and the tests line, at Stop the three gates.
   Each script's text is unchanged and on a line of its own; gates that hold the same stop
-  give one block. A script that throws has no answer, and the others keep theirs. Before
+  give one block. A script that throws, or is still running when the wait for its answer
+  is over, has no answer, and the others keep theirs. Before
   a tool call the host starts the one script wired for the tool.
 - At SessionEnd the launcher runs the scripts itself (the last turns, the run's close,
   session memory, the session brief) and returns when they have, in about half a second.

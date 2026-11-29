@@ -39,6 +39,33 @@ class Uploader:
     def send(self, key):
         return upload(self.bucket, key)
 '''
+_CONFTEST = b'''\
+import pytest
+
+from app.db import connect
+
+
+@pytest.fixture
+def temp_database(tmp_path):
+    """A database in a temporary directory, closed after the test."""
+    database = connect(tmp_path / "uploads.db")
+    database.execute("CREATE TABLE uploads (bucket TEXT, key TEXT, attempts INTEGER)")
+    yield database
+    database.close()
+'''
+_WORKFLOW = b"""\
+from praktika import Workflow
+
+from ci.jobs import integration_tests, style_check, unit_tests
+
+workflow = Workflow.Config(
+    name="PullRequest",
+    event=Workflow.Event.PULL_REQUEST,
+    jobs=[style_check, unit_tests, integration_tests],
+    enable_cache=True,
+    enable_report=True,
+)
+"""
 _RB = b"""\
 class S3Uploader
   def upload(bucket, key)
@@ -95,6 +122,26 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     text = parse_file("app/services/s3_uploader.rb", _RB)
     assert text is not None
     assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
+
+
+def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():
+    """A query that asks for tests is answered with a pytest fixture or a CI definition
+    written as assignments: neither is a function chunk, and neither path is one the
+    hook reads as a test, so the hook counts their kind when the query asks for tests."""
+    pytest.importorskip("tree_sitter_python")
+    wire = _intent()
+    for path, source, needle in (
+        ("conftest.py", _CONFTEST, b"def temp_database"),
+        ("ci/workflows/pull_request.py", _WORKFLOW, b"workflow = "),
+    ):
+        parsed = parse_file(path, source)
+        assert parsed is not None
+        line = source[: source.index(needle)].count(b"\n") + 1
+        kinds = {
+            chunk.kind for chunk in chunk_file(parsed) if chunk.start_line <= line <= chunk.end_line
+        }
+        assert kinds and kinds <= set(wire["test_intent_kinds"]), path
+        assert not priors._noise_path(path), path
 
 
 def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():

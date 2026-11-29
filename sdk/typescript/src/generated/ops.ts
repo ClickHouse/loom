@@ -7422,6 +7422,11 @@ export interface Message {
   name?: string;
 }
 
+export interface ChangedFile {
+  path: string;
+  modified_at: string;
+}
+
 export interface MemorySetFromMessagesInput {
   org: string;
   namespace: string;
@@ -7433,6 +7438,7 @@ export interface MemorySetFromMessagesInput {
   extra_tags?: string[];
   recalled_keys?: string[];
   session_values?: string[];
+  changed_files?: ChangedFile[] | null;
   max_tokens?: number;
   judge_extraction?: boolean;
   record_schema?: Record<string, string | string[]> | null;

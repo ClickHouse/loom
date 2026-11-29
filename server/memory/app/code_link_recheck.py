@@ -41,6 +41,7 @@ from server.memory.app import code_link_reads
 from server.memory.app import code_link_rehash as rehash
 from server.memory.app import code_links as links
 from server.memory.app.code_link_reads import SERVED, memory_inputs
+from server.memory.domain import fix_record
 from server.memory.store import code_links as store
 from server.memory.store.code_links import Former, LinkRow, PendingLink
 from server.memory.store.key_write_lock import LeaseBusy
@@ -755,7 +756,9 @@ async def _resolve_pending(
     rows: list[PendingLink],
 ) -> list[Move]:
     """Drop expired names and what waits for a raw tool observation, and resolve the
-    rest whose definitions exist at the head."""
+    rest whose definitions exist at the head. A name a fix record holds back
+    (`fix_record.waiting_names`) resolves only once the head's text of its definition
+    is not the one it was first read against (`_as_first_read`)."""
     waiting: list[PendingLink] = []
     dropped: list[PendingLink] = []
     for r in rows:
@@ -776,6 +779,10 @@ async def _resolve_pending(
     # the files each memory names pick between namesakes, as when it was first linked
     heads = await store.memory_heads(org, sorted({r["memory_id"] for r in names}))
     named = {h["mid"]: [str(f) for f in h.get("files") or []] for h in heads}
+    held = {
+        h["mid"]: fix_record.waiting_names(h.get("tags") or [], link_pass.text_of(h["value"]))
+        for h in heads
+    }
     # A common name can have thousands of definitions. Keep the pure matching
     # work off the event loop so lease renewal can run even during a large page.
     targets = await asyncio.to_thread(_pending_definitions, names, defs, named)
@@ -783,11 +790,25 @@ async def _resolve_pending(
     for r, target in zip(names, targets, strict=True):
         try:
             here = await links.at_head(files, head, target) if target is not None else None
+            held_back = r["qualified_name"] in held.get(r["memory_id"], ())
+            if here is not None and held_back and await _as_first_read(files, r, here):
+                continue  # trunk still has the code from before the record's change
         except code.ParseFailed:
             continue  # Keep the row pending for the next scan.
         if here is not None:
             moves.append(_anchored(r, here, head))
     return moves
+
+
+async def _as_first_read(files: link_pass.RepoReads, r: PendingLink, here: Definition) -> bool:
+    """Whether `here` has the text it had at the head the waiting name `r` was made
+    at: the change its fix record reports is not on trunk yet. Not when that head went
+    with a rewrite: the name is then linked like any other."""
+    made_at = r["anchored_commit"]
+    if not made_at or not await files.has(made_at):
+        return False
+    was = await files.defs(made_at, here.path, here.qualified_name)
+    return bool(was) and was[0].body_hash == here.body_hash
 
 
 def _anchored(r: LinkRow, here: Definition, head: str) -> Move:
@@ -947,14 +968,19 @@ async def _write_moves(moves: list[Move], head: str) -> None:
                 suggestion=a["suggestion"] if corrected else "",
                 judged_hash=a["judged_hash"] if corrected else "",
                 # due for the judge (never a file link: `revise` judges definitions), or
-                # for its memory's text to be brought up to where the link now is
+                # for its memory's text to be brought up to where the link now is: a
+                # `moved` link, and a definition's that lands elsewhere with its text
+                # changed, which stays due until a pass that revises has read it
                 policy_due=int(
                     link.state == "moved"
                     or (
                         link.state == "changed"
                         and bool(link.qualified_name)
-                        and (a["org"], a["namespace"]) in revised
-                        and (_edited(a, link) or bool(a["policy_due"]))
+                        and (
+                            relinked
+                            or bool(a["policy_due"])
+                            or ((a["org"], a["namespace"]) in revised and _edited(a, link))
+                        )
                     )
                 ),
             )

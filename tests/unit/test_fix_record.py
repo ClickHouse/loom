@@ -63,7 +63,42 @@ def _run(stdout: str, command: str = _RUN, *, failed: bool = False) -> dict[str,
     return {"kind": "command_run", "tool_name": "Bash", "narrative": narrative, "file_paths": []}
 
 
+def _shell(command: list[str], output: str, *, key: str = "command") -> dict[str, Any]:
+    """A command step of a shell tool whose input names the command as an argv array."""
+    asked = json.dumps({key: command, "workdir": "/work/repo"})
+    narrative = (
+        f"[command_run] tool=shell\ninput: {asked}\noutput: {json.dumps({'output': output})}"
+    )
+    return {"kind": "command_run", "tool_name": "shell", "narrative": narrative}
+
+
+def _ended(stdout: str, command: str = _RUN, *, room: int = 690) -> dict[str, Any]:
+    """A command step as the plugin sends a long output: the JSON the tool answered
+    with, whose stream keeps its last whole lines after the mark of the cut."""
+    kept = stdout[-room:]
+    kept = kept[kept.index("\n") :] if len(kept) < len(stdout) else kept
+    mark = f"…[{len(stdout) - len(kept)} chars elided]" if len(kept) < len(stdout) else ""
+    asked = json.dumps({"command": command, "description": "Run the tests"})
+    shown = json.dumps({"stdout": mark + kept, "stderr": "", "interrupted": False})
+    assert len(shown) <= 800
+    narrative = f"[command_run] tool=Bash\ninput: {asked}\noutput: {shown}"
+    return {"kind": "command_run", "tool_name": "Bash", "narrative": narrative, "file_paths": []}
+
+
 _PASS = "..\n2 passed in 0.03s"
+_FAIL = "F.\n1 failed, 1 passed in 0.04s"
+# Two runs of one command: the first one's failure is further from the end than the
+# client keeps, and the end shows the pass of the second.
+_SECOND_PASSED = (
+    "F\n1 failed in 0.10s\n" + "tests/b.py::test_x PASSED\n" * 40 + "40 passed in 0.31s"
+)
+# A poll of a background command's output: its input names no command.
+_POLL = {
+    "kind": "command_run",
+    "tool_name": "BashOutput",
+    "narrative": '[command_run] tool=BashOutput\ninput: {"bash_id": "bash_1"}\noutput: '
+    + json.dumps({"stdout": _PASS, "stderr": "", "status": "completed"}),
+}
 _KEY = fix_record.record_key(_CAUSE)
 _ACTIVITY = fix_record.Activity(edited=(_FILE,), commands=(_RUN,))
 
@@ -94,6 +129,12 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
     }
     assert fix_record.session_activity([_edit(), run]) == fix_record.Activity(
         edited=(_FILE,), commands=(command,)
+    )
+    # A brace group that opens a command line is a command, not JSON that names none.
+    group = "{ ./run_tests.sh; } 2>&1 | tail -5"
+    grouped = {**run, "narrative": run["narrative"].replace(command, group)}
+    assert fix_record.session_activity([_edit(), grouped]) == fix_record.Activity(
+        edited=(_FILE,), commands=(group,)
     )
 
 
@@ -155,6 +196,48 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         ],
         # a step kept without its content names no file
         [{"kind": "file_edit", "narrative": "[file_edit] tool=x", "file_paths": []}, _run(_PASS)],
+        # The last run failed, and its runner is the first word of a quoted script or of
+        # an argv array's.
+        [_edit(), _run(_PASS), _run(_FAIL, 'bash -lc "pytest -q"')],
+        [_edit(), _run(_PASS), _run(_FAIL, "sh -c 'pytest tests'")],
+        [_edit(), _run(_PASS), _shell(["bash", "-lc", "pytest -q"], _FAIL)],
+        [_edit(), _run(_PASS), _shell(["pytest", "-q"], _FAIL, key="cmd")],
+        # The only passing command writes its test file and names no runner outside it.
+        [_edit(), _run(_PASS, "python - <<'PY'\nimport pytest\npytest.main(['-q'])\nPY")],
+        # A command that only shows text ran nothing after the edit: the log of a run made
+        # before it, a file that holds a summary line, the output of a background command.
+        [_run("", "pytest -q > /tmp/t.log 2>&1"), _edit(), _run(_PASS, "tail -3 /tmp/t.log")],
+        [
+            _edit(),
+            _run(_PASS, "cd /work/repo && sleep 5; cat /tmp/t.log | grep -E '(passed|failed)'"),
+        ],
+        [_edit(), _run("+    2 passed in 0.03s", "git diff tests/unit/test_parse.py")],
+        [_run("", "pytest -q"), _edit(), _POLL],
+        # The command goes on after a run that failed and runs the tests again: the end
+        # of its output is the verdict of the last run alone.
+        *(
+            [_edit(), _ended(_SECOND_PASSED, command)]
+            for command in (
+                "pytest tests/a.py -q; pytest tests/b.py -q",
+                "pytest tests/a.py -q\npytest tests/b.py -q",
+                "pytest tests/a.py 2>&1 | tail -20; pytest tests/b.py 2>&1 | tail -20",
+                "pytest tests/a.py -q || true; pytest tests/b.py -q",
+                "pytest tests/a.py -q ||\npytest tests/b.py -q",
+                # the pipe hands the first run's status to `tail`, so `&&` stops nothing
+                "pytest tests/a.py 2>&1 | tail -20 && pytest tests/b.py -q",
+                "for t in tests/a.py tests/b.py; do pytest $t -q; done",
+                "{ for t in tests/a.py tests/b.py; do pytest $t -q; done; } 2>&1 | tail -5",
+                "(for t in tests/a.py tests/b.py; do pytest $t -q; done) | tail -5",
+                'bash -lc "pytest tests/a.py -q; pytest tests/b.py -q"',
+                # no runner is named: either part may be the run
+                "bin/test sympy/core; bin/test sympy/solvers",
+                "{ bin/test sympy/core; bin/test sympy/solvers; } 2>&1 | tail -5",
+                # a runner named in quoted text alone is counted the same way
+                'python -c "import pytest; run(1)"; python -c "import pytest; run(2)"',
+            )
+        ),
+        # The braces of a group are no command: this one only shows text.
+        [_edit(), _run(_PASS, "{ cat /tmp/t.log; } 2>&1 | tail -5")],
     ],
 )
 def test_no_activity_without_an_edit_and_a_pass_seen_after_it(steps: list[dict[str, Any]]) -> None:
@@ -180,6 +263,45 @@ def test_the_closing_summary_of_a_clean_run_is_a_pass(stdout: str, command: str)
     assert fix_record.session_activity([_edit(), _run(stdout, command)]) == fix_record.Activity(
         edited=(_FILE,), commands=(command,)
     )
+
+
+@pytest.mark.parametrize(
+    ("step", "listed"),
+    [
+        # An argv array is the command it runs, without the shell that wraps it.
+        (
+            _shell(["bash", "-lc", "cd /work/repo && pytest -q"], _PASS),
+            "cd /work/repo && pytest -q",
+        ),
+        (_shell(["/bin/zsh", "-c", "pytest -q"], _PASS), "pytest -q"),
+        (_shell(["pytest", "tests/test_parse.py", "-q"], _PASS, key="cmd"), _RUN.split(" 2>")[0]),
+        # A quoted script is listed as the session ran it.
+        (_run(_PASS, 'bash -lc "pytest -q"'), 'bash -lc "pytest -q"'),
+        # Of several lines, the ones that run tests: never the file a command writes.
+        (
+            _run(
+                _PASS,
+                "cat > tests/test_t.py <<'EOF'\nimport pytest\n\ndef test_x():\n"
+                "    assert parse('') == ()\nEOF\npytest tests/test_t.py -q",
+            ),
+            "pytest tests/test_t.py -q",
+        ),
+        (_run(_PASS, "cd /work/repo\npytest tests \\\n  -q"), "pytest tests -q"),
+    ],
+)
+def test_a_test_command_is_listed_as_the_command_that_ran_the_tests(
+    step: dict[str, Any], listed: str
+) -> None:
+    assert fix_record.session_activity([_edit(), step]) == fix_record.Activity(
+        edited=(_FILE,), commands=(listed,)
+    )
+
+
+def test_an_argv_array_cut_inside_its_script_is_still_read() -> None:
+    asked = json.dumps({"command": ["bash", "-lc", "pytest -q " + "tests/a.py " * 90]})
+    narrative = f"[command_run] tool=shell\ninput: {asked[:786]}\n…[truncated]\noutput: {_FAIL}"
+    failing = {"kind": "command_run", "narrative": narrative}
+    assert fix_record.session_activity([_edit(), _run(_PASS), failing]) is None
 
 
 def test_an_output_the_server_cut_is_read_for_its_summary_after_the_cut() -> None:
@@ -295,15 +417,30 @@ def test_a_record_that_states_no_cause_leaves_nothing() -> None:
     assert kept == [] and len(dropped) == 1
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        # the patch text is in the cause
+        "`f` in http/parse.py returned None:\n```\nreturn None\n```\nFixed in `f` in http/parse.py.",
+        "`f` in http/parse.py returned None:\n-    return None\nFixed in `f` in http/parse.py.",
+        # no "Fixed in": the whole value is the cause
+        "`f` in http/parse.py returned None:\n```\nreturn None\n```",
+    ],
+)
+def test_a_cause_that_holds_patch_text_is_not_kept(value: str) -> None:
+    kept, dropped = fix_record.settle([_record(value, key="k")], _ACTIVITY)
+    assert kept == [] and [f["_fix_record"] for f in dropped] == ["patch text"]
+
+
 def test_an_edit_the_tool_named_with_backslashes_is_the_file_the_record_names() -> None:
     windows = fix_record.Activity(edited=("C:\\repo\\http\\parse.py",), commands=(_RUN,))
     kept, dropped = fix_record.settle([_record()], windows)
     assert [f["key"] for f in kept] == [_KEY] and dropped == []
 
 
-def test_the_key_is_the_definitions_fixed_whatever_the_wording() -> None:
+def test_the_key_is_the_definitions_one_session_fixed_whatever_the_wording() -> None:
     assert _KEY.startswith("fix_record_parse_header_test_empty_header_") and len(_KEY) <= 64
-    # Another session's record of the same definitions, worded and ordered differently.
+    # The session's record of the same definitions, worded and ordered differently.
     again = "A None header value crashed. Fixed in `test_empty_header` and `parse_header` in http/parse.py"
     assert fix_record.record_key(again) == _KEY
     assert fix_record.record_key("Fixed in `parse_header` in http/parse.py.") != _KEY
@@ -316,21 +453,32 @@ def test_the_key_is_the_definitions_fixed_whatever_the_wording() -> None:
     in_r1 = fix_record.record_key(one, ["repo:r1"])
     assert in_r1 != fix_record.record_key(one, ["repo:r2"]) and in_r1 != fix_record.record_key(one)
     assert in_r1[:-9] == fix_record.record_key(one)[:-9] and len(in_r1) <= 64
+    # Two sessions that fixed the same definitions recorded two fixes.
+    by_s1 = fix_record.record_key(one, ["repo:r1"], "s-1")
+    assert by_s1 not in (in_r1, fix_record.record_key(one, ["repo:r1"], "s-2"))
+    assert by_s1[:-9] == in_r1[:-9] and by_s1 == fix_record.record_key(one, ["repo:r1"], "s-1")
     # Two long lists that differ past what the key has room for.
     long = "Fixed in `RequestHeaderParser.parse_continuation_line` and `RequestHeaderParser.%s`."
     a, b = fix_record.record_key(long % "parse_folded"), fix_record.record_key(long % "parse_whole")
     assert a != b and len(a) <= 64 and a[:-9] == b[:-9]
 
 
+def test_the_names_the_link_pass_holds_back_are_the_definitions_after_fixed_in() -> None:
+    # `Request.__init__` is the cause's: trunk has it as the record describes it.
+    held = fix_record.waiting_names(["Fix-Record", "code"], _CAUSE)
+    assert held == {"parse_header", "test_empty_header"}
+    assert fix_record.waiting_names(["code"], _CAUSE) == frozenset()
+
+
 def test_one_record_per_session_and_it_is_the_last() -> None:
     first = _record(
         "`parse_header` in http/parse.py returned None. Fixed in `parse_header` in http/parse.py."
     )
-    kept, dropped = fix_record.settle([first, _record()], _ACTIVITY, ["repo:r1"])
+    kept, dropped = fix_record.settle([first, _record()], _ACTIVITY, ["repo:r1"], "s-1")
     # The earlier one stays as its cause, in its place.
     assert [(f["key"], f["tags"]) for f in kept] == [
         ("fix_record", ["code"]),
-        (fix_record.record_key(_CAUSE, ["repo:r1"]), ["fix-record", "code"]),
+        (fix_record.record_key(_CAUSE, ["repo:r1"], "s-1"), ["fix-record", "code"]),
     ]
     assert kept[0]["value"] == "`parse_header` in http/parse.py returned None."
     assert [f["_fix_record"] for f in dropped] == ["a later record is kept"]
@@ -376,8 +524,8 @@ def _reply(value: str = _CAUSE) -> str:
     return json.dumps({"facts": [record]})
 
 
-# The key of the capture's record: its definitions and file, in its repository.
-_CAPTURE_KEY = fix_record.record_key(_CAUSE, ["repo:r1"])
+# The key of the capture's record: its definitions and file, in its repository and session.
+_CAPTURE_KEY = fix_record.record_key(_CAUSE, ["repo:r1"], "s")
 
 
 async def _extracted(
@@ -405,7 +553,7 @@ async def _extracted(
     monkeypatch.setattr("server.memory.app.coverage_sweep_gate.resolve", _inherit)
     monkeypatch.setattr("server.memory.app.extract.extract._extractor_client", lambda **_: llm)
     state = await pipeline._REGISTRY["loom.llm_extract"](_capture(session_id), {})
-    # The write settles a key another session holds: the extract step reinforces nothing.
+    # The extract step reads no other session's row and reinforces nothing.
     assert events == []
     return state, llm
 
@@ -420,11 +568,13 @@ async def test_a_capture_of_a_tested_change_writes_its_record(
     assert record["key"] == _CAPTURE_KEY != _KEY
     assert record["value"] == f"{_CAUSE} Tests passed after the change: `{_RUN}`."
     assert record["files"] == ["http/request.py", "http/parse.py"]
-    # The steps that follow keep it.
+    # The steps that follow keep it, up to the write.
     for step in (
         "loom.drop_session_echoes",
         "loom.drop_activity_narration",
         "loom.drop_non_durable",
+        "loom.verify_durable",
+        "loom.hash_dedup",
     ):
         state = await pipeline._REGISTRY[step](state, {})
     assert [f["key"] for f in state.extracted_facts] == [record["key"]]
@@ -654,3 +804,306 @@ async def test_a_replayed_capture_reads_the_observations_its_session_stored(
     )
     await extraction_queue.replay_row({"org": "o", "namespace": "n", "payload": payload})
     assert seen == [("-", _ACTIVITY)]
+
+
+# What recorded sessions printed, trimmed: a Django run over parallel workers, the
+# project's own runner started three ways, and pytest's summary in colour.
+_DJANGO_END = (
+    "----------------------------------------------------------------------\n"
+    "Ran 667 tests in 1.064s\n\nOK (skipped=1)\n"
+    + "Destroying test database for alias 'default'...\n" * 7
+    + "Destroying test database for alias 'other'...\n" * 6
+    + "Destroying test database for alias 'other'..."
+)
+_SYMPY_END = (
+    "random seed:        26313971\nhash randomization: on (PYTHONHASHSEED=611704775)\n\n"
+    "sympy/solvers/tests/test_diophantine.py[46] ...........w........................\n"
+    "f......f..                                                                  [OK]\n\n"
+    "== tests finished: 43 passed, 1 skipped, 2 expected to fail, in 4.67 seconds ==="
+)
+_SYMPY_BROKEN = (
+    "NotImplementedError: \nThis equation is not yet recognized or else has not been simplified\n"
+    "sufficiently to put it in a form recognized by diop_classify().\n\n"
+    " tests finished: 42 passed, 1 skipped, 2 expected to fail, 1 exceptions, \n"
+    "in 5.02 seconds \nDO *NOT* COMMIT!"
+)
+_UNITTEST_BROKEN = (
+    "ModuleNotFoundError: No module named 'migrations'\n\n\n"
+    "----------------------------------------------------------------------\n"
+    "Ran 1 test in 0.000s\n\nFAILED (errors=1)\nSystem check identified no issues (0 silenced)."
+)
+_COLOURED = (
+    "sklearn/utils/tests/test_multiclass.py::test_type_of_target \x1b[32mPASSED\x1b[0m\n\n"
+    "\x1b[33m========================= \x1b[32m1 passed\x1b[0m, \x1b[33m\x1b[1m1 warning\x1b[0m"
+    "\x1b[33m in 0.32s\x1b[0m\x1b[33m =========================\x1b[0m"
+)
+_SYMPY_TEST = (
+    "python -c \"\nimport sympy\nsympy.test('sympy/solvers/tests/test_diophantine.py')\n\""
+)
+
+
+def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
+    command = "python tests/runtests.py migrations 2>&1 | tail -20"
+    long = "Creating test database for alias 'default'...\n" + "." * 4000 + "\n"
+    passed = _ended(long + _DJANGO_END, command)
+    assert "Ran 667 tests" not in passed["narrative"] and "OK (skipped=1)" in passed["narrative"]
+    assert fix_record.session_activity([_edit(), passed]) == fix_record.Activity(
+        edited=(_FILE,), commands=(command,)
+    )
+    failed = _ended(long + _DJANGO_END.replace("OK (skipped=1)", "FAILED (failures=2)"), command)
+    assert fix_record.session_activity([_edit(), _run(_PASS), failed]) is None
+    # The verdict is further from the end than the client keeps: no pass was seen.
+    hidden = _ended(long + _DJANGO_END + "\nDestroying test database for alias 'x'..." * 9, command)
+    assert fix_record.session_activity([_edit(), hidden]) is None
+    # A command that runs the tests once hides no earlier run, whatever else it does, and
+    # neither does one that stops at a failed run (`&&`).
+    for once in (
+        "cd /work/repo && source .venv/bin/activate && pytest -q 2>&1 | tail -30; echo exit=$?",
+        "python - <<'EOF'\nfor path in paths:\n    patch(path)\nEOF\npytest tests -q | tail -30",
+        'grep -n "^import pytest" tests/test_a.py; pytest tests/test_a.py -q | tail -3',
+        "pytest tests/a.py -q && pytest tests/b.py -q",
+        # a line end after `&&` joins nothing of its own
+        "cd /work/repo &&\npytest tests/a.py -q &&\n  pytest tests/b.py -q",
+        "source .venv/bin/activate && bin/test sympy/core 2>&1 | tail -30",
+        # the stages of a pipeline are one run, and the braces of a group are no command
+        "bin/test sympy/core 2>&1 | tee /tmp/t.log",
+        "{ ./run_tests.sh; } 2>&1 | tail -5",
+        # quoted text is no part of the command
+        'python -c "import sys; for p in sys.path: print(p)"; pytest tests -q',
+        'grep -E "pytest|unittest" setup.cfg; pytest tests -q | tail -40',
+    ):
+        assert fix_record.session_activity([_edit(), _ended(long + _PASS, once)])
+    # An output stored whole shows every run of the command.
+    both = _run(_PASS + "\n" + _PASS, "pytest tests/a.py -q; pytest tests/b.py -q")
+    assert fix_record.session_activity([_edit(), both])
+
+
+@pytest.mark.parametrize(
+    ("stdout", "command", "listed"),
+    [
+        # The project's own runner: a script, and its entry point from `python -c`.
+        (_SYMPY_END, "bin/test sympy/solvers/tests/test_diophantine.py 2>&1 | tail -50", None),
+        (
+            _SYMPY_END,
+            _SYMPY_TEST + " 2>&1 | tail -10",
+            "python -c \" import sympy sympy.test('sympy/solvers/tests/test_diophantine.py') \""
+            " 2>&1 | tail -10",
+        ),
+        # A framework's test command, which runs unittest.
+        (
+            "Ran 3 tests in 0.093s\n\nOK\nDestroying test database for alias 'default'...",
+            "python -m django test admin_inlines --settings=tests.test_sqlite",
+            None,
+        ),
+        # A script that wraps a runner, whose summary comes in colour.
+        (_COLOURED, "./scripts/check.sh sklearn/utils", None),
+        # The forms other runners close with.
+        ("Finished in 0.2 seconds\n5 tests, 0 failures", "mix check", None),
+        ("12 runs, 30 assertions, 0 failures, 0 errors, 0 skips", "bin/rails t", None),
+        # A brace group is a command, not a tool input that names none.
+        ("Ran 3 tests in 0.093s\n\nOK", "{ ./run_tests.sh; } 2>&1 | tail -5", None),
+    ],
+)
+def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
+    stdout: str, command: str, listed: str | None
+) -> None:
+    assert fix_record.session_activity([_edit(), _run(stdout, command)]) == fix_record.Activity(
+        edited=(_FILE,), commands=(listed or command,)
+    )
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        _run(_SYMPY_BROKEN, _SYMPY_TEST + " 2>&1 | tail -20"),
+        _run(_UNITTEST_BROKEN, "python -m django test migrations.test_writer -v 1 2>&1 | tail -20"),
+        _run("5 tests, 1 failure", "mix check"),
+        # The call itself failed, and its error text closes with the summary.
+        {
+            "kind": "error",
+            "narrative": "[error] tool=Bash\ninput: bin/test sympy/solvers\nerror: Exit code 1\n"
+            + _SYMPY_BROKEN,
+            "error": "Exit code 1\n" + _SYMPY_BROKEN,
+        },
+    ],
+)
+def test_a_failing_summary_of_an_unnamed_runner_is_the_last_run(last: dict[str, Any]) -> None:
+    assert fix_record.session_activity([_edit(), _run(_PASS), last]) is None
+
+
+def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
+    # What a reproduction script of a recorded session printed at its end.
+    said = "✓ PASS: is_ge returns None without assumptions\n\n" + "=" * 50 + "\nAll tests passed! ✓"
+    script = _run(said + "\n" + "=" * 50, "python /work/test_fix.py")
+    assert fix_record.session_activity([_edit(), script]) is None
+    assert fix_record.session_activity([_edit(), _run("OK", "python check.py")]) is None
+    # Nor does it take away the pass before it, whatever it printed.
+    crashed = _run("Traceback (most recent call last):\nAssertionError", "python repro.py")
+    assert fix_record.session_activity([_edit(), _run(_PASS), crashed]) == _ACTIVITY
+    # Nor does the log of a failed run that a later command only shows.
+    shown = _run(_FAIL, "cat /tmp/earlier.log")
+    assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
+
+
+def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:
+    """The plugin keeps both ends of a long command: one that writes a file and then
+    runs the tests shows its last line."""
+    ran = "git diff --stat; python -m pytest tests/test_blueprints.py -q 2>&1 | tail -3"
+    script = (
+        "cd /workspace; python - <<'EOF'\np='src/flask/blueprints.py'\ns=open(p).read()\n"
+        "s=s.replace('''a''','''b…[812 chars elided]\nopen(p,'w').write(s)\nEOF\n" + ran
+    )
+    assert fix_record.session_activity(
+        [_edit(), _run("60 passed in 0.12s", script)]
+    ) == fix_record.Activity(edited=(_FILE,), commands=(ran,))
+    # Of a line that holds the cut, the whole words before it are listed when they name
+    # the runner: the cut fell inside the last one, or after a space.
+    for start in ("tests/test_a.py tests/test_b.p", "tests/test_a.py "):
+        one_line = f"cd repo && pytest {start}…[900 chars elided]tests/test_z.py -q"
+        assert fix_record.session_activity([_edit(), _run(_PASS, one_line)]) == fix_record.Activity(
+            edited=(_FILE,), commands=("cd repo && pytest tests/test_a.py",)
+        )
+    # A cut inside the runner's name leaves no command to list.
+    inside = "cd repo && pyte…[900 chars elided]tests/test_z.py -q"
+    assert fix_record.session_activity([_edit(), _run(_PASS, inside)]) is None
+    # A run known by its summary alone has no such part: its cut line is not listed.
+    unnamed = "bin/test sympy/solvers…[900 chars elided]sympy/core 2>&1 | tail -5"
+    assert fix_record.session_activity([_edit(), _run(_SYMPY_END, unnamed)]) is None
+
+
+_AT = datetime(2024, 1, 1, 10, 0, 5)
+
+
+def _at(step: dict[str, Any], second: int) -> dict[str, Any]:
+    return {**step, "at": _AT.replace(second=second)}
+
+
+def _changed(*files: tuple[str, float]) -> list[fix_record.Change]:
+    """Files of the checkout and the second of the minute each was last written in."""
+    return [
+        fix_record.Change(path, _AT.replace(second=int(s), microsecond=int(s % 1 * 1e6)))
+        for path, s in files
+    ]
+
+
+def test_the_checkouts_changed_files_are_the_sessions_change_whatever_wrote_them() -> None:
+    # One command writes the file from a script and runs the tests: no edit tool call.
+    command = "python - <<'EOF'\nopen('src/a.py','w').write(s)\nEOF\npytest tests/test_a.py -q"
+    steps = [_at(_run("ls output", "ls src"), 1), _at(_run(_PASS, command), 5)]
+    assert fix_record.session_activity(steps) is None
+    changed = _changed(("src/a.py", 5.2), ("tests/test_a.py", 3.0))
+    assert fix_record.session_activity(steps, changed) == fix_record.Activity(
+        edited=("src/a.py",), commands=("pytest tests/test_a.py -q",)
+    )
+
+
+def test_a_file_the_test_run_wrote_does_not_bear_out_a_record_of_a_test_file() -> None:
+    """A session that changed only a test, whose run left a file git does not ignore."""
+    steps = [_at(_edit("/work/repo/tests/test_parse.py"), 3), _at(_run(_PASS), 5)]
+    changed = _changed(("tests/test_parse.py", 3.0), (".coverage", 5.0))
+    activity = fix_record.session_activity(steps, changed)
+    assert activity == fix_record.Activity(edited=(".coverage",), commands=(_RUN,))
+    value = f"{_WRONG} Fixed in `test_empty_header` in tests/test_parse.py."
+    kept, dropped = fix_record.settle([_record(value)], activity)
+    assert [d["_fix_record"] for d in dropped] == ["names no edited file"]
+    assert [f["value"] for f in kept] == [_WRONG]
+
+
+@pytest.mark.parametrize(
+    ("steps", "changed"),
+    [
+        # The file was written after the run that passed.
+        ([_at(_run(_PASS), 5)], _changed(("src/a.py", 6.0))),
+        (
+            [_at(_run(_PASS), 5), _at(_run("ok", "sed -i s/a/b/ src/a.py"), 9)],
+            _changed(("src/a.py", 9.0)),
+        ),
+        # The last run after the last write failed.
+        ([_at(_run(_PASS), 5), _at(_run(_FAIL), 8)], _changed(("src/a.py", 4.0))),
+        # Nothing but tests changed, and nothing at all.
+        ([_at(_run(_PASS), 5)], _changed(("tests/test_a.py", 4.0), ("spec/a_spec.rb", 4.0))),
+        ([_at(_edit(), 3), _at(_run(_PASS), 5)], []),
+        # A step with no time is not known to be after the write.
+        ([_run(_PASS)], _changed(("src/a.py", 4.0))),
+    ],
+)
+def test_no_activity_when_the_checkout_shows_no_tested_change(
+    steps: list[dict[str, Any]], changed: list[fix_record.Change]
+) -> None:
+    assert fix_record.session_activity(steps, changed) is None
+
+
+def test_an_edit_that_left_no_file_changed_does_not_end_the_tested_change() -> None:
+    """A test file changed for the run and put back after it is not among the
+    checkout's changed files."""
+    steps = [
+        _at(_edit(), 2),
+        _at(_edit("/work/repo/tests/test_parse.py"), 3),
+        _at(_run(_PASS), 5),
+        _at(_edit("/work/repo/tests/test_parse.py"), 7),
+    ]
+    assert fix_record.session_activity(steps) is None
+    activity = fix_record.session_activity(steps, _changed(("http/parse.py", 2.0)))
+    assert activity == fix_record.Activity(edited=("http/parse.py",), commands=(_RUN,))
+    # The record names the file as the checkout does.
+    kept, dropped = fix_record.settle([_record()], activity)
+    assert [f["key"] for f in kept] == [_KEY] and dropped == []
+    # The same edit left in the checkout was not tested.
+    left = _changed(("http/parse.py", 2.0), ("tests/test_parse.py", 7.0))
+    assert fix_record.session_activity(steps, left) is None
+
+
+def test_a_run_seen_in_the_second_of_the_last_write_counts_as_after_it() -> None:
+    steps = [_at(_run(_PASS), 5)]
+    assert fix_record.session_activity(steps, _changed(("src/a.py", 5.9))) is not None
+    assert fix_record.session_activity(steps, _changed(("src/a.py", 6.0))) is None
+
+
+@pytest.mark.asyncio
+async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.extract.handler import _extract_request_pins
+
+    sent = MemorySetFromMessagesInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        session_id="s-1",
+        messages=[{"role": "user", "content": "x"}],
+        changed_files=[
+            {"path": "src/a.py", "modified_at": "2024-01-01T10:00:05.250Z"},
+            {"path": "tests/test_a.py", "modified_at": "2024-01-01T12:00:03+02:00"},
+        ],
+    )
+    # The request survives the queue as it was sent.
+    payload, _, _ = extraction_queue.payload_for(sent, scope=WHOLE_NAMESPACE, enqueued_by="p")
+    again = MemorySetFromMessagesInput.model_validate(json.loads(payload))
+    assert again.changed_files == sent.changed_files
+    pins = _extract_request_pins(again)
+    assert pins["changed_files"] == [
+        ("src/a.py", "2024-01-01T10:00:05.250Z"),
+        ("tests/test_a.py", "2024-01-01T12:00:03+02:00"),
+    ]
+    state = _capture("s-1")
+    state.changed_files = pins["changed_files"]
+    assert fix_records._changed(state) == [
+        fix_record.Change("src/a.py", datetime(2024, 1, 1, 10, 0, 5, 250000)),
+        fix_record.Change("tests/test_a.py", datetime(2024, 1, 1, 10, 0, 3)),
+    ]
+
+    async def _steps(state: pipeline_state.WorkflowState) -> list[dict[str, Any]]:
+        return [_at(_run(_PASS), 5)]
+
+    monkeypatch.setattr(fix_records, "session_steps", _steps)
+    assert await fix_records.activity_of(state) == fix_record.Activity(
+        edited=("src/a.py",), commands=(_RUN,)
+    )
+    # A capture that reports none is read by its edit tool's calls, and one whose time
+    # cannot be read writes no record.
+    unsent = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", messages=[{"role": "user", "content": "x"}]
+    )
+    assert _extract_request_pins(unsent)["changed_files"] is None
+    state.changed_files = [("src/a.py", "yesterday")]
+    assert await fix_records.activity_of(state) is None

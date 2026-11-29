@@ -63,7 +63,10 @@ is JSON on stdin.
   call's tool whose plane the install's mode runs (**Modes**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
-  others keep theirs. Before it starts the detached process at a prompt it
+  others keep theirs. So does one still running when the wait for its answer
+  is over: a second before the launcher's own exit (twice the request bound
+  plus ten seconds), and two seconds for the file context after a read.
+  Before it starts the detached process at a prompt it
   writes the run's begin to the session's run state (**loom-run**, below),
   with the checkout lookup the scripts share. Before a tool call the host
   starts the one script wired for the tool, the shunt or the file context.
@@ -131,7 +134,7 @@ receives on stdout.
 | SessionEnd, in loom-record                                                 | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                         | no token                           |
 | SessionEnd, in loom-record                                                 | loom-conversation     | transcript                         | none                                                | the turns since the last Stop                                                                                                                                                                                                               | as Stop                            |
 | SessionEnd, in loom-record                                                 | loom-run              | transcript, reason                 | none                                                | run.complete, awaited                                                                                                                                                                                                                       | `LOOM_RUN_LEDGER=off`              |
-| SessionEnd, in loom-record                                                 | loom-session-memory   | transcript                         | none                                                | memory.set_from_messages via the flusher                                                                                                                                                                                                    | `LOOM_SESSION_MEMORY=off`          |
+| SessionEnd, in loom-record                                                 | loom-session-memory   | transcript, cwd                    | none                                                | memory.set_from_messages via the flusher                                                                                                                                                                                                    | `LOOM_SESSION_MEMORY=off`          |
 | SessionEnd, in loom-record                                                 | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                          | `LOOM_SESSION_BRIEF=off`           |
 
 A `detached` row runs in the process `loom-record` starts and an
@@ -295,9 +298,11 @@ record: the run and its usage counters.
   where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes,
   one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). The block names a code tool, so the line is the code plane's:
-  silent in memory mode and in a checkout no index holds, where setup writes
-  nothing, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
+  sweep removes). The block names a code tool, so the line is printed only
+  when this session's own repository lookup found the checkout in an index:
+  silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
+  checkout with no git remote or that no index holds, when the lookup did not
+  answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
   writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes
@@ -343,10 +348,12 @@ record: the run and its usage counters.
   server did not answer: the request then lacks the id of a fork's parent
   that only the server names, so the file's next read or edit asks again.
   A read's lookups are bounded: at most three files per call, asked side by
-  side and given up after 1 s (started as a hook of its own, the script ends
-  its process by 2 s whatever hangs);
+  side and given up after 1 s (the result is held no longer than 2 s
+  whatever hangs: the script ends its process by then, and the launcher
+  stops waiting for its answer);
   40 per session; and none after three the server did not answer. A file
-  past those bounds, or whose lookup was not answered, stays unseen, so its
+  past those bounds, whose lookup was not answered, or whose answer came
+  after the launcher stopped waiting for it, stays unseen, so its
   next read or its edit asks. The block's size is the server's: rows other
   than decisions and constraints within LOOM_FILE_CONTEXT_TOKENS (300), and
   decisions and constraints whole up to the server's
@@ -400,7 +407,14 @@ record: the run and its usage counters.
   the file's tests: one line per edit. LOOM_BLAST_RADIUS=off disables the radius, not that line.
 - **loom-capture.** PostToolUse and PostToolUseFailure record one episodic
   `observe.record` per tool call (zero-token heuristic typing, inputs and
-  outputs truncated to 800 characters, the session's run id attached);
+  outputs truncated to 800 characters, the session's run id attached). Of
+  what a shell command printed, and of its error text, the end is kept, from
+  a line start, after `…[N chars elided]`: a test runner's verdict is in its
+  last lines. The tool's answer stays the JSON it was: its short strings stay
+  whole and its long ones share the room that leaves, so two long streams
+  both keep their end. A long command keeps both ends, since the line that
+  runs the tests comes after the script that writes a file. Every other
+  tool's text keeps its start;
   input, output and error pass through client-side secret redaction first
   (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
   `password=`-style assignments: best effort, not a guarantee);
@@ -432,14 +446,18 @@ record: the run and its usage counters.
   not, and neither does any unit of a source file the index could not parse. A
   unit of any other file counts: documentation, a notebook, a component file,
   SQL, shell, configuration, and source the index reads as text (Kotlin, Ruby,
-  PHP, C#, Swift). A test counts only when the request asks for tests. The hook
-  reads that as the search ranking does: from every search term (a word or a
-  part of an identifier) of a request of at most 48 terms, and from the first 16
-  of a longer one, so an issue that names a test where the fault showed does not
-  ask for tests. A test is a file under a `test`, `tests`, `__tests__`, `spec`
-  or `specs` directory or with a test-style name, so source a framework keeps in
-  a directory named `test` and design documents in a directory named `specs`
-  count only when the request asks for tests.
+  PHP, C#, Swift). A test counts only when the request asks for tests. For such
+  a request module-level code, and a unit of a source file the index could not
+  parse, count too: a pytest fixture in `conftest.py` and a CI definition
+  written as assignments are module-level code outside any test directory. The
+  hook reads whether a request asks for tests as the search ranking does: from
+  every search term (a word or a part of an identifier) of a request of at most
+  48 terms, and from the first 16 of a longer one, so an issue that names a test
+  where the fault showed does not ask for tests. A test is a file under a
+  `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style
+  name, so source a framework keeps in a directory named `test` and design
+  documents in a directory named `specs` count only when the request asks for
+  tests.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
@@ -561,6 +579,26 @@ record: the run and its usage counters.
   memory.set_from_messages(defer=true) once, through the flusher; the server
   extracts the facts and the summary. A session with fewer than two turns, no
   user prompt or under 40 bytes of user and assistant text is not sent. The
+  body also names the files the session changed in its checkout
+  (`changed_files`: the path and the time each was last written, never its
+  content), from which the server decides the session's fix record whatever
+  tool wrote them: what `git diff --name-only` lists against the newest
+  commit made before the session began and the untracked files git does not
+  ignore, without the ones last written before the session. A file that a
+  pull, a merge, a rebase or a branch switch rewrote during the session is
+  among them. That is at most four git calls of at most a second each. The
+  list is left out, and the server reads the session's edit-tool calls
+  instead, when the transcript is longer than the 8 MB the hook reads (its
+  tail shows neither when the session began nor every edit-tool call), the
+  session's folder is no checkout, no commit is older than
+  the session, a git call fails, a changed file is deleted, more than 50
+  files changed, another repository's folder inside the checkout (a
+  submodule, a nested clone, a linked worktree) was written during the
+  session, or an edit tool wrote a file the list would leave out: one outside
+  the checkout, one git ignores, one of another repository inside it. The
+  edit-tool calls are read from a Claude Code transcript; a Codex session's
+  list is sent without that check. The field needs the next server release;
+  an older server ignores it. The
   hook removes the session's recalled-key stash, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;

@@ -241,10 +241,12 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     # what an edit needs in context; every request of the connection carries these bytes
     for text, following in ((rules, "Use `loom_code_search`"), (_split(full)[0], "Inspect a")):
         pre_edit = text[text.index("Before editing, ") : text.index(following)]
+        # a reply that leaves out part of the definition, then one that holds all of it
         assert pre_edit.endswith(
-            "; read a definition if replies omit its signature, docstring or edit lines. "
+            "; read a definition if replies omit its signature, docstring or edit lines, "
+            "else one line near the edit if the editor needs a read. "
         )
-        assert len(pre_edit.encode()) <= 156
+        assert len(pre_edit.encode()) <= 211
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` to read known line ranges together" in rules
     assert "unindexed paths" in rules

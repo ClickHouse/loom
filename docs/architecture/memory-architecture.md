@@ -1202,8 +1202,8 @@ through a key the user wrote there. A `definition` never joins a cluster.
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
-renamed or moved with its code unchanged, the pass swaps the old name or path for the
-new one in the memory's text, where the plan of
+renamed or moved, with its code unchanged or edited, the pass swaps the old name or path
+for the new one in the memory's text and in its `files`, where the plan of
 `server/memory/domain/code_rename.py` offers the edit, the row is `active`, no person
 pinned, locked or verified the memory, no principal attested its text, the row is held
 in the repository's own code namespace, and the repository is indexed on one branch. A
@@ -1214,7 +1214,9 @@ The revision goes through `memory.update_by_id`'s
 write (`update.revise_as_pipeline`) on the hash of the text it was planned for. A pin,
 an attestation and a status change leave that hash as it was, so the write checks them
 again on the head it reads under the key's lock and refuses a row someone stands behind
-or that is no longer `active`. It runs with that
+or that is no longer `active`. A write that changes `files` and keeps the text leaves
+the hash as it was too, so the revision is also refused over a head whose `files` are
+not those it was planned for. It runs with that
 write's blacklist check, conflict check, embedding, audit row and `memory.revised`
 event, and it closes the facts the old value stated, as any revision does. Nobody asked
 for it, so it changes that row alone: it is written only when the conflict check is
@@ -1224,6 +1226,29 @@ queue a peer, is refused and the text stays. A revision that fails, or whose mod
 is held for the memory's writer, leaves the memory due and stamps its links as checked,
 so the pass reads the other due memories first. `memory.history` keeps the text it
 replaced ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+The pass makes the memory's links from the revised text before it writes, over the files
+the pass has already parsed, and stores them once the text is committed. A file the
+memory names that does not parse, like a failure of the index or the mirror, leaves the
+memory due with its text as it was, and the pass lists the error until the file parses.
+The write runs more steps once the version row is committed: the search document on
+ClickHouse, the late index rows, the follow-ups of the conflict check, the edges and the
+stated relations. When one of them fails, the pass reads the head back from its
+authority and, where it holds the revised text and `files`, stores the links and counts
+the memory as `renamed`; the failure is logged and noted on the worker's pass. Two steps
+past the commit can leave the links to the queue, which makes them again so that they
+read `fresh`: that read of the head, and the insert of the link rows, when either fails
+or the process stops before it. The linker also reads the index's head again as it makes
+the links. A `changed` definition renamed once more between the head the pass rechecked
+and that one is no longer where its link says, so that link is dropped and the one made
+at the new place reads `fresh`. A link
+to a definition whose text changed is not made again, which would read `fresh` against
+the code as it is now: it is written under the revised text with the baseline, the
+`changed` state and the `changed_since` it had, so the name in the text and the state of
+the code are kept apart. A `suggestion` judged for the old text is dropped and its link
+left due for the revised claim. Under the Postgres authority a revision whose
+publication is pending is linked all the same. The policy step drops the links of a due
+memory that were made from another text than the head ClickHouse holds, and leaves those
+made from the head the authority holds until ClickHouse holds it.
 
 A worker leg that catches its own failure calls `pass_context.note_failure`, so the
 supervisor counts it. A worker that declares `owned_tables` runs its first pass at boot

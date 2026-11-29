@@ -246,12 +246,57 @@ async def test_only_revise_judges_and_every_other_policy_just_clears_the_mark(wo
 
 
 @pytest.mark.asyncio
+async def test_links_of_a_head_committed_and_not_yet_published_wait_for_it(
+    world, monkeypatch
+) -> None:
+    """Under the Postgres authority a revision of the link pass's own is linked once it
+    is committed, before ClickHouse holds its row. A pass in that window reads the old
+    head: the links are of the memory as it is and stay as written, `changed` and due.
+    Dropped, the queue would make them again, and they would read `fresh`."""
+    committed = _row("pending", sha="s2")
+    reads = code_links.store.for_memories
+    asked: list[str] = []
+
+    async def for_memories(org, ids):
+        ahead = {"inputs_hash": _inputs(committed)}
+        return [a | (ahead if a["memory_id"] == "pending" else {}) for a in await reads(org, ids)]
+
+    async def get_by_id(memory_id, **kw):
+        asked.append(memory_id)
+        head = {"memory_id": memory_id, "content_sha256": "s2", "tags": [], "files": []}
+        return SimpleNamespace(namespace=kw["namespace"], user_id="-", **head)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_link_policy.pg, "enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    world.rows.update(pending=_row("pending"), older=_row("older"), current=_row("current"))
+    world.states.update(pending=["changed"], older=["changed"], current=["changed"])
+    world.stale.add("older")  # links made for a text neither store holds any more
+    world.policy["agent-a"] = code_change.REVISE
+    await _apply()
+    # the authority is read only for links of another text than ClickHouse's head
+    assert asked == ["pending", "older"]
+    assert [r for r in world.cleared if r["memory_id"] == "pending"] == []
+    dropped = [r for r in world.cleared if r["memory_id"] == "older"]
+    assert dropped and all(r["tombstoned_at"] is not None for r in dropped)
+    assert world.judged == ["current"]
+    # published: the links are of the head read, and the judge reads the revised claim
+    world.rows["pending"] = committed
+    world.judged.clear()
+    await _apply()
+    assert world.judged == ["pending", "current"]
+    (kept,) = [r for r in world.cleared if r["memory_id"] == "pending"]
+    assert (kept["state"], kept["tombstoned_at"]) == ("changed", None)
+
+
+@pytest.mark.asyncio
 async def test_a_memory_due_for_a_followed_rename_has_its_text_revised_under_every_policy(
     world, monkeypatch
 ) -> None:
     asked: list[tuple[str, list[str]]] = []
 
-    async def revise(org, head, links):
+    async def revise(org, head, links, files):
+        assert (files.org, files.cns) == ("o", "code-a")  # the pass's own reads
         assert all(a["inputs_hash"] == _inputs(head) for a in links)
         asked.append((head["mid"], sorted(a["state"] for a in links)))
         return head["mid"] != "prose"  # its plan withholds
@@ -291,10 +336,80 @@ async def test_a_memory_due_for_a_followed_rename_has_its_text_revised_under_eve
 
 
 @pytest.mark.asyncio
+async def test_a_changed_link_elsewhere_than_its_text_says_has_the_text_revised_first(
+    world, monkeypatch
+) -> None:
+    asked: list[str] = []
+
+    async def revise(org, head, links, files):
+        asked.append(head["mid"])
+        return head["mid"] == "followed"
+
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        # each written against `a.old`, but `edited`: against the name it is at
+        return [
+            a
+            | {"anchored_path": "a.py"}
+            | {"anchored_name": a["qualified_name"] if a["memory_id"] == "edited" else "a.old"}
+            for a in await reads(org, ids)
+        ]
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    for m in ("followed", "prose", "edited", "lost"):
+        world.rows[m] = _row(m)
+    world.states.update(followed=["changed"], prose=["changed"], edited=["changed"])
+    world.states["lost"] = ["unresolved"]
+    result = await _apply()
+    # never for a link edited where it is, nor for one not found
+    assert asked == ["followed", "prose"] and result.renamed == 1
+    # written: its links were made again by the revision, none is written here. Withheld,
+    # or nothing to revise: the mark goes, as under any policy but `revise`
+    assert _cleared(world) == ["edited", "lost", "prose"]
+    assert {r["memory_id"] for r in world.cleared} == {"edited", "lost", "prose"}
+    assert world.judged == []
+
+
+@pytest.mark.asyncio
+async def test_a_link_judged_against_the_code_it_is_at_is_not_judged_again(
+    world, monkeypatch
+) -> None:
+    """A judged link that moved is due for its memory's text alone: where the text is
+    withheld, the claim and the code are those the judge has read."""
+
+    async def revise(org, head, links, files):
+        return False
+
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        judged = {"judged_hash": "h2", "suggestion": "the fix"}
+        return [
+            a
+            | {"checked_hash": "h2", "anchored_path": "a.py", "anchored_name": "a.old"}
+            | (judged if a["memory_id"] == "judged" else {})
+            for a in await reads(org, ids)
+        ]
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    for m in ("judged", "unjudged"):
+        world.rows[m] = _row(m)
+        world.policy["agent-a"] = code_change.REVISE
+    world.states.update(judged=["changed"], unjudged=["changed"])
+    await _apply()
+    assert world.judged == ["unjudged"]
+    kept = [r for r in world.cleared if r["memory_id"] == "judged"]
+    assert [(r["policy_due"], r["suggestion"]) for r in kept] == [(0, "the fix")]
+
+
+@pytest.mark.asyncio
 async def test_a_recheck_in_a_callers_request_revises_no_text_and_leaves_it_due(
     world, monkeypatch
 ) -> None:
-    async def revise(org, head, links):
+    async def revise(org, head, links, files):
         raise AssertionError("the link worker revises, as itself")
 
     monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
@@ -319,7 +434,7 @@ async def test_a_revision_that_fails_leaves_its_memory_due_and_the_pass_goes_on(
         "held": ModelCallRefused("the writer's model calls are refused"),
     }
 
-    async def revise(org, head, links):
+    async def revise(org, head, links, files):
         if head["mid"] in failures:
             raise failures[head["mid"]]
         return head["mid"] == "b"
@@ -3511,10 +3626,11 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     ]
 
     async def heads(org, ids):
+        text = {"value": '"`Reader.get` returns one"', "tags": []}
         return [
-            {"mid": "m1", "files": ["src/reader.py"]},
-            {"mid": "m2", "files": ["src/reader.py"]},
-            {"mid": "m3", "files": ["tests/fake.py"]},
+            {"mid": "m1", "files": ["src/reader.py"], **text},
+            {"mid": "m2", "files": ["src/reader.py"], **text},
+            {"mid": "m3", "files": ["tests/fake.py"], **text},
         ]
 
     main_thread = get_ident()
@@ -3542,6 +3658,47 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     )
     assert [m.link.path for m in moves] == ["src/reader.py", "src/reader.py", "tests/fake.py"]
     assert resolved == [("src/reader.py",), ("tests/fake.py",)]
+
+
+def test_the_definitions_a_fix_record_changed_wait_whatever_trunk_defines() -> None:
+    from server.code.domain.anchor import mentions
+
+    text = (
+        "`Request.__init__` in http/request.py indexed the result of `parse_header` in "
+        "http/parse.py without a None check. Fixed in `parse_header` in http/parse.py and "
+        "`test_empty_header`."
+    )
+    memory = {"value": json.dumps(text), "tags": ["fix-record", "code", "repo:r1"]}
+    by_name = {
+        "parse_header": [Definition("http/parse.py", "http.parse::parse_header", "parse_header")],
+        "__init__": [Definition("http/request.py", "http.request::Request::__init__", "__init__")],
+    }
+    files = ["http/request.py", "http/parse.py"]
+
+    def plan(memory: dict[str, Any], linked: list[Any]) -> tuple[list[tuple[str, str]], list[str]]:
+        links, waiting, complete = code_links._plan(
+            mentions(text),
+            by_name,
+            files,
+            dict(zip(files, files, strict=True)),
+            waits=code_links._waits(memory, linked),
+        )
+        assert complete
+        return [(d.path, d.qualified_name) for d in links], waiting
+
+    # Trunk defines `parse_header`, as it was before the session's change: it waits, a
+    # name trunk lacks waits though it is not qualified, and the file gets a link.
+    cause = ("http/request.py", "http.request::Request::__init__")
+    assert plan(memory, []) == (
+        [cause, ("http/parse.py", "")],
+        ["parse_header", "test_empty_header"],
+    )
+    # A record rewritten after its change landed is linked like any memory.
+    fixed = ("http/parse.py", "http.parse::parse_header")
+    linked = [_full({"path": fixed[0], "qualified_name": fixed[1]})]
+    assert plan(memory, linked) == ([cause, fixed], ["test_empty_header"])
+    # The same text without the record's tag links what trunk defines.
+    assert plan({**memory, "tags": ["code", "repo:r1"]}, []) == ([cause, fixed], [])
 
 
 _JSON_TESTS = (
@@ -3741,6 +3898,60 @@ async def test_a_link_that_reads_moved_is_due_for_its_memorys_text(monkeypatch) 
         ("n.py", "", "moved", 1),
         ("m.py", "m::f", "fresh", 0),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_definition_followed_with_its_text_changed_is_due_for_its_memorys_text(
+    monkeypatch,
+) -> None:
+    """Under any policy, as a `moved` link is: its memory's text names the old place
+    whatever the body did. One edited where it is stays the `revise` policy's alone, and
+    a file link is never kept under a revised text."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4, "path": "m.py"}
+    at |= {"body_hash": "h1", "checked_hash": "h1", "anchored_path": "m.py"}
+    symbol = _full(at | {"qualified_name": "m::f", "anchored_name": "m::f"})
+    file = _full(at | {"qualified_name": ""})
+
+    def changed(path: str, name: str, **kw: Any) -> Link:
+        return Link(path, name, "h1", "changed", changed_since="c2", checked_hash="h2", **kw)
+
+    moves = [
+        code_link_recheck.Move(symbol, changed("m.py", "m::g")),  # renamed with an edit
+        code_link_recheck.Move(symbol, changed("n.py", "n::f")),  # moved with an edit
+        code_link_recheck.Move(symbol, changed("m.py", "m::K::f", carried=True)),
+        code_link_recheck.Move(symbol, changed("m.py", "m::f")),  # edited where it is
+        code_link_recheck.Move(file, changed("n.py", "")),
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    live = [r for r in written if r["tombstoned_at"] is None]
+    assert [(r["path"], r["qualified_name"], r["policy_due"]) for r in live] == [
+        ("m.py", "m::g", 1),
+        ("n.py", "n::f", 1),
+        ("m.py", "m::K::f", 1),
+        ("m.py", "m::f", 0),
+        ("n.py", "", 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_changed_link_due_for_its_memorys_text_stays_due_when_rewritten(
+    monkeypatch,
+) -> None:
+    """A recheck in a caller's request leaves the mark to the link worker: the next one,
+    which rewrites the link where it is, keeps it under any policy."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4, "path": "m.py"}
+    at |= {"qualified_name": "m::g", "state": "changed", "body_hash": "h1", "checked_hash": "h2"}
+    shifted = Link("m.py", "m::g", "h1", "changed", changed_since="c1", checked_hash="h2")
+    moves = [
+        code_link_recheck.Move(_full(at | {"policy_due": 1}), shifted),
+        code_link_recheck.Move(_full(at | {"policy_due": 0}), shifted),  # read, and left
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    assert [r["policy_due"] for r in written] == [1, 0]
 
 
 @pytest.mark.asyncio

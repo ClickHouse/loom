@@ -356,9 +356,14 @@ const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.met
 const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
 
+const REPOS = {
+  repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }],
+};
+
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
- *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent. */
-async function fakeLoom({ pack = () => ({}) } = {}) {
+ *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
+ *  `repos` is its `code.repos` answer: null is one the hook reads as no answer. */
+async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
   const ops = [];
   const packs = [];
   const srv = http.createServer((req, res) => {
@@ -370,7 +375,7 @@ async function fakeLoom({ pack = () => ({}) } = {}) {
       if (op === "context.pack") packs.push(JSON.parse(sent));
       const body =
         op === "code.repos"
-          ? { repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }] }
+          ? repos
           : op === "code.index_status"
             ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1 }
             : op === "context.pack"
@@ -562,6 +567,34 @@ test("a session is not asked to set up a checkout where setup writes no block, o
   // The switch, for a person who declined the block or a harness with a fresh folder each run.
   assert.match(await start("x/y", PLUGIN), /^Loom: [^\n]*has no Loom instruction block/);
   assert.doesNotMatch(await start("x/y", { ...PLUGIN, LOOM_SETUP_LINE: "false" }), /instruction block/);
+});
+
+test("the setup line needs this session's own lookup to find the checkout in an index", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  // A checkout with no git remote can be in no index, and no lookup runs for it.
+  const bare = checkout(t, null);
+  execFileSync("git", ["init", "-q"], { cwd: bare.dir });
+  for (const client of [undefined, "codex"]) {
+    const out = await startSession(loom.url, bare.dir, bare.home, { client, env: client ? {} : PLUGIN });
+    // The first line: no setup line ahead of it.
+    assert.match(out, /^# Loom code index: this checkout has no git remote, so no index was looked up\.\n/);
+    assert.doesNotMatch(out, /instruction block/);
+  }
+  // The session's answer is the one setup reads: it writes nothing there.
+  assert.equal(readCache(bare.dir, Date.now(), bare.home).indexed, false);
+  // No lookup at all: the indexed checkout's session says nothing of a block it cannot vouch for.
+  const off = checkout(t, "x/y", false);
+  const quiet = await startSession(loom.url, off.dir, off.home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } });
+  assert.match(quiet, /^# Loom memory primer: Save memory about this repository/);
+  assert.doesNotMatch(quiet, /instruction block/);
+  // A lookup the server did not answer.
+  const down = await fakeLoom({ repos: null });
+  t.after(down.close);
+  const late = checkout(t, "x/y", false);
+  const out = await startSession(down.url, late.dir, late.home, { env: PLUGIN });
+  assert.match(out, /^# Loom code index: the repository lookup did not answer within the hook's bound;/);
+  assert.doesNotMatch(out, /instruction block/);
 });
 
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {

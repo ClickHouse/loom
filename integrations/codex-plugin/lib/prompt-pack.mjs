@@ -209,10 +209,14 @@ export function accept(res, minConfidence = null) {
 // functions and classes the index chunks one by one. There a `function`, a
 // `class_skeleton` and the `symbol` an exact-name search returns name a place
 // to edit; the `file_header` (leading comments and imports) and `other`
-// (module-level code) do not. A unit of any other file is that file's content
-// and counts whatever its kind: a section of a document (`comment_block`), a
-// line window of a file the index reads as text, a notebook's cells, a
-// component's template, a schema, a shell script, configuration.
+// (module-level code) do not. For a query that asks for tests `other` counts
+// too: the index chunks a pytest fixture and a CI definition written as
+// assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
+// paths, and its ranking applies no kind prior to such a query for that
+// reason. A unit of any other file is that file's content and counts whatever
+// its kind: a section of a document (`comment_block`), a line window of a file
+// the index reads as text, a notebook's cells, a component's template, a
+// schema, a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
@@ -280,16 +284,18 @@ export function asksForTests(query) {
 /** Whether a search answer to `query` holds a pointer worth carrying. `accept`
  *  says the index holds code about the query; the model re-reads the pointers
  *  on every later request, so an answer of only these sends none: tests the
- *  query did not ask for, and what is not a definition in source the hook
- *  holds to definitions. Documentation counts: the index ranks it below source
- *  for a query that does not ask for it, so documentation among the first
- *  three is what the index holds on the query. */
+ *  query did not ask for, and in source the hook holds to definitions a file's
+ *  preamble and, unless the query asks for tests, its module-level code.
+ *  Documentation counts: the index ranks it below source for a query that does
+ *  not ask for it, so documentation among the first three is what the index
+ *  holds on the query. */
 export function worthSending(res, query) {
   const tests = asksForTests(query);
   return (res?.results || []).some((unit) => {
     const path = String(unit.path || "");
     if (TEST_PATH_RE.test(path)) return tests;
-    return DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path);
+    if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+    return tests && unit.kind === "other";
   });
 }
 

@@ -16331,6 +16331,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     recalled_keys: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
+    changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -16354,6 +16355,11 @@ class Message(TypedDict, total=False):
     name: NotRequired[str]
 
 
+class ChangedFile(TypedDict, total=False):
+    path: Required[str]
+    modified_at: Required[str]
+
+
 class MemorySetFromMessagesBody(TypedDict, total=False):
     "Run LLM extraction on `messages` and write the extracted facts."
 
@@ -16367,6 +16373,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     recalled_keys: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
+    changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
