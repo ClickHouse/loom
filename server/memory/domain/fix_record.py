@@ -82,12 +82,19 @@ _SUMMARY = re.compile(
 # A command that runs nothing: each of its parts only shows text or waits. What it prints
 # may hold a summary (the log of an earlier run, a test file, a diff) of a run that was
 # not made by it, nor after the session's last change. A quoted word is no part of its
-# own (`grep -E "passed|failed" t.log`).
+# own (`grep -E "passed|failed" t.log`), and the braces of a group are no command (`{ cat
+# t.log; } 2>&1 | tail -5`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _PART = re.compile(r"&&|\|\||[;|\n]")
 _SHOWS = re.compile(
-    r"\s*(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait)(?:\s|$)"
+    r"\s*(?:\{\s+)?(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\})"
+    r"(?:\s|$)"
 )
+# Where a pipeline ends. Its stages, which `|` joins, run once, together.
+_PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
+# The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
+# parts of the command.
+_HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
 # A part that opens a loop, whose body runs once for each of its items.
 _LOOP = re.compile(r"\s*(?:for|while|until)\s")
 # The summary a runner closes a clean run with. A line it prints for one test, file or
@@ -233,21 +240,28 @@ def _shows_only(command: str) -> bool:
 
 def _runs_again(command: str, named: bool) -> bool:
     """Whether `command` may run tests again after a run that failed: it holds a loop, or
-    two runs that something other than `&&` joins (`;`, a line end, `||`, or the pipe
-    that hands a run's status to `tail`: `pytest a | tail -5 && pytest b`). A run is a
-    part that names a runner and does more than show text, also inside a quoted script;
-    of a command known by its summary alone, every part outside quotes that does more
-    than show text, since any of them may be the run."""
-    script = "\n".join(_script(command))
-    script = script if named else _QUOTED.sub("''", script)
-    parts, joints = _PART.split(script), _PART.findall(script)
+    two runs that something other than `&&` joins (`;`, a line end, `||`), or that `&&`
+    joins after a piped run, whose status is its filter's (`pytest a | tail -5 && pytest
+    b`). A run is a pipeline with a stage that names a runner and does more than show
+    text. In a command that names no runner outside quoted text (one known by its summary
+    alone, `python -c "import pytest; ..."`), a run is every pipeline with a stage that
+    does more than show text, since any of them may be the run. Quoted text is no part
+    of the command, but for the script a shell is handed (`_HANDED`)."""
+    script = _HANDED.sub(lambda m: m[1] or m[2] or "", "\n".join(_script(command)))
+    script = _QUOTED.sub("''", script)
+    named = named and bool(_TEST_RUNNER.search(script))
+    joints = _PIPELINE_END.findall(script)
+    stages = [_PART.split(pipeline) for pipeline in _PIPELINE_END.split(script)]
     runs = [
         i
-        for i, part in enumerate(parts)
-        if part.strip() and not _SHOWS.match(part) and (not named or _TEST_RUNNER.search(part))
+        for i, parts in enumerate(stages)
+        if any(
+            part.strip() and not _SHOWS.match(part) and (not named or _TEST_RUNNER.search(part))
+            for part in parts
+        )
     ]
-    apart = any(set(joints[a:b]) != {"&&"} for a, b in pairwise(runs))
-    return apart or any(_LOOP.match(part) for part in parts)
+    apart = any(len(stages[a]) > 1 or set(joints[a:b]) != {"&&"} for a, b in pairwise(runs))
+    return apart or any(_LOOP.match(part) for parts in stages for part in parts)
 
 
 def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:

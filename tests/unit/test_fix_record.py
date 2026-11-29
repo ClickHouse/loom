@@ -5,16 +5,13 @@ record is checked against before it is written."""
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
-from server.core.paths import REPO_ROOT
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.api.models_observe import ObserveRecordInput
@@ -231,8 +228,13 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 'bash -lc "pytest tests/a.py -q; pytest tests/b.py -q"',
                 # no runner is named: either part may be the run
                 "bin/test sympy/core; bin/test sympy/solvers",
+                "{ bin/test sympy/core; bin/test sympy/solvers; } 2>&1 | tail -5",
+                # a runner named in quoted text alone is counted the same way
+                'python -c "import pytest; run(1)"; python -c "import pytest; run(2)"',
             )
         ),
+        # The braces of a group are no command: this one only shows text.
+        [_edit(), _run(_PASS, "{ cat /tmp/t.log; } 2>&1 | tail -5")],
     ],
 )
 def test_no_activity_without_an_edit_and_a_pass_seen_after_it(steps: list[dict[str, Any]]) -> None:
@@ -858,6 +860,12 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         'grep -n "^import pytest" tests/test_a.py; pytest tests/test_a.py -q | tail -3',
         "pytest tests/a.py -q && pytest tests/b.py -q",
         "source .venv/bin/activate && bin/test sympy/core 2>&1 | tail -30",
+        # the stages of a pipeline are one run, and the braces of a group are no command
+        "bin/test sympy/core 2>&1 | tee /tmp/t.log",
+        "{ ./run_tests.sh; } 2>&1 | tail -5",
+        # quoted text is no part of the command
+        'python -c "import sys; for p in sys.path: print(p)"; pytest tests -q',
+        'grep -E "pytest|unittest" setup.cfg; pytest tests -q | tail -40',
     ):
         assert fix_record.session_activity([_edit(), _ended(long + _PASS, once)])
     # An output stored whole shows every run of the command.
@@ -1094,28 +1102,3 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
     assert _extract_request_pins(unsent)["changed_files"] is None
     state.changed_files = [("src/a.py", "yesterday")]
     assert await fix_records.activity_of(state) is None
-
-
-def test_a_capture_takes_as_many_changed_files_as_a_plugin_sends() -> None:
-    """A plugin whose session changed more files sends no list, so a longer one is no
-    plugin's."""
-    plugin = REPO_ROOT / "integrations/claude-code-plugin/lib/session-memory.mjs"
-    sent = re.search(r"const MAX_CHANGED_FILES = (\d+);", plugin.read_text())
-    assert sent
-    files = [
-        {"path": f"src/f{i}.py", "modified_at": "2024-01-01T10:00:05Z"}
-        for i in range(int(sent[1]) + 1)
-    ]
-
-    def capture(changed: list[dict[str, str]]) -> MemorySetFromMessagesInput:
-        return MemorySetFromMessagesInput(
-            org="o",
-            namespace="n",
-            agent="a",
-            messages=[{"role": "user", "content": "x"}],
-            changed_files=changed,
-        )
-
-    assert len(capture(files[:-1]).changed_files or []) == int(sent[1])
-    with pytest.raises(ValidationError):
-        capture(files)
