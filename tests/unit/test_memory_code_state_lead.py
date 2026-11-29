@@ -190,7 +190,9 @@ def test_a_write_that_leaves_the_text_alone_does_not_move_the_printed_day(
     assert lesson is not None and lesson["first_written"] == "2026-03-02"
 
 
-def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit() -> None:
+def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A write of the text carries the row's `created_at` and stamps a new search
     document: a `memory.for_file` line and a lesson name the first day as
     `first_written`, a search hit names the day of the text it serves as `written`."""
@@ -219,7 +221,9 @@ def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit()
     lesson = path_lessons._lesson(read, "src/a.cpp")
     assert lesson is not None and "written" not in lesson
     assert (lesson["first_written"], lesson["excerpt"]) == ("2026-03-02", said)
-    # the search document of the rewritten text is created at that write
+    # the search document of the rewritten text is created at that write, and a hit
+    # carries the document's day
+    monkeypatch.setattr(rows, "naive_utc_now", lambda: again)
     document = rows.search_document_row(
         row | {"run_id": "-", "source_class": "user"},
         embedding_model="test",
@@ -228,13 +232,13 @@ def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit()
         key_text="",
         excerpt=said,
     )
-    assert document["created_at"] != first
+    assert document["created_at"] == again
     hit = _hit(
         "rules/buckets",
         said,
         code_state="fresh",
         code_rev="ba5e" * 10,
-        created_at=again.isoformat(),
+        created_at=document["created_at"].isoformat(),
     )
     assert code_change.hit_note(hit) == " (code_state=fresh rev=ba5eba5eba5e written=2026-04-01)"
 

@@ -15,11 +15,13 @@ from fastapi import HTTPException
 from server.code.domain.anchor import Definition
 from server.core.errors import BackendUnavailableError, ModelCallRefused, PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.pg_lease import PublicationPending
 from server.llm import customer
 from server.memory.api.models_crud import MemoryUpdateByIdOutput
 from server.memory.app import code_link_reads, code_renames, update
 from server.memory.app import provenance as app_provenance
 from server.memory.domain.code_rename import REASONS, Plan, plan, revised, written_as
+from server.memory.store import key_write_lock
 
 RULES = "rules-1"
 PATH = "src/io/reader.py"
@@ -863,3 +865,26 @@ async def test_a_revision_that_fails_raises_so_the_memory_stays_due(
     writer["refusal"] = failure
     with pytest.raises(type(failure)):
         await _revise(writer)
+
+
+@pytest.mark.asyncio
+async def test_a_revision_committed_with_its_publication_pending_is_written(writer: dict) -> None:
+    """Under the Postgres authority the text is committed and the delivery worker
+    publishes its rows: the memory is revised, not failed and not to be written again."""
+    writer["refusal"] = PublicationPending()
+    assert await _revise(writer)
+
+
+@pytest.mark.asyncio
+async def test_a_revision_that_lost_the_keys_lock_raises_so_the_memory_stays_due(
+    writer: dict,
+) -> None:
+    """Another conditional write held the key past the lock's wait. That is the write's
+    409 too, and nothing about the memory forbids the revision."""
+    with pytest.raises(PreconditionFailedError) as busy:
+        async with key_write_lock.KeyWriteLocks(wait_s=0).hold("o", "code", "-", "-", "-", "k"):
+            pass
+    writer["refusal"] = busy.value
+    with pytest.raises(key_write_lock.KeyBusy):
+        await _revise(writer)
+    assert writer["written"] == []

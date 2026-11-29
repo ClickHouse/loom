@@ -100,7 +100,8 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
 
 
 def write_failed(counters: dict[str, int]) -> str:
-    """Why a batch a failed write left rows out of stops its run, "" when none did."""
+    """The reason a batch stops its run when a failed write left rows out of it, else
+    ""."""
     return "a write failed" if unwritten(counters) else ""
 
 
@@ -722,7 +723,8 @@ async def _close_index(
         started=started,
         done=counters["files"],
         rows_written=counters["chunks"] + counters["symbols"] + counters["edges"],
-        # A row a failed write left out is a failure of the pass, as a file's error is.
+        # A row a failed write left out is a failure of the pass, as a file's error is:
+        # the number adds failed files and rows left out.
         errors=counters["errors"] + sum(unwritten(counters).values()),
         counters=counters,
         phase="index",
@@ -852,6 +854,9 @@ async def _backfill_batch_rounds(
                     await gather_or_cancel(
                         *(one(reads, p, sources[p]) for p in rnd if p in sources)
                     )
+                    # Written here so a failure is printed and counted. `__aexit__` then
+                    # finds nothing buffered; after a hold or a cancellation it is the
+                    # only write, and its failure ends the command.
                     try:
                         await reads.flush()
                     except Exception as e:  # noqa: BLE001 — counted below; the run reports it

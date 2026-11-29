@@ -51,9 +51,9 @@ def wired_caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 
 
 def _split(text: str) -> tuple[str, str]:
-    """The text before the profile and the profile."""
-    at = text.index("**My always-loaded context")
-    return text[:at], text[at:]
+    """The text before the profile and the profile, '' for a text that carries none."""
+    before, mark, profile = text.partition("**My always-loaded context")
+    return before, mark + profile
 
 
 @pytest.mark.parametrize(
@@ -201,6 +201,31 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     assert "namespace" not in texts["plugin-code"]
 
 
+def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[Any]) -> None:
+    """Code mode reads no memory at `initialize`: its sentence is the whole text and the
+    caller's profile is not rendered. Every other plugin connection ends with the
+    profile, and so does a toolset with no `coding` part, which keeps its own rules."""
+
+    def text(toolset: str, profile: str) -> str:
+        return asyncio.run(
+            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+        )
+
+    code = text("coding", "plugin-code")
+    assert " first for unchanged indexed code" in code and "loom_search" not in code
+    assert _split(code) == (code, "") and "be terse." not in code
+    assert wired_caller == []  # no profile render, so no restricted-access check
+    assert not mcp_primer.inlines_profile("coding", "plugin-code")
+    for toolset, profile in (
+        ("coding", "plugin"),
+        ("coding", "plugin-memory"),
+        ("core", "plugin-code"),
+    ):
+        assert "be terse." in _split(text(toolset, profile))[1], (toolset, profile)
+        assert mcp_primer.inlines_profile(toolset, profile), (toolset, profile)
+    assert not mcp_primer.inlines_profile("assistant", None)
+
+
 def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     full = asyncio.run(
         mcp_primer._initialize_instructions(object(), "coding", schema_profile="standard")
@@ -213,9 +238,13 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
     assert len(compact) < len(full)
     assert "repository bound to this connection" in rules
     assert "`loom_code_edit_context`" in rules
-    edit_read = "If the editor needs a local read first, start with one line near the edit."
-    assert edit_read in rules
-    assert edit_read in _split(full)[0]
+    # what an edit needs in context; every request of the connection carries these bytes
+    for text, following in ((rules, "Use `loom_code_search`"), (_split(full)[0], "Inspect a")):
+        pre_edit = text[text.index("Before editing, ") : text.index(following)]
+        assert pre_edit.endswith(
+            "; read a definition if replies omit its signature, docstring or edit lines. "
+        )
+        assert len(pre_edit.encode()) <= 156
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` to read known line ranges together" in rules
     assert "unindexed paths" in rules

@@ -270,15 +270,17 @@ def test_rows_a_failed_write_left_out_fail_the_recorded_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The run's `loom.worker_status` row when no file failed and a write did."""
+    from server.workers import status_store
+
     recorded: dict[str, Any] = {}
 
-    async def _record(*_a: object, **k: Any) -> None:
-        recorded.update(k)
+    async def _record(worker: str, **row: Any) -> None:
+        recorded.update(row, worker=worker)
 
     async def _noop(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(code_backfill, "_record_manual_pass", _record)
+    monkeypatch.setattr(status_store, "record_manual_pass", _record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", _noop)
     monkeypatch.setattr(code_backfill, "_republish_counts", _noop)
     counters = code_backfill.index_counters() | {"files": 200}
@@ -286,5 +288,7 @@ def test_rows_a_failed_write_left_out_fail_the_recorded_pass(
     asyncio.run(
         code_backfill._close_index(None, counters, "acme", "code-x", "m", 0.0, "f" * 40, "backfill")
     )
-    assert (recorded["done"], recorded["errors"]) == (200, 7)
-    assert code_backfill.manual_pass_status(recorded["done"], recorded["errors"]) == "partial"
+    # the row as it is written: 200 files done, 7 rows left out, so not `ok`
+    assert (recorded["worker"], recorded["namespace"]) == ("code_ingest", "code-x")
+    assert (recorded["items_done"], recorded["partial_failures"]) == (200, 7)
+    assert recorded["status"] == "partial"

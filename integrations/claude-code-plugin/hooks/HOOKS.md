@@ -103,7 +103,7 @@ receives on stdout.
 
 | Event                                                                      | Script                | Reads                              | Output                                              | Side effects                                                                                                                                                                                                                                | Off                                |
 | -------------------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| SessionStart                                                               | loom-session-start    | cwd, session_id                    | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                       | `LOOM_INJECT_CONTEXT=false`        |
+| SessionStart                                                               | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                       | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                                           | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                           | each script's own                  |
 | UserPromptSubmit, in loom-record                                           | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search                                                                                                                                                                                                                                 | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                                           | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                                | `LOOM_PROMPT_RECALL=off`           |
@@ -243,7 +243,13 @@ record: the run and its usage counters.
   whose shell carries neither.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
-  `LOOM_CONTEXT_RUNS=true`), plus: the repository's memory tag; in an indexed
+  `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
+  `startup` or `clear`) is served a working-memory note that names another
+  branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
+  the pack again without the note (`session_block: "-"`); the first answer
+  stands when the second fails. A resume, a compaction, a start that names no
+  source, and a note or a checkout that names no branch keep the note. Plus: the
+  repository's memory tag; in an indexed
   checkout the code scope line and, with a
   `LOOM_CODE_MAP_TOKEN_BUDGET` of 100 or more, the repo map; the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
@@ -301,11 +307,21 @@ record: the run and its usage counters.
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules
   namespace) and injects, as additionalContext on the read's result or
-  before the edit, a heading the plugin writes, the server's text unchanged
-  inside a recalled-data block whose tags carry an id only this install can
-  compute, and after the block, in the plugin's words, how to remove a wrong
-  team rule and read rows left out (each only when the server's text ends
-  with that footer). The block costs no model request, and a file with no
+  before the edit, the server's text unchanged inside a recalled-data block
+  whose tags carry an id only this install can compute, and after the block,
+  in the plugin's words, how to remove a wrong team rule and read rows left
+  out (each only when the server's text ends with that footer). The block's
+  fixed text is its two tags, its note and the server's first line, which
+  names the file; the note names shared namespaces only when the block holds
+  a row of the team-rules namespace, and another member's row in the person's
+  own namespace does not add it. The person's rows are asked for by the
+  checkout's `repo:<id>` tags, the session scope's and each remote's (the
+  scope's id is one remote's, and which one follows the cached index match),
+  and not by the `project:` tag, so a row of another repository checked out
+  under the same folder name or `LOOM_PROJECT_NAME` is not served; a checkout
+  with no remote, and a folder outside git (where only an edit asks, by the
+  bare file name), asks by the `project:` tag. The block costs no model
+  request, and a file with no
   memory adds nothing. A read is Read's file, a Grep of one file, and in a
   shell command each file read whole or by a line range (`cat`, `sed -n`,
   `head`, `tail`, an awk NR range) or searched by name (`grep pattern file`),
@@ -322,7 +338,10 @@ record: the run and its usage counters.
   not asked about again, and costs no git call and no request. Before an
   edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
   not asked about again; an edit lookup the server did not answer counts for
-  the file's edits alone, so a read of it still asks.
+  the file's edits alone, so a read of it still asks. An empty answer counts
+  as asked, except while the checkout's last repository lookup is one the
+  server did not answer: the request then lacks the id of a fork's parent
+  that only the server names, so the file's next read or edit asks again.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (started as a hook of its own, the script ends
   its process by 2 s whatever hangs);
@@ -405,7 +424,23 @@ record: the run and its usage counters.
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. A search with no semantic leg (a server with no embedding
+  value instead. Under either gate one of the returned units must also be worth
+  carrying, because the model re-reads the pointers on every later request. In
+  Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a unit
+  counts when it is a definition (a function or method, a class, a named
+  symbol); the file's leading comments and imports and its module-level code do
+  not, and neither does any unit of a source file the index could not parse. A
+  unit of any other file counts: documentation, a notebook, a component file,
+  SQL, shell, configuration, and source the index reads as text (Kotlin, Ruby,
+  PHP, C#, Swift). A test counts only when the request asks for tests. The hook
+  reads that as the search ranking does: from every search term (a word or a
+  part of an identifier) of a request of at most 48 terms, and from the first 16
+  of a longer one, so an issue that names a test where the fault showed does not
+  ask for tests. A test is a file under a `test`, `tests`, `__tests__`, `spec`
+  or `specs` directory or with a test-style name, so source a framework keeps in
+  a directory named `test` and design documents in a directory named `specs`
+  count only when the request asks for tests.
+  A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
   them there too. The pointers are candidates: the text never tells the
@@ -504,7 +539,9 @@ record: the run and its usage counters.
   working_memory.set per project (block session:<project>) with the goal,
   `git status --short --branch`, the files edited this session and the last
   assistant text, written only when it changed (always at PreCompact). The
-  primer after a compaction loads it first. With `LOOM_PLUGIN_SCRATCHPAD=on`
+  primer after a compaction or a resume loads it first, and so does a new
+  session's unless its checkout is on another branch than the note names. With
+  `LOOM_PLUGIN_SCRATCHPAD=on`
   each Stop also appends the turn's one-line conclusion to the run's
   scratchpad block.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
@@ -586,8 +623,8 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
 | `LOOM_API_KEY`, `LOOM_BASE_URL`                                                                                                               | every hook                    | the credential and the server                                                                   |
 | `LOOM_ORG`, `LOOM_NAMESPACE`, `LOOM_AGENT`                                                                                                    | every hook                    | identity; default from the token's claims (`coding` namespace)                                  |
-| `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                    | project name override; `namespace` makes the project the namespace                              |
-| `LOOM_REPO_REMOTE`                                                                                                                            | every hook                    | the remote the `repo:<id>` tag hashes                                                           |
+| `LOOM_PROJECT_NAME`, `LOOM_PROJECT_SCOPE` (tag)                                                                                               | every hook                    | project name override (file memory is asked by repository); `namespace` makes it the namespace  |
+| `LOOM_REPO_REMOTE`                                                                                                                            | every hook                    | the remote the `repo:<id>` tag hashes; file memory is then asked by that id alone               |
 | `LOOM_MODE` (both), the `mode` option                                                                                                         | every hook, headers helper    | `both`, `memory` or `code`: the planes the session uses                                         |
 | `LOOM_CLIENT` (claude-code)                                                                                                                   | every hook                    | the client name when no argument names it                                                       |
 | `LOOM_HOOK_TIMEOUT_MS`, `LOOM_HOOK_EXIT_MS`                                                                                                   | every hook                    | request bound and exit grace overrides                                                          |

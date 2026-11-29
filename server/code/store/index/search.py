@@ -6,6 +6,7 @@ scorer reads, and the outcome signals that feed ranking back.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime
 from typing import Any
 
@@ -18,8 +19,14 @@ from server.core.datetimes import naive_utc_now as _now
 
 def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
     """`rows` nearest first, rows at one distance in `keys` order: the statement that
-    read them may sort on the distance alone."""
-    return sorted(rows, key=lambda r: (r["distance"], *(r[k] for k in keys)))
+    read them may sort on the distance alone. A distance that is not a number (to an
+    all-zero stored vector) comes last, as ClickHouse sorts it."""
+
+    def order(r: dict[str, Any]) -> tuple[Any, ...]:
+        unknown = math.isnan(r["distance"])
+        return (unknown, 0.0 if unknown else r["distance"], *(r[k] for k in keys))
+
+    return sorted(rows, key=order)
 
 
 class SearchMixin(CodeRepoBase):
@@ -77,7 +84,7 @@ class SearchMixin(CodeRepoBase):
             "{tokens:Array(String)}, {idfs:Array(Float32)}))"
         )
         scope_sql, scope_params = _scope_sql(scope)
-        rows = await self._ch.query_all(
+        return await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
@@ -104,7 +111,6 @@ class SearchMixin(CodeRepoBase):
                 **scope_params,
             },
         )
-        return rows
 
     async def definition_chunks(
         self,

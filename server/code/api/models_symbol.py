@@ -257,16 +257,24 @@ class CodeSymbolOutput(BaseModel):
     # Id of this call's trace row; pass it to `code.outcome`. Empty when no trace
     # row was written (a miss or a presence answer).
     trace_run_id: str = ""
-    # uses=true: {path, line, text, scope, scope_start_line, scope_end_line, kind} per
-    # line mentioning the symbol's bare name, path/line ordered, the definition span(s)
-    # excluded. `kind` is a lexical label of the LINE — `code`, `comment`, `include` —
-    # not of the use. Empty and false when the flag is off. With `uses_brief` (or the
-    # deployment default) and one definition, the compact block {count, files, top,
-    # truncated, epistemic} or {count_floor, skipped: "hub", epistemic}; `uses_tokens`
-    # is what it cost out of token_budget (0 and off the wire when no block was built).
-    uses: list[dict[str, Any]] | dict[str, Any] = Field(default_factory=list)
+    # The lines mentioning the symbol's bare name for `uses: true`, or the compact block
+    # of `uses_brief`; off the wire when no uses read answered, so an empty list says
+    # the read found no line. A line is {path, line, text, scope, scope_start_line,
+    # scope_end_line, kind}, path/line ordered, the definition span(s) excluded; `kind`
+    # is a lexical label of the LINE — `code`, `comment`, `include` — not of the use.
+    # The block, for one definition, is {count, files, top, truncated, epistemic}, with a
+    # `note` when its read did not answer, or {count_floor, skipped: "hub", epistemic};
+    # `uses_tokens` is what it cost out of token_budget (0 and off the wire when no block
+    # was built).
+    uses: list[dict[str, Any]] | dict[str, Any] | None = None
     # True when `uses_limit` shortened the list or the token cap withheld `uses_brief`.
     uses_truncated: bool = False
+    # Why a requested `uses` is off the wire beside a resolved definition:
+    # `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed`
+    # or `unsearchable_name` (a one-character or lambda name). A block the token cap
+    # withheld is `uses_truncated`; "" and off the wire when a read answered, none was
+    # asked for, or no definition resolved (the empty `definitions` says so).
+    uses_skipped: str = ""
     # Estimated tokens the compact `uses` block cost out of `token_budget`.
     uses_tokens: int = 0
     # Which context key ranked the definitions when `near_paths` / `pr_number` was given

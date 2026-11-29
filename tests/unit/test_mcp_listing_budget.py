@@ -687,11 +687,19 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     # each is strictly smaller than the listing of both planes
     assert _tok(list(listed["memory"].values())) < _tok(list(both.values()))
     assert _tok(list(listed["code"].values())) < _tok(list(both.values()))
-    for mode in ("both", "cod", "", "MEMORY "):
+    for mode in ("both", "cod", "", "memory code"):
         assert plugin_profile("plugin", mode) == "plugin", mode
     assert plugin_profile("Plugin", "Code") == "plugin-code"
+    # read as the plugin's hooks read the option: trimmed, in any case
+    assert plugin_profile("plugin", "MEMORY ") == "plugin-memory"
+    assert plugin_profile("plugin", " code\n") == "plugin-code"
     for profile in ("compact", "standard", ""):
         assert selectors(schema_profile=profile, mode="code")["schema_profile"] == profile
+    # the one-plane names are the server's own: a URL that gives one names no profile
+    for profile in ("plugin-memory", "Plugin-Code"):
+        for mode in ({}, {"mode": "code"}):
+            named = selectors(toolset="coding", schema_profile=profile, **mode)
+            assert named["schema_profile"] is None, (profile, mode)
     # a toolset with no `coding` part keeps its whole listing, as it keeps its own rules
     assert _listing("core", False, "plugin-memory") == _listing("core", False, "plugin")
 
