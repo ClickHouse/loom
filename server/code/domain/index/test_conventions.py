@@ -224,13 +224,16 @@ def mirror_rule(src_path: str, test_path: str) -> str:
     `app_tests.py` for `app.py`), `directory` when a directory of its path is named
     `<stem>`, `<stem>_tests` or `test_<stem>`, `bare_name` when it has the module's own
     name (`tests/apps/app.py`). A directory that holds the module itself names nothing:
-    `pkg/__init__.py` is in `pkg/`, as is every test under it."""
+    `pkg/__init__.py` is in `pkg/`, as is every test under it. A file under a payload
+    directory (`testdata/`, `fixtures/`) is data and not a test, whatever its name."""
     stem = mirror_stem(src_path)
     src = src_path.strip().lstrip("./")
     if not stem or test_path == src or not test_path.endswith(".py"):
         return ""
     segs = _segments(test_path)
     dirs, src_dirs = segs[:-1], _segments(src)[:-1]
+    if any(d in _PAYLOAD_SEGMENTS for d in dirs):
+        return ""
     name, affixed = _mirrored_name(segs[-1][:-3].lower())
     if name == stem and affixed:
         return MIRROR_FILE

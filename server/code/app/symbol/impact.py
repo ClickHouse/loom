@@ -155,10 +155,10 @@ async def _diff_seeds(
 ]:
     """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
     ids the walk seeds, the definitions the diff touches and those of its files as
-    code.test_gate reads them: classes included, the index's rows only). The changed
-    lines narrow whole files to the functions actually edited, which is what makes this
-    sharper than a flat file-level reaching set; the functions an open PR adds are seeds
-    the index lacks, appended as tier `overlay`."""
+    code.test_gate reads them: classes included, the index's rows only, none of a test
+    file). The changed lines narrow whole files to the functions actually edited, which is
+    what makes this sharper than a flat file-level reaching set; the functions an open PR
+    adds are seeds the index lacks, appended as tier `overlay`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
@@ -173,7 +173,12 @@ async def _diff_seeds(
     # Classes are read so that a line of a class body is not taken for the method below it;
     # the radius is seeded by functions only.
     touched_rows, _, _ = _touched_rows_for_diff(definitions, changes)
-    gate_rows = (touched_rows, definitions)
+    # The radius is seeded by a changed test function too. The test links are not: a
+    # changed test file is a row on its own evidence, as in code.test_gate.
+    gate_rows = (
+        [r for r in touched_rows if not is_test_path(str(r["path"]))],
+        [r for r in definitions if not is_test_path(str(r["path"]))],
+    )
     touched_rows = [r for r in touched_rows if str(r.get("kind")) != "class"]
     seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]

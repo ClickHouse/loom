@@ -195,6 +195,18 @@ def test_a_directory_that_holds_the_module_names_no_test_after_it() -> None:
     assert tcv.mirror_rule("src/flask/app.py", "tests/test_appctx.py") == ""
 
 
+def test_a_file_under_a_payload_directory_is_named_after_no_module() -> None:
+    # data under testdata/ or fixtures/ is no test, whatever its name or its directory's
+    tests = [
+        "tests/fixtures/test_app.py",
+        "tests/testdata/app/test_x.py",
+        "tests/app/__fixtures__/app.py",
+        "tests/test_app.py",
+    ]
+    assert tcv.mirror_test_paths("src/flask/app.py", tests) == ["tests/test_app.py"]
+    assert tcv.mirror_rule("src/flask/app.py", "tests/fixtures/test_app.py") == ""
+
+
 # ---- the legs over a stub repository ------------------------------------------
 
 STORE = "store/store.go"

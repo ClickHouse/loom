@@ -952,3 +952,17 @@ async def test_impact_lists_the_gates_tests_for_the_same_diff(intel, monkeypatch
     assert [t["why"] for t in out.impacted_tests] == ["static_call", "test_map", "file_neighbor"]
     # the score still counts the test map's rows only
     assert out.blast_radius_score == round(len(out.impacted_symbols) / 50.0 + 1 / 40.0, 3)
+    # A diff that edits a test helper too: the helper's file is a row of its own, and the
+    # test that calls the helper is in the radius and not among the tests, as in the gate.
+    repo.symbols.append(_sym("tH", "make_parts", "src/tests/helpers.cpp", 1, 9))
+    repo.callers["tH"] = [_edge("tO", "tH", "TEST_F(Other, y)", "src/tests/gtest_other.cpp")]
+    both = _DIFF + _one_line("src/tests/helpers.cpp", 3)
+    gate = await _gate(intel, repo, diff=both, depth=2)
+    with patch.object(impact, "CodeRepo", return_value=repo):
+        out = await impact.handle_code_impact(
+            CodeImpactInput(org="o", namespace="n", diff=both, depth=2)
+        )
+    assert out.impacted_tests == gate.tests
+    assert [t["why"] for t in out.impacted_tests][0] == "changed_test"
+    assert "src/tests/gtest_other.cpp" not in [t["test_path"] for t in out.impacted_tests]
+    assert "TEST_F(Other, y)" in [s["qualified_name"] for s in out.impacted_symbols]
