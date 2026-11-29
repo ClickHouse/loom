@@ -10,7 +10,6 @@ from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
 from server.core.hashing import served_row_value
-from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app.document_reads import ordinary_source_uris
 from server.memory.api.models_procedure import ProcedureStatus
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
@@ -47,10 +46,9 @@ async def guidance_source_states(org: str, rows: Sequence[Mapping[str, Any]]) ->
     """The recorded change marker applies only to a currently readable source."""
     references = [_changed_document(row) for row in rows]
     by_ns: dict[str, set[str]] = defaultdict(set)
-    if not request_narrowed():
-        for ref in references:
-            if ref:
-                by_ns[ref[0]].add(ref[1])
+    for ref in references:
+        if ref:
+            by_ns[ref[0]].add(ref[1])
     visible: set[tuple[str, str]] = set()
     if by_ns:
         reads = (_readable_documents(org, ns, uris) for ns, uris in by_ns.items())
