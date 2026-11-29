@@ -255,14 +255,20 @@ older than the plugin leaves it to tool search.
   wording, the same command replaces the block in place.
 - **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
   leaves empty.
-- **An unpaired marker stops it.** A file that holds a start marker with no end marker
-  after it, or the reverse, is left as it is: setup names the file and exits with an
-  error. Delete the stray marker line and run setup again.
+- **A file it cannot change safely stops it.** Setup names the file, exits with an
+  error and leaves the file as it is in four cases: a start marker with no end marker
+  after it, or the reverse (a `<!-- loom:start` that is not a whole marker line counts,
+  also in your own text); more than one block; bytes that are not UTF-8; a file that
+  cannot be read. Delete the stray marker line or the extra block, or save the file as
+  UTF-8, and run setup again.
 - **Reported when missing.** SessionStart says so in one line, once a day for each
   checkout, and `/loom:loom-status` shows an `instructions` warning; both name the
-  command. Neither appears where setup writes nothing. `LOOM_SETUP_LINE=off` drops the
-  SessionStart line, for a repository that declines the block and for a harness that
-  runs each session in a fresh directory. No hook writes to the repository.
+  command. Neither appears where setup writes nothing, and the SessionStart line
+  appears only when that session's own lookup found the checkout in an index: not in a
+  checkout with no git remote, with `LOOM_CODE_MAP=false`, or when the lookup did not
+  answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
+  declines the block and for a harness that runs each session in a fresh directory. No
+  hook writes to the repository.
 - **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
   The mode is the install's `mode` option as the last session saved it, else `LOOM_MODE`.
 
