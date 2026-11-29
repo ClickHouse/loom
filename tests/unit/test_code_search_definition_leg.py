@@ -583,6 +583,7 @@ def test_a_nested_function_frame_names_the_function_it_is_defined_in() -> None:
     # printed by its bare name, a nested function names nothing; neither does a lambda
     assert served("wrapper") == [] and served("<lambda>") == []
     assert _traces('File "/v/pkg/query.py", line 3, in <lambda>\n    x\n')[0] == []
+    assert _traces('File "/v/pkg/query.py", line 3, in Query.<lambda>\n    x\n')[0] == []
 
 
 def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:

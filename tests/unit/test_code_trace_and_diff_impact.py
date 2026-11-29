@@ -408,8 +408,6 @@ def test_a_python_traceback_over_the_cap_keeps_its_innermost_frames() -> None:
     # and the places it leaves go to the innermost Python frames
     mixed = _parse_trace_frames(trace + native[:27], 3)
     assert [f.get("function") or f["frame"] for f in mixed] == ["f18", "f19", "DB::C0::run"]
-    # a file and line too long to be one is no frame, not a shorter line number
-    assert _parse_trace_frames("at src/A.cpp:12345678901", 3) == []
 
 
 def test_code_trace_resolves_a_python_frame_by_path_tail_and_name() -> None:

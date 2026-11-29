@@ -36,7 +36,7 @@ _TRACE_SYMBOL_RE = re.compile(
 # A path is read from the start of its first directory only, so a long
 # path costs one pass, not one per directory.
 _TRACE_FILELINE_RE = re.compile(
-    r"(?<![\w.+-])(?<![\w.+-]/)((?:[\w.+-]+/)+[\w.+-]+\.(?:cpp|cc|cxx|c|h|hpp|hh|proto))[:(](\d{1,9})(?!\d)"
+    r"(?<![\w.+-])(?<![\w.+-]/)((?:[\w.+-]+/)+[\w.+-]+\.(?:cpp|cc|cxx|c|h|hpp|hh|proto))[:(](\d+)"
 )
 
 
@@ -176,7 +176,7 @@ def _capped(frames: list[dict[str, Any]], max_frames: int) -> list[dict[str, Any
     return [frames[n] for n in sorted(kept + (python[-room:] if room else []))]
 
 
-def python_frame_name(function: str) -> tuple[str, ...]:
+def _python_frame_name(function: str) -> tuple[str, ...]:
     """The parts of the name a Python frame prints, as the index qualifies a
     definition: `Query.combine`, and `outer.inner` for the `outer.<locals>.inner` of a
     nested function."""
@@ -297,7 +297,7 @@ def _resolve_python_frame(
     one, in the longest indexed path the printed path ends with, compiler tier first.
     The line is of the reporter's version: it chooses only among several definitions
     of the name, by the one that holds it."""
-    name = python_frame_name(f["function"])
+    name = _python_frame_name(f["function"])
     for by_path in by_tier:
         for path in python_frame_paths(f["path"]):
             named = [

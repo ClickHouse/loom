@@ -104,9 +104,10 @@ def _chunked_function(function: str) -> tuple[str, ...]:
     """The parts of the function that has the chunk a frame's code is in: the name a
     frame prints, up to the function a nested one is defined in
     (`cached.<locals>.wrapper` is in the chunk of `cached`). Empty for a frame of module
-    level, a lambda or a comprehension, which no function's name stands for."""
-    outer = function.split(".<locals>")[0]
-    return () if outer.startswith("<") else tuple(outer.split("."))
+    level, and for a lambda or a comprehension outside a function, which no function's
+    name stands for."""
+    parts = function.split(".<locals>")[0].split(".")
+    return () if parts[-1].startswith("<") else tuple(parts)
 
 
 def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
