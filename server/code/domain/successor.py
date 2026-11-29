@@ -48,14 +48,10 @@ _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+|[^\w\s]+")
 # line up to this many lines; past that the two are not compared and the answer is unsure
 _MAX_TOKENS = 600
 _MAX_LINES = 400
-
-
-# the lines a definition is searched for by in a range too wide to read whole: this many
-# of its longest, each of this many characters or more
-_LINES = 3
-_MIN_LINE = 12
-
-
+# the lines a definition is searched for by in a range too wide to read whole
+# (`own_lines`): this many of its longest, each of this many characters or more
+_OWN_LINES = 3
+_MIN_OWN_LINE = 12
 # the kinds that make a scope a class (a namespace or module is never renamed into one)
 _CLASS_KINDS = {"class", "struct", "interface", "trait", "record", "enum"}
 
@@ -87,13 +83,19 @@ class Side:
 
 
 def own_lines(was: Definition, before: Side) -> list[str]:
-    """The lines that tell `was`'s text among the files of a range: its `_LINES` longest
-    that do not hold its name (a rename rewrites those), without their indentation (a
-    move changes it). A definition moved whole takes them along."""
+    """The lines that tell `was`'s text among the files of a range: its `_OWN_LINES`
+    longest that do not hold its name (a rename rewrites those), without their
+    indentation (a move changes it). A definition moved whole takes them along. A line
+    with a NUL byte is none of them: git takes each as an argument, which cannot hold
+    one."""
     name = re.compile(r"(?<!\w)" + re.escape(_bare(was)) + r"(?!\w)")
     lines = {line.strip() for line in before.lines[max(0, was.start_line - 1) : was.end_line]}
-    told = [line for line in lines if len(line) >= _MIN_LINE and not name.search(line)]
-    return sorted(told, key=lambda line: (-len(line), line))[:_LINES]
+    told = [
+        line
+        for line in lines
+        if len(line) >= _MIN_OWN_LINE and "\x00" not in line and not name.search(line)
+    ]
+    return sorted(told, key=lambda line: (-len(line), line))[:_OWN_LINES]
 
 
 def _scope_of(d: Definition) -> str:
@@ -235,15 +237,13 @@ def _may_be(
     was: Definition, before: Side, d: Definition, now: Side, had: Side | None, left: Side | None
 ) -> bool:
     """Whether a small `was` may be `d` in another file or scope. Under `_SMALL` tokens
-    a text is mostly its signature, and two stubs have one shape (`class
-    ReadError(Exception): pass`, `RetryError`). From module level its name is its own:
-    it goes, into any scope, under a name of its own words (`_read_rows`,
-    `read_rows_v2`), and to the module level of another file under one that holds them
-    or that they hold, two words at least or a number apart (`_grown`; in its own file
-    `successor` decides, where a width alone is a sibling); one shared word is no
-    kinship among every changed file. A member's name is one any
-    class may define (`__iter__`, `close`): it goes only with its class
-    (`_with_its_class`), under a name the search of its own file would take (`_kin`)."""
+    a text is mostly its signature, and two stubs have one shape. From module level its
+    name is its own: it goes into any scope under a name of its own words
+    (`_read_rows`, `read_rows_v2`), and to the module level of another file under a
+    name grown from them (`_grown`; in its own file `successor` decides). A member's
+    name is one any class may define (`__iter__`, `close`): it goes only with its
+    class (`_with_its_class`), under a name the search of its own file would take
+    (`_kin`)."""
     a, b = _words(was.name), _words(d.name)
     same = bool(a) and _unversioned(a) == _unversioned(b)
     scope, target = _scope_of(was), _scope_of(d)

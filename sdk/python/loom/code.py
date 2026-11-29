@@ -290,7 +290,9 @@ class CodeClient:
         enclosing scope — what a code.grep on the name would return — minus
         the definition itself, capped at `uses_limit` (`uses_truncated`
         says when the cap held). `uses=False` drops a deployment-default
-        block.
+        block. The reply carries `uses` only when a read answered: an
+        empty list means no line was found, and `uses_skipped` names why
+        a requested read gave none.
 
         `near_paths` (up to 20 files you are looking at) or `pr_number` (a
         merged PR in the ledger) ranks several matching definitions by the

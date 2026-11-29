@@ -394,11 +394,18 @@ class RepoReads:
     ) -> set[str] | None:
         """The paths of a wide range (`paths`: old -> its path at `head`) whose text
         holds one of `lines`: at `head` under its path there, at `base` under its old
-        one. None when that cannot be told: no line to look for, more than
-        `memory_code_links_mirror_changed_files` paths (each is an argument to git),
-        more than `limit` files holding one at either end (a line any file has), or a
-        search git cannot run or finish, which is then not made again over this range.
-        Each is logged, the second as a warning once a range."""
+        one. None when that cannot be told, each case logged:
+
+        - no line to look for: info, for each definition;
+        - more than `memory_code_links_mirror_changed_files` paths (each is an argument
+          to git): a warning, once a range;
+        - more than `limit` files holding a line at either end (a line any file has):
+          info, for each definition;
+        - a search git cannot run: info, for each definition, and a warning from
+          `memory_links._grep` when its arguments were too long;
+        - a search git does not finish in its time, or cannot run for the paths alone:
+          that warning and the info line, once a range, as the search is not made again
+          over this range."""
         if len(paths) > settings.memory_code_links_mirror_changed_files:
             if ("too wide", base, head) not in self._read:
                 self._read["too wide", base, head] = True
@@ -412,19 +419,23 @@ class RepoReads:
                     self.cns,
                 )
             return None
+        if ("unsearchable", base, head) in self._read:
+            return None  # found out, and logged, for another definition: not again
         held: set[str] = set()
         why = "" if lines else "it has no line of its own"
-        if ("unsearchable", base, head) in self._read:
-            why = "git cannot search them"  # found out for another definition: not again
         ends = ((head, set(paths.values()) - {""}), (base, set(paths))) if not why else ()
         for commit, some in ends:
             takes = sorted(filter(scope.takes, some))
             # one past the bound: a cut list is never taken as whole
-            found = await code.grep_lines(scope, commit, lines, takes, limit=limit + 1)
-            if found is None:
+            try:
+                found = await code.grep_lines(scope, commit, lines, takes, limit=limit + 1)
+            except (code.GrepTimedOut, code.PathsTooLong):
                 # the paths are the same for every definition of the range: the next
-                # one's search would wait as long
+                # one's search would wait as long, or fail as this one did. Any other
+                # search git cannot run may fail on these lines alone (each is an
+                # argument), so the next one's is made
                 self._read["unsearchable", base, head] = True
+                found = None
             if found is None or len(found) > limit:
                 why = "git cannot search them" if found is None else "its lines are in too many"
                 break

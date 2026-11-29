@@ -657,8 +657,8 @@ async def _renamed_elsewhere(
     files changed since: the one with its tokens, also under a name its file had for
     another text (`successor.retaken`), or with `edited` one with a close text. A range
     of more than `_MAX_ELSEWHERE` files is read only where a line of the definition is
-    held, in as many files at most. Nothing, as before this search, when the range
-    brought no definition in or cannot be read, or the link's last-read text cannot. A
+    held, in as many files at most. No successor when the range brought no definition
+    in or cannot be read, or the link's last-read text cannot. A
     link already unresolved is unsure over a range not read whole, unless that read
     names its successor: its range starts at its own commit and only grows, and the
     candidates that left it unresolved may still be there, in a file that holds none of

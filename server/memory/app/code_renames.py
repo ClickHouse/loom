@@ -29,6 +29,7 @@ from server.code.domain.anchor import Definition, bare_name, mentions
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import configured_repos, repo_for_namespace
 from server.core.errors import LoomServerError
+from server.core.pg_lease import PublicationPending
 from server.llm import customer
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_reads
@@ -38,6 +39,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.memory.store.key_write_lock import KeyBusy
 
 # What `planned` counts a memory under when it offers edits; else under its reason.
 OFFERED = "edits"
@@ -46,6 +48,7 @@ ACTOR = "process:code_rename"
 # The statuses memory.update_by_id's write refuses a revision with: the memory moved
 # since it was planned, expired, is locked, was pinned, attested or retired since it was
 # read, or the new value is refused or is close to another memory's. Its text stays.
+# A key another write holds (`KeyBusy`, a 409 too) refuses nothing of the memory.
 _REFUSED = (404, 409, 422, 423)
 
 # A memory to plan: its head and the links made from it as it is now.
@@ -91,10 +94,12 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
     """Bring the text of memory `head` up to the renames its `links` followed, when its
     plan offers edits and it is `_revisable`: one revision through memory.update_by_id's
     write, on the hash of the text the edits were planned for. True when it was
-    written. The write is the reviser's own in the audit log (`ACTOR`), and the model
+    written, its publication still pending included (`PublicationPending`: the text
+    is committed). The write is the reviser's own in the audit log (`ACTOR`), and the model
     calls it makes (the embedding) are for the memory's writer. A revision the write
-    refuses (`_REFUSED`) leaves the text; any other failure raises, a model call held
-    for the writer (`customer.HOLDS`) among them."""
+    refuses (`_REFUSED`) leaves the text; any other failure raises, among them a model
+    call held for the writer (`customer.HOLDS`) and a key whose lock another write kept
+    (`KeyBusy`)."""
     from server.memory.app import update
 
     current = code_link_reads.current(org, head, list(links))
@@ -121,8 +126,10 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
                 code_rename.revised(text, plan.edits),
                 if_match_sha256=plan.sha256,
             )
+    except PublicationPending:
+        return True  # committed: the delivery worker publishes its rows
     except (HTTPException, LoomServerError) as e:
-        if e.status_code not in _REFUSED:
+        if isinstance(e, KeyBusy) or e.status_code not in _REFUSED:
             raise
         return False
     return written.updated

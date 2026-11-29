@@ -984,8 +984,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     never marks a `moved` link, and its policy step clears a mark N wrote without
     revising, so a rename followed during the rollout can leave its memory's text as
     written: `namespace.validate` lists the edit, as before. A link that read `moved`
-    before N served is never marked, so its memory's text also stays as written and
-    listed: no backfill marks it. The revision is a `memory.update_by_id` write, which
+    before N served is marked only when a recheck next rewrites it (its file changed
+    and its lines shifted, for one): until then its memory's text stays as written and
+    listed, and no backfill marks it. The revision is a `memory.update_by_id` write, which
     N-1 reads as any other version. `renamed` is one more number in the pass outcome. No
     gate holds the rollout.
 

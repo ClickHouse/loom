@@ -214,6 +214,96 @@ def test_a_round_with_more_vectors_than_the_row_cap_reads_them_per_file(
     assert "embeddings_for_texts:a.py" in repo.calls
 
 
+def test_the_reuse_read_counts_a_statement_for_each_hundred_paths() -> None:
+    sources = {f"f{i:03}.py": b"X = 1\n" for i in range(150)}
+
+    async def statements(reuse_from: str) -> int:
+        reads = RoundReads(_Repo(), ORG, NS)
+        await reads.prefetch(sources, embedding_model=MODEL, reuse_from=reuse_from)
+        return reads.statements
+
+    # the vectors of 150 paths with no live chunk are read in two statements
+    assert asyncio.run(statements(SOURCE_NS)) - asyncio.run(statements("")) == 2
+
+
+def test_a_file_write_ends_the_no_file_row_answer() -> None:
+    async def go() -> tuple[_Repo, list[Any]]:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch(SOURCES, embedding_model=MODEL)
+        before = await reads.live_files_for_path(ORG, NS, "logo.png")
+        await reads.insert_rows("code_files", [{"path": "logo.png"}])
+        return repo, [before, await reads.live_files_for_path(ORG, NS, "logo.png")]
+
+    repo, (before, after) = asyncio.run(go())
+    assert before == [] and after == []
+    # answered from the round's read, then read after the buffered row was written
+    assert [c for c in repo.calls if c.startswith("live_files_for_path:")] == [
+        "live_files_for_path:logo.png"
+    ]
+    assert repo.inserted == ["code_files"]
+
+
+@pytest.mark.parametrize("other", [{"org": "other"}, {"embedding_model": "m2"}])
+def test_the_vectors_of_another_org_or_model_are_read_per_file(other: dict[str, str]) -> None:
+    async def go() -> tuple[_Repo, Any]:
+        repo = _Repo(vectors={"a.py": [_vector("h1", "t1")]})
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch(SOURCES, embedding_model=MODEL, reuse_from=SOURCE_NS)
+        asked = {"org": ORG, "embedding_model": MODEL} | other
+        return repo, await reads.embeddings_for_texts(
+            asked["org"],
+            SOURCE_NS,
+            embedding_model=asked["embedding_model"],
+            path="a.py",
+            content_hashes=["h1"],
+        )
+
+    repo, rows = asyncio.run(go())
+    # the round read this org's vectors under its model: it answers for no other
+    assert [r["context_text"] for r in rows] == ["t1"]
+    assert "embeddings_for_texts:a.py" in repo.calls
+
+
+class _Batches:
+    """Answers each statement with the next scripted rows and keeps its parameters."""
+
+    def __init__(self, *answers: int) -> None:
+        self.answers = list(answers)
+        self.asked: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.asked.append(params)
+        rows = min(self.answers.pop(0), params["limit"])
+        return [{"path": params["paths"][0], "content_hash": b"0a\x00\x00"} for _ in range(rows)]
+
+
+def test_the_vector_read_carries_its_limit_across_batches_of_paths() -> None:
+    from server.code.store.index import CodeRepo
+
+    paths = [f"f{i:03}.py" for i in range(250)]  # three statements of 100 paths at most
+
+    def read(ch: _Batches, limit: int) -> list[dict[str, Any]]:
+        repo = CodeRepo(ch)  # type: ignore[arg-type]
+        return asyncio.run(
+            repo.embeddings_for_paths(
+                ORG, SOURCE_NS, embedding_model=MODEL, paths=paths, limit=limit
+            )
+        )
+
+    # each statement may return what is left of the limit, and the last batch is read
+    ch = _Batches(2, 2, 9)
+    rows = read(ch, 5)
+    assert [(len(a["paths"]), a["limit"]) for a in ch.asked] == [(100, 5), (100, 3), (50, 1)]
+    assert len(rows) == 5 and {r["content_hash"] for r in rows} == {"0a"}
+    # a batch that fills the limit ends the read: the paths after it are not asked for
+    ch = _Batches(9, 9, 9)
+    assert len(read(ch, 5)) == 5 and len(ch.asked) == 1
+    # under the limit every path is asked for
+    ch = _Batches(1, 0, 1)
+    assert len(read(ch, 5)) == 2 and [a["limit"] for a in ch.asked] == [5, 4, 4]
+
+
 def _symbol(name: str, qualified: str, symbol_id: str) -> dict[str, Any]:
     return {"path": "a.py", "name": name, "qualified_name": qualified, "symbol_id": symbol_id}
 

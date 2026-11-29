@@ -205,14 +205,18 @@ _TEST_INTENT_TOKENS = frozenset(
 # application called `test1`, a traceback path, `pytest: 7.1` in a version listing, a
 # `docs.` host, "the following test fails"), so only its opening can ask for tests or
 # documentation: the title of a report, or the request a long prompt starts with. A
-# title fits in 16 lexemes.
+# title fits in 16 lexemes. The opening is of the question as sent: a template heading
+# before the title (`Describe what's wrong`) spends lexemes of it, where the long
+# question trim reads the text without its headings, so a templated body is more often
+# ranked as a report.
 _INTENT_HEAD_LEXEMES = 16
 
 
-def _intent_lexemes(query: str) -> frozenset[str]:
-    """The lexemes that can say what `query` asks for: all of them, or the first
-    `_INTENT_HEAD_LEXEMES` when the question is long enough to be an issue body."""
-    tokens = code_tokens(query)
+def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
+    """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
+    them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
+    issue body. The length is the question's own: a request's `extra_terms`, which the
+    long question trim counts with it, say nothing of what is asked."""
     cap = int(settings.code_search_query_max_tokens)
     if 0 < cap < len(tokens):
         tokens = tokens[:_INTENT_HEAD_LEXEMES]
@@ -221,12 +225,12 @@ def _intent_lexemes(query: str) -> frozenset[str]:
 
 def asks_for_tests(query: str) -> bool:
     """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(query) & _TEST_INTENT_TOKENS)
+    return bool(_intent_lexemes(code_tokens(query)) & _TEST_INTENT_TOKENS)
 
 
 def asks_for_docs(query: str) -> bool:
     """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(query) & _DOC_INTENT_TOKENS)
+    return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
 def _apply_fusion_signals(
@@ -245,9 +249,10 @@ def _apply_fusion_signals(
     unaffected. Default cap 0 = the prior is not computed."""
     if not ranked:
         return ranked
-    q_tokens = frozenset(code_tokens(query))
-    test_intent = asks_for_tests(query)
-    if asks_for_docs(query):
+    tokens = code_tokens(query)  # read once, for the keywords and for both intents
+    q_tokens, intent = frozenset(tokens), _intent_lexemes(tokens)
+    test_intent = bool(intent & _TEST_INTENT_TOKENS)
+    if intent & _DOC_INTENT_TOKENS:
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)

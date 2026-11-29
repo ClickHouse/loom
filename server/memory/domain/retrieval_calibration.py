@@ -236,6 +236,7 @@ def finalize_abstain(
     abstain_threshold: float,
     no_match_reason: str = "nothing matched the query above the noise floor",
     grounding_reason: str | None = None,
+    low_confidence_reason: str = "calibrated retrieval confidence is too low",
 ) -> tuple[bool, str, str]:
     """Shared abstain envelope for any retrieval plane.
 
@@ -254,6 +255,9 @@ def finalize_abstain(
     on-topic same-domain neighbour that names none of the identifiers the query
     asked about. It ranks below the empty/weak-hit gates (those already abstain
     for a stronger reason) and above the calibrator's verdict.
+
+    `low_confidence_reason` names the score the calibrator's verdict was taken on, for
+    a plane that reports another number as its confidence.
     """
     if top_similarity is None:
         return (True, "no_match", no_match_reason)
@@ -271,7 +275,7 @@ def finalize_abstain(
         return (
             True,
             "low_calibrated_confidence",
-            "calibrated retrieval confidence is too low for a grounded answer: "
+            f"{low_confidence_reason} for a grounded answer: "
             + str(getattr(calibration, "explanation", "")),
         )
     return False, "", ""

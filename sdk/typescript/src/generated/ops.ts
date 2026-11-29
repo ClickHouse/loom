@@ -883,8 +883,9 @@ export interface CodeSymbolOutput {
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
-  uses?: Array<Record<string, unknown>> | Record<string, unknown>;
+  uses?: Array<Record<string, unknown>> | Record<string, unknown> | null;
   uses_truncated?: boolean;
+  uses_skipped?: string;
   uses_tokens?: number;
   picked_by?: string;
   resolved_by?: string;

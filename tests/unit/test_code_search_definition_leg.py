@@ -162,6 +162,46 @@ def test_a_name_keeps_its_definitions_outside_tests_or_its_test_ones() -> None:
     ]
 
 
+class _Named:
+    """The two keyed reads of the definition leg, over `_SYMBOLS`."""
+
+    async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        return [row for row in _SYMBOLS if row["name"] in names]
+
+    async def definition_chunks(self, org, ns, model, definitions, *, scope):
+        return [{"path": path, "scope": name} for path, name in definitions]
+
+
+def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -> None:
+    """A test word past the opening of an issue-length question asks for no tests: the
+    name defined only on a test path is passed over for the next one. The same names in
+    a short question, read whole, give the test's definition."""
+    from server.code.app.search.definitions import _definition_leg
+
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+
+    def leg(query: str) -> list[str]:
+        rows = asyncio.run(
+            _definition_leg(
+                _Named(),  # type: ignore[arg-type]
+                "o",
+                "n",
+                "m",
+                query=query,
+                run=True,
+                work={},
+                path_prefix="",
+                scope=None,
+            )
+        )
+        return [row["path"] for row in rows]
+
+    names = "test_combine() fails and combine() drops the alias"
+    assert leg(names) == ["tests/q.py"]
+    report = " ".join(f"word{i}" for i in range(50))  # an issue body with no test word
+    assert leg(f"{report} {names}") == ["pkg/query.py", "pkg/tree.py"]
+
+
 def test_a_definition_on_a_demoted_path_is_no_candidate_unless_the_query_asks_for_tests() -> None:
     names = [_name("test_combine"), _name("combine")]
     # the search ranks a test down for this query, so the name defined only there is

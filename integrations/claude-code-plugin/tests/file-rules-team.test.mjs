@@ -14,6 +14,7 @@ import { cachePathFor, primaryNamespaceOf, readCache, resolveIndexedRepo } from 
 import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "clickhouse", namespace: "jdoe-ns", tags: ["project:ClickHouse", "repo:gh-1"] };
+const repoIds = ["gh-1"];
 const entry = {
   indexed: true,
   org: "clickhouse",
@@ -48,6 +49,7 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     rel: "src/Interpreters/GraceHashJoin.cpp",
     tokenBudget: 300,
     entry,
+    repoIds,
     post,
     bound: { token: "t" },
   });
@@ -57,7 +59,7 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     org: "clickhouse",
     namespace: "jdoe-ns",
     path: "src/Interpreters/GraceHashJoin.cpp",
-    tags: scope.tags,
+    tags: ["repo:gh-1"],
     token_budget: 300,
     extra_namespaces: ["code-clickhouse"],
   });
@@ -72,14 +74,14 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     bodies.push(body);
     return null;
   };
-  const out = await lookupFileContext({ scope, rel: "a.cpp", tokenBudget: 300, entry: null, post });
+  const out = await lookupFileContext({ scope, rel: "a.cpp", tokenBudget: 300, entry: null, repoIds, post });
   assert.equal(out, null, "no answer is told apart from an answer with nothing in it");
   assert.equal("extra_namespaces" in bodies[0], false);
-  assert.deepEqual(forFileBody(scope, "a.cpp", 300, null), {
+  assert.deepEqual(forFileBody(scope, "a.cpp", 300, null, repoIds), {
     org: "clickhouse",
     namespace: "jdoe-ns",
     path: "a.cpp",
-    tags: scope.tags,
+    tags: ["repo:gh-1"],
     token_budget: 300,
   });
   const empty = await lookupFileContext({
@@ -87,6 +89,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     rel: "a.cpp",
     tokenBudget: 300,
     entry,
+    repoIds,
     post: async () => ({ total: 0, rendered: "" }),
   });
   assert.equal(empty, "");

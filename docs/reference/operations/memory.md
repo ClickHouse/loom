@@ -860,7 +860,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `path` | `str` | required | Repo-relative path ("src/Storages/MergeTreeData.cpp") or bare filename. |
-| `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. ["project:loom"] under the plugin's tag-scoped project mode. |
+| `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send for a checkout with a remote. |
 | `top_k` | `int` | `8` | At most this many rows, across every namespace read. |
 | `token_budget` | `int` | `300` | Cap on the rendered block's rows other than decisions and constraints, which print whole outside it; the hook injects `rendered` verbatim. |
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |

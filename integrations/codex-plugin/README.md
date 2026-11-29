@@ -10,8 +10,9 @@ What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200
   tokens): pinned facts, your profile, the decisions and conventions that
-  match this repository, the working-memory note of the last session, and
-  the code map when the repository is loom-indexed. Off with
+  match this repository, the working-memory note of the last session (left
+  out of a new session on another branch than the note names), and the code
+  map when the repository is loom-indexed. Off with
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the

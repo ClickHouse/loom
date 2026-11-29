@@ -42,8 +42,9 @@ class MemoryForFileInput(BaseModel):
     namespace: str
     # Repo-relative path ("src/Storages/MergeTreeData.cpp") or bare filename.
     path: str = Field(min_length=1, max_length=1024)
-    # Optional tag filter (any-of), e.g. ["project:loom"] under the plugin's
-    # tag-scoped project mode. Empty = no tag filter.
+    # Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send
+    # for a checkout with a remote. Empty = no tag filter. With no `extra_namespaces`,
+    # the first "repo:" tag names the repository whose code links are read.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # At most this many rows, across every namespace read.
     top_k: int = Field(default=8, ge=1, le=50)

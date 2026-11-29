@@ -69,6 +69,25 @@ async def test_vector_rows_at_one_distance_come_in_file_order() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_row_with_no_distance_comes_last_and_leaves_the_rest_in_order() -> None:
+    """The cosine distance to an all-zero stored vector (a blank text under the local
+    embedder) is NaN, which compares false both ways: it sorts last, as ClickHouse puts
+    it, and the rows around it stay nearest first."""
+    rows = [
+        _row("far", "src/a.py", 1, 0.40),
+        _row("none-b", "src/b.py", 1, float("nan")),
+        _row("near", "src/a.py", 2, 0.10),
+        _row("none-a", "src/a.py", 3, float("nan")),
+        _row("mid", "src/a.py", 4, 0.25),
+    ]
+    rng = random.Random(7)
+    for _ in range(20):
+        rng.shuffle(rows)
+        found = await CodeRepo(_CH(rows)).vector_search_chunks("o", "n", "m", [0.1, 0.2])  # type: ignore[arg-type]
+        assert [r["chunk_id"] for r in found] == ["near", "mid", "far", "none-a", "none-b"]
+
+
+@pytest.mark.asyncio
 async def test_card_rows_at_one_distance_come_in_path_order() -> None:
     rows = [
         {"path": "src/b.py", "distance": 0.3},
@@ -272,7 +291,8 @@ async def test_overloads_of_one_name_and_span_come_in_file_order() -> None:
 @pytest.mark.asyncio
 async def test_symbol_lookup_reads_its_candidates_in_one_order() -> None:
     """The candidate keys come back in no order and the live read takes the first 4,000:
-    they are sorted, the compiler tier's before the parser tier's."""
+    they are sorted, the compiler tier's before the parser tier's. Asserted on the keys
+    the read is given: the rows show the order only past 4,000 candidates."""
     candidates = [
         {"tier": "treesitter", "qualified_name": "m::f", "symbol_id": "s2"},
         {"tier": "scip", "qualified_name": "m::f", "symbol_id": "s9"},

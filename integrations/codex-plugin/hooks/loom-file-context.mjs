@@ -26,6 +26,10 @@
 //     READ_LOOKUP_TIMEOUT_MS bound, and READ_LOOKUPS_PER_SESSION lookups per
 //     session; READ_UNANSWERED_PER_SESSION lookups the server did not answer
 //     end them for the session. An unanswered file stays unseen.
+//   - An empty answer counts as the file's answer, except while the checkout's
+//     last repository lookup is one the server did not answer: the request
+//     then lacks the id of a fork's parent that only the server names, so the
+//     file stays unseen and its next read or edit asks again.
 //   - Before an edit: a file seen within LOOM_FILE_CONTEXT_TTL_MIN (default
 //     30) is not asked about again, so the tenth edit costs nothing and a
 //     rule written mid-session still arrives; the request has the hooks'
@@ -56,6 +60,7 @@ import {
 import {
   READ_FILES_PER_CALL,
   READ_LOOKUP_TIMEOUT_MS,
+  checkoutRepoIds,
   contextPayload,
   decideInject,
   lookupFileContext,
@@ -63,6 +68,7 @@ import {
   readLookupsLeft,
   readPaths,
   relativeForLookup,
+  repoLookupUnanswered,
   seenKey,
   targetPath,
   teamRulesNamespace,
@@ -139,18 +145,25 @@ async function afterRead(payload, token) {
   if (!unseen.length) return;
 
   const scope = resolveScope(cwd);
+  // An empty answer is also an answer for this session, unless the request
+  // may have lacked a repository id (repoLookupUnanswered). Read where the
+  // request's ids are: another hook's repository lookup can be answered while
+  // this request waits, and the entry it writes says nothing about this request.
+  const emptyCounts = !repoLookupUnanswered(root);
   const entry = readCache(root);
+  const repoIds = checkoutRepoIds(scope, cwd);
   const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
   const answers = await Promise.all(
-    unseen.map(({ rel }) => lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, post: postBounded, bound })),
+    unseen.map(({ rel }) =>
+      lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, post: postBounded, bound }),
+    ),
   );
-  // An empty answer is also an answer for this session. An unanswered file
-  // stays unseen: its next read, or its edit, asks again.
-  const answered = unseen.filter((_, i) => answers[i] !== null);
+  // An unanswered file stays unseen: its next read, or its edit, asks again.
+  const answered = unseen.filter((_, i) => answers[i] || (answers[i] === "" && emptyCounts));
   remember(
     payload.session_id,
     answered.map((f) => key(f.abs)),
-    { reads: unseen.length, unanswered: unseen.length - answered.length },
+    { reads: unseen.length, unanswered: answers.filter((a) => a === null).length },
   );
   const teamNamespace = teamRulesNamespace(entry, scope);
   const found = unseen.map(({ rel }, i) => ({ rel, rendered: answers[i], teamNamespace })).filter((f) => f.rendered);
@@ -174,6 +187,8 @@ async function beforeEdit(payload, token) {
   const root = gitToplevel(cwd);
   const rel = relativeForLookup(root, file, cwd);
   const scope = resolveScope(cwd);
+  // Read where the request's ids are, not after the answer (as in afterRead).
+  const emptyCounts = !repoLookupUnanswered(root);
   // The checkout's cached repo entry (the shunt's and the
   // primer's, never a lookup here) names the repository's primary code
   // namespace; its team file rules ride the same one request.
@@ -183,11 +198,14 @@ async function beforeEdit(payload, token) {
     rel,
     tokenBudget: TOKENS,
     entry,
+    repoIds: checkoutRepoIds(scope, cwd),
     post: postBounded,
     bound: { token, serverUrl: resolveServerUrl() },
   });
-  // An empty answer is also an answer for this session.
-  remember(payload.session_id, [rendered === null ? unanswered : key]);
+  // An empty answer is also an answer for this session, unless the request
+  // may have lacked a repository id: the file's next edit or read asks again.
+  if (rendered === null) remember(payload.session_id, [unanswered]);
+  else if (rendered || emptyCounts) remember(payload.session_id, [key]);
 
   return rendered ? contextPayload(rendered, { rel, teamNamespace: teamRulesNamespace(entry, scope) }) : undefined;
 }

@@ -237,6 +237,16 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
         )
     )
     assert emitted == []
+    # a plugin connection in code mode inlines no profile: no profile read
+    asyncio.run(
+        mcp._handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            auth=object(),
+            toolset="coding",
+            schema_profile="plugin-code",
+        )
+    )
+    assert emitted == []
 
 
 def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> None:
