@@ -75,6 +75,59 @@
       "tests": false
     }
   ],
+  "issue_min_words": 12,
+  "issue_word_prefixes": [
+    "error",
+    "exception",
+    "stack",
+    "trace",
+    "backtrace",
+    "segfault",
+    "sigsegv",
+    "crash",
+    "abort",
+    "assert",
+    "fail",
+    "bug",
+    "wrong",
+    "incorrect",
+    "unexpected",
+    "regression",
+    "hang",
+    "leak",
+    "timeout",
+    "corrupt",
+    "logical_error",
+    "cannot",
+    "panic",
+    "broken"
+  ],
+  "issue": [
+    {
+      "query": "where do we retry s3 uploads",
+      "issue": false
+    },
+    {
+      "query": "why does the upload crash on an empty bucket name",
+      "issue": true
+    },
+    {
+      "query": "the upload returns None when the bucket name has a trailing slash and the key is empty",
+      "issue": true
+    },
+    {
+      "query": "uploads_timeout_error",
+      "issue": false
+    },
+    {
+      "query": "stacked bar chart colors",
+      "issue": true
+    },
+    {
+      "query": "which settings does the retry policy read",
+      "issue": false
+    }
+  ],
   "definition_kinds": ["class_skeleton", "function", "symbol"],
   "test_intent_kinds": ["other"],
   "definition_source_paths": [

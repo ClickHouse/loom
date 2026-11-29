@@ -347,6 +347,7 @@ async def _finish_search(
         abstain_reason=res.abstain_reason,
         retrieval_risk=res.retrieval_risk,  # type: ignore[arg-type]
         retrieval_confidence=res.retrieval_confidence,
+        pick_confidence=res.pick_confidence,  # type: ignore[arg-type]
         route_agreement=res.route_agreement,
         calibration_explanation=res.calibration_explanation,
         tokens_returned=res.tokens_returned,
@@ -366,10 +367,12 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg and a deadline-cut answer are transient: never replay
+    # a failed history read, a failed leg, a failed pick and a deadline-cut answer are
+    # transient: never replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
+        and not res.retrieval_work.get("pick_failed")
         and not out.partial
         and not res.epistemic
     ):

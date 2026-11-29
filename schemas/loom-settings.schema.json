@@ -2168,6 +2168,11 @@
           "type": "integer",
           "description": "A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files)."
         },
+        "code_search_pick_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. \"\" = off: such a request keeps the plain ranking."
+        },
         "code_search_pr_leg": {
           "default": "issue",
           "enum": [

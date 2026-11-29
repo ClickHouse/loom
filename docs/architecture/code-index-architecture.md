@@ -696,6 +696,35 @@ History anchors and `sort_by: "fan_in"` apply after the reranker, as they do aft
 every relevance stage, and saturation leaves every unit up to the last one the
 reranker ordered where they put it.
 
+`rerank: "builtin:pick"` is the listwise pick, a reranker for a query that reads as a
+bug report: twelve words or more, or the vocabulary of a failure. One call of the
+deployment's pick model reads the report, cut at 4,000 characters, against one line for
+each of the first 100 distinct units of the ranking (`path:lines symbol — declaration`,
+no body), and answers with at most 8 of them, the most likely to change first, and one
+word for how sure it is:
+
+- **The picks are served first**, in the model's order. The named definitions are
+  placed before the call, so the model reads them as candidates, and the picks go ahead
+  of them. Saturation spreads the units after the last pick.
+- **`pick_confidence`** in the reply is the model's word: `high` when it is confident
+  its first pick is a definition the fix changes, `medium` when one of its picks
+  probably is, `low` when probably none is. A caller that sends the results on only
+  when the word is `high` sends fewer lists and fewer wrong ones.
+- **It is off unless the deployment names a model.** `LOOM_CODE_SEARCH_PICK_MODEL` is
+  empty by default, and the request then gets the ranking as it is, as does a query
+  that does not read as a bug report and an LLM-free read. The deployment's default
+  reranker never names the pick, and a search of several namespaces carries no
+  `pick_confidence`.
+- **A failed call keeps the ranking.** `retrieval_work.pick_failed` is `1` when the call
+  failed or its reply was not the object asked for, and that answer is not memoized.
+- **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
+  two to three seconds on a provider's smallest model. Under `deadline_ms` it is
+  skipped or cut like any reranker.
+
+The pick was measured on bug reports of public repositories that a model may know.
+About three quarters of its gain was on reports where the model could name the changed
+function with no index at all, so the gain on private code is unconfirmed.
+
 For a question about the implementation, ranking multiplies the score of a test,
 example, fuzzer or benchmark path by 0.35 and the score of a prose file by
 `LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. The prose
