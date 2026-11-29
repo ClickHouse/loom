@@ -1,5 +1,5 @@
 """Fused rows to ranked units: provenance, then every relevance prior in order,
-the rerank and the personal tie-break."""
+the personal tie-break and the rerank."""
 
 from __future__ import annotations
 
@@ -46,8 +46,8 @@ async def _rank_units(
     user_recent_dirs: list[str] | None,
 ) -> list[CodeUnit]:
     """Turn the fused rows into units and apply the relevance priors in
-    order: provenance, fan-in, fusion signals, kind prior, outcome boost, rerank,
-    the personal tie-break, and last the named definitions' place. Their explanation
+    order: provenance, fan-in, fusion signals, kind prior, outcome boost, the personal
+    tie-break, rerank, and last the named definitions' place. Their explanation
     parts land on `st`."""
     result, work, constrained, shape = st.result, st.work, st.constrained, st.shape
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
@@ -125,12 +125,18 @@ async def _rank_units(
     except Exception as e:  # noqa: BLE001 — ranking signal is best-effort
         logger.debug("outcome boost skipped: %s", e)
 
+    # ---- personalization tie-break: before the rerank, whose order says nothing
+    # about the score gap the tie-break reads
+    tiebreak_applied = False
+    if user_recent_dirs:
+        ranked, tiebreak_applied = _user_tiebreak(ranked, user_recent_dirs)
+
     # ---- rerank seam: optional cross-encoder pass over the fused head (the
     # request's endpoint: the top 50; the deployment's kind-gated default: its
     # own top) via the rerank service (builtin:openai / builtin:cohere /
     # operator endpoint). Fail-open: any error keeps the fused order. Under a
     # request budget it is skipped or cut at what is left (rerank.py).
-    ranked = await _rerank_stage(
+    ranked, st.reranked = await _rerank_stage(
         rerank_endpoint,
         query,
         ranked,
@@ -139,14 +145,10 @@ async def _rank_units(
         prose=not constrained and shape != "symbol",
     )
 
-    # ---- personalization tie-break ----------------------------------------
-    tiebreak_applied = False
-    if user_recent_dirs:
-        ranked, tiebreak_applied = _user_tiebreak(ranked, user_recent_dirs)
-
-    # ---- the named definitions, after every stage that orders the ranking: each of
-    # them decides on a score gap, and a definition level with the first unit has none
-    ranked = _place_definitions(ranked, held, st.definition_rows)
+    # ---- the named definitions, after every stage that orders the ranking: the priors
+    # and the tie-break decide on a score gap, and a definition level with the first
+    # unit has none. One a reranker ordered stays where the reranker put it.
+    ranked = _place_definitions(ranked, held, st.definition_rows, st.reranked)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied

@@ -61,6 +61,18 @@ def test_top_slot_never_moves_and_order_is_stable_on_ties() -> None:
     assert [u.unit_id for u in out[1:]] == [a2.unit_id, b.unit_id], "stable sort keeps fusion order"
 
 
+def test_the_first_units_keep_their_place_and_their_files_count_for_the_rest() -> None:
+    a1 = _u("src/A.cpp", 0.040, 10, "A::f")
+    a2 = _u("src/A.cpp", 0.038, 80, "A::g")
+    a3 = _u("src/A.cpp", 0.036, 200, "A::h")
+    b = _u("src/B.cpp", 0.030, 5, "B::x")
+    # a reranker put a2 ahead of a1: neither moves nor decays, though a1 scores higher
+    out, moved = _saturate_files([a2, a1, a3, b], 0.5, 4, 2)
+    assert [u.unit_id for u in out] == [a2.unit_id, a1.unit_id, b.unit_id, a3.unit_id]
+    assert [u.score for u in out] == [0.038, 0.040, 0.030, 0.009], "a3 is A's third unit"
+    assert moved == 2
+
+
 def test_window_counter_and_skip_reasons() -> None:
     ranked = [
         _u("src/A.cpp", 0.04),
@@ -262,3 +274,43 @@ def test_named_symbol_query_preserves_relevance_and_cursor_order(monkeypatch: An
     assert [u.unit_id for u in result.pool] == ["a1", "a2", "a3", "b1"]
     assert "saturation=skipped(named_symbol)" in result.score_explanation
     assert "saturation_moved" not in result.retrieval_work
+
+
+def _reranked(monkeypatch: Any, order: str, **kw: Any) -> Any:
+    """The four units searched with a reranker that returns the units it reads in
+    `order`, each digit a position in what it was given."""
+    from server.code.app.search import search
+
+    async def model_order(
+        endpoint: str, query: str, units: list[Any], *, top: int, **k: Any
+    ) -> Any:
+        head = units[:top]
+        return [head[int(i)] for i in order] + units[top:], True
+
+    monkeypatch.setattr("server.code.app.search.rerank._rerank_units", model_order)
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    return asyncio.run(
+        search(_Repo(), "o", "n", query="how are parts merged", top_k=4, bodies="none", **kw)
+    )
+
+
+def test_a_reranked_page_is_served_in_the_rerankers_order(monkeypatch: Any) -> None:
+    # the reranker keeps A's three units ahead of B's, its second first, and changes no score
+    result = _reranked(monkeypatch, "1023", rerank_endpoint="builtin:x")
+    assert [u.unit_id for u in result.units] == ["a2", "a1", "a3", "b1"]
+    assert [u.unit_id for u in result.pool] == ["a2", "a1", "a3", "b1"]
+    assert result.units[0].score < result.units[1].score, "the scores are the fused ones"
+    assert result.retrieval_work["saturation_moved"] == 0
+    assert "saturation=0.5(below_reranked)" in result.score_explanation
+
+
+def test_units_after_the_reranked_ones_are_still_spread_across_files(monkeypatch: Any) -> None:
+    # the deployment's default reads two units and swaps them; a3, A's third unit, decays
+    # below b1 as it does without a reranker
+    monkeypatch.setattr(settings, "code_search_rerank_default", "builtin:x")
+    monkeypatch.setattr(settings, "code_search_rerank_kinds", "any")
+    monkeypatch.setattr(settings, "code_search_rerank_top", 2)
+    result = _reranked(monkeypatch, "10")
+    assert [u.unit_id for u in result.units] == ["a2", "a1", "b1", "a3"]
+    assert result.retrieval_work["saturation_moved"] == 2

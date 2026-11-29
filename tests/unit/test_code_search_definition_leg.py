@@ -777,13 +777,13 @@ def test_a_named_definition_is_served_after_the_first_unit_at_its_score() -> Non
     # a definition that is first stays first, and nothing else moves
     assert _placed(ranked, [_row("a")]) == [(u.unit_id, u.score) for u in ranked]
     # the definitions of one name: those the ranking holds in its order, then the others
-    assert [cid for cid, _ in _placed(ranked, [_row("x"), _row("d"), _row("c")])] == [
-        "a",
-        "c",
-        "d",
-        "x",
-        "b",
-    ]
+    rows = [_row("x"), _row("d"), _row("c")]
+    assert [cid for cid, _ in _placed(ranked, rows)] == ["a", "c", "d", "x", "b"]
+    # one a reranker ordered stays where the reranker put it; d, past the units it read,
+    # and x, which no other leg found, take the places after the first unit
+    held = _held_definitions(rows, ranked)
+    placed = _place_definitions(ranked, held, rows, frozenset("abc"))
+    assert [u.unit_id for u in placed] == ["a", "d", "x", "b", "c"]
 
 
 def test_a_unit_only_the_definition_leg_found_says_so() -> None:
@@ -978,16 +978,55 @@ def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first(
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
         return list(reversed(units)), True
 
-    # saturation off: it sorts the page by score again
-    with (
-        patch("server.code.app.search.rerank._rerank_units", reversed_head),
-        patch.object(settings, "code_search_file_saturation", 0.0),
-    ):
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
         plain = _search(_Repo(), "how does quota enforcement work", rerank_endpoint="builtin:x")
         res = _search(_Repo(), "why does parse_quota() fail", rerank_endpoint="builtin:x")
+    # the reranker leaves the scores as they were, and its order is the one served
     assert [u.unit_id for u in plain.units] == ["b", "c", "a"]
+    assert plain.units[0].score < plain.units[2].score
     assert [u.unit_id for u in res.units] == ["b", "d", "c", "a"]
     assert res.units[1].score == res.units[0].score
+
+
+def test_a_definition_the_reranker_ordered_stays_where_it_put_it() -> None:
+    async def model_order(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
+        by_id = {u.unit_id: u for u in units}
+        return [by_id[cid] for cid in "cab"], True
+
+    # b defines load_quota and a content leg found it: without a reranker it is second
+    assert [u.unit_id for u in _search(_Repo(), "why does load_quota() fail").units] == [
+        "a",
+        "b",
+        "c",
+    ]
+    # the reranker read b against the query and put it last
+    with patch("server.code.app.search.rerank._rerank_units", model_order):
+        res = _search(_Repo(), "why does load_quota() fail", rerank_endpoint="builtin:x")
+    assert [u.unit_id for u in res.units] == ["c", "a", "b"]
+
+
+def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:
+    class _Lib(_Repo):
+        async def vector_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            return [
+                {"chunk_id": "c", "distance": 0.1, "path": "lib/c.cpp", "scope": "h", **_UNIT},
+                {"chunk_id": "a", "distance": 0.2, "path": "src/a.cpp", "scope": "f", **_UNIT},
+            ]
+
+    async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
+        return list(reversed(units)), True
+
+    # c is in the asker's directory and within a near-tie of b: the tie-break runs on
+    # the fused order, where c is already ahead of b, and not on the reranker's
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
+        res = _search(
+            _Lib(),
+            "how does quota enforcement work",
+            rerank_endpoint="builtin:x",
+            user_recent_dirs=["lib"],
+        )
+    assert [u.unit_id for u in res.units] == ["b", "c", "a"]
+    assert abs(res.units[0].score - res.units[1].score) < 0.05 * res.units[0].score
 
 
 def test_the_priors_score_the_other_units_as_they_do_without_the_leg() -> None:

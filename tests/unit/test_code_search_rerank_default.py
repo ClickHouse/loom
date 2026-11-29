@@ -145,6 +145,36 @@ def _stage(outcome: bool, extra: str) -> Any:
     return result.score_explanation_extra
 
 
+def test_the_stage_names_the_units_the_reranker_ordered() -> None:
+    from server.code.app.search.state import CodeSearchResult
+    from server.code.domain.units import CodeUnit
+
+    units = [CodeUnit(unit_id=f"u{i}", path=f"{i}.py", score=1.0 - i / 10) for i in range(3)]
+
+    def stage(outcome: bool) -> Any:
+        async def swap_head(endpoint, query, units, *, top=50, excerpt_chars=300):
+            return [*reversed(units[:top]), *units[top:]], outcome
+
+        with (
+            patch.multiple(
+                settings,
+                code_search_rerank_default="builtin:x",
+                code_search_rerank_kinds="any",
+                code_search_rerank_top=2,
+            ),
+            patch.object(cs_rerank, "_rerank_units", swap_head),
+        ):
+            return asyncio.run(
+                cs_rerank._rerank_stage("", "q", units, {}, CodeSearchResult(), prose=True)
+            )
+
+    # the default reads two units: those are the ones it ordered, the third it never saw
+    ranked, reranked = stage(True)
+    assert [u.unit_id for u in ranked] == ["u1", "u0", "u2"] and reranked == {"u0", "u1"}
+    # the call failed open: nothing was ordered
+    assert stage(False)[1] == frozenset()
+
+
 def test_the_rerank_note_joins_the_explanation_and_only_when_it_reordered() -> None:
     assert _stage(True, "concept=Foo|Bar") == "concept=Foo|Bar, rerank=builtin"
     assert _stage(True, "") == "rerank=builtin"

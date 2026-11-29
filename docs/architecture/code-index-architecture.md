@@ -676,6 +676,20 @@ questions about a named identifier. An unmatched identifier does not disable
 saturation. Per-symbol deduplication still removes repeated chunks of one definition,
 and continuation pages retain the final served order.
 
+A reranker (`rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT`) orders the
+units it reads and leaves their scores as they were, so the scores of a reranked page
+do not descend. The reply serves those units in the reranker's order:
+
+- **The personal tie-break** runs before the reranker, on the fused order.
+- **A named definition** the reranker ordered stays where the reranker put it. One it
+  did not read is served directly after the first unit, as without a reranker.
+- **Per-file saturation** spreads only the units after the last one the reranker
+  ordered, and counts the files of the units before them. `score_explanation` then
+  reads `saturation=<decay>(below_reranked)`.
+
+History anchors and `sort_by: "fan_in"` apply after the reranker, as they do after
+every relevance stage.
+
 For a question about the implementation, ranking multiplies the score of a test,
 example, fuzzer or benchmark path by 0.35 and the score of a prose file by
 `LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. The prose
