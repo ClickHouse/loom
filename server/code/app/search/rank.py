@@ -18,7 +18,7 @@ from server.code.app.search.priors import (
     _prose_penalty,
     _user_tiebreak,
 )
-from server.code.app.search.rerank import _rerank_stage
+from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
 from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
@@ -54,6 +54,7 @@ async def _rank_units(
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
     card_rows, concept_rows, hyde_rows = st.card_rows, st.concept_rows, st.hyde_rows
     history_units = st.history_units
+    prose = not constrained and shape != "symbol"
     # Provenance BEFORE anchoring and the fusion priors reorder anything:
     # which leg found each chunk and where that leg ranked it.
     prov = leg_provenance(lexical_rows, vector_rows)
@@ -96,19 +97,23 @@ async def _rank_units(
             ranked,
             query,
             prior_cap=prior_cap,
-            catalogue_penalty=_catalogue_penalty(work, prose=not constrained and shape != "symbol"),
-            prose_penalty=_prose_penalty(eligible=not constrained and shape != "symbol"),
+            catalogue_penalty=_catalogue_penalty(work, prose=prose),
+            prose_penalty=_prose_penalty(eligible=prose),
         )
         fusion_signals = True
 
     # ---- chunk-kind prior (default `flat`): the implementing
     # unit outranks the header that mentions it. Multiplicative, bounded to [0.6, 1.15],
     # skipped when the query names a file or asks about tests; structural phrasing ("the
-    # class that ...") prefers the named kind.
+    # class that ...") prefers the named kind. Under `functions_first` a long question is
+    # ranked functions first, unless the rerank seam below has a reranker to call.
+    rerank_plan = _rerank_plan(rerank_endpoint, ranked, work, prose=prose, issue=shape == "issue")
     kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
     if kind_table is not None:
-        ranked, kind_explain = _apply_kind_prior(ranked, query, kind_table)
+        ranked, kind_explain = _apply_kind_prior(
+            ranked, query, kind_table, reranked=bool(rerank_plan[0])
+        )
     if risk_prefetch is not None:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
@@ -138,14 +143,7 @@ async def _rank_units(
     # operator endpoint). Fail-open: any error keeps the fused order. Under a
     # request budget it is skipped or cut at what is left (rerank.py). The named
     # definitions take their place with it.
-    ranked = await _rerank_and_place(
-        rerank_endpoint,
-        query,
-        ranked,
-        held,
-        st,
-        prose=not constrained and shape != "symbol",
-    )
+    ranked = await _rerank_and_place(rerank_plan, query, ranked, held, st)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
@@ -153,13 +151,11 @@ async def _rank_units(
 
 
 async def _rerank_and_place(
-    rerank_endpoint: str,
+    plan: tuple[str, int, int, Any],
     query: str,
     ranked: list[CodeUnit],
     held: list[CodeUnit],
     st: _SearchState,
-    *,
-    prose: bool,
 ) -> list[CodeUnit]:
     """The rerank stage and the named definitions' place. The definitions go in after
     every stage that orders the ranking: the priors and the tie-break decide on a score
@@ -167,16 +163,8 @@ async def _rerank_and_place(
     served after the reranker's first unit too. The listwise pick is the one stage that
     reads them: they are placed before it, as candidates, and its picks are served ahead
     of them."""
-    pick = rerank_endpoint == BUILTIN_PICK
+    pick = plan[0] == BUILTIN_PICK
     if pick:
         ranked = _place_definitions(ranked, held, st.definition_rows)
-    ranked, st.reranked = await _rerank_stage(
-        rerank_endpoint,
-        query,
-        ranked,
-        st.work,
-        st.result,
-        prose=prose,
-        issue=st.shape == "issue",
-    )
+    ranked, st.reranked = await _rerank_stage(plan, query, ranked, st.work, st.result)
     return ranked if pick else _place_definitions(ranked, held, st.definition_rows)

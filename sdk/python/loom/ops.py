@@ -7853,7 +7853,9 @@ class CodeSearchInput(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7892,7 +7894,9 @@ class CodeSearchBody(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
