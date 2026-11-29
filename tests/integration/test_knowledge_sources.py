@@ -212,8 +212,9 @@ def test_a_source_on_a_plain_namespace_serves_check_and_sync_now(
 @pytest.fixture(scope="module")
 def self_service_off_url() -> Iterator[str]:
     """A server of its own with self-service document sources off. The setting comes from its
-    environment, so no deployment-wide override reaches the shared server's other tests."""
-    env = {"LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED": "false"}
+    environment, so no deployment-wide override reaches the shared server's other tests. Auth
+    is off by name: the child inherits pytest's environment, and these requests carry no token."""
+    env = {"LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
     with loom_server("ksrc-self-service-off", env) as url:
         yield url
 
