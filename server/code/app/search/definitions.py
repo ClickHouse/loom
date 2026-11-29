@@ -153,17 +153,12 @@ def frame_definitions(
 ) -> list[dict[str, Any]]:
     """The first chunk of each of the first `_MAX_FRAME_DEFINITIONS` definitions the
     frames of one traceback name, innermost frame first: the first of `traces` with a
-    frame inside the repository, since a later traceback of a chained exception is
-    raised while the first is handled. A frame names the function of its name in its
-    file: the longest tail of its printed path among the paths of `chunks`, which are
-    the files that hold a function named like a frame of the query. A file under a
-    longer tail that holds none is not among them, so a file under a shorter tail
-    answers for it. Where the file defines the name more than once, the class the
-    frame prints decides, then the source line printed under it, then its line
-    number: the number is of the reporter's version, so it is read last, and a frame
-    whose line no single one of those definitions holds is dropped. A nested function
-    has no chunk of its own: a frame that prints it under its parent names the parent,
-    and one that prints its bare name names nothing."""
+    frame that names one. A frame names the function of its name in its file: the
+    longest tail of its printed path among the paths of `chunks`, the files that hold
+    a function named like a frame of the query. Where the file defines the name more
+    than once, the class the frame prints decides, then the source line printed
+    under it, then its line number; a frame none of them settles is dropped. A nested
+    function printed under its parent names the parent, and by its bare name nothing."""
     by_def = _definitions_by_span(chunks, asks_tests)
     paths = {d[0] for d in by_def}
     for trace in traces:
@@ -198,7 +193,8 @@ async def _frame_leg(
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
-    """The chunks the frames of `traces` name under `path_prefix`: one keyed read."""
+    """The chunks the frames of `traces` name under `path_prefix`: one keyed read, in
+    as many statements as the frames' candidate paths need."""
     frames = [frame for trace in traces for frame in trace]
     if not frames:
         return []
@@ -277,8 +273,10 @@ async def _definition_leg(
     """The definition leg: the chunks of the definitions `query` names, at most
     `_MAX_PLACES`. The frames of a pasted traceback come first, then the first name
     spelled out as code that has a definition; the name is read outside the traceback,
-    whose first code-shaped name is its outermost frame. Keyed reads, no embedding;
-    `scope` is the constraint's predicate, None when unconstrained."""
+    whose first code-shaped name is its outermost frame. That holds whether or not a
+    frame resolved: a traceback whose frames name nothing in the index adds no name of
+    its own. Keyed reads, no embedding; `scope` is the constraint's predicate, None
+    when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(query)

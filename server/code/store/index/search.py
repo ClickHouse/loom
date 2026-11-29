@@ -13,7 +13,7 @@ from typing import Any
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _scope_sql, skip_tests_sql
+from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
 from server.core.datetimes import naive_utc_now as _now
 
 
@@ -171,35 +171,43 @@ class SearchMixin(CodeRepoBase):
         the shape `unit_from_chunk` reads, a function's chunks in line order. A stack
         frame prints a file and a bare function name, so the name is matched on the
         last part of a chunk's `scope` and the caller picks the file and the class. A
-        keyed read of the listed files; `scope` adds a constrained search's predicates."""
+        keyed read of the listed files, as many at a time as one parameter carries, the
+        rows in path order as one statement returns them; `scope` adds a constrained
+        search's predicates."""
         if not paths or not names:
             return []
         scope_sql, scope_params = _scope_sql(scope)
-        rows: list[dict[str, Any]] = await self._ch.query_all(
-            f"""
-            SELECT chunk_id, path, scope, kind, start_line, end_line,
-                   content, symbol_ids, context_description
-            FROM loom.code_chunks FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
-              AND path IN {{paths:Array(String)}}
-              AND kind = 'function'
-              AND arrayElement(splitByString('::', scope), -1) IN {{names:Array(String)}}
-              {scope_sql}
-            ORDER BY path, scope, start_line, chunk_id
-            LIMIT {{limit:UInt32}}
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "model": model,
-                "paths": sorted(set(paths)),
-                "names": sorted(set(names)),
-                "limit": limit,
-                **scope_params,
-            },
-        )
-        return rows
+        wanted = sorted(set(paths))
+
+        async def read(batch: list[str]) -> list[dict[str, Any]]:
+            return await self._ch.query_all(
+                f"""
+                SELECT chunk_id, path, scope, kind, start_line, end_line,
+                       content, symbol_ids, context_description
+                FROM loom.code_chunks FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+                  AND path IN {{paths:Array(String)}}
+                  AND kind = 'function'
+                  AND arrayElement(splitByString('::', scope), -1) IN {{names:Array(String)}}
+                  {scope_sql}
+                ORDER BY path, scope, start_line, chunk_id
+                LIMIT {{limit:UInt32}}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "paths": batch,
+                    "names": sorted(set(names)),
+                    "limit": limit,
+                    **scope_params,
+                },
+            )
+
+        # cut by bytes alone: the caller bounds how many paths it lists
+        reads = await _gather_batched(wanted, len(wanted), read)
+        return [row for rows in reads for row in rows][:limit]
 
     async def vector_search_cards(
         self,

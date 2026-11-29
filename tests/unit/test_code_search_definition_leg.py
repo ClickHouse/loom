@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import search as cs
 from server.code.app.search.definitions import (
@@ -32,6 +33,7 @@ from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
@@ -638,6 +640,67 @@ def test_a_read_that_stops_at_its_bound_drops_the_definition_it_cut() -> None:
     assert rows == []
 
 
+class _OneField:
+    """A client that refuses a parameter longer than one HTTP form field, as the server
+    does, and answers the frame read from `rows`."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.paths: list[list[str]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        for name, value in params.items():
+            assert len(format_bind_value(value).encode()) <= 128 * 1024, name
+        self.paths.append(params["paths"])
+        found = [
+            row
+            for row in self.rows
+            if row["path"] in params["paths"]
+            and row["scope"].rsplit("::", 1)[-1] in params["names"]
+        ]
+        return sorted(found, key=lambda row: row["path"])[: params["limit"]]
+
+
+def test_a_long_traceback_reads_its_frame_files_in_statements_one_parameter_carries() -> None:
+    from server.code.app.search.definitions import _frame_leg
+
+    deep = "/home/reporter/.virtualenvs/project-env/lib/python3.11/site-packages"
+    deep += "/package_name/subpackage/internal/handlers"
+    last = _MAX_FRAMES - 1
+    report = "Traceback (most recent call last):\n" + "".join(
+        f'  File "{deep}/module_{i:03d}.py", line {i + 1}, in handle_{i}\n    go()\n'
+        for i in range(_MAX_FRAMES)
+    )
+    traces, _ = _traces(report)
+    wanted = sorted({path for f in traces[0] for path in python_frame_paths(f["path"])})
+    assert len(format_bind_value(wanted).encode()) > 128 * 1024
+    # the outermost frame's file sorts into the first statement, the innermost's into the last
+    rows = [
+        _fn("handlers/module_000.py", "handlers.module_000::handle_0", 1, 9),
+        _fn(
+            f"src/handlers/module_{last:03d}.py", f"handlers.module_{last:03d}::handle_{last}", 1, 9
+        ),
+    ]
+    ch = _OneField(rows)
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    served = asyncio.run(
+        _frame_leg(repo, "o", "n", "m", traces, asks_tests=False, path_prefix="", scope=None)
+    )
+    assert [row["path"] for row in served] == [rows[1]["path"], rows[0]["path"]]
+    # every candidate is read once, each statement's list within one field
+    assert len(ch.paths) > 1 and sorted(path for batch in ch.paths for path in batch) == wanted
+    assert all(len(format_bind_value(batch).encode()) <= FIELD_BYTES for batch in ch.paths)
+    assert not any(rows[0]["path"] in batch and rows[1]["path"] in batch for batch in ch.paths)
+    # the bound is on the read, not on a statement: the first rows in path order
+    names = [f"handle_{i}" for i in range(_MAX_FRAMES)]
+    first = asyncio.run(repo.function_chunks_in_files("o", "n", "m", wanted, names, limit=1))
+    assert [row["path"] for row in first] == [rows[0]["path"]]
+    # a list that fits one parameter is one statement
+    ch.paths.clear()
+    asyncio.run(repo.function_chunks_in_files("o", "n", "m", wanted[:40], names, limit=9))
+    assert ch.paths == [wanted[:40]]
+
+
 def test_the_frames_looked_up_are_bounded_from_the_innermost_of_the_first_traceback() -> None:
     def frames(n: int) -> str:
         return "Traceback (most recent call last):\n" + "".join(
@@ -706,7 +769,7 @@ class _Framed:
         return [c for c in _CHUNKS if (c["path"], c["scope"]) in definitions]
 
 
-def _framed_leg(repo: _Framed) -> tuple[list[str], dict[str, int]]:
+def _framed_leg(repo: _Framed, query: str = _REPORT) -> tuple[list[str], dict[str, int]]:
     from server.code.app.search.definitions import _definition_leg
 
     work: dict[str, int] = {}
@@ -716,7 +779,7 @@ def _framed_leg(repo: _Framed) -> tuple[list[str], dict[str, int]]:
             "o",
             "n",
             "m",
-            query=_REPORT,
+            query=query,
             run=True,
             work=work,
             path_prefix="",
@@ -756,6 +819,28 @@ def test_one_lookup_failing_leaves_the_other_served() -> None:
         "pkg.query::RawQuery::combine",
         "pkg.tree::Q::combine",
     ]
+
+
+def test_a_traceback_whose_frames_resolve_to_nothing_adds_no_name_of_its_own() -> None:
+    class _Unresolved(_Framed):
+        async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+            return []
+
+    repo = _Unresolved()
+    served, work = _framed_leg(repo)
+    # the name the prose spells is served as without a traceback; `_merge` and `send`,
+    # which the traceback spells and the index defines, are not looked up
+    assert sorted(served) == [
+        "pkg.query::Query::combine",
+        "pkg.query::RawQuery::combine",
+        "pkg.tree::Q::combine",
+    ]
+    assert work == {"named_definitions": 3}
+    assert repo.spelled == ["combine"]
+    # a report that is only its traceback names nothing: no name is read
+    repo = _Unresolved()
+    assert _framed_leg(repo, _REPORT.partition("\n\n")[2]) == ([], {})
+    assert repo.spelled == []
 
 
 def _unit(cid: str, score: float) -> CodeUnit:
