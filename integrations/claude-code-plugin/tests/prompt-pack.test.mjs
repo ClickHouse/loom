@@ -1,7 +1,25 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accept, renderPack, searchBody, searchQuery, shouldAsk, codeLookup, lookupBody } from "../lib/prompt-pack.mjs";
+import { readFileSync } from "node:fs";
+import {
+  INTENT_HEAD_LEXEMES,
+  LONG_QUERY_LEXEMES,
+  TEST_WORDS,
+  accept,
+  asksForTests,
+  codeLookup,
+  lookupBody,
+  renderPack,
+  searchBody,
+  searchQuery,
+  shouldAsk,
+  worthSending,
+} from "../lib/prompt-pack.mjs";
+
+// What the hook's rule shares with the index, checked against the server by
+// tests/unit/test_plugin_code_query_contract.py.
+const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -34,6 +52,107 @@ test("accept follows the index's own abstain and risk label, or a named confiden
   assert.equal(accept({ ...RES, retrieval_confidence: 0.3 }, 0.4), false);
   assert.equal(accept({ ...RES, results: [] }), false);
   assert.equal(accept(null), false);
+});
+
+const unit = (kind, path) => ({ path, start_line: 1, end_line: 9, kind });
+const ASK = "where do we retry s3 uploads";
+/** Whether the hook sends the pointers of `results` for `prompt`: the gate reads the query the hook sent. */
+const speaks = (results, prompt = ASK) =>
+  worthSending({ results }, searchBody({ org: "o", namespace: "n" }, prompt).query);
+
+test("in source held to definitions a definition speaks, and its preamble and module-level code do not", () => {
+  for (const kind of INTENT.definition_kinds) assert.equal(speaks([unit(kind, "src/io/retry.py")]), true, kind);
+  for (const path of INTENT.definition_source_paths)
+    for (const kind of ["other", "file_header"]) assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
+  const silent = [unit("file_header", "src/io/retry.py"), unit("other", "setup.py"), unit("other", "src/io/retry.h")];
+  assert.equal(speaks(silent), false);
+  // One pointer worth sending is enough: the block carries every returned pointer.
+  assert.equal(speaks([...silent, unit("function", "src/io/retry.py")]), true);
+  assert.equal(speaks([]), false);
+  assert.equal(worthSending({}, ASK), false);
+  assert.equal(worthSending(null, ASK), false);
+  assert.equal(speaks([{ path: "src/io/retry.py", start_line: 1 }]), false);
+});
+
+test("a unit of any other file speaks with no definition in the answer", () => {
+  for (const path of INTENT.other_paths)
+    for (const kind of ["other", "file_header", "comment_block", "function"]) {
+      assert.equal(speaks([unit(kind, path)]), true, `${kind} ${path}`);
+      assert.equal(speaks([unit("other", "setup.py"), unit(kind, path)]), true, `${kind} ${path}`);
+    }
+});
+
+test("a documentation task with an answer of only documentation gets its pointers", () => {
+  // A request to change a page holds none of the words the index reads as asking for documentation.
+  const pages = [
+    unit("comment_block", "docs/operations/settings/merge-tree-settings.md"),
+    unit("file_header", "docs/operations/settings/index.md"),
+    unit("other", "docs/whats-new/changelog/index.rst"),
+  ];
+  assert.equal(speaks(pages, "update the MergeTree settings page to mention the new default"), true);
+  assert.equal(speaks(pages, "fix the hook table on the Claude Code integration page"), true);
+  assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
+  // Documentation kept under a test directory is a test path.
+  assert.equal(speaks([unit("comment_block", "tests/README.md")]), false);
+});
+
+test("a unit of a test file counts only when the prompt asks for tests", () => {
+  const tests = [
+    "tests/test_retry.py",
+    "src/io/tests/retry.py",
+    "pkg/retry_test.go",
+    "web/retry.test.ts",
+    "web/__tests__/retry.ts",
+    "spec/retry_spec.rb",
+    "src/RetryTest.java",
+    "src/gtest_retry.cpp",
+    "src/retry-test.cpp",
+  ];
+  for (const path of tests) {
+    assert.equal(speaks([unit("function", path)]), false, path);
+    assert.equal(speaks([unit("function", path)], "add a test for the s3 retry"), true, path);
+    assert.equal(speaks([unit("function", path)], "why is the stateless suite flaky for the s3 retry"), true, path);
+  }
+  // A test with no definition in the answer (a SQL test) is still what the prompt asked for.
+  const sql = [unit("other", "tests/queries/0_stateless/01234_retry.sql")];
+  assert.equal(speaks(sql, "which stateless tests cover the s3 retry"), true);
+  assert.equal(speaks(sql), false);
+  // A directory named for tests reads as tests whatever it holds.
+  assert.equal(speaks([unit("function", "django/test/client.py")]), false);
+  // A name that only contains the word is a source file.
+  for (const path of ["src/contest.py", "src/latest/retry.py", "src/attestation.go", "src/testing_utils.py"])
+    assert.equal(speaks([unit("function", path)]), true, path);
+});
+
+test("module-level code of held source counts when the prompt asks for tests", () => {
+  // The index chunks a pytest fixture and a CI definition written as assignments as
+  // module-level code, on paths that are not test paths.
+  const fixture = "which pytest fixture builds the temporary database";
+  const workflow = "which CI workflow runs the integration suite";
+  for (const kind of INTENT.test_intent_kinds) {
+    assert.equal(speaks([unit(kind, "conftest.py"), unit(kind, "src/app/conftest.py")], fixture), true, kind);
+    assert.equal(speaks([unit(kind, "ci/workflows/pull_request.py")], workflow), true, kind);
+    for (const path of INTENT.definition_source_paths) {
+      assert.equal(speaks([unit(kind, path)], fixture), true, path);
+      assert.equal(speaks([unit(kind, path)]), false, path);
+    }
+  }
+  // Leading comments and imports name no fixture, whatever the prompt asks for.
+  assert.equal(speaks([unit("file_header", "conftest.py")], fixture), false);
+  assert.equal(speaks([{ path: "conftest.py", start_line: 1 }], fixture), false);
+});
+
+test("the hook reads whether a query asks for tests as the index does", () => {
+  assert.deepEqual([...TEST_WORDS].sort(), INTENT.test_words);
+  assert.equal(LONG_QUERY_LEXEMES, INTENT.long_query_lexemes);
+  assert.equal(INTENT_HEAD_LEXEMES, INTENT.intent_head_lexemes);
+  for (const { query, tests } of INTENT.intent) assert.equal(asksForTests(query), tests, query);
+});
+
+test("the wrapped request is the query that is read", () => {
+  const onlyTests = [unit("function", "tests/test_upload.py")];
+  assert.equal(speaks(onlyTests, "<task>fix the bucket name check</task> Then run the tests."), false);
+  assert.equal(speaks(onlyTests, "<task>fix the bucket name check and its tests</task>"), true);
 });
 
 test("renderPack caps and deduplicates one answer without hiding later evidence", () => {

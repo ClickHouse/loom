@@ -795,6 +795,8 @@ export interface CodeUnit {
   score?: number;
   recent_prs?: Array<Record<string, unknown>>;
   examples?: Array<Record<string, unknown>>;
+  tests?: Array<Record<string, unknown>>;
+  test_link_state?: string;
   lessons?: Array<Record<string, unknown>>;
   lessons_unread?: boolean;
   churn?: number;
@@ -847,8 +849,9 @@ export interface CodeSymbolOutput {
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
-  uses?: Array<Record<string, unknown>> | Record<string, unknown>;
+  uses?: Array<Record<string, unknown>> | Record<string, unknown> | null;
   uses_truncated?: boolean;
+  uses_skipped?: string;
   uses_tokens?: number;
   picked_by?: string;
   resolved_by?: string;

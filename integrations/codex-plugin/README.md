@@ -10,8 +10,9 @@ What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200
   tokens): pinned facts, your profile, the decisions and conventions that
-  match this repository, the working-memory note of the last session, and
-  the code map when the repository is loom-indexed. Off with
+  match this repository, the working-memory note of the last session (left
+  out of a new session on another branch than the note names), and the code
+  map when the repository is loom-indexed. Off with
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the
@@ -69,6 +70,11 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 [Codex setup](https://loom.clickhouse.com/docs/features/integrations/codex/) (a `[mcp_servers.loom]` override in
 `~/.codex/config.toml`, or `loom install --client codex`).
 
+Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
+writes a short block into `AGENTS.md` naming `loom_code_search` as the first
+code lookup. Without that block the agent rarely searches the index. It
+writes nothing under `LOOM_MODE=memory` or in a checkout no index holds.
+
 ## What differs from the Claude Code build
 
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                   |
@@ -88,12 +94,13 @@ once, in the [Claude Code plugin README](https://github.com/ClickHouse/loom/tree
 
 ## Skills
 
-`skills/` carries the same seven skills as the Claude Code plugin:
+`skills/` carries the same eight skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
-session brief, on request only), `loom-status` (why Loom is quiet) and
+session brief, on request only), `loom-setup` (write the instruction block
+into the repository's `AGENTS.md`), `loom-status` (why Loom is quiet) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
 name (`$loom-memory`) or let the description trigger it.
 

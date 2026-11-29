@@ -1,0 +1,130 @@
+{
+  "test_words": [
+    "ci",
+    "fixture",
+    "fixtures",
+    "flaky",
+    "harness",
+    "integration",
+    "pipeline",
+    "praktika",
+    "pytest",
+    "regression",
+    "runner",
+    "stateless",
+    "suite",
+    "test",
+    "testing",
+    "tests",
+    "workflow",
+    "workflows"
+  ],
+  "long_query_lexemes": 48,
+  "intent_head_lexemes": 16,
+  "intent": [
+    {
+      "query": "where do we retry s3 uploads",
+      "tests": false
+    },
+    {
+      "query": "why is the stateless suite flaky for the s3 retry",
+      "tests": true
+    },
+    {
+      "query": "which CI workflow runs the integration suite",
+      "tests": true
+    },
+    {
+      "query": "where is the changelog entry for the retry change",
+      "tests": false
+    },
+    {
+      "query": "Update the README and the pytest fixtures for the retry",
+      "tests": true
+    },
+    {
+      "query": "why does test_empty_bucket fail",
+      "tests": true
+    },
+    {
+      "query": "what does TestClient send first",
+      "tests": true
+    },
+    {
+      "query": "is the latest contest attestation documentary",
+      "tests": false
+    },
+    {
+      "query": "The upload retries an empty bucket name until the deadline. It should raise a ValueError before the first request. Which tests cover that path?",
+      "tests": true
+    },
+    {
+      "query": "Reject an empty bucket name on upload. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong. Seen on version 2.4 with the default settings, three workers and a local object store. Run the relevant tests and read the changelog before submitting.",
+      "tests": false
+    },
+    {
+      "query": "Reject an empty bucket name on upload. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong. Seen on version 2.4 with the default settings, three workers and an object store. Run the relevant tests and read the changelog before submitting.",
+      "tests": true
+    },
+    {
+      "query": "Fix the regression described in the release notes. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong. Seen on version 2.4 with the default settings, three workers and a local object store, after the upgrade.",
+      "tests": true
+    },
+    {
+      "query": "parseQuotaKey in quota_key_parser and HTTPServerConnection drops sha256sum headers when the test client reconnects. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong.",
+      "tests": false
+    }
+  ],
+  "definition_kinds": ["class_skeleton", "function", "symbol"],
+  "test_intent_kinds": ["other"],
+  "definition_source_paths": [
+    "a.py",
+    "a.pyi",
+    "a.pyw",
+    "a.c",
+    "a.cc",
+    "a.cpp",
+    "a.cxx",
+    "a.h",
+    "a.hpp",
+    "a.hxx",
+    "a.ipp",
+    "a.inl",
+    "a.ts",
+    "a.tsx",
+    "a.mts",
+    "a.cts",
+    "a.js",
+    "a.jsx",
+    "a.mjs",
+    "a.cjs",
+    "a.go",
+    "a.rs",
+    "A.java"
+  ],
+  "other_paths": [
+    "README.md",
+    "CHANGES",
+    "docs/guide/install.mdx",
+    "docs/howto/retry.rst",
+    "docs/howto/retry.adoc",
+    ".cursor/rules/style.mdc",
+    "requirements.txt",
+    "notebooks/churn.ipynb",
+    "web/src/Upload.vue",
+    "web/src/Upload.svelte",
+    "web/src/pages/upload.astro",
+    "proto/upload.proto",
+    "scripts/upload.sh",
+    "models/staging/stg_uploads.sql",
+    "deploy/helm/values.yaml",
+    ".github/workflows/ci.yml",
+    "Dockerfile",
+    "web/site.css",
+    "app/services/s3_uploader.rb",
+    "app/src/main/kotlin/S3Uploader.kt",
+    "src/Upload/S3Uploader.php",
+    "src/Upload/S3Uploader.cs",
+    "Sources/Upload/S3Uploader.swift"
+  ]
+}

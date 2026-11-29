@@ -33,7 +33,7 @@ def test_a_scale_with_no_range_reads_the_middle_at_every_cosine(confident: float
     scale = dict(abstain_threshold=0.5, confident_similarity=confident)
     assert not sc.has_range(**scale)
     for cosine in (0.2, 0.46, 0.5, 0.7, 1.0):
-        assert sc.similarity_term(cosine, **scale) == sc.NO_COSINE_CONFIDENCE
+        assert sc.similarity_term(cosine, **scale) == sc.UNREAD_CONFIDENCE
 
 
 def test_the_narrowest_scale_with_a_range_is_still_read() -> None:
@@ -67,4 +67,4 @@ def test_the_default_bands_on_the_scale() -> None:
     # under it is high risk, and the band never abstains
     assert band(1.0) == "low" and band(0.0) == "high"
     # a search with no cosine is neither
-    assert band(sc.NO_COSINE_CONFIDENCE) == "medium"
+    assert band(sc.UNREAD_CONFIDENCE) == "medium"

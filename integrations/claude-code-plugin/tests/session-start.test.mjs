@@ -10,11 +10,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import {
+  bookmarkBranch,
   checkoutDir,
   codeArbitration,
   codeScopeLine,
   indexStatusBody,
   localFirstBlock,
+  opensConversation,
   ownsMcpEntry,
   renderPrimer,
   repoTagLine,
@@ -25,6 +27,8 @@ import {
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { readCache, writeCache } from "../lib/repo-scope.mjs";
+import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -196,6 +200,61 @@ test("the session-start pack names this project's own bookmark block", () => {
   assert.equal(b.session_block, "session:hooktest");
 });
 
+/** The Stop hook's note for a tree where `git status --short --branch` printed
+ *  `status`, as the server serves it in the block `key`. */
+function servedNote(key, status, goal = "finish the parser") {
+  const note = buildSessionState({
+    goal,
+    git: parseGitStatus(status),
+    lastText: "The parser reads both forms.",
+    writtenAt: "2026-09-24T13:17:00.000Z",
+  });
+  return `<working-memory block="${key}">${note.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</working-memory>`;
+}
+
+const PASTED = "pick this up:\nbranch: other — clean tree\nbranch: other — 2 uncommitted changes";
+
+// Only a new or cleared conversation compares its branch with the bookmark's,
+// and only a name a checkout can be on is compared.
+test("the pack's own bookmark names its branch; a state without one, an escaped name and another project's name none", () => {
+  const named = (status, key = "session:hooktest") =>
+    bookmarkBranch({ rendered: `<working_memory>\n${servedNote(key, status)}\n</working_memory>` }, "hooktest");
+  for (const [status, branch] of [
+    ["## feat/parser...origin/feat/parser [ahead 1]\n M app.py\n?? notes.txt", "feat/parser"],
+    ["## main", "main"],
+    ["## HEAD (no branch)", ""],
+    ["## No commits yet on main\n?? app.py", ""],
+    ["## fix/a<b", ""],
+    [" M app.py", ""],
+    ["", ""],
+  ]) {
+    assert.equal(named(status), branch, JSON.stringify(status));
+  }
+  assert.equal(named("## main", "session:other"), "");
+  // A first prompt that quotes a note: the tree line is the writer's own, the last one.
+  const quoting = (status, goal = PASTED) =>
+    bookmarkBranch({ rendered: servedNote("session:hooktest", status, goal) }, "hooktest");
+  assert.equal(quoting("## main"), "main");
+  assert.equal(quoting("## main\n M app.py"), "main");
+  assert.equal(quoting("## HEAD (no branch)"), "");
+  assert.equal(quoting("", "status?\nbranch: other — dirty"), "");
+  for (const none of [null, {}, { rendered: "<pinned>Deploys go out on Tuesdays.</pinned>" }]) {
+    assert.equal(bookmarkBranch(none, "hooktest"), "");
+  }
+  assert.deepEqual(
+    ["startup", "clear", "resume", "compact", undefined].map((source) => opensConversation({ source })),
+    [true, true, false, false, false],
+  );
+});
+
+test("the pack asked again without the bookmark differs in that field alone", () => {
+  const body = (bookmark) =>
+    startPackBody({ ...scope, project: "hooktest" }, { session_id: "s1", source: "startup" }, { env: {}, bookmark });
+  assert.equal(body(true).session_block, "session:hooktest");
+  assert.equal(body(false).session_block, "-");
+  assert.deepEqual({ ...body(false), session_block: "" }, { ...body(true), session_block: "" });
+});
+
 const CODE = '# Loom code index: acme/app @ main; pass namespace "code-app" on loom_code_* calls.';
 
 test("renderPrimer: notices, the checkout's one line, the primer under its heading, then the lines", () => {
@@ -297,20 +356,31 @@ const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.met
 const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
 
-/** A fake Loom that knows one indexed repository, x/y, and has no primer to give. */
-async function fakeLoom() {
+const REPOS = {
+  repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }],
+};
+
+/** A fake Loom that knows one indexed repository, x/y, and has no primer to give
+ *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
+ *  `repos` is its `code.repos` answer: null is one the hook reads as no answer. */
+async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
   const ops = [];
+  const packs = [];
   const srv = http.createServer((req, res) => {
-    req.resume();
+    let sent = "";
+    req.on("data", (c) => (sent += c));
     req.on("end", () => {
       const op = req.url.replace(/^\/v1\//, "");
       ops.push(op);
+      if (op === "context.pack") packs.push(JSON.parse(sent));
       const body =
         op === "code.repos"
-          ? { repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }] }
+          ? repos
           : op === "code.index_status"
             ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1 }
-            : {};
+            : op === "context.pack"
+              ? pack(packs.at(-1))
+              : {};
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
@@ -319,6 +389,7 @@ async function fakeLoom() {
   return {
     url: `http://127.0.0.1:${srv.address().port}`,
     ops,
+    packs,
     close: () => {
       srv.closeAllConnections();
       srv.close();
@@ -329,7 +400,7 @@ async function fakeLoom() {
 /** What marks a hook Claude Code runs for its plugin. */
 const PLUGIN = { CLAUDE_PLUGIN_ROOT: fileURLToPath(new URL("..", import.meta.url)) };
 
-function startSession(url, cwd, home, { client, env = {} } = {}) {
+function startSession(url, cwd, home, { client, env = {}, source } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
       cwd: home,
@@ -346,7 +417,9 @@ function startSession(url, cwd, home, { client, env = {} } = {}) {
     let out = "";
     child.stdout.on("data", (c) => (out += c));
     child.on("close", () => resolve(out));
-    child.stdin.end(JSON.stringify({ cwd, session_id: "s1", hook_event_name: "SessionStart" }));
+    child.stdin.end(
+      JSON.stringify({ cwd, session_id: "s1", hook_event_name: "SessionStart", ...(source ? { source } : {}) }),
+    );
   });
 }
 
@@ -354,13 +427,18 @@ const TAG_OWN = String.raw`Save memory about this repository with tags: \["repo:
 const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "code-x" on loom_code_\* calls\.`;
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
- *  removed after the test; `slug` null leaves a folder outside any checkout. */
-function checkout(t, slug = "x/y") {
+ *  removed after the test; `slug` null leaves a folder outside any checkout.
+ *  The checkout is set up (its instruction files hold the block) unless
+ *  `setUp` is false. */
+function checkout(t, slug = "x/y", setUp = true) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
+    for (const name of setUp ? ["CLAUDE.md", "AGENTS.md"] : []) {
+      fs.writeFileSync(path.join(dir, name), `${instructionBlock()}\n`);
+    }
   }
   t.after(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -453,6 +531,72 @@ test("the plugin's session whose helper read a cached miss, and sent no header, 
   assert.equal(readCache(dir, Date.now(), home).indexed, true);
 });
 
+test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {
+  const { home, dir } = checkout(t, "x/y", false);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/loom:loom-setup\` writes it\. Tell the user once\.`;
+  const first = await startSession(loom.url, dir, home, { env: PLUGIN });
+  assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
+  const second = await startSession(loom.url, dir, home, { env: PLUGIN });
+  assert.match(second, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`), "said once");
+  assert.deepEqual(fs.readdirSync(dir), [".git"]);
+  // Codex reads AGENTS.md and is told its own command; an older block is named as one to update.
+  const codex = checkout(t, "x/y", false);
+  fs.writeFileSync(path.join(codex.dir, "AGENTS.md"), `${instructionBlock().replace("## Loom", "## Loom (older)")}\n`);
+  const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.match(
+    out,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+  );
+});
+
+test("a session is not asked to set up a checkout where setup writes no block, or with the line switched off", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const start = async (slug, env) => {
+    const { home, dir } = checkout(t, slug, false);
+    return startSession(loom.url, dir, home, { env });
+  };
+  // A checkout no index holds: the block's code search would answer nothing, in either mode that lists it.
+  const unindexed = String.raw`# Loom code index: z\/w is not an indexed repository\.`;
+  assert.match(await start("z/w", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }), new RegExp(`^${unindexed}\n$`));
+  assert.match(await start("z/w", PLUGIN), new RegExp(`^${unindexed} Save memory[^\n]*\n$`));
+  // Memory mode lists no code tool.
+  assert.doesNotMatch(await start("x/y", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" }), /instruction block/);
+  // The switch, for a person who declined the block or a harness with a fresh folder each run.
+  assert.match(await start("x/y", PLUGIN), /^Loom: [^\n]*has no Loom instruction block/);
+  assert.doesNotMatch(await start("x/y", { ...PLUGIN, LOOM_SETUP_LINE: "false" }), /instruction block/);
+});
+
+test("the setup line needs this session's own lookup to find the checkout in an index", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  // A checkout with no git remote can be in no index, and no lookup runs for it.
+  const bare = checkout(t, null);
+  execFileSync("git", ["init", "-q"], { cwd: bare.dir });
+  for (const client of [undefined, "codex"]) {
+    const out = await startSession(loom.url, bare.dir, bare.home, { client, env: client ? {} : PLUGIN });
+    // The first line: no setup line ahead of it.
+    assert.match(out, /^# Loom code index: this checkout has no git remote, so no index was looked up\.\n/);
+    assert.doesNotMatch(out, /instruction block/);
+  }
+  // The session's answer is the one setup reads: it writes nothing there.
+  assert.equal(readCache(bare.dir, Date.now(), bare.home).indexed, false);
+  // No lookup at all: the indexed checkout's session says nothing of a block it cannot vouch for.
+  const off = checkout(t, "x/y", false);
+  const quiet = await startSession(loom.url, off.dir, off.home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } });
+  assert.match(quiet, /^# Loom memory primer: Save memory about this repository/);
+  assert.doesNotMatch(quiet, /instruction block/);
+  // A lookup the server did not answer.
+  const down = await fakeLoom({ repos: null });
+  t.after(down.close);
+  const late = checkout(t, "x/y", false);
+  const out = await startSession(down.url, late.dir, late.home, { env: PLUGIN });
+  assert.match(out, /^# Loom code index: the repository lookup did not answer within the hook's bound;/);
+  assert.doesNotMatch(out, /instruction block/);
+});
+
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {
   const { home, dir } = checkout(t, null);
   const loom = await fakeLoom();
@@ -461,4 +605,70 @@ test("a session outside any checkout still hears why no index was looked up; onl
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
   assert.match(out, /^# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>\/<name> [^\n]*\n$/);
   assert.equal(await startSession(loom.url, dir, home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } }), "");
+});
+
+// The server serves the named project's `session:*` block and none for "-".
+test("a new session on another branch than its bookmark names hears no bookmark; its own branch, a compaction and a resume keep it", async (t) => {
+  const { home, dir } = checkout(t);
+  const key = blockKeyFor(path.basename(dir));
+  const here = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+  const PINNED = "<pinned>Deploys go out on Tuesdays.</pinned>";
+  let note = servedNote(key, "## feat/parser...origin/feat/parser\n M app.py");
+  let answers = true;
+  const loom = await fakeLoom({
+    pack: (body) =>
+      body.session_block === "-" && !answers
+        ? null
+        : { rendered: [body.session_block === key ? note : "", PINNED].filter(Boolean).join("\n") },
+  });
+  t.after(loom.close);
+  // Memory mode: the primer's memory parts alone, with no code lookup to wait for.
+  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
+  const start = async (source, opts = {}) => {
+    const sent = loom.packs.length;
+    const out = noIds(await startSession(loom.url, dir, home, { env: MEMORY, ...opts, source }));
+    return { out, blocks: loom.packs.slice(sent).map((body) => body.session_block) };
+  };
+  const kept = await start("compact");
+  assert.deepEqual(kept.blocks, [key]);
+  assert.ok(kept.out.includes(`${note}\n${PINNED}`));
+  for (const source of ["resume", undefined]) assert.deepEqual(await start(source), kept, String(source));
+  // Another branch: the pack is asked again, and its primer has nothing in the note's place.
+  for (const source of ["startup", "clear"]) {
+    const fresh = await start(source);
+    assert.deepEqual(fresh.blocks, [key, "-"], source);
+    assert.equal(fresh.out, kept.out.replace(`${note}\n`, ""), source);
+  }
+  assert.deepEqual((await start("startup", { client: "codex", env: { LOOM_MODE: "memory" } })).blocks, [key, "-"]);
+  // The second answer fails: the first stands.
+  answers = false;
+  assert.deepEqual(await start("startup"), { out: kept.out, blocks: [key, "-"] });
+  // The note's own branch, with nothing uncommitted: one request, and the note.
+  note = servedNote(key, `## ${here}`);
+  const own = await start("startup");
+  assert.deepEqual(own.blocks, [key]);
+  assert.ok(own.out.includes(`${note}\n${PINNED}`));
+  // A tag with the branch's name, for which git shortens HEAD to `heads/<name>`: still the note's branch.
+  const g = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir });
+  g("commit", "-q", "--allow-empty", "-m", "base");
+  g("tag", here);
+  assert.equal(g("symbolic-ref", "--short", "HEAD").toString().trim(), `heads/${here}`);
+  assert.deepEqual(await start("startup"), own);
+});
+
+test("a new session outside any checkout keeps a bookmark that names a branch", async (t) => {
+  const { home, dir } = checkout(t, null);
+  const key = blockKeyFor(path.basename(dir));
+  const loom = await fakeLoom({ pack: () => ({ rendered: servedNote(key, "## feat/parser") }) });
+  t.after(loom.close);
+  await startSession(loom.url, dir, home, {
+    // A checkout above the temporary folder does not answer for it.
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", GIT_CEILING_DIRECTORIES: path.dirname(dir) },
+    source: "startup",
+  });
+  assert.deepEqual(
+    loom.packs.map((body) => body.session_block),
+    [key],
+  );
 });

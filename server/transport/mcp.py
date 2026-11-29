@@ -90,6 +90,7 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    inlines_profile,
 )
 from server.transport.mcp_refusals import classify_tool_errors
 from server.transport.mcp_schemas import plugin_profile
@@ -204,8 +205,9 @@ async def _handle_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does the assistant toolset's primer, which inlines no profile.
-            if auth is not None and not assistant_connection(toolset):
+            # does a primer that inlines none: the assistant toolset's, and a
+            # plugin's in code mode.
+            if auth is not None and inlines_profile(toolset, schema_profile):
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 

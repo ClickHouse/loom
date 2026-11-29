@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -172,15 +173,24 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
 
 
 async def revise_as_pipeline(
-    org: str, namespace: str, memory_id: str, value: str, *, if_match_sha256: str
+    org: str,
+    namespace: str,
+    memory_id: str,
+    value: str,
+    *,
+    if_match_sha256: str,
+    if_match_files: Sequence[str],
+    files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write for a pipeline of Loom's own that read the row and its
     namespace itself, so no caller is authorized: `value` over the head that hashes
-    `if_match_sha256` (409 PRECONDITION_FAILED once it moved), the row's cap kept.
-    Nobody asked for the revision, so it is refused (409) over a head someone stands
-    behind or that is not `active` (`_refuse_stood_behind`), and it changes this row
-    alone: it is refused (409) where a caller's would mark the row a duplicate, flag or
-    retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
+    `if_match_sha256` and holds the files `if_match_files` (409 PRECONDITION_FAILED once
+    either moved: what the pipeline derived from them is of another head), the row's
+    cap kept, and `files` in place of the row's when given (a caller's revision keeps
+    them). Nobody asked for the revision, so it is refused (409) over a head someone
+    stands behind or that is not `active` (`_refuse_stood_behind`), and it changes this
+    row alone: it is refused (409) where a caller's would mark the row a duplicate, flag
+    or retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
     and it retires no same-key row. The version stays its writer's row and is never
     promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
     import server.memory.store as memory_repo
@@ -198,7 +208,13 @@ async def revise_as_pipeline(
         char_limit=existing.char_limit,  # None would drop the row's cap
     )
     return await _update_live_row(
-        input, existing, get_client(), op="memory.update_by_id", pipeline=True
+        input,
+        existing,
+        get_client(),
+        op="memory.update_by_id",
+        pipeline=True,
+        if_match_files=if_match_files,
+        files=files,
     )
 
 
@@ -609,6 +625,16 @@ def _refuse_stood_behind(head: MemoryRow) -> None:
         raise PreconditionFailedError("the memory is pinned, attested or not active")
 
 
+def _refuse_refiled(head: MemoryRow, read: Sequence[str]) -> None:
+    """A pipeline's revision is refused over the head read under the key's lock when its
+    `files` are not those the pipeline `read`. A write that keeps the text changes them
+    under the same content hash: what the pipeline made from them (the memory's code
+    links) would be of another head, and the `files` it gives would replace the
+    writer's."""
+    if sorted(str(f) for f in head.files or []) != sorted(read):
+        raise PreconditionFailedError("the memory's files changed")
+
+
 def _refuse_unsettled(conflict_result: Any, mark: datetime | None) -> None:
     """A pipeline's revision changes its own row alone. Refused before anything is
     written where a caller's would do more: a verdict other than `clear` marks the row
@@ -674,10 +700,18 @@ async def _update_post_write(
 
 
 async def _update_live_row(
-    input: Any, existing: MemoryRow, ch: Any, *, op: str, pipeline: bool = False
+    input: Any,
+    existing: MemoryRow,
+    ch: Any,
+    *,
+    op: str,
+    pipeline: bool = False,
+    if_match_files: Sequence[str] = (),
+    files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
-    pipeline's (always conditional) is refused there over a head it may not revise."""
+    pipeline's (always conditional) is refused there over a head it may not revise, or
+    whose `files` are not `if_match_files`."""
     if not input.if_match_sha256:
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
@@ -702,7 +736,8 @@ async def _update_live_row(
             return MemoryUpdateByIdOutput(updated=False)
         if pipeline:
             _refuse_stood_behind(head)
-        return await _write_revision(input, head, ch, op=op, pipeline=pipeline)
+            _refuse_refiled(head, if_match_files)
+        return await _write_revision(input, head, ch, op=op, pipeline=pipeline, files=files)
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -947,13 +982,20 @@ async def _refuse_blacklisted(
 
 
 async def _write_revision(
-    input: Any, existing: MemoryRow, ch: Any, *, op: str, pipeline: bool = False
+    input: Any,
+    existing: MemoryRow,
+    ch: Any,
+    *,
+    op: str,
+    pipeline: bool = False,
+    files: Sequence[str] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update:
     lock, expiry/revive, hash precondition, char cap, blacklist, one new
     version row, its audit row, embedding refresh. `input` carries value / tags / concepts /
     if_match_sha256 / char_limit / revive (and, for memory.update, confidence). `pipeline`:
-    the revision is one nobody asked for (`revise_as_pipeline`)."""
+    the revision is one nobody asked for (`revise_as_pipeline`), which may give the
+    row's `files`; a caller's keeps them."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1030,6 +1072,7 @@ async def _write_revision(
         concepts=new_concepts,
         sensitivity=sensitivity,
         **({"expires_at": None} if input.revive else {}),
+        **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         # A new value is not the redacted one.
         **({"redacted_at": None, "redaction_reason": ""} if input.value is not None else {}),

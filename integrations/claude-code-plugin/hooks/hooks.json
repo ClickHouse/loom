@@ -46,46 +46,6 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Read|Grep|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-file-context.mjs", "PostToolUse"]
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__plugin_loom_loom__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-mentor-hint.mjs", "PostToolUse"]
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-blast-radius.mjs", "PostToolUse"]
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|PowerShell",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-test-gate.mjs", "PostToolUse"]
-          }
-        ]
-      },
-      {
         "matcher": "*",
         "hooks": [
           {
@@ -114,22 +74,7 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-capture.mjs", "PreCompact"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-working-memory.mjs", "PreCompact"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-session-brief.mjs", "PreCompact"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-file-context.mjs", "PreCompact"]
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "PreCompact"]
           }
         ]
       }
@@ -141,21 +86,6 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "Stop"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-test-gate.mjs", "Stop"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-validate-gate.mjs", "Stop"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-namespace-health.mjs", "Stop"]
           }
         ]
       }

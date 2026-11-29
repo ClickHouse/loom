@@ -95,10 +95,11 @@ class Workers:
     async def index_batches(
         self, batches: list[tuple[int, list[str]]]
     ) -> AsyncGenerator[Done, None]:
-        """Each batch with its counters and why it was held, in batch order. The header
-        batches are all written before the first source batch is handed out. Once a batch
-        is held nothing more is handed out; the batches still running finish and are
-        yielded after the ones before them."""
+        """Each batch with its counters and why it stops the run (held, or a write
+        failed), in batch order. The header batches are all written before the first
+        source batch is handed out. Once a batch stops the run nothing more is handed
+        out; the batches still running finish and are yielded after the ones before
+        them."""
         held = False
         for group, part in _groups(batches):
             if held:
@@ -111,7 +112,7 @@ class Workers:
                     held = held or bool(done[3])
                     while order and order[0] in ready:
                         yield ready.pop(order.popleft())
-            for b in sorted(ready):  # after a hold: those that ran beside it
+            for b in sorted(ready):  # after a stop: those that ran beside it
                 yield ready[b]
 
     async def edge_batches(self, batches: list[tuple[int, list[str]]]) -> list[dict[str, int]]:
@@ -123,7 +124,7 @@ class Workers:
         self, kind: str, group: str, batches: list[tuple[int, list[str]]]
     ) -> AsyncGenerator[Done, None]:
         """`batches` across the workers as each one finishes its last, yielded as they
-        finish; none handed out once one comes back held."""
+        finish; none handed out once one comes back with a reason to stop the run."""
         todo = deque(batches)
         idle = list(self._workers)
         running: dict[asyncio.Future[Any], tuple[_Worker, int, list[str]]] = {}

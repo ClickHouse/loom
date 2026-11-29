@@ -518,11 +518,24 @@ function indexedRemoteUrl(dir, tmp, root) {
   return git(["config", "--get", `remote.${name}.url`], dir);
 }
 
+/** The URL of the first remote in `git remote` order that has one, the order
+ *  the index lookup tries the remotes other than `origin` and `upstream` in
+ *  (lib/repo-scope.mjs); "" with none. */
+function firstRemoteUrl(dir) {
+  for (const name of git(["remote"], dir).split("\n").filter(Boolean)) {
+    const url = git(["config", "--get", `remote.${name}.url`], dir);
+    if (url) return url;
+  }
+  return "";
+}
+
 /** The URL the checkout's repository identity comes from ("" when not a repo
  *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; then the remote the
  *  shared index resolution matched (a fork's upstream); else
  *  the `upstream` remote over `origin`, so a fork and an upstream checkout
- *  tag their memories with one `repo:<id>`. */
+ *  tag their memories with one `repo:<id>`; else the first remote, so a
+ *  checkout that names its remotes otherwise has an identity whether or not
+ *  an index match is cached. */
 export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   const override = (process.env.LOOM_REPO_REMOTE || "").trim();
   if (override) return override;
@@ -530,7 +543,8 @@ export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   return (
     indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top) ||
     git(["config", "--get", "remote.upstream.url"], dir) ||
-    git(["config", "--get", "remote.origin.url"], dir)
+    git(["config", "--get", "remote.origin.url"], dir) ||
+    firstRemoteUrl(dir)
   );
 }
 
@@ -1059,9 +1073,9 @@ export function diffHeaders(diff, max) {
 // hooks/loom-record.mjs runs an event's scripts in one process.
 // While `shared` is set, a script's runHookMain keeps its main for
 // runHooksTogether to start, readStdinJson answers the payload that was
-// handed off, resolveScope and gitToplevel look a directory up once for all
-// of them, and scheduleExit does nothing: the process ends when every main
-// has returned, not when the first one is done.
+// handed off, parsed once for all of them, resolveScope and gitToplevel look
+// a directory up once for all of them, and scheduleExit does nothing: the
+// process ends when every main has returned, not when the first one is done.
 let shared = null;
 
 /**
@@ -1070,14 +1084,26 @@ let shared = null;
  * Resolves, when all of them have returned, to what each main returned (its
  * answer for the host, or undefined); nothing they throw escapes. The
  * sharing starts with the call: a scope the caller resolves before it
- * awaits the result is the one the scripts get.
+ * awaits the result is the one the scripts get. `payload` is `raw` as a
+ * caller that read it already parsed it (`parsePayload`).
+ *
+ * `waits` is given by a caller that prints the answers: how long (ms) each
+ * script's answer is waited for, by its place in `urls`, a second short of
+ * the process's exit for a script with no wait of its own. A script still
+ * running by then has no answer, and the others keep theirs. Each main is
+ * called with a signal that is aborted then: a main that records what its
+ * answer showed reads it, since it runs on while another holds the process.
+ * Without `waits` every main runs to its end, or to the exit.
  */
-export async function runHooksTogether(raw, urls) {
+export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
-  scheduleExit(0, 2 * requestTimeoutMs() + 10000);
-  shared = { raw, mains: [], scopes: new Map(), tops: new Map() };
-  for (const url of urls) {
+  const exitMs = 2 * requestTimeoutMs() + 10000;
+  scheduleExit(0, exitMs);
+  shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
+  for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
+    // The exit prints nothing: the answers that have come are printed before it.
+    shared.waitMs = waits && (waits[i] || exitMs - 1000);
     try {
       await import(url);
     } catch (e) {
@@ -1085,13 +1111,24 @@ export async function runHooksTogether(raw, urls) {
       reportSwallowed(e, shared.script);
     }
   }
-  const run = async ({ main, script }) => {
+  const run = async ({ main, script, waitMs }) => {
+    const wait = new AbortController();
+    let timer;
+    const late = new Promise((_, reject) => {
+      if (!waitMs) return;
+      timer = setTimeout(() => {
+        wait.abort();
+        reject(new Error(`no answer within ${waitMs} ms`));
+      }, waitMs);
+    });
     try {
-      return await main();
+      return await Promise.race([main(wait.signal), late]);
     } catch (e) {
-      // Swallowed, as runHookMain does: a script that throws has no answer.
+      // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);
       return undefined;
+    } finally {
+      clearTimeout(timer);
     }
   };
   const answers = await Promise.all(shared.mains.map(run));
@@ -1120,7 +1157,7 @@ function reportSwallowed(e, script) {
  */
 export function runHookMain(main) {
   if (shared) {
-    shared.mains.push({ main, script: shared.script });
+    shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
     return;
   }
   Promise.resolve()
@@ -1221,15 +1258,23 @@ export function readStdinText() {
   });
 }
 
+/** The host's hook payload in `raw` (JSON text), normalized: a plain object,
+ *  {} for empty text, malformed JSON and any non-object value. */
+export function parsePayload(raw) {
+  try {
+    return normalizePayload(raw.trim() ? JSON.parse(raw) : {});
+  } catch {
+    return {};
+  }
+}
+
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
- *  on a payload over MAX_STDIN_CHARS. */
+ *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
+ *  parse: each gets an object of its own whose values are the others' too,
+ *  and none changes them. */
 export function readStdinJson() {
-  return (shared ? Promise.resolve(shared.raw) : readStdinText()).then((raw) => {
-    try {
-      return normalizePayload(raw.trim() ? JSON.parse(raw) : {});
-    } catch {
-      return {};
-    }
-  });
+  if (!shared) return readStdinText().then(parsePayload);
+  shared.payload ??= parsePayload(shared.raw);
+  return Promise.resolve({ ...shared.payload });
 }

@@ -26,6 +26,10 @@
 //     READ_LOOKUP_TIMEOUT_MS bound, and READ_LOOKUPS_PER_SESSION lookups per
 //     session; READ_UNANSWERED_PER_SESSION lookups the server did not answer
 //     end them for the session. An unanswered file stays unseen.
+//   - An empty answer counts as the file's answer, except while the checkout's
+//     last repository lookup is one the server did not answer: the request
+//     then lacks the id of a fork's parent that only the server names, so the
+//     file stays unseen and its next read or edit asks again.
 //   - Before an edit: a file seen within LOOM_FILE_CONTEXT_TTL_MIN (default
 //     30) is not asked about again, so the tenth edit costs nothing and a
 //     rule written mid-session still arrives; the request has the hooks'
@@ -49,12 +53,14 @@ import {
   resolveScope,
   resolveServerUrl,
   resolveToken,
+  runHookMain,
   scheduleExit,
   envSwitch,
 } from "../lib/loom-client.mjs";
 import {
   READ_FILES_PER_CALL,
   READ_LOOKUP_TIMEOUT_MS,
+  checkoutRepoIds,
   contextPayload,
   decideInject,
   lookupFileContext,
@@ -62,6 +68,7 @@ import {
   readLookupsLeft,
   readPaths,
   relativeForLookup,
+  repoLookupUnanswered,
   seenKey,
   targetPath,
   teamRulesNamespace,
@@ -73,9 +80,10 @@ const EVENT = process.argv[2] || "";
 const ENABLED = planeEnabled("memory") && envSwitch("LOOM_FILE_CONTEXT", true);
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
-// A read's result is held for its lookups, never longer than this: stdin, git
-// and the request each have a bound of their own, and this one ends the
-// process whatever hangs.
+// A read's result is held for its lookups: stdin, git and the request each
+// have a bound of their own. Started as a hook of its own, the script ends
+// its process by this whatever hangs; in the launcher its answer is waited
+// for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const STATE = "file-context";
 
@@ -114,9 +122,10 @@ function diskPath(abs) {
 }
 
 /** After a read: the block of each file of the checkout the call read that
- *  this agent context has not been shown. A call that read only seen files
- *  costs no git call and no request. */
-async function afterRead(payload, token) {
+ *  this agent context has not been shown, as the hook's answer. A call that
+ *  read only seen files costs no git call and no request. `wait` is the
+ *  launcher's signal, aborted once it no longer waits for the answer. */
+async function afterRead(payload, token, wait) {
   scheduleExit(0, READ_EXIT_MS);
   const cwd = payload.cwd || process.cwd();
   const key = (abs) => seenKey(payload.agent_id, abs);
@@ -137,26 +146,35 @@ async function afterRead(payload, token) {
   if (!unseen.length) return;
 
   const scope = resolveScope(cwd);
+  // An empty answer is also an answer for this session, unless the request
+  // may have lacked a repository id (repoLookupUnanswered). Read where the
+  // request's ids are: another hook's repository lookup can be answered while
+  // this request waits, and the entry it writes says nothing about this request.
+  const emptyCounts = !repoLookupUnanswered(root);
   const entry = readCache(root);
+  const repoIds = checkoutRepoIds(scope, cwd);
   const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
   const answers = await Promise.all(
-    unseen.map(({ rel }) => lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, post: postBounded, bound })),
+    unseen.map(({ rel }) =>
+      lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, post: postBounded, bound }),
+    ),
   );
-  // An empty answer is also an answer for this session. An unanswered file
-  // stays unseen: its next read, or its edit, asks again.
-  const answered = unseen.filter((_, i) => answers[i] !== null);
+  // An unanswered file stays unseen: its next read, or its edit, asks again.
+  // So does every file of an answer the launcher no longer waits for: the
+  // session is not shown it.
+  const answered = wait?.aborted ? [] : unseen.filter((_, i) => answers[i] || (answers[i] === "" && emptyCounts));
   remember(
     payload.session_id,
     answered.map((f) => key(f.abs)),
-    { reads: unseen.length, unanswered: unseen.length - answered.length },
+    { reads: unseen.length, unanswered: answers.filter((a) => a === null).length },
   );
   const teamNamespace = teamRulesNamespace(entry, scope);
   const found = unseen.map(({ rel }, i) => ({ rel, rendered: answers[i], teamNamespace })).filter((f) => f.rendered);
-  if (found.length) process.stdout.write(JSON.stringify(readContextPayload(found)) + "\n");
+  return found.length ? readContextPayload(found) : undefined;
 }
 
-/** Before an edit: the target file's block, unless this agent context was
- *  shown it within the TTL. */
+/** Before an edit: the target file's block as the hook's answer, unless this
+ *  agent context was shown it within the TTL. */
 async function beforeEdit(payload, token) {
   const file = targetPath(payload.tool_name, payload.tool_input);
   if (!file) return;
@@ -172,6 +190,8 @@ async function beforeEdit(payload, token) {
   const root = gitToplevel(cwd);
   const rel = relativeForLookup(root, file, cwd);
   const scope = resolveScope(cwd);
+  // Read where the request's ids are, not after the answer (as in afterRead).
+  const emptyCounts = !repoLookupUnanswered(root);
   // The checkout's cached repo entry (the shunt's and the
   // primer's, never a lookup here) names the repository's primary code
   // namespace; its team file rules ride the same one request.
@@ -181,32 +201,38 @@ async function beforeEdit(payload, token) {
     rel,
     tokenBudget: TOKENS,
     entry,
+    repoIds: checkoutRepoIds(scope, cwd),
     post: postBounded,
     bound: { token, serverUrl: resolveServerUrl() },
   });
-  // An empty answer is also an answer for this session.
-  remember(payload.session_id, [rendered === null ? unanswered : key]);
+  // An empty answer is also an answer for this session, unless the request
+  // may have lacked a repository id: the file's next edit or read asks again.
+  if (rendered === null) remember(payload.session_id, [unanswered]);
+  else if (rendered || emptyCounts) remember(payload.session_id, [key]);
 
-  if (rendered) {
-    const teamNamespace = teamRulesNamespace(entry, scope);
-    process.stdout.write(JSON.stringify(contextPayload(rendered, { rel, teamNamespace })) + "\n");
+  return rendered ? contextPayload(rendered, { rel, teamNamespace: teamRulesNamespace(entry, scope) }) : undefined;
+}
+
+async function answer(wait) {
+  if (!ENABLED) return undefined;
+  const token = resolveToken();
+  if (!token) return undefined;
+  const payload = await readStdinJson();
+  if (EVENT === "PostToolUse") return afterRead(payload, token, wait);
+  if (EVENT !== "PreCompact") return beforeEdit(payload, token);
+  // The blocks go with the compacted context: every file is unseen again.
+  // The session's lookup counts stay.
+  const state = readSessionState(STATE, payload.session_id);
+  if (Object.keys(state.seen || {}).length) writeSessionState(STATE, payload.session_id, { ...state, seen: {} });
+  return undefined;
+}
+
+async function main(wait) {
+  try {
+    return await answer(wait);
+  } finally {
+    scheduleExit(0);
   }
 }
 
-async function main() {
-  if (!ENABLED) return;
-  const token = resolveToken();
-  if (!token) return;
-  const payload = await readStdinJson();
-  if (EVENT === "PreCompact") {
-    // The blocks go with the compacted context: every file is unseen again.
-    // The session's lookup counts stay.
-    const state = readSessionState(STATE, payload.session_id);
-    if (Object.keys(state.seen || {}).length) writeSessionState(STATE, payload.session_id, { ...state, seen: {} });
-  } else if (EVENT === "PostToolUse") await afterRead(payload, token);
-  else await beforeEdit(payload, token);
-}
-
-main()
-  .catch(() => {})
-  .finally(() => scheduleExit(0));
+runHookMain(main);

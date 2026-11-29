@@ -89,11 +89,13 @@ reported commit](#check-a-lesson-after-a-code-edit).
   [`namespace.validate`](../reference/operations/namespace.md#namespacevalidate) lists the
   memories whose code changed, was not found again or is gone, and the dashboard shows each
   memory's links and their state.
-- **Text that follows a rename.** After a rename or a move the link follows with the code
-  unchanged, the link pass swaps the old name or path for the new one in the text of a
-  lesson written in the repository's code namespace, where the swap is certain, nobody
-  holds the lesson and the repository is indexed on one branch. The same report lists
-  the exact token edits for every other lesson, or the reason it offers none.
+- **Text that follows a rename.** After a rename or a move the link follows, the link
+  pass swaps the old name or path for the new one in the text of a lesson written in the
+  repository's code namespace, where the swap is certain, nobody holds the lesson and the
+  repository is indexed on one branch. It does so whether or not the code was edited in
+  the same change: a lesson whose code changed names the new place and still reads
+  `changed`. The same report lists the exact token edits for every other lesson, or the
+  reason it offers none.
   [Bring a lesson's text up to a rename](#bring-a-lessons-text-up-to-a-rename)
 
 ![A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit](../assets/screenshots/memory-linked-code.webp)
@@ -166,12 +168,17 @@ For removal, held-memory exceptions and model-backed revision, see the
 
 ## Bring a lesson's text up to a rename
 
-When a definition is renamed or moved with nothing else changed, its link follows it and
-reads `moved`. A lesson that wrote the old name, module or path still says it. The link
-pass revises the text itself when the lesson is written in the repository's code
-namespace, the edits are certain, no person pinned, locked or verified the lesson, no
-service account attested its text, and the repository is indexed on one branch
-([what it writes](../concepts/memory.md#a-memorys-text-after-a-rename)). A lesson
+When a definition is renamed or moved, its link follows it. The link reads `moved` when
+nothing else changed, and `changed` when the definition was edited in the same change or
+its class was renamed. A lesson that wrote the old name, module or path still says it.
+In both states the link pass revises the text itself when the lesson is written in the
+repository's code namespace, the edits are certain, no person pinned, locked or verified
+the lesson, no service account attested its text, and the repository is indexed on one
+branch ([what it writes](../concepts/memory.md#a-memorys-text-after-a-rename)). The
+revision swaps the name and the path, and the path in the lesson's `files` once the old
+file is gone. It says nothing about the body: a lesson whose code changed keeps its
+`changed` state and the commit that changed it, so a reader sees the right place and
+that the code under it is not what the lesson was written against. A lesson
 written in another namespace with the repository tag keeps its text: the tag grants
 nothing, and that namespace's readers may hold no role on the repository.
 The revision keeps the lesson's writer, and `memory.history` shows the text it replaced.

@@ -49,6 +49,11 @@ _ORDER = {
     TEST_MAP: 4,
     FILE_NEIGHBOR: 5,
 }
+# What the index knows of one definition's tests, as `code.edit_context` reports it.
+EXECUTED = "executed"
+UNEXECUTED = "unexecuted"
+LINKED = "linked"
+UNLINKED = "unlinked"
 # File neighbours are added only while the list is shorter than this: they say nothing
 # about the touched definitions, so they are a lead when little else is known and never
 # take a row's place.
@@ -194,6 +199,8 @@ class Gate:
     unlinked_total: int = 0
     # touched source definitions no verified coverage run measured
     unmeasured: int = 0
+    # touched source symbol_id -> `link_state`
+    states: dict[str, str] = field(default_factory=dict)
 
     @property
     def obligations(self) -> bool:
@@ -204,7 +211,18 @@ def _links_to(roots: set[str], names: dict[str, str]) -> list[str]:
     return sorted(names[r] for r in roots if r in names)[:_LINKS_SHOWN]
 
 
-def _static_files(inp: GateInputs) -> tuple[list[dict[str, Any]], set[str]]:
+def link_state(run: dict[str, Any] | None, linked: bool) -> str:
+    """What the index knows of one definition's tests: what a verified coverage run
+    measured of it when there is one (`executed`, `unexecuted`), else whether a call
+    chain links a test to it (`linked`, `unlinked`)."""
+    if run is None:
+        return LINKED if linked else UNLINKED
+    return EXECUTED if run.get("executed") else UNEXECUTED
+
+
+def static_test_files(
+    impacted: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], set[str]]:
     """(per test file a call chain reaches the change from: its nearest test node, the
     touched symbol ids its tests link to and how many of its tests do; the touched symbol
     ids any test links to)."""
@@ -213,7 +231,7 @@ def _static_files(inp: GateInputs) -> tuple[list[dict[str, Any]], set[str]]:
     # Nearest hop first; within a hop the walk's own order stands (the surest edge first),
     # so the test a file's row names is the one the index is surest of.
     nodes = sorted(
-        (v for v in inp.impacted.values() if is_test_path(str(v.get("path") or ""))),
+        (v for v in impacted.values() if is_test_path(str(v.get("path") or ""))),
         key=lambda v: int(v.get("hop") or 0),
     )
     for v in nodes:
@@ -248,7 +266,7 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
     for p in inp.changed_paths:
         if is_test_path(p):
             add(p, CHANGED_TEST, evidence="in the diff")
-    static, linked = _static_files(inp)
+    static, linked = static_test_files(inp.impacted)
     chains = {f["path"]: f for f in static}
 
     def chain(f: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -343,6 +361,7 @@ def build_gate(inp: GateInputs) -> Gate:
     untested: list[dict[str, Any]] = []
     unlinked: list[dict[str, Any]] = []
     unmeasured = 0
+    states: dict[str, str] = {}
     for s in inp.touched:
         path = str(s.get("path") or "")
         if is_test_path(path):
@@ -354,12 +373,13 @@ def build_gate(inp: GateInputs) -> Gate:
             "start_line": int(s.get("start_line") or 0),
         }
         run = inp.measured.get(sid)
+        state = states[sid] = link_state(run, sid in linked)
         if run is None:
             unmeasured += 1
-            if sid not in linked:
-                unlinked.append(row)
-        elif not run.get("executed"):
-            untested.append({**row, "commit": str(run.get("commit") or "")})
+        if state == UNLINKED:
+            unlinked.append(row)
+        elif state == UNEXECUTED:
+            untested.append({**row, "commit": str((run or {}).get("commit") or "")})
     untested.sort(key=lambda r: (r["path"], r["start_line"]))
     unlinked.sort(key=lambda r: (r["path"], r["start_line"]))
 
@@ -372,4 +392,5 @@ def build_gate(inp: GateInputs) -> Gate:
         untested_total=len(untested),
         unlinked_total=len(unlinked),
         unmeasured=unmeasured,
+        states=states,
     )

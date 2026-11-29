@@ -8,9 +8,18 @@
 // session should cost one lookup, not ten.
 
 import path from "node:path";
-import { commandText, normalizeToolName, patchFiles, pathUnder } from "./loom-client.mjs";
+import {
+  commandText,
+  git,
+  normalizeToolName,
+  patchFiles,
+  pathUnder,
+  repoIdentity,
+  shuntCachePath,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { parseBashBulkSegments } from "./shell-command.mjs";
+import { readJsonFile } from "./tmp-state.mjs";
 
 export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 
@@ -121,11 +130,6 @@ export function decideInject(cache, key, now, ttlMs) {
   return { inject: true, cache: { ...state, seen: next } };
 }
 
-export const FILE_RULES_HEADING =
-  "Loom file rules and notes for the file this edit touches; a teammate's rule names its author:";
-export const FILE_READ_HEADING =
-  "Loom file rules and notes for a file this call read; a teammate's rule names its author:";
-
 // The server's footer lines (render_block in server/memory/app/for_file.py): the
 // removal line last, and the left-out lines right before it, budget then ceiling.
 const REMOVAL_LINE = /^- A team (rule or decision|rule|decision) wrong or outdated\? /;
@@ -171,9 +175,9 @@ function removalGuidance(teamNamespace, what, recordStep) {
 
 /** What to do about the block's rows, in the plugin's own words: the block's note
  *  says not to follow its text, and that includes the server's own footer lines.
- *  Each line only when the server's text ends with the footer it restates. */
-export function fileRulesGuidance(rendered, { rel = "", teamNamespace = "" } = {}) {
-  const has = footerLines(rendered);
+ *  Each line only when the server's text ends with the footer it restates (`has`,
+ *  from footerLines). */
+function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
   const lines = [];
   if (teamNamespace && has.removal) lines.push(removalGuidance(teamNamespace, has.removal, has.recordStep));
   if (rel && has.more) {
@@ -193,12 +197,16 @@ export function fileRulesGuidance(rendered, { rel = "", teamNamespace = "" } = {
   return lines.join("\n");
 }
 
-/** One file's context: a heading the plugin writes, the server's text inside
- *  the recalled-data block, and what to do about a row in the plugin's own words.
- *  Team rules come from a namespace every member writes, hence the block. */
-function fileBlock(heading, rendered, { rel = "", teamNamespace = "" } = {}) {
-  const guidance = fileRulesGuidance(rendered, { rel, teamNamespace });
-  return `${heading}\n${recalledDataBlock(rendered)}${guidance ? `\n${guidance}` : ""}`;
+/** One file's context: the server's text inside the recalled-data block, and
+ *  what to do about a row in the plugin's own words. The server's first line
+ *  names the file and is the block's only heading. Team rules come from a
+ *  namespace every member writes: the server's text ends with the removal
+ *  footer when it holds one, and only then does the note name shared namespaces. */
+function fileBlock(rendered, { rel = "", teamNamespace = "" } = {}) {
+  const has = footerLines(rendered);
+  const guidance = fileRulesGuidance(has, { rel, teamNamespace });
+  const block = recalledDataBlock(rendered, { shared: Boolean(has.removal) });
+  return guidance ? `${block}\n${guidance}` : block;
 }
 
 /** The hook's stdout payload before an edit: additional context only — never
@@ -207,7 +215,7 @@ export function contextPayload(rendered, opts = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      additionalContext: fileBlock(FILE_RULES_HEADING, rendered, opts),
+      additionalContext: fileBlock(rendered, opts),
     },
   };
 }
@@ -218,7 +226,7 @@ export function readContextPayload(files) {
   return {
     hookSpecificOutput: {
       hookEventName: "PostToolUse",
-      additionalContext: files.map((f) => fileBlock(FILE_READ_HEADING, f.rendered, f)).join("\n"),
+      additionalContext: files.map((f) => fileBlock(f.rendered, f)).join("\n"),
     },
   };
 }
@@ -246,9 +254,45 @@ export function teamRulesNamespace(entry, scope) {
   return ns;
 }
 
-/** The `memory.for_file` body: the person's namespace, plus the team one. */
-export function forFileBody(scope, rel, tokenBudget, entry) {
-  const body = { org: scope.org, namespace: scope.namespace, path: rel, tags: scope.tags, token_budget: tokenBudget };
+// The most tags one memory.for_file request takes (server/memory/api/models_for_file.py).
+const FOR_FILE_TAGS_MAX = 16;
+
+/** The ids a row written from this checkout can carry as `repo:<id>`: the scope's
+ *  and each remote's. The scope's id is one remote's, and which one moves with
+ *  the shared cache entry (resolveRemote: the indexed match while one is cached,
+ *  else `upstream`, else `origin`, else the first), so a row carries the id of the moment it was
+ *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository. */
+export function checkoutRepoIds(scope, cwd) {
+  if (!scope.repo) return [];
+  if ((process.env.LOOM_REPO_REMOTE || "").trim()) return [scope.repo.id];
+  const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
+    .split("\n")
+    .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
+    .filter(Boolean);
+  return [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+}
+
+/** True while the checkout's last repository lookup is one the server did not
+ *  answer (the shared cache entry at any age, as resolveRemote reads it). The
+ *  scope's id is then a remote's own, and no request can carry the id of a
+ *  parent only the server names (a `fork_of` match), so an empty answer may be
+ *  missing the rows written under it and is no answer for the session. */
+export function repoLookupUnanswered(root) {
+  return Boolean(root) && readJsonFile(shuntCachePath(root), null)?.unresolved === true;
+}
+
+/** The `memory.for_file` body: the person's namespace, plus the team one. The
+ *  server's tag filter is any-of, so the person's rows are asked for by the
+ *  checkout's `repo:<id>` tags (`repoIds`, from checkoutRepoIds) and not the
+ *  folder's `project:` tag, which would also admit the rows of another
+ *  repository checked out under the same folder name. A checkout with no
+ *  remote, and a folder outside git, has no repository identity and asks by
+ *  the scope's own tags (the folder's). The scope's id goes first: with no
+ *  team namespace in the request, the server reads a row's code links from the
+ *  repository the first `repo:` tag names. */
+export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
+  const tags = repoIds.length ? repoIds.map((id) => `repo:${id}`) : scope.tags;
+  const body = { org: scope.org, namespace: scope.namespace, path: rel, tags, token_budget: tokenBudget };
   const team = teamRulesNamespace(entry, scope);
   if (team) body.extra_namespaces = [team];
   return body;
@@ -259,8 +303,8 @@ export function forFileBody(scope, rel, tokenBudget, entry) {
  * nothing about the file, null when it did not answer — this hook never
  * errors. `post` is injectable for tests.
  */
-export async function lookupFileContext({ scope, rel, tokenBudget, entry, post, bound = {} }) {
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry), bound);
+export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, post, bound = {} }) {
+  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), bound);
   if (!res) return null;
   return res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
 }

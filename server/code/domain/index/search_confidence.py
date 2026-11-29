@@ -23,7 +23,7 @@ from __future__ import annotations
 RAMP_FROM = 0.5
 # No cosine to read (no vector leg, or one that returned no row) or no scale to read it
 # on: the middle of the scale, a medium risk at the default bands, never low.
-NO_COSINE_CONFIDENCE = 0.5
+UNREAD_CONFIDENCE = 0.5
 
 
 def has_range(*, abstain_threshold: float, confident_similarity: float) -> bool:
@@ -40,11 +40,11 @@ def similarity_term(
     best_cosine: float, *, abstain_threshold: float, confident_similarity: float
 ) -> float:
     """Where `best_cosine` sits between the two calibrated cosines, 0 to 1;
-    `NO_COSINE_CONFIDENCE` when they leave no range (`has_range`)."""
+    `UNREAD_CONFIDENCE` when they leave no range (`has_range`)."""
     if not has_range(
         abstain_threshold=abstain_threshold, confident_similarity=confident_similarity
     ):
-        return NO_COSINE_CONFIDENCE
+        return UNREAD_CONFIDENCE
     position = (best_cosine - abstain_threshold) / (confident_similarity - abstain_threshold)
     return max(0.0, min((position - RAMP_FROM) / (1.0 - RAMP_FROM), 1.0))
 

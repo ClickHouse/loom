@@ -205,6 +205,100 @@ export function accept(res, minConfidence = null) {
   return Number(res.retrieval_confidence || 0) >= minConfidence;
 }
 
+// Source the hook holds to definitions: the general-purpose languages whose
+// functions and classes the index chunks one by one. There a `function`, a
+// `class_skeleton` and the `symbol` an exact-name search returns name a place
+// to edit; the `file_header` (leading comments and imports) and `other`
+// (module-level code) do not. For a query that asks for tests `other` counts
+// too: the index chunks a pytest fixture and a CI definition written as
+// assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
+// paths, and its ranking applies no kind prior to such a query for that
+// reason. A unit of any other file is that file's content and counts whatever
+// its kind: a section of a document (`comment_block`), a line window of a file
+// the index reads as text, a notebook's cells, a component's template, a
+// schema, a shell script, configuration.
+const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
+const DEFINITION_SOURCE_RE =
+  /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// The hook's own reading of a test path: a test, tests, __tests__, spec or
+// specs directory, or a test-named file in any language. The index's ranking
+// demotes test directories and C++ test files only, and examples, fuzzers and
+// benchmarks with them.
+const TEST_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+
+// The index ranks tests first for a query that holds one of these words. The
+// hook reads the query the same way, so it keeps the tests the index ranked on
+// purpose (tests/fixtures/search-intent.json holds both sides to one rule).
+export const TEST_WORDS = new Set([
+  "test",
+  "tests",
+  "testing",
+  "pytest",
+  "fixture",
+  "fixtures",
+  "integration",
+  "stateless",
+  "regression",
+  "flaky",
+  "harness",
+  "suite",
+  "ci",
+  "workflow",
+  "workflows",
+  "praktika",
+  "runner",
+  "pipeline",
+]);
+// A query of more lexemes than this is an issue body, and only its opening
+// can ask for tests: the server's `code_search_query_max_tokens` default and
+// its intent head.
+export const LONG_QUERY_LEXEMES = 48;
+export const INTENT_HEAD_LEXEMES = 16;
+const CAMEL_RE = /[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
+
+/** The index's lexemes of a query: each identifier, then its snake_case,
+ *  camelCase and letter-digit parts when it has several, lowercased, two
+ *  characters or more, in first-seen order. */
+function lexemes(query) {
+  const seen = new Set();
+  const add = (token) => token.length >= 2 && seen.add(token.toLowerCase());
+  for (const ident of String(query || "").match(/[A-Za-z0-9_]+/g) || []) {
+    add(ident);
+    const parts = ident
+      .split("_")
+      .flatMap((piece) => piece.match(CAMEL_RE) || [])
+      .flatMap((token) => token.match(/[A-Za-z]+|[0-9]+/g) || []);
+    if (parts.length > 1) parts.forEach(add);
+  }
+  return [...seen];
+}
+
+/** Whether the index reads `query` as asking for tests. */
+export function asksForTests(query) {
+  const all = lexemes(query);
+  const read = all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  return read.some((word) => TEST_WORDS.has(word));
+}
+
+/** Whether a search answer to `query` holds a pointer worth carrying. `accept`
+ *  says the index holds code about the query; the model re-reads the pointers
+ *  on every later request, so an answer of only these sends none: tests the
+ *  query did not ask for, and in source the hook holds to definitions a file's
+ *  preamble and, unless the query asks for tests, its module-level code.
+ *  Documentation counts: the index ranks it below source for a query that does
+ *  not ask for it, so documentation among the first three is what the index
+ *  holds on the query. */
+export function worthSending(res, query) {
+  const tests = asksForTests(query);
+  return (res?.results || []).some((unit) => {
+    const path = String(unit.path || "");
+    if (TEST_PATH_RE.test(path)) return tests;
+    if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+    return tests && unit.kind === "other";
+  });
+}
+
 export function pointerOf(unit) {
   const s = Number(unit.start_line || 0);
   const e = Number(unit.end_line || 0);

@@ -582,7 +582,7 @@ def test_the_listing_of_code_tools_alone_stays_within_its_budget():
     try:
         assert _tok({"tools": _listing("coding", False, "compact")}) <= 3_700
         routing = _coding_instructions("coding", defaults, schema_profile="compact")
-        assert len(routing) // 4 <= 200
+        assert len(routing) // 4 <= 210
     finally:
         reset_code_scope(bound)
 
@@ -611,10 +611,20 @@ def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
     assert {"loom_search", "loom_memory_set", "loom_op"} <= names - code_only
     compact = {t["name"]: t for t in _listing("coding", False, "compact")}
     upfront = [t for t in bound if t.get("_meta", {}).get("anthropic/alwaysLoad")]
-    assert {t["name"] for t in upfront} == {"loom_code_edit_context", "loom_code_grep"}
-    assert _tok(upfront) <= 700
+    # the pre-edit read and the literal search, and the call the plugin's instruction
+    # block names as a task's first code lookup (lib/agent-instructions.mjs)
+    assert {t["name"] for t in upfront} == {
+        "loom_code_edit_context",
+        "loom_code_grep",
+        "loom_code_search",
+    }
+    assert _tok(upfront) <= 1100
     for tool in bound:
-        if tool["name"] != "loom_code_grep":
+        if tool["name"] == "loom_code_search":
+            # the compact shape, loaded up front on this connection alone
+            shape = {k: v for k, v in tool.items() if k != "_meta"}
+            assert shape == compact[tool["name"]], tool["name"]
+        elif tool["name"] != "loom_code_grep":
             assert tool == compact[tool["name"]], tool["name"]
     # grep keeps `namespace`, which the session's start names for the checkout, and
     # leaves out what `path_globs` expresses and the several-repository presence check
@@ -658,7 +668,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
         mode: {n for n, t in tools.items() if t.get("_meta", {}).get("anthropic/alwaysLoad")}
         for mode, tools in listed.items()
     }
-    assert upfront == {"memory": set(), "code": {"loom_code_edit_context", "loom_code_grep"}}
+    assert upfront == {
+        "memory": set(),
+        "code": {"loom_code_edit_context", "loom_code_grep", "loom_code_search"},
+    }
     # the counts the plugin's README and its integration page state are the builder's
     from server.core.paths import REPO_ROOT
 
@@ -674,11 +687,19 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     # each is strictly smaller than the listing of both planes
     assert _tok(list(listed["memory"].values())) < _tok(list(both.values()))
     assert _tok(list(listed["code"].values())) < _tok(list(both.values()))
-    for mode in ("both", "cod", "", "MEMORY "):
+    for mode in ("both", "cod", "", "memory code"):
         assert plugin_profile("plugin", mode) == "plugin", mode
     assert plugin_profile("Plugin", "Code") == "plugin-code"
+    # read as the plugin's hooks read the option: trimmed, in any case
+    assert plugin_profile("plugin", "MEMORY ") == "plugin-memory"
+    assert plugin_profile("plugin", " code\n") == "plugin-code"
     for profile in ("compact", "standard", ""):
         assert selectors(schema_profile=profile, mode="code")["schema_profile"] == profile
+    # the one-plane names are the server's own: a URL that gives one names no profile
+    for profile in ("plugin-memory", "Plugin-Code"):
+        for mode in ({}, {"mode": "code"}):
+            named = selectors(toolset="coding", schema_profile=profile, **mode)
+            assert named["schema_profile"] is None, (profile, mode)
     # a toolset with no `coding` part keeps its whole listing, as it keeps its own rules
     assert _listing("core", False, "plugin-memory") == _listing("core", False, "plugin")
 

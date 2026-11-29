@@ -175,15 +175,17 @@ def _question(lexemes: int, word: str, at: int) -> str:
     return " ".join(words)
 
 
-def test_a_question_up_to_the_issue_body_length_is_read_whole() -> None:
-    cap = settings.code_search_query_max_tokens
+def test_a_question_up_to_the_issue_body_length_is_read_whole(monkeypatch) -> None:
+    cap = 48  # within the word list, whatever the environment sets
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", cap)
     assert asks_for_tests(_question(cap, "tests", cap - 1))
     assert asks_for_docs(_question(cap, "docs", cap - 1))
     assert not asks_for_tests(_question(cap, "docs", cap - 1))
 
 
-def test_an_issue_body_asks_for_tests_or_docs_only_in_its_opening() -> None:
-    longer = settings.code_search_query_max_tokens + 1
+def test_an_issue_body_asks_for_tests_or_docs_only_in_its_opening(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    longer = 49
     assert asks_for_tests(_question(longer, "tests", _INTENT_HEAD_LEXEMES - 1))
     assert not asks_for_tests(_question(longer, "tests", _INTENT_HEAD_LEXEMES))
     assert asks_for_docs(_question(longer, "changelog", 0))

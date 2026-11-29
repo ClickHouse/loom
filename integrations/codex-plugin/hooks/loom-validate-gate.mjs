@@ -18,6 +18,7 @@ import {
   resolveScope,
   resolveServerUrl,
   resolveToken,
+  runHookMain,
   scheduleExit,
   envSwitch,
 } from "../lib/loom-client.mjs";
@@ -67,9 +68,8 @@ async function main() {
     { org: scope.org, namespace: scope.namespace, keys, sample_limit: 5, consumer: "claude-code-validategate" },
     { token, serverUrl: resolveServerUrl() },
   );
-  const out = gatePayload(renderValidate(report));
-  if (out) process.stdout.write(JSON.stringify(out) + "\n");
   scheduleExit(0);
+  return gatePayload(renderValidate(report));
 }
 
-main().catch(() => scheduleExit(0));
+runHookMain(main);
