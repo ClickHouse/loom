@@ -295,9 +295,11 @@ record: the run and its usage counters.
   where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes,
   one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). The block names a code tool, so the line is the code plane's:
-  silent in memory mode and in a checkout no index holds, where setup writes
-  nothing, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
+  sweep removes). The block names a code tool, so the line is printed only
+  when this session's own repository lookup found the checkout in an index:
+  silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
+  checkout with no git remote or that no index holds, when the lookup did not
+  answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
   writes to the repository.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes

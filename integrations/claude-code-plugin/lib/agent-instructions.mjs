@@ -19,11 +19,12 @@ import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 const START = "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->";
 const END = "<!-- loom:end -->";
 /** The block as a file holds it, whatever the start marker's note says. The
- *  match never runs past a second start marker: a start marker that lost its
- *  end is not paired with a later block's, which would take in the text
- *  between them. */
-const BLOCK_RE = /<!-- loom:start[^>]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
-const MARKER_RE = /<!-- loom:(?:start[^>]*|end) -->/;
+ *  start marker is one line, and the match never runs past a second one: a
+ *  start marker that lost its `-->` or its end is not paired with a later
+ *  block's, which would take in the text between them. */
+const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
+/** A marker's opening, whole or cut short: outside a block it is unpaired. */
+const MARKER_RE = /<!-- loom:(?:start|end)/;
 
 // The call line says the call comes first and that it still applies when the
 // agent thinks it knows the answer: an agent that reads "for a code task,
@@ -87,6 +88,24 @@ function read(file) {
   }
 }
 
+/** The file's text for a write, "" where there is no file. Throws for a file
+ *  that cannot be read and for bytes that are not UTF-8: a write from either
+ *  would change what is outside the markers. A byte order mark stays. */
+function readWhole(file) {
+  let bytes;
+  try {
+    bytes = readFileSync(file);
+  } catch (e) {
+    if (e.code === "ENOENT") return "";
+    throw e;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error(`${file} is not UTF-8 text, so setup cannot change it and keep the rest as it is`);
+  }
+}
+
 /** The file the block belongs in. Codex reads AGENTS.md. Claude Code reads
  *  CLAUDE.md at the root or under `.claude/`, and AGENTS.md where that file
  *  imports it (a line `@AGENTS.md`; `@../AGENTS.md` under `.claude/`), so a
@@ -131,17 +150,21 @@ export function instructionStatus(root, client) {
  *  "updated", "unchanged", "removed" or "absent". A file left empty by the
  *  removal is deleted. Throws, with the file untouched, when it holds a
  *  marker outside a whole block (a start marker whose end was lost, or the
- *  reverse): where that block ends is the person's to say. Throws when the
- *  file cannot be written. */
+ *  reverse) or more than one block: where the block ends, and which one
+ *  stays, is the person's to say. Throws when the file cannot be read as
+ *  UTF-8 text or cannot be written. */
 export function applyInstructions(root, { client, remove = false }) {
   const file = instructionFile(root, client);
-  const text = read(file);
-  if (MARKER_RE.test(text.replace(new RegExp(BLOCK_RE, "g"), ""))) {
+  const text = readWhole(file);
+  const blocks = new RegExp(BLOCK_RE, "g");
+  if (MARKER_RE.test(text.replace(blocks, ""))) {
     throw new Error(
       `${file} holds a Loom marker without its pair (a \`<!-- loom:start\` line with no ` +
         `\`${END}\` line after it, or the reverse); delete that line and run setup again`,
     );
   }
+  const count = (text.match(blocks) || []).length;
+  if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
   const state = blockState(text);
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
