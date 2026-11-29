@@ -98,6 +98,10 @@ class _FakeRepo:
         key = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[key] in ids]
 
+    async def symbol_spans_by_ids(self, org, ns, ids):
+        # every callee these fixtures name is a definition of the repository
+        return [{"symbol_id": i} for i in ids]
+
 
 def _unit(**kw: Any) -> CodeUnit:
     base = dict(

@@ -15,7 +15,9 @@ gains a small risk block:
           test harnesses — read False as "no mapped test", never "untested".
   callees a capped one-hop callee slice {name, path, line}, so the agent
           sees a hit's immediate neighborhood without a second code.callers
-          round-trip.
+          round-trip. Only callees the repository defines: the compiler tier
+          also records every call to a built-in or a library
+          (code/app/own_callees.py).
 
 Budget contract: the caller RESERVES headroom out of the request's
 token_budget before retrieval fills bodies, then this module returns its
@@ -32,8 +34,10 @@ not to mutate units on a partial failure mid-way (it stages, then applies).
 Placement contract. The five reads fall in two rounds: the PATH facts (churn per path,
 the function symbols of each path) need only the candidate paths, and the UNIT facts
 (mapped tests, callers, callees) need the served units' symbols, which come from the
-path round. `RiskPrefetch.start()` runs the path round on the ranked pool's head (top_k
-x 2 plus the history anchors) from inside `search()` once the in-memory priors have
+path round; compiler-tier callee rows add one keyed read of their targets' definitions,
+chained on the callee read. `RiskPrefetch.start()` runs the path round on the ranked
+pool's head (top_k x 2 plus the history anchors) from inside `search()` once the
+in-memory priors have
 settled the order, beside the outcome read, the diversity pass and the body budget that
 follow; the handler's `annotate()` then runs the unit round for exactly the served units
 and attaches. The output is byte-identical to the sequential read's: the unit round IS
@@ -71,10 +75,12 @@ logger = logging.getLogger("loom.code_risk")
 CHURN_WINDOW_DAYS = 365
 CALLEES_PER_UNIT = 3
 # Rows read per source symbol for the callee slice: CALLEES_PER_UNIT plus
-# headroom for the two filters applied after the read (anonymous-namespace
-# names dropped, parser rows dropped where the compiler saw the same call).
+# headroom for the three filters applied after the read (anonymous-namespace
+# names dropped, parser rows dropped where the compiler saw the same call,
+# compiler rows to a name the repository does not define dropped).
 # Both tiers can contribute up to this many rows each, ordered compiler
 # first, so the cap never removes a scip row in favour of a parser row.
+# A function's own callees past this many compiler rows are not read.
 CALLEES_PER_SOURCE_READ = CALLEES_PER_UNIT * 8
 # Per-unit reservation estimate: 3 short ints + bool (~14 tok) plus
 # CALLEES_PER_UNIT compact rows (~18 tok each). Used by the handler to
@@ -164,13 +170,27 @@ async def _read_unit_facts(
     served paths a mapped test reaches — a DISTINCT over the keyed rows, so a path with a
     few tests reads True even when a file with many more is served beside it. The two
     hops are reads of one table; the callee read is capped per source symbol in SQL so
-    one hub cannot spend the flat limit on itself while the other units get nothing."""
+    one hub cannot spend the flat limit on itself while the other units get nothing,
+    and keeps only the callees the repository defines."""
+    from server.code.app.own_callees import own_callees
 
     async def _none() -> list[dict[str, Any]]:
         return []
 
     async def _no_paths() -> set[str]:
         return set()
+
+    async def _callees() -> list[dict[str, Any]]:
+        rows = await repo.edges_for_symbols(
+            org,
+            ns,
+            symbol_ids,
+            direction="callees",
+            edge_kinds=["calls"],
+            limit=CALLEES_LIMIT,
+            per_match=CALLEES_PER_SOURCE_READ,
+        )
+        return await own_callees(repo, org, ns, rows)
 
     tests, callers, callees = await asyncio.gather(
         repo.tested_paths(org, ns, paths) if paths else _no_paths(),
@@ -184,17 +204,7 @@ async def _read_unit_facts(
         )
         if symbol_ids
         else _none(),
-        repo.edges_for_symbols(
-            org,
-            ns,
-            symbol_ids,
-            direction="callees",
-            edge_kinds=["calls"],
-            limit=CALLEES_LIMIT,
-            per_match=CALLEES_PER_SOURCE_READ,
-        )
-        if symbol_ids
-        else _none(),
+        _callees() if symbol_ids else _none(),
     )
     return tests, callers, callees
 

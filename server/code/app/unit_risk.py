@@ -224,8 +224,10 @@ async def _edge_facts(
     """The unit round's two edge reads for a set of symbols — a whole round's, not per
     file. Per-target capped (`LIMIT n BY <match column>`, ordered first), so a target's
     rows are the same whichever other ids share the statement and the flat `limit`
-    (per_match x ids) can never cut a row; 500 ids per statement, the read's bound."""
+    (per_match x ids) can never cut a row; 500 ids per statement, the read's bound. The
+    callee rows are the ones the repository defines, as in the live read."""
     from server.code.app import risk as code_risk
+    from server.code.app.own_callees import own_callees
     from server.code.store.index.sql import _batched
 
     callers: list[dict[str, Any]] = []
@@ -252,7 +254,7 @@ async def _edge_facts(
             ),
         )
         callers += a
-        callees += b
+        callees += await own_callees(repo, org, ns, b)
     return callers, callees
 
 

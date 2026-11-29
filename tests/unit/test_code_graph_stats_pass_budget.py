@@ -241,6 +241,11 @@ class _Repo:
         key = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[key] in ids][:limit]
 
+    async def symbol_spans_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
+        # the callee read's definition check: every callee here is the repository's
+        self._note("definitions", ns, sorted(ids))
+        return [{"symbol_id": i} for i in ids]
+
     async def unit_risk_path_stamps(self, org: str, ns: str) -> dict[str, datetime]:
         self._note("path_stamps", ns)
         out: dict[str, datetime] = {}

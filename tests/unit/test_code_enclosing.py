@@ -416,6 +416,10 @@ class _GraphRepo(_FakeRepo):
         col = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[col] in ids]
 
+    async def symbol_spans_by_ids(self, org, ns, ids):
+        # the callee read's definition check: this namespace indexes its libraries too
+        return [{"symbol_id": i} for i in ids]
+
     async def test_map_for(self, org, ns, paths, *, limit=30):
         self.test_paths = list(paths)
         return [t for t in TESTS if t["src_path"] in paths]

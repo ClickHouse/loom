@@ -3,7 +3,8 @@
 The annotation's five reads fall in two rounds. `RiskPrefetch.start()` runs
 the PATH round (churn, symbol rows) for the ranked pool's head from inside
 search(); the handler's `annotate()` runs the UNIT round (tests, callers,
-callees) for exactly the served units and attaches. Pinned here: the served
+callees and the definitions of the compiler tier's callees) for exactly the
+served units and attaches. Pinned here: the served
 annotation is byte-identical to the sequential `annotate_units` (fields,
 values, callee order) whether the served set is the head, a subset of it,
 or a re-ranked slice; a served path the head did not carry is read at the
@@ -130,6 +131,11 @@ class _Repo:
         key = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[key] in ids][:limit]
 
+    async def symbol_spans_by_ids(self, org, ns, ids):
+        # the callee read's definition check: every callee here is the repository's
+        self.calls.append(("definitions", sorted(ids), None))
+        return [{"symbol_id": i} for i in ids]
+
 
 def _unit(uid: str, path: str, s: int, e: int, **kw: Any) -> CodeUnit:
     base = dict(unit_id=uid, path=path, start_line=s, end_line=e, symbol="", kind="function")
@@ -188,11 +194,13 @@ async def test_prefetched_annotation_is_byte_identical_to_the_sequential_one(
     assert _risk(units) == want
     assert spent == want_spent
     assert pf.missed == 0
-    # the path round ran once, for the head's paths; the unit round for the served set
+    # the path round ran once, for the head's paths; the unit round for the served set,
+    # its compiler-tier callee rows checked against the namespace's definitions
     kinds = [c[0] for c in repo.calls]
     assert kinds[:2] == ["churn", "symbols"] and sorted(kinds[2:]) == [
         "callees",
         "callers",
+        "definitions",
         "tests",
     ]
     assert repo.calls[0][1] == ["src/A.cpp", "src/B.cpp", "src/C.cpp", "src/D.cpp"]
@@ -271,7 +279,7 @@ async def test_a_served_path_outside_the_head_is_read_at_the_join_and_counted() 
     assert pf.missed == 1
     after = repo.calls[2:]  # the join: the missed path's round, then the unit round
     assert [c[0] for c in after[:2]] == ["churn", "symbols"] and after[0][1] == ["src/D.cpp"]
-    assert sorted(c[0] for c in after[2:]) == ["callees", "callers", "tests"]
+    assert sorted(c[0] for c in after[2:]) == ["callees", "callers", "definitions", "tests"]
     assert next(c for c in after if c[0] == "callers")[1] == ["a1", "d1"]
 
 
