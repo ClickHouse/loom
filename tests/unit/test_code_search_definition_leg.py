@@ -551,11 +551,38 @@ def test_a_name_the_file_defines_twice_needs_the_class_the_source_line_or_the_li
     assert served(65, "combine", "x") == ["pkg.query::Query::combine"]
     # a number in neither is the reporter's version: the frame names nothing
     assert served(300, "combine", "x") == []
-    # a nested function prints `<locals>` where the index qualifies it by its parent
-    nested = [_fn("pkg/query.py", "pkg.query::cached::wrapper", 5, 9)]
-    report = frame.format(line=7, name="cached.<locals>.wrapper", code="x")
-    rows = frame_definitions(_traces(report)[0], nested, asks_tests=False)
-    assert [row["scope"] for row in rows] == ["pkg.query::cached::wrapper"]
+    # the module is one part of a qualified name: `query.combine` is no class's method
+    assert served(65, "query.combine", "x") == []
+
+
+def test_a_nested_function_frame_names_the_function_it_is_defined_in() -> None:
+    from server.code.domain.extract.chunker import chunk_file
+    from server.code.domain.extract.lang_python import parse_python
+
+    source = (
+        "def cached(fn):\n    def wrapper(*args):\n        return fn(*args)\n\n    return wrapper\n"
+    )
+    chunks = [
+        _fn(c.path, c.scope, c.start_line, c.end_line, c.content)
+        for c in chunk_file(parse_python("pkg/query.py", source.encode()))
+        if c.kind == "function"
+    ]
+    # the chunker gives the nested function no chunk of its own
+    assert [c["scope"] for c in chunks] == ["pkg.query::cached"]
+
+    def served(name: str) -> list[str]:
+        report = (
+            f'File "/venv/site-packages/pkg/query.py", line 3, in {name}\n    return fn(*args)\n'
+        )
+        return [
+            row["scope"] for row in frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+        ]
+
+    assert served("cached.<locals>.wrapper") == ["pkg.query::cached"]
+    assert served("cached.<locals>.<lambda>") == ["pkg.query::cached"]
+    # printed by its bare name, a nested function names nothing; neither does a lambda
+    assert served("wrapper") == [] and served("<lambda>") == []
+    assert _traces('File "/v/pkg/query.py", line 3, in <lambda>\n    x\n')[0] == []
 
 
 def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:

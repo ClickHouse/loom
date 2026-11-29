@@ -183,10 +183,11 @@ def python_frame_name(function: str) -> tuple[str, ...]:
     return tuple(part for part in function.split(".") if part != "<locals>")
 
 
-def qualified_name_ends_with(qualified_name: str, parts: tuple[str, ...]) -> bool:
-    """Whether a definition's qualified name (`pkg.query::Query::combine`) ends with
-    `parts`, the name a text spells or a frame prints."""
-    return tuple(re.split(r"::|\.", qualified_name)[-len(parts) :]) == parts
+def names_python_frame(qualified_name: str, name: tuple[str, ...]) -> bool:
+    """Whether a definition (`pkg.query::Query::combine`) is the one a frame's `name`
+    parts print. The dotted module is one part, so a class named like its module is
+    not taken for it."""
+    return tuple(qualified_name.split("::")[-len(name) :]) == name
 
 
 def text_outside_python_traces(text: str, frames: list[dict[str, Any]]) -> str:
@@ -302,7 +303,7 @@ def _resolve_python_frame(
             named = [
                 r
                 for r in by_path.get(path, [])
-                if qualified_name_ends_with(str(r["qualified_name"]), name)
+                if names_python_frame(str(r["qualified_name"]), name)
             ]
             hit = named[0] if len(named) == 1 else _innermost(named, f["line"])
             if hit is not None:

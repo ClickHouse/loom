@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable
 from typing import Any
 
 from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
-    python_frame_name,
+    names_python_frame,
     python_frame_paths,
     python_frames,
-    qualified_name_ends_with,
     text_outside_python_traces,
 )
 from server.code.domain.idents import spelled_names
@@ -93,17 +93,29 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
     (`qs.filter()`), a class that inherits the member."""
     if len(name) == 1:
         return rows
-    return [row for row in rows if qualified_name_ends_with(str(row["qualified_name"]), name)]
+    return [
+        row
+        for row in rows
+        if tuple(re.split(r"::|\.", str(row["qualified_name"]))[-len(name) :]) == name
+    ]
+
+
+def _chunked_function(function: str) -> tuple[str, ...]:
+    """The parts of the function that has the chunk a frame's code is in: the name a
+    frame prints, up to the function a nested one is defined in
+    (`cached.<locals>.wrapper` is in the chunk of `cached`). Empty for a frame of module
+    level, a lambda or a comprehension, which no function's name stands for."""
+    outer = function.split(".<locals>")[0]
+    return () if outer.startswith("<") else tuple(outer.split("."))
 
 
 def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
     """The Python tracebacks of `query`, each from its innermost frame out, at most
-    `_MAX_FRAMES` frames in all, and the query without their lines. A frame of module
-    level, a lambda or a comprehension names no definition."""
+    `_MAX_FRAMES` frames in all, and the query without their lines."""
     frames = python_frames(query.splitlines())
     by_trace: dict[int, list[dict[str, Any]]] = {}
     for f in frames:
-        if not f["function"].startswith("<"):
+        if _chunked_function(f["function"]):
             by_trace.setdefault(f["trace"], []).append(f)
     traces: list[list[dict[str, Any]]] = []
     room = _MAX_FRAMES
@@ -146,15 +158,17 @@ def frame_definitions(
     defines the name more than once, the class the frame prints decides, then the
     source line printed under it, then its line number: the number is of the
     reporter's version, so it is read last, and a frame whose line no single one of
-    those definitions holds is dropped."""
+    those definitions holds is dropped. A nested function has no chunk of its own: a
+    frame that prints it under its parent names the parent, and one that prints its
+    bare name names nothing."""
     by_def = _definitions_by_span(chunks, asks_tests)
     paths = {d[0] for d in by_def}
     for trace in traces:
         found: dict[tuple[str, str, int], dict[str, Any]] = {}
         for frame in trace:
-            name = python_frame_name(frame["function"])
+            name = _chunked_function(frame["function"])
             path = next((p for p in python_frame_paths(frame["path"]) if p in paths), "")
-            named = [d for d in by_def if d[0] == path and qualified_name_ends_with(d[1], name)]
+            named = [d for d in by_def if d[0] == path and names_python_frame(d[1], name)]
             if len(named) > 1 and frame["code"]:
                 named = [
                     d for d in named if any(frame["code"] in str(r["content"]) for r in by_def[d])
@@ -190,7 +204,7 @@ async def _frame_leg(
         ns,
         model,
         [p for f in frames for p in python_frame_paths(f["path"]) if p.startswith(path_prefix)],
-        [f["function"].rpartition(".")[2] for f in frames],
+        [_chunked_function(f["function"])[-1] for f in frames],
         limit=_MAX_FRAME_CHUNKS,
         scope=scope,
     )
