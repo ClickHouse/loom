@@ -31,6 +31,7 @@ ruff formatting, an atomic write, and the write-or-check protocol).
 | `sdk_rust_gen.py`           | `sdk/rust/src/wire_models.rs`: serde contracts, constructors, setters, request `send` methods and replay declarations                                                                                                  | the full registry, Pydantic schemas and collection defaults; names and numeric types are defined in the generator                                                                                     | yes                        |
 | `agent_plugin_sync.py`      | the Codex plugin's copies of the hook scripts (`hooks/*.mjs`), the shared library (`lib/*.mjs`), the skills and the listing icon (`assets/`), byte-identical with the executable bit                                   | `integrations/claude-code-plugin/`                                                                                                                                                                    | yes                        |
 | `standalone_skills.py`      | `skills/loom-memory/`, `skills/loom-code/` and `skills/loom-status/`: the memory, code and status skills for a client without the plugin; `--zip` writes the zips a release attaches                                   | `integrations/claude-code-plugin/skills/`, the edits in `scripts/codegen/portable_skills.py` and the server's version                                                                                 | yes                        |
+| `served_skills.py`          | `server/transport/served_skills/`: the skills the MCP transport serves and `manifest.json`, each file's SHA-256 digest and size                                                                                        | the `loom-memory` and `loom-code` skills of `integrations/claude-code-plugin/skills/`                                                                                                                 | yes                        |
 | `settings_reference.py`     | the generated [configuration reference](../reference/configuration.md)                                                                                                                                                 | `server/settings/catalog.py`: each field's env var, type, default, and the comment above it                                                                                                           | yes                        |
 | `settings_schema.py`        | `schemas/loom-settings.schema.json`, the JSON Schema of the YAML settings file                                                                                                                                         | the settings fields' types, bounds, defaults and comments, secrets left out                                                                                                                           | yes                        |
 | `settings_example.py`       | `loom.example.yaml`, the settings-file template: every setting but the secrets, commented out at its default under its description, by area                                                                            | the settings catalog's fields, defaults, comments and live marks                                                                                                                                      | yes                        |
@@ -143,8 +144,9 @@ from the root `skills/` folder or a release's zips. Those three directories are 
 plugin's skills with the text that holds only inside the plugin replaced: what a hook
 captures or shows, the session primer, a slash command, a script, a skill the folder does
 not carry. `scripts/codegen/portable_skills.py` holds those
-replacements as exact-text edits (`EDITS`), so they are written once for every generator
-that publishes a plugin skill outside the plugin. An edit whose anchor the source no
+replacements as exact-text edits (`EDITS`). The copies the MCP transport serves keep a
+table of their own ([served_skills](#served_skills)), so a plugin-only sentence added to
+`loom-memory` or `loom-code` needs an entry in both. An edit whose anchor the source no
 longer holds stops the generator and names the anchor, and so does output that still names
 a hook, the primer, the plugin, a slash command or a script: a plugin-only sentence added
 to one of the three skills fails the check until an edit covers it. The generator adds the
@@ -152,7 +154,8 @@ frontmatter a chat client's upload accepts, with a description of at most 200 ch
 and the Loom version with one sentence on what to do when the server's is newer. It leaves
 `skills/loom/`, the guide `mentor.guide` serves, alone.
 
-After changing one of those three skills, run it beside `agent_plugin_sync.py` and commit
+After changing one of those three skills, run it beside `agent_plugin_sync.py` (and
+`served_skills.py` for `loom-memory` or `loom-code`) and commit
 the result:
 
 ```bash
@@ -161,6 +164,17 @@ python scripts/codegen/standalone_skills.py
 
 `scripts/release/prepare.py bump` moves the version in the committed files, and the
 release workflow builds the zips with `--zip` and checks them with `--check --zip`.
+
+### served_skills
+
+The MCP transport serves the Claude Code plugin's `loom-memory` and `loom-code` skills
+to clients without the plugin ([MCP reference](../reference/mcp.md#skills)). A served
+file is the plugin's file with the text that holds only beside the plugin's hooks taken
+out: the `SERVED` table in the script names, per file, the sections dropped and the
+passages replaced. After editing one of those two skills, run the generator and commit
+its output. It fails, naming the passage, when an edit touches text the table replaces,
+when the result names a hook, the plugin, a slash command or a skill that is not
+served, and when a file, a skill or the listing passes its size limit.
 
 ### op_reach_census
 

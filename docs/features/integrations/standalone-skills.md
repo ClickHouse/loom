@@ -12,6 +12,7 @@ server is noticed and replaced.
 | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | Claude Code or Codex                                                                                                   | the plugin: [Claude Code](claude-code.md), [Codex](codex.md)                                            | the skills, and hooks that capture the session and put memories in front of the model at session start, on a prompt and before an edit | the client's plugin manager                 |
 | Any client connected to the MCP server, an SDK or HTTP                                                                 | the server's guide: the experimental [`mentor.guide`](../../reference/operations/mentor.md#mentorguide) | the `loom` guide as text in a reply, always the server's own version; nothing is installed and nothing loads it for the model          | with the server                             |
+| A client that loads skills served over MCP                                                                             | the server's skills ([MCP clients](mcp-clients.md#skills-from-the-server))                              | `loom-memory` and `loom-code`, listed under the server's name; no file is installed                                                    | with the server                             |
 | An agent that reads a skills folder and has no Loom plugin, run interactively, through an SDK or as a headless command | a skills folder ([below](#install-in-a-skills-folder))                                                  | `loom-memory`, `loom-code` and `loom-status` as files the agent loads by their descriptions                                            | by hand, [below](#a-copy-that-falls-behind) |
 | A chat client that takes uploaded skills                                                                               | a zip per skill ([below](#upload-to-a-chat-client))                                                     | the same three skills                                                                                                                  | by hand, [below](#a-copy-that-falls-behind) |
 
@@ -19,8 +20,8 @@ An agent run through an SDK or a headless command reads skills from the folders 
 settings load. It does not read a guide the server serves unless its prompt calls
 `mentor.guide`, so the skills folder is the route that puts Loom's guidance in such a run.
 
-Use one route per client. The plugin and the skills folder carry skills of the same
-names, and a client with both lists each one twice.
+Use one route per client. The plugin, the skills folder and the server carry skills of
+the same names, and a client with two of them lists each shared one twice.
 
 ## The skills
 

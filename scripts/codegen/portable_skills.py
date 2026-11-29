@@ -6,8 +6,9 @@ inside the plugin: what a hook captures, shows or blocks, the session primer a
 hook prints, a slash command, a script the plugin ships, a skill the copy does
 not carry. `portable(skill)` returns the skill's files with those parts
 replaced by what is true for a client that has only Loom's MCP tools or HTTP
-API. Every generator that publishes a plugin skill outside the plugin imports
-it, so the difference is written once.
+API. `standalone_skills.py` imports it. The copies the MCP transport serves
+keep a table of their own (`SERVED` in `served_skills.py`), so a plugin-only
+sentence added to `loom-memory` or `loom-code` needs an entry in both.
 
 `EDITS` is that difference. An edit names exact source text, so a source
 change that moves or rewords an anchor stops the generator with the anchor
