@@ -69,8 +69,7 @@ func New(cfg Config) *Client {
 	}
 	c := &Client{
 		clientTransport: clientTransport{
-			baseURL: strings.TrimRight(baseURL, "/"),
-			// An empty LOOM_API_KEY must not send "Bearer ".
+			baseURL:  strings.TrimRight(baseURL, "/"),
 			apiKey:   firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
 			identity: identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
 			http:     &client,

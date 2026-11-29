@@ -4569,7 +4569,7 @@ func (s ContextService) Offload(ctx context.Context, content string, opts ...Opt
 
 // Pack calls context.pack.
 // Use WithInput to supply additional request fields.
-// An empty value leaves query to the options or server default.
+// If query is empty, options or the server supply the value.
 func (s ContextService) Pack(ctx context.Context, query string, opts ...Option[ContextPackInput]) (*ContextPackOutput, error) {
 	in := applyOptions(opts)
 	if query != "" {
@@ -8719,7 +8719,7 @@ func (s WorkingMemoryService) Replace(ctx context.Context, old string, opts ...O
 
 // Set calls working_memory.set.
 // Use WithInput to supply additional request fields.
-// An empty value leaves content to the options or server default.
+// If content is empty, options or the server supply the value.
 func (s WorkingMemoryService) Set(ctx context.Context, content string, opts ...Option[WorkingMemorySetInput]) (*WorkingMemorySetOutput, error) {
 	in := applyOptions(opts)
 	if content != "" {

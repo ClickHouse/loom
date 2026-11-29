@@ -1,7 +1,7 @@
 # Loom Go client
 
 The Go client for [ClickHouse Loom](https://loom.clickhouse.com/docs) uses only
-the standard library. Every operation takes a `context.Context` first.
+the standard library.
 
 ```bash
 go get github.com/ClickHouse/loom/sdk/go
@@ -57,23 +57,22 @@ go run ./examples/listrepos -repo owner/name
 The example prints the repository, branch, and namespace for each visible
 entry. Call `client.Code.Repos(ctx)` to list all visible repositories, or
 `client.Code.Repos(ctx, loom.WithRepo("owner/name"))` to filter by repository.
-Both forms use the SDK's root package.
 
 ## Grouped operations
 
-In this source checkout, the client exposes the operation registry as typed
-methods. The first segment of an operation name selects the service:
+The client in this source checkout groups methods by the first segment of
+the operation name:
 `context.pack` is `client.Context.Pack`, and `knowledge.source.list` is
 `client.Knowledge.SourceList`. `search.query` is `client.LoomSearch.Query`.
-See the [generated client](client.gen.go) for every method and
-[its input and output types](wire/models.gen.go) for the request and response
-fields. Import `github.com/ClickHouse/loom/sdk/go` to use the methods and types.
+See the [generated client](client.gen.go) for method signatures and the
+[generated models](wire/models.gen.go) for request and response fields.
+The `loom` package exports both.
 
-| What the operation needs | Example                                                                            |
-| ------------------------ | ---------------------------------------------------------------------------------- |
-| Client identity only     | `client.Code.Repos(ctx)`                                                           |
-| One value                | `client.Context.Pack(ctx, "What should I check before deploying?")`                |
-| Several required fields  | `client.Knowledge.Add(ctx, loom.KnowledgeAddInput{SourceURI: uri, Content: text})` |
+| What the operation needs     | Example                                                                            |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| No required operation fields | `client.Code.Repos(ctx)`                                                           |
+| One value                    | `client.Context.Pack(ctx, "What should I check before deploying?")`                |
+| Several required fields      | `client.Knowledge.Add(ctx, loom.KnowledgeAddInput{SourceURI: uri, Content: text})` |
 
 Set `Org`, `Namespace`, and `Agent` in `loom.Config`. Grouped methods use
 these values when the operation accepts them and the input does not supply
@@ -98,4 +97,4 @@ go run ./examples/runbook
 cd sdk/go && go test ./...
 ```
 
-The tests run against a local fake server and need no running Loom.
+The tests do not need a running Loom server.

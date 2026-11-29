@@ -80,8 +80,9 @@ python scripts/codegen/sdk_go_gen.py
 python scripts/codegen/sdk_go_gen.py --check
 ```
 
-Optional fields use pointers, so a request can send `false`, `0` or an empty
-slice explicitly. Optional nullable fields with a concrete type use
+Optional fields with a concrete non-nullable type use pointers. A nil pointer
+omits the field; a pointer to `false`, `0` or an empty slice sends that value.
+Optional nullable fields with a concrete type use
 `wire.Optional[T]`: its zero value omits the field, `wire.Null[T]()` sends JSON
 `null`, and `wire.Some(value)` sends a value. Decoding into a fresh struct
 preserves all three states. `Get` reads a concrete value and `IsNull` tests

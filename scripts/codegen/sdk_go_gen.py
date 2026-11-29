@@ -443,10 +443,10 @@ def _client_methods(
             param = _parameter_name(positional)
             params = f"{param} {emitter.render(properties[positional])}, {params}"
             if op in _POSITIONAL_DEFAULTS:
-                # Let callers use WithInput without having to send an empty query.
+                # An empty argument leaves the option value or server default in place.
                 if emitter.render(properties[positional]) != "string":
                     raise ValueError(f"{op}.{positional} must be a string")
-                doc += f"\n// An empty value leaves {positional} to the options or server default."
+                doc += f"\n// If {param} is empty, options or the server supply the value."
                 body.append(f'if {param} != "" {{ {assign(positional, param)} }}')
             else:
                 body.append(assign(positional, param))
