@@ -303,6 +303,14 @@ claude plugin install loom@loom --config server_url=https://<loom> --config toke
 
 Optional: `--config local_first=true` (or `LOOM_CODE_LOCAL_FIRST=on` in your environment) is the one switch for "I work from my local tree": the code shunt stands down entirely and grep/Read run on your working tree, whatever commit you are on. Off by default: the index answers every file you have not modified, however far behind upstream your checkout is, and only your modified files are read or grepped locally.
 
+Optional: `--config prompt_pack_pick=true` (or `LOOM_PROMPT_PACK_PICK=on`) has the
+server's pick model choose the code pointers for a prompt that reads as a bug report,
+and sends at most three of them only when the model says it is confident of the first.
+It needs a server that sets `LOOM_CODE_SEARCH_PICK_MODEL`; without one such a prompt
+gets no pointers. Off by default: it adds a model call, two to three seconds, to such a
+prompt, and it was measured on public repositories a model may know, so its gain on
+private code is unconfirmed ([hooks](hooks/HOOKS.md)).
+
 Both options are optional: without `--config`, Claude Code
 prompts for them, and an empty answer leaves them unset — the server
 URL falls back to `$LOOM_BASE_URL`, then `http://localhost:7777`, and the token to

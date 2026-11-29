@@ -73,7 +73,9 @@ is JSON on stdin.
 - **A prompt waits for the code pointers no longer than one bound**
   (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms), which their repository lookup
   and their answer share: pointers that have not arrived by then are
-  skipped. The recall beside them has the request bound.
+  skipped. A prompt the listwise pick is asked for waits for a model call,
+  and its bound is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms). The recall
+  beside them has the request bound.
 - **It is safe without Loom.** No credential means no request (the only
   exception is the first-session sign-up below). A server that is down,
   slow, or answers 401/403/404 degrades to "nothing injected, nothing sent".
@@ -476,6 +478,27 @@ record: the run and its usage counters.
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms): when the lookup uses it
   up, no search is sent.
+  **The listwise pick** is off by default; `LOOM_PROMPT_PACK_PICK=on` or the
+  install option `prompt_pack_pick` turns it on. For a request that reads as
+  a bug report (twelve words or more, or the vocabulary of a failure, as the
+  search reads it) the search then carries `rerank: "builtin:pick"`: one call
+  of the server's pick model (`LOOM_CODE_SEARCH_PICK_MODEL`) reads the request
+  against one line for each of the first 100 ranked units and puts the
+  definitions it would change first, with how sure it is. The hook sends at
+  most 3 of those pointers, and only when the reply's `pick_confidence` is
+  `high` and the conditions above hold. A `medium` or `low` answer, a
+  failed call, a server with no pick model and a server too old to know the
+  option send no pointers for that request. Any other request is searched
+  and sent as without the option. The request waits for the model call, two
+  to three seconds on a provider's smallest model, up to
+  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), and the server pays for the
+  call. The pick was measured on bug reports of public repositories a model
+  may know: there about three lists in ten were sent and about four in five
+  of them held a definition the fix changed, and about three quarters of
+  the pick's gain was on reports where the model could name the changed
+  function with no index, so the gain on private code is unconfirmed. The
+  predicted effect on a session's total cost is small, about 1% on the
+  measured tasks.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -648,7 +671,7 @@ Install-time options (`claude plugin install loom@loom --config key=value`)
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url` and `token`
 (read by `lib/loom-client.mjs`), `mode` (also on the MCP URL, so it outranks
 `LOOM_MODE`; **Modes**, above),
-`local_first` and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
+`local_first`, `prompt_pack_pick` and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
 the file `LOOM_API_KEY_FILE` names (token only), then
 ~/.loom/config.json (`LOOM_CONFIG_FILE`), then ~/.loom/token
 (token only, with `LOOM_API_KEY_FILE` unset), then the plugin's `plugin-defaults.json`
@@ -695,6 +718,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (on), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                          | prompt-pack                   | per-prompt code pointers                                                                        |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
+| `LOOM_PROMPT_PACK_PICK` (off), `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                      | prompt-pack                   | the listwise pick for a bug report, sent only on `high`; the bound of such a prompt             |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                       | tools never observed; read dedupe window                                                        |
 | `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                  | capture; wait for the last reply to flush                                                       |

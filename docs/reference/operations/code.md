@@ -1543,7 +1543,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `path_prefix` | `str` | `''` | Keep only units whose path starts with this prefix; "" = the whole namespace. |
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
-| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint in… |
+| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise pick for an… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
 | `bodies` | `Literal['auto', 'none'] \| None` | `None` | Source response mode: auto includes source, none returns pointers. |
@@ -1581,6 +1581,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `abstain_reason` | `str` | Human-readable reason for the abstain, with what to do instead; "" when not abstaining. |
 | `retrieval_risk` | `Literal['low', 'medium', 'high', 'abstain']` | Risk band of `retrieval_confidence` at the deployment's cut-offs: low, medium or high; abstain when the search abstains, which is decided apart from the confidence. |
 | `retrieval_confidence` | `float` | Confidence 0-1 that the index holds an answer, not that the first result is the right one: the vector leg's best cosine on the embedder's calibrated scale, or a fixed 0.95 on an exact symbol match and 0.5 on the history route. |
+| `pick_confidence` | `Literal['', 'high', 'medium', 'low']` | What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first: high = it is confident the first one is a definition the fix changes, medium = one of its picks probably is, low = probably none is. |
 | `route_agreement` | `float` | Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit. |
 | `calibration_explanation` | `str` | The inputs of `retrieval_confidence` as text (best_cosine and the two calibrated cosines it is read between), plus the legs the answer ranked without past the deadline. |
 | `tokens_returned` | `int` | Estimated tokens of the served page (results, history section and annotations). |

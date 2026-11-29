@@ -7941,6 +7941,7 @@ class CodeSearchOutput(TypedDict, total=False):
     abstain_reason: NotRequired[str]
     retrieval_risk: NotRequired[Literal["low", "medium", "high", "abstain"]]
     retrieval_confidence: NotRequired[float]
+    pick_confidence: NotRequired[Literal["", "high", "medium", "low"]]
     route_agreement: NotRequired[float]
     calibration_explanation: NotRequired[str]
     tokens_returned: NotRequired[int]

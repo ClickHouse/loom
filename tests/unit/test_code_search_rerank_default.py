@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
+from server.llm.client import LLMResult
 from server.settings import settings
 
 _UNIT = dict(
@@ -169,6 +170,28 @@ def test_the_functions_first_table_ranks_a_report_unless_a_reranker_reads_it() -
     res = search(kind_prior="functions_first", rerank_endpoint="builtin:cohere")
     assert read == [["C1", "V1", "V2"]]
     assert "kind_prior=functions_first," in res.score_explanation + ","
+    # the listwise pick is such a reranker where the deployment names its model, and
+    # has no call to make where it names none: the report is then ranked functions first
+    reply = '{"picks": [], "confidence": "low"}'
+    low = LLMResult(text=reply, tokens_in=1, tokens_out=1, provider="stub", model="m")
+
+    class _Model:
+        async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
+            return low
+
+    def picked(model: str) -> Any:
+        with (
+            patch.object(settings, "code_search_pick_model", model),
+            patch("server.llm.client.get_llm_client_without_fallback", lambda name: _Model()),
+        ):
+            return search(kind_prior="functions_first", rerank_endpoint="builtin:pick")
+
+    res = picked("pick-model")
+    assert [u.unit_id for u in res.units] == ["C1", "V1", "V2"] and res.pick_confidence == "low"
+    assert "kind_prior=functions_first," in res.score_explanation + ","
+    res = picked("")
+    assert [u.unit_id for u in res.units] == ["V1", "V2", "C1"] and res.pick_confidence == ""
+    assert "kind_prior=functions_first:moved" in res.score_explanation
 
 
 def test_the_plan_names_the_reranker_the_stage_calls() -> None:
@@ -186,11 +209,11 @@ def test_the_plan_names_the_reranker_the_stage_calls() -> None:
         ):
             return cs_rerank._rerank_plan(endpoint, ranked, {}, prose=prose)
 
-    assert plan("builtin:cohere", units) == ("builtin:cohere", 50, 300)
-    assert plan("", units) == ("builtin:x", 20, 300)
-    assert plan("", units, prose=False) == ("", 0, 0)
-    assert plan("none", units) == ("", 0, 0)
-    assert plan("builtin:cohere", []) == ("", 0, 0)
+    assert plan("builtin:cohere", units) == ("builtin:cohere", 50, 300, None)
+    assert plan("", units) == ("builtin:x", 20, 300, None)
+    assert plan("", units, prose=False) == ("", 0, 0, None)
+    assert plan("none", units) == ("", 0, 0, None)
+    assert plan("builtin:cohere", []) == ("", 0, 0, None)
 
 
 def test_code_ask_hands_the_request_rerank_to_the_search_unchanged() -> None:
@@ -216,7 +239,7 @@ def _stage(outcome: bool, extra: str) -> Any:
     result = CodeSearchResult(score_explanation_extra=extra)
     unit = CodeUnit(unit_id="u", path="a.py", symbol="f", kind="function", score=1.0)
     with patch.object(cs_rerank, "_rerank_units", fake_rerank):
-        asyncio.run(cs_rerank._rerank_stage(("builtin:x", 50, 300), "q", [unit], {}, result))
+        asyncio.run(cs_rerank._rerank_stage(("builtin:x", 50, 300, None), "q", [unit], {}, result))
     return result.score_explanation_extra
 
 

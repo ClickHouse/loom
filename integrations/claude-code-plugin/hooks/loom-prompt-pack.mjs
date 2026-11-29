@@ -16,6 +16,14 @@
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for the pointers at most: the
 //                                   repository lookup and the answer share it
+//   LOOM_PROMPT_PACK_PICK=on        off by default (the install option `prompt_pack_pick`
+//                                   does the same): for a prompt that reads as a bug
+//                                   report, ask the server's pick model to choose the
+//                                   pointers, and send at most 3 only when it says it is
+//                                   confident of the first; a server with no pick model
+//                                   sends none for such a prompt
+//   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 the bound of a prompt the pick is asked for:
+//                                   the answer waits for a model call
 
 import {
   envNumber,
@@ -30,7 +38,16 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import { accept, codeLookup, lookupBody, packPayload, renderPack, worthSending } from "../lib/prompt-pack.mjs";
+import {
+  PICK_CAP,
+  accept,
+  codeLookup,
+  lookupBody,
+  packPayload,
+  pickHolds,
+  renderPack,
+  worthSending,
+} from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
@@ -41,6 +58,10 @@ const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { m
 // Unset, the gate is the index's own low-risk label.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
+// The listwise pick, off unless the environment or the install option turns it on.
+const PICK_ON = envSwitch("LOOM_PROMPT_PACK_PICK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK", false));
+// A picked answer waits for the server's model call.
+const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 
 /** The checkout's indexed repository: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates). */
@@ -58,8 +79,8 @@ function requestLookup(op, body, options) {
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.search")
-    return accept(response, MIN_CONF) && worthSending(response, body.query)
-      ? renderPack(response, { cap: TOP_K }).text
+    return accept(response, MIN_CONF) && pickHolds(body, response) && worthSending(response, body.query)
+      ? renderPack(response, { cap: body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K }).text
       : "";
   if (lookup.op === "code.symbol") {
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
@@ -104,7 +125,7 @@ async function main() {
   }
   const payload = await readStdinJson();
   // One bound for the pointers: the repository lookup and the answer share it.
-  const deadline = Date.now() + TIMEOUT_MS;
+  const started = Date.now();
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
   if (!lookup) {
@@ -124,8 +145,8 @@ async function main() {
     return;
   }
 
-  const body = lookupBody(repo, lookup, { topK: TOP_K, token });
-  const left = deadline - Date.now();
+  const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
+  const left = started + (body?.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);
