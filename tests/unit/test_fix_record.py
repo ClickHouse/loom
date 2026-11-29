@@ -222,6 +222,7 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "pytest tests/a.py -q\npytest tests/b.py -q",
                 "pytest tests/a.py 2>&1 | tail -20; pytest tests/b.py 2>&1 | tail -20",
                 "pytest tests/a.py -q || true; pytest tests/b.py -q",
+                "pytest tests/a.py -q ||\npytest tests/b.py -q",
                 # the pipe hands the first run's status to `tail`, so `&&` stops nothing
                 "pytest tests/a.py 2>&1 | tail -20 && pytest tests/b.py -q",
                 "for t in tests/a.py tests/b.py; do pytest $t -q; done",
@@ -859,6 +860,8 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         "python - <<'EOF'\nfor path in paths:\n    patch(path)\nEOF\npytest tests -q | tail -30",
         'grep -n "^import pytest" tests/test_a.py; pytest tests/test_a.py -q | tail -3',
         "pytest tests/a.py -q && pytest tests/b.py -q",
+        # a line end after `&&` joins nothing of its own
+        "cd /work/repo &&\npytest tests/a.py -q &&\n  pytest tests/b.py -q",
         "source .venv/bin/activate && bin/test sympy/core 2>&1 | tail -30",
         # the stages of a pipeline are one run, and the braces of a group are no command
         "bin/test sympy/core 2>&1 | tee /tmp/t.log",

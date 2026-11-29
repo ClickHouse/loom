@@ -92,6 +92,8 @@ _SHOWS = re.compile(
 )
 # Where a pipeline ends. Its stages, which `|` joins, run once, together.
 _PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
+# A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
+_READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
 # The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
 # parts of the command.
 _HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
@@ -242,13 +244,14 @@ def _runs_again(command: str, named: bool) -> bool:
     """Whether `command` may run tests again after a run that failed: it holds a loop, or
     two runs that something other than `&&` joins (`;`, a line end, `||`), or that `&&`
     joins after a piped run, whose status is its filter's (`pytest a | tail -5 && pytest
-    b`). A run is a pipeline with a stage that names a runner and does more than show
-    text. In a command that names no runner outside quoted text (one known by its summary
-    alone, `python -c "import pytest; ..."`), a run is every pipeline with a stage that
-    does more than show text, since any of them may be the run. Quoted text is no part
-    of the command, but for the script a shell is handed (`_HANDED`)."""
+    b`). A line end after `&&`, `||` or `|` joins nothing of its own (`_READS_ON`). A run
+    is a pipeline with a stage that names a runner and does more than show text. In a
+    command that names no runner outside quoted text (one known by its summary alone,
+    `python -c "import pytest; ..."`), a run is every pipeline with a stage that does
+    more than show text, since any of them may be the run. Quoted text is no part of the
+    command, but for the script a shell is handed (`_HANDED`)."""
     script = _HANDED.sub(lambda m: m[1] or m[2] or "", "\n".join(_script(command)))
-    script = _QUOTED.sub("''", script)
+    script = _READS_ON.sub(" ", _QUOTED.sub("''", script))
     named = named and bool(_TEST_RUNNER.search(script))
     joints = _PIPELINE_END.findall(script)
     stages = [_PART.split(pipeline) for pipeline in _PIPELINE_END.split(script)]
