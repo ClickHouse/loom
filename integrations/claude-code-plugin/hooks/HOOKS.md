@@ -434,14 +434,18 @@ record: the run and its usage counters.
   not, and neither does any unit of a source file the index could not parse. A
   unit of any other file counts: documentation, a notebook, a component file,
   SQL, shell, configuration, and source the index reads as text (Kotlin, Ruby,
-  PHP, C#, Swift). A test counts only when the request asks for tests. The hook
-  reads that as the search ranking does: from every search term (a word or a
-  part of an identifier) of a request of at most 48 terms, and from the first 16
-  of a longer one, so an issue that names a test where the fault showed does not
-  ask for tests. A test is a file under a `test`, `tests`, `__tests__`, `spec`
-  or `specs` directory or with a test-style name, so source a framework keeps in
-  a directory named `test` and design documents in a directory named `specs`
-  count only when the request asks for tests.
+  PHP, C#, Swift). A test counts only when the request asks for tests. For such
+  a request module-level code, and a unit of a source file the index could not
+  parse, count too: a pytest fixture in `conftest.py` and a CI definition
+  written as assignments are module-level code outside any test directory. The
+  hook reads whether a request asks for tests as the search ranking does: from
+  every search term (a word or a part of an identifier) of a request of at most
+  48 terms, and from the first 16 of a longer one, so an issue that names a test
+  where the fault showed does not ask for tests. A test is a file under a
+  `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style
+  name, so source a framework keeps in a directory named `test` and design
+  documents in a directory named `specs` count only when the request asks for
+  tests.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
