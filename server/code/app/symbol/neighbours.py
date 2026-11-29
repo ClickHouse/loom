@@ -11,6 +11,7 @@ import logging
 from collections import Counter
 from typing import Any
 
+from server.code.app.own_callees import own_callees
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.coverage import _scip_coverage
 from server.code.domain.index.epistemic import classify
@@ -187,11 +188,13 @@ async def _attach_enclosing_neighbours(
 
     async def edges(direction: str) -> tuple[list[dict[str, Any]], set[str]]:
         """(rows, the anchors whose read came back full: edges past its rows were not
-        read)."""
+        read). Callees are the ones the repository defines."""
         # headroom per anchor for the rows the tier collapse and the
         # external / plumbing filters below drop (callees lose more);
-        # the SQL order (tier, confidence) decides which survive the cap
-        per_match = k * (3 if direction == "callees" else 2)
+        # the SQL order (tier, a defined callee, confidence) decides which
+        # survive the cap
+        outgoing = direction == "callees"
+        per_match = k * (3 if outgoing else 2)
         rows = await repo.edges_for_symbols(
             org,
             ns,
@@ -201,11 +204,12 @@ async def _attach_enclosing_neighbours(
             limit=len(ids) * k * 4,
             min_confidence=_NEIGHBOUR_MIN_CONFIDENCE,
             per_match=per_match,
+            own_first=outgoing,
         )
-        match_col = "from_symbol_id" if direction == "callees" else "to_symbol_id"
+        match_col = "from_symbol_id" if outgoing else "to_symbol_id"
         read = Counter(str(r[match_col]) for r in rows)
         full = {anchor_of[sid] for sid, n in read.items() if n >= per_match and sid in anchor_of}
-        return _prefer_scip_edges(rows), full
+        return (own_callees(rows) if outgoing else _prefer_scip_edges(rows)), full
 
     async def citing_docs() -> list[dict[str, Any]]:
         # The documents whose sections cite the anchor: `reads` edges written by the

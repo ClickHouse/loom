@@ -156,6 +156,51 @@ class SearchMixin(CodeRepoBase):
         )
         return rows
 
+    async def function_chunks_in_files(
+        self,
+        org: str,
+        ns: str,
+        model: str,
+        paths: list[str],
+        names: list[str],
+        *,
+        limit: int,
+        scope: SearchScope | None = None,
+    ) -> list[dict[str, Any]]:
+        """At most `limit` chunks of the functions in `paths` whose own name is one of `names`, in
+        the shape `unit_from_chunk` reads, a function's chunks in line order. A stack
+        frame prints a file and a bare function name, so the name is matched on the
+        last part of a chunk's `scope` and the caller picks the file and the class. A
+        keyed read of the listed files; `scope` adds a constrained search's predicates."""
+        if not paths or not names:
+            return []
+        scope_sql, scope_params = _scope_sql(scope)
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            f"""
+            SELECT chunk_id, path, scope, kind, start_line, end_line,
+                   content, symbol_ids, context_description
+            FROM loom.code_chunks FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+              AND path IN {{paths:Array(String)}}
+              AND kind = 'function'
+              AND arrayElement(splitByString('::', scope), -1) IN {{names:Array(String)}}
+              {scope_sql}
+            ORDER BY path, scope, start_line, chunk_id
+            LIMIT {{limit:UInt32}}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "paths": sorted(set(paths)),
+                "names": sorted(set(names)),
+                "limit": limit,
+                **scope_params,
+            },
+        )
+        return rows
+
     async def vector_search_cards(
         self,
         org: str,
