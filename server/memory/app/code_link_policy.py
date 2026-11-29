@@ -103,7 +103,7 @@ async def apply_policies(
                 # planned over every link made from the memory as it is, waiting names too
                 made = [a for a in links[mid] + pending[mid] if a["inputs_hash"] == want]
                 try:
-                    written = await code_renames.revise(org, row, made)
+                    written = await code_renames.revise(org, row, made, files)
                 except Exception as e:  # failed or held: its memory stays due, behind the rest
                     rows += _behind(mine)
                     if isinstance(e, customer.HOLDS):

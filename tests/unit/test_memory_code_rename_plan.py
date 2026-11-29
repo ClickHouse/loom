@@ -19,10 +19,11 @@ from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
 from server.llm import customer
 from server.memory.api.models_crud import MemoryUpdateByIdOutput
-from server.memory.app import code_link_reads, code_renames, update
+from server.memory.app import code_link_pass, code_link_reads, code_renames, update
 from server.memory.app import provenance as app_provenance
 from server.memory.domain.code_rename import REASONS, Plan, plan, revised, written_as
 from server.memory.store import key_write_lock
+from server.workers import pass_context
 
 RULES = "rules-1"
 PATH = "src/io/reader.py"
@@ -803,15 +804,19 @@ async def test_an_old_path_past_the_store_reads_cap_is_still_asked_for(
 # ---- the revision the link pass makes ---------------------------------------------------
 
 TEXT = "`read_rows` retries twice."
+# the repository's reads of the pass that revises
+FILES = code_link_pass.RepoReads("o", "code")
 
 
 @pytest.fixture
 def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`listing` with its repository indexed on one branch, `code`, and
     memory.update_by_id's write captured: what it was called with, as whom and for whom.
-    The linker makes a `fresh` link at each place the memory was linked to (`linked`:
-    the memory it was asked to link), `stored` holds the link rows written, and `steps`
-    what ran, in order."""
+    A write told to fail does so before it commits (`refusal`) or once the text is in
+    (`fails_late`), and the head read back is the one last written. The linker makes a
+    `fresh` link at each place the memory was linked to (`linked`: the memory it was
+    asked to link), `stored` holds the link rows written, and `steps` what ran, in
+    order."""
     listing |= {"written": [], "branches": ["code"], "refusal": None, "stored": [], "linked": []}
     listing["steps"] = []
 
@@ -839,10 +844,24 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "for": customer.attribution(),
             }
         )
+        if listing.get("fails_late") is not None:
+            raise listing["fails_late"]
         return MemoryUpdateByIdOutput(updated=True, content_sha256="revised")
+
+    async def get_by_id(memory_id: str, **kw: Any) -> SimpleNamespace:
+        listing["steps"].append("read")
+        head = {"memory_id": memory_id, "namespace": kw["namespace"], "user_id": "-", "tags": []}
+        if not listing["written"]:
+            return SimpleNamespace(content_sha256="s", files=[], **head)
+        last = listing["written"][-1]
+        files = list(last["if_match_files"] if last["files"] is None else last["files"])
+        return SimpleNamespace(
+            content_sha256=served_content_sha256(last["value"]), files=files, **head
+        )
 
     async def link_each(org: str, cns: str, memories: list, existing: dict, files: Any) -> Any:
         (memory,) = memories
+        assert files is FILES  # the pass's reads, with the files it has parsed
         listing["steps"].append("link")
         if listing.get("unlinkable") is not None:
             raise listing["unlinkable"]
@@ -861,6 +880,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [SimpleNamespace(org="o", repo="acme/x", namespace=ns) for ns in listing["branches"]]
 
     monkeypatch.setattr(update, "revise_as_pipeline", revise_as_pipeline)
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
     monkeypatch.setattr(code_renames.code_links, "link_each", link_each)
     monkeypatch.setattr(code_renames.store, "insert", insert)
     monkeypatch.setattr(code_renames, "configured_repos", repos)
@@ -881,7 +901,8 @@ async def _revise(world: dict[str, Any], text: Any = TEXT, **head: Any) -> bool:
     """The link pass's revision of one memory holding `text` in the repository's code
     namespace, linked by `RENAMED`."""
     link = head.pop("link", RENAMED) | {"memory_id": "m1", "inputs_hash": "inputs"}
-    return await code_renames.revise("o", _head("m1", text, **{"namespace": "code"} | head), [link])
+    memory = _head("m1", text, **{"namespace": "code"} | head)
+    return await code_renames.revise("o", memory, [link], FILES)
 
 
 def _read_back(world: dict[str, Any], link: dict) -> list[tuple[str, str]]:
@@ -987,7 +1008,7 @@ async def test_a_changed_link_edited_where_it_is_stays_changed_beside_a_rename(
     renamed = RENAMED | {"memory_id": "m1", "inputs_hash": "inputs"}
     writer["defs"] = [_d(PATH, NEW), _d("src/io/writer.py", "src.io.writer::Writer::flush")]
     head = _head("m1", "`read_rows` retries and `Writer.flush` runs.", namespace="code")
-    assert await code_renames.revise("o", head, [renamed, edited])
+    assert await code_renames.revise("o", head, [renamed, edited], FILES)
     states = {a["qualified_name"]: (a["state"], a["former"]) for a in writer["stored"]}
     assert states == {NEW: ("fresh", []), "src.io.writer::Writer::flush": ("changed", [])}
 
@@ -1011,9 +1032,11 @@ async def test_the_revision_swaps_a_gone_path_in_files(writer: dict) -> None:
 @pytest.mark.asyncio
 async def test_a_memory_naming_a_file_that_does_not_parse_keeps_its_text(writer: dict) -> None:
     """What the revised text links to is not known: written all the same, the queue
-    would make every link again, and the one whose code changed would read `fresh`."""
+    would make every link again, and the one whose code changed would read `fresh`.
+    Raised, so the memory stays due for the pass that parses the file."""
     writer["unparsed"] = [({"mid": "m1"}, PATH)]
-    assert not await _revise(writer, link=EDITED)
+    with pytest.raises(code_renames.code.ParseFailed, match=PATH):
+        await _revise(writer, link=EDITED)
     assert writer["steps"] == ["link"] and writer["written"] == []
     assert _read_back(writer, EDITED) == [("changed", "inputs")]
 
@@ -1021,7 +1044,7 @@ async def test_a_memory_naming_a_file_that_does_not_parse_keeps_its_text(writer:
 @pytest.mark.asyncio
 async def test_a_link_step_that_fails_raises_before_the_text_is_written(writer: dict) -> None:
     """The index or the mirror is read before the write, so a failure there leaves the
-    memory as it was, due for the next pass: only the insert is between the stores."""
+    memory as it was, due for the next pass."""
     writer["unlinkable"] = BackendUnavailableError("clickhouse is away")
     with pytest.raises(BackendUnavailableError):
         await _revise(writer, link=EDITED)
@@ -1078,14 +1101,14 @@ async def test_a_memory_of_another_namespace_keeps_its_text_and_stays_listed(wri
     _stored(writer, "m1", TEXT)  # held in `ns`, linked to `code` by its `repo:x` tag
     (head,), links = writer["heads"], writer["links"]
     assert head["namespace"] == "ns" and head["tags"] == ["repo:x"]
-    assert not await code_renames.revise("o", head, links)
+    assert not await code_renames.revise("o", head, links, FILES)
     # decided before the index is read
     assert writer["written"] == [] and "names" not in writer
     # a caller who may read the repository is still offered the edit
     (row,) = await code_renames.planned("o", "ns")
     assert row["edits"] == [{"start": 1, "end": 10, "old": "read_rows", "new": "fetch_rows"}]
     # the same memory held in the repository's code namespace is revised
-    assert await code_renames.revise("o", head | {"namespace": "code"}, links)
+    assert await code_renames.revise("o", head | {"namespace": "code"}, links, FILES)
     assert [w["at"] for w in writer["written"]] == [("o", "code", "m1")]
 
 
@@ -1103,7 +1126,7 @@ async def test_a_repository_indexed_on_two_branches_keeps_its_memories_text(writ
 @pytest.mark.asyncio
 async def test_links_made_from_an_earlier_text_revise_nothing(writer: dict) -> None:
     link = RENAMED | {"memory_id": "m1", "inputs_hash": "older"}
-    assert not await code_renames.revise("o", _head("m1", TEXT), [link])
+    assert not await code_renames.revise("o", _head("m1", TEXT), [link], FILES)
     # nor does a memory none of whose links moved
     assert not await _revise(writer, link=_link(PATH, NEW))
     assert writer["written"] == []
@@ -1144,7 +1167,31 @@ async def test_a_revision_that_fails_raises_so_the_memory_stays_due(
     writer["refusal"] = failure
     with pytest.raises(type(failure)):
         await _revise(writer)
-    assert writer["stored"] == []
+    # the head read back is not the revision: nothing is linked for a text not written
+    assert writer["steps"] == ["link", "write", "read"] and writer["stored"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [BackendUnavailableError("the search document was not written"), RuntimeError("an edge")],
+)
+async def test_a_revision_that_fails_past_its_commit_is_linked_all_the_same(
+    writer: dict, failure: Exception
+) -> None:
+    """The version row is in and a later step of the write fails (its search document,
+    an edge, a stated relation). The text is the revision: raised with its links left
+    to the queue, the one whose code changed would read `fresh`."""
+    writer["fails_late"] = failure
+    ctx = pass_context.begin("memory_code_links")
+    try:
+        assert await _revise(writer, link=EDITED)
+    finally:
+        pass_context.clear()
+    assert writer["steps"] == ["link", "write", "read", "insert"]
+    assert _read_back(writer, EDITED) == [("changed", writer["linked"][0]["inputs"])]
+    # the pass counts the failed step
+    assert ctx.count == 1 and ctx.failures[0][0] == "revise"
 
 
 @pytest.mark.asyncio

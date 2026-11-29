@@ -761,8 +761,10 @@ path, and applies them itself when all of these hold:
 The revision is one `memory.update_by_id` write on the hash of the text the edits were
 planned for, so a memory rewritten in the meantime is left alone. The write reads the
 memory again under its key's lock, and one pinned, verified, attested or no longer
-`active` since the pass read it keeps its text. A revision that fails, or that another
-conditional write kept from the key's lock, is tried again by a later pass. It runs that
+`active` since the pass read it keeps its text. A revision that fails with the text as it
+was, or that another conditional write kept from the key's lock, is tried again by a
+later pass. One whose write fails in a later step, once the text is committed, stands
+with its links, and the pass reports the failure. It runs that
 write's blacklist and conflict checks, embeds the new text and closes the facts the old
 value stated, as any revision does. Nobody asked for it, so it changes that memory alone.
 It is not written where a caller's revision would do more: the conflict check finds the
@@ -808,7 +810,9 @@ memory's links from the new text before it writes and stores them with it:
 A `changed` link to a file is not kept this way: its state is of the lines that hold the
 names the text cites, and it is read again from the new text. A memory that holds one
 keeps its text. So does a memory that names a file the code index cannot parse on the
-indexed trunk: what its new text would link to is not known.
+indexed trunk: what its new text would link to is not known. That memory stays due, the
+pass lists the file among its errors, and the text is revised by the pass that parses
+the file.
 
 Every other memory keeps its text. `namespace.validate` lists each memory whose text
 still names an old definition or path under the `info` finding `code_rename_edits`,

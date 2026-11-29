@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
@@ -34,6 +35,7 @@ from server.code.domain.index.repos import configured_repos, repo_for_namespace
 from server.core.errors import LoomServerError
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_reads, code_links
@@ -44,6 +46,9 @@ from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
 from server.memory.store.code_links import Former, LinkRow
 from server.memory.store.key_write_lock import KeyBusy
+from server.workers import pass_context
+
+log = logging.getLogger(__name__)
 
 # What `planned` counts a memory under when it offers edits; else under its reason.
 OFFERED = "edits"
@@ -94,21 +99,26 @@ async def planned(
     return await asyncio.to_thread(_rows, memories, await _index(org, memories))
 
 
-async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bool:
+async def revise(
+    org: str, head: dict[str, Any], links: Sequence[LinkRow], files: link_pass.RepoReads
+) -> bool:
     """Bring the text of memory `head` up to the renames its `links` followed, with
     their code as it was (`moved`) or changed, when its plan offers edits and it is
     `_revisable`: one revision through memory.update_by_id's write, over the text and
     the `files` the edits were planned for, with the `files` the plan swaps. Its links
-    are made from the revised text before the write, those to definitions whose text
-    changed kept as they were (`_relinked`), and written once the text is committed: a
-    failure between the two stores is the insert's alone, and leaves the links to the
-    queue. True when the text was written, its publication still pending included
-    (`PublicationPending`: the text is committed). The write is the reviser's own in
-    the audit log (`ACTOR`), and the model calls it makes (the embedding) are for the
-    memory's writer. A memory naming a file that does not parse, and a revision the
-    write refuses (`_REFUSED`), keep the text; any other failure raises, among them a
-    model call held for the writer (`customer.HOLDS`) and a key whose lock another
-    write kept (`KeyBusy`)."""
+    are made from the revised text before the write (`_relinked`, over the pass's
+    `files`), those to definitions whose text changed kept as they were, and written
+    once the text is committed. True when the text was written. So is a text whose
+    publication is still pending (`PublicationPending`), and one whose write failed in
+    a step after its commit: the head is read back (`_committed`), its links are
+    written and the failure is noted on the worker's pass. Past the commit only that
+    read and the insert of the link rows can fail and leave the links to the queue.
+    The write is the reviser's own in the audit log (`ACTOR`), and the model calls it
+    makes (the embedding) are for the memory's writer. A revision the write refuses
+    (`_REFUSED`) keeps the text. Any other failure that leaves the text as it was
+    raises, so its memory stays due: a file the memory names that does not parse
+    (`code.ParseFailed`), a model call held for the writer (`customer.HOLDS`), a key
+    whose lock another write kept (`KeyBusy`)."""
     from server.memory.app import update
 
     current = code_link_reads.current(org, head, list(links))
@@ -125,14 +135,12 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
         return False
     revised = code_rename.revised(text, plan.edits)
     read = [str(f) for f in head.get("files") or []]
-    now = {
+    as_revised = head | {
         "value": json.dumps(revised),
         "sha": served_content_sha256(revised),
         "files": read if plan.files is None else list(plan.files),
     }
-    rows = await _relinked(org, head | now, current)
-    if rows is None:
-        return False
+    rows = await _relinked(org, as_revised, current, files)
     namespace, writer = str(head["namespace"]), subject_of(str(head.get("actor") or ""))
     attribution = customer.for_org(
         org, namespace=namespace, subject=writer, user_id=str(head.get("user_id") or "")
@@ -151,33 +159,72 @@ async def revise(org: str, head: dict[str, Any], links: Sequence[LinkRow]) -> bo
         written = out.updated
     except PublicationPending:
         written = True  # committed: the delivery worker publishes its rows
-    except (HTTPException, LoomServerError) as e:
-        if isinstance(e, KeyBusy) or e.status_code not in _REFUSED:
+    except Exception as e:  # a text committed before the failure is linked all the same
+        if _refused(e):
+            return False
+        if not await _committed(org, as_revised, current[0]["code_namespace"]):
             raise
-        return False
+        # left to the queue, the link whose code changed would read `fresh`
+        log.warning(
+            "memory links: revision of %s/%s failed past its commit: %s", org, head["mid"], e
+        )
+        pass_context.note_failure(e, "revise")
+        written = True
     if written:
         await store.insert(rows)
     return written
 
 
+def _refused(e: Exception) -> bool:
+    """The write refused the revision (`_REFUSED`), and not for a key another write
+    holds."""
+    if isinstance(e, KeyBusy) or not isinstance(e, (HTTPException, LoomServerError)):
+        return False
+    return e.status_code in _REFUSED
+
+
+async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
+    """Whether the memory's head, read from its authority, is `revised` (the planned
+    revision as `_relinked` hashed it for `cns`): the write committed its text and
+    `files`, whichever of its later steps failed."""
+    import server.memory.store as memory_repo
+
+    head = await memory_repo.get_by_id(
+        str(revised["mid"]),
+        org=org,
+        namespace=str(revised["namespace"]),
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+    )
+    if head is None:
+        return False
+    inputs = code_link_reads.memory_inputs(code_link_reads.head_of(head), cns)
+    return inputs == str(revised["inputs"])
+
+
 async def _relinked(
-    org: str, revised: dict[str, Any], links: Sequence[LinkRow]
-) -> list[LinkRow] | None:
+    org: str, revised: dict[str, Any], links: Sequence[LinkRow], files: link_pass.RepoReads
+) -> list[LinkRow]:
     """The link rows of `revised` (the memory as the planned revision leaves it), made
     from its text as the linker makes them after any write, so the queue finds it
     linked as it is: its links, and the tombstones of those it no longer names. A link
     to a definition whose text changed is not made again, which would read `fresh`
     against the code as it is now: it is written under the revised text with the
     baseline, state and `changed_since` it had (`_under_revised_text`). `links` are
-    those made from the memory as it is stored. None when the memory names a file that
-    does not parse: what it links to is not known."""
+    those made from the memory as it is stored. Raises `code.ParseFailed` when the
+    memory names a file that does not parse: what it links to is not known.
+
+    The linker reads the index's head again, and the index may have moved it past the
+    head the pass rechecked `links` at. A `changed` definition renamed again in between
+    is not where its link says: that link is dropped, and the one made at the new place
+    reads `fresh`."""
     cns = links[0]["code_namespace"]
     revised["inputs"] = code_link_reads.memory_inputs(revised, cns)
     made, gone, unparsed = await code_links.link_each(
-        org, cns, [revised], {str(revised["mid"]): list(links)}, link_pass.RepoReads(org, cns)
+        org, cns, [revised], {str(revised["mid"]): list(links)}, files
     )
     if unparsed:
-        return None
+        raise code.ParseFailed(unparsed[0][1], "did not parse")
     kept = {
         (a["path"], a["qualified_name"]): _under_revised_text(a, revised["inputs"])
         for a in links

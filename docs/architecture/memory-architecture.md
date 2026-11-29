@@ -1226,11 +1226,21 @@ queue a peer, is refused and the text stays. A revision that fails, or whose mod
 is held for the memory's writer, leaves the memory due and stamps its links as checked,
 so the pass reads the other due memories first. `memory.history` keeps the text it
 replaced ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
-The pass makes the memory's links from the revised text before it writes, and stores
-them once the text is committed. A memory that names a file that does not parse keeps
-its text, and a failure of the index or the mirror leaves the memory due with its text
-as it was. Only the insert of the link rows sits between the two stores: when it fails
-after the commit, the queue makes the memory's links again and they read `fresh`. A link
+The pass makes the memory's links from the revised text before it writes, over the files
+the pass has already parsed, and stores them once the text is committed. A file the
+memory names that does not parse, like a failure of the index or the mirror, leaves the
+memory due with its text as it was, and the pass lists the error until the file parses.
+The write runs more steps once the version row is committed: the search document on
+ClickHouse, the late index rows, the follow-ups of the conflict check, the edges and the
+stated relations. When one of them fails, the pass reads the head back from its
+authority and, where it holds the revised text and `files`, stores the links and counts
+the memory as `renamed`; the failure is logged and noted on the worker's pass. Two steps
+past the commit can leave the links to the queue, which makes them again so that they
+read `fresh`: that read of the head, and the insert of the link rows, when either fails
+or the process stops before it. The linker also reads the index's head again as it makes
+the links. A `changed` definition renamed once more between the head the pass rechecked
+and that one is no longer where its link says, so that link is dropped and the one made
+at the new place reads `fresh`. A link
 to a definition whose text changed is not made again, which would read `fresh` against
 the code as it is now: it is written under the revised text with the baseline, the
 `changed` state and the `changed_since` it had, so the name in the text and the state of
