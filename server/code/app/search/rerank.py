@@ -24,24 +24,26 @@ async def _rerank_stage(
     result: Any,
     *,
     prose: bool,
-) -> list[CodeUnit]:
+) -> tuple[list[CodeUnit], frozenset[str]]:
     """The rerank seam: the request's endpoint over the top 50, or the deployment's
     kind-gated default over its own top and excerpt size when the request names none and
     the question is prose; "none" turns both off. Fail-open; the fused order is kept on
-    any failure."""
+    any failure. Returns the ranking and the ids of the units the reranker ordered, none
+    when it did not run or failed open: it leaves their scores as they were, so a stage
+    after it that sorts by score reads the ids to keep them where it put them."""
     if rerank_endpoint == "none":
-        return ranked
+        return ranked, frozenset()
     top, chars = 50, 300
     if not rerank_endpoint and ranked and prose:
         rerank_endpoint, top, chars = _default_rerank(work)
     if not rerank_endpoint or not ranked:
-        return ranked
+        return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
     if budget is not None and left_ms is not None and left_ms < _RERANK_MIN_MS:
         budget.drop("rerank skipped")
-        return ranked
+        return ranked, frozenset()
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
@@ -55,14 +57,15 @@ async def _rerank_stage(
         except TimeoutError:
             if budget is not None:
                 budget.drop("rerank cut at the deadline")
-            return ranked
-    if reranked:
-        # only an order the model produced is named, beside what the explanation holds
-        work["inline_rerank_used"] = 1
-        extra = "rerank=" + rerank_endpoint.split(":")[0]
-        prior = result.score_explanation_extra
-        result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
-    return ranked
+            return ranked, frozenset()
+    if not reranked:
+        return ranked, frozenset()
+    # only an order the model produced is named, beside what the explanation holds
+    work["inline_rerank_used"] = 1
+    extra = "rerank=" + rerank_endpoint.split(":")[0]
+    prior = result.score_explanation_extra
+    result.score_explanation_extra = f"{prior}, {extra}" if prior else extra
+    return ranked, frozenset(u.unit_id for u in ranked[:top])
 
 
 # Under a request budget: what the page after the rerank keeps back, and the least a

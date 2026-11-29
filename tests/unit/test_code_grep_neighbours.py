@@ -110,6 +110,7 @@ CALLEES = [
         "confidence": 1.0,
         "from_qualified_name": "DB::Foo::bar",
         "to_qualified_name": "DB::Z::go",
+        "own": 1,  # as the callee read marks a parser edge
     },
     # plumbing: a constructor call every function makes — filtered from callees
     {
@@ -122,6 +123,7 @@ CALLEES = [
         "confidence": 1.0,
         "from_qualified_name": "DB::Foo::bar",
         "to_qualified_name": "DB::Exception::Exception",
+        "own": 1,  # as the callee read marks a parser edge
     },
     # external: never shown
     {
@@ -134,6 +136,7 @@ CALLEES = [
         "confidence": 1.0,
         "from_qualified_name": "DB::baz",
         "to_qualified_name": "std::vector::push_back",
+        "own": 0,  # as the callee read marks it: the namespace does not define it
     },
 ]
 TESTS = [
@@ -204,6 +207,7 @@ class _Repo:
         limit=200,
         min_confidence=0.0,
         per_match=None,
+        own_first=False,
     ):
         self.edge_reads.append(
             {

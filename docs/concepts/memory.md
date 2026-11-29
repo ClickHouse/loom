@@ -553,16 +553,18 @@ check finds and a changed one stays `changed`; one whose old text no longer pars
 its last state, and the worker reports it.
 
 After a rename a memory's text still says the old name until it is revised, by the link
-pass where the swap is certain ([below](#a-memorys-text-after-a-rename)) or by a person.
-Until then the reads that serve its links (listed below, `namespace.validate` apart) name
-where the code is now. A link that is `fresh`, `moved` or `changed` at another path or
-symbol than the memory was written against is served with both: the current `path`,
-`symbol`, `start_line` and `end_line` (trunk's, at the link's last check), and `was_path`
-and `was_symbol`, the oldest of the identities the link keeps (its last 16; a claim the
-`revise` policy found to hold is re-anchored where the code is and still carries them). A
-link to a file carries the path it was written against and no lines. A definition renamed
-back to its first name carries neither, nor does an `unresolved` or `missing` link, nor a
-link to a definition that replaced a link to its file. In text the line reads
+pass where the swap is certain ([below](#a-memorys-text-after-a-rename)), whether or not
+the code was also edited, or by a person. Until then the reads that serve its links
+(listed below, `namespace.validate` apart) name where the code is now. A link that is
+`fresh`, `moved` or `changed` at another path or symbol than the memory was written
+against is served with both: the current `path`, `symbol`, `start_line` and `end_line`
+(trunk's, at the link's last check), and `was_path` and `was_symbol`, the oldest of the
+identities the link keeps (its last 16; a claim the `revise` policy found to hold is
+re-anchored where the code is and still carries them). A link to a file carries the path
+it was written against and no lines. A definition renamed back to its first name carries
+neither, nor does an `unresolved` or `missing` link, nor a link to a definition that
+replaced a link to its file, nor a `changed` link whose memory's text the link pass
+brought up to where it is. In text the line reads
 ``(code moved: `reader::fetch_rows` is now `reader::load_rows` at src/reader.py:12-40)``;
 a line whose code also changed keeps its warning and adds the same clause. A line names
 two such links and counts the rest. Naming the place moves no result: a `moved` memory
@@ -733,9 +735,13 @@ index is a gauge, and a health warning when it lasts
 
 ### A memory's text after a rename
 
-A `moved` link is at its code, and the memory's text may still name the old definition or
-path. The link pass that follows the rename plans the edits that bring the text up to it
-and applies them itself when all of these hold:
+A link that followed its definition to another name or path is at its code, and the
+memory's text may still name the old definition or path. Where the definition is and
+whether its text changed are two facts. The link reads `moved` when the code is as the
+memory was written against, and `changed` when the definition was edited as it was
+renamed or moved, or is a method of a class that was renamed. In both states the link
+pass that follows the rename plans the edits that bring the text up to the new name and
+path, and applies them itself when all of these hold:
 
 - the plan offers edits: none of the reasons in the table below applies;
 - the memory is held in the repository's code namespace, as a team rule or decision
@@ -755,8 +761,10 @@ and applies them itself when all of these hold:
 The revision is one `memory.update_by_id` write on the hash of the text the edits were
 planned for, so a memory rewritten in the meantime is left alone. The write reads the
 memory again under its key's lock, and one pinned, verified, attested or no longer
-`active` since the pass read it keeps its text. A revision that fails, or that another
-conditional write kept from the key's lock, is tried again by a later pass. It runs that
+`active` since the pass read it keeps its text. A revision that fails with the text as it
+was, or that another conditional write kept from the key's lock, is tried again by a
+later pass. One whose write fails in a later step, once the text is committed, stands
+with its links, and the pass reports the failure. It runs that
 write's blacklist and conflict checks, embeds the new text and closes the facts the old
 value stated, as any revision does. Nobody asked for it, so it changes that memory alone.
 It is not written where a caller's revision would do more: the conflict check finds the
@@ -771,12 +779,59 @@ The new version stays its writer's row (`actor` is kept) and leaves an audit row
 replaced. Its `source_class` is never raised. A row its writer asserted is `derived` from
 then on, since the text is no longer what they stated, so search no longer prefers it in
 a near-tie (`memory_search_asserted_boost_scale`). Every other class is kept: an
-unattested `external` row stays out of `memory.ask` synthesis. The next pass
-links the revised memory where the code is, and it reads `fresh`. The `memory_code_links`
-pass outcome counts the memories revised as `renamed`. A link followed with an edit to
-its code reads `changed` and its memory's text is never revised: whether the claim still
-holds is the `revise` policy's question. A recheck made inside a `code.refresh` call
-revises nothing and leaves the memory to the worker's next pass.
+unattested `external` row stays out of `memory.ask` synthesis. The `memory_code_links`
+pass outcome counts the memories revised as `renamed`. A recheck made inside a
+`code.refresh` call revises nothing and leaves the memory to the worker's next pass.
+
+The revision changes the name and the path and nothing else. The pass makes the
+memory's links from the new text before it writes and stores them with it:
+
+- A link whose code is as the memory was written against reads `fresh` at the new place.
+- A link to a definition whose text changed keeps the text it was written against, its
+  `changed` state and its `changed_since`. The memory's text names the right place, and
+  every read still says its code changed since it was written. Whether the claim still
+  holds is the `revise` policy's question: the link stays due for it, and the judge reads
+  the revised claim. A `suggestion` the judge made for the text as it was is dropped,
+  since it spells the old name, and its link is due again. The link names its own place
+  as the one the text was written against, so no read adds a `code moved` clause.
+- A definition whose text changed as it was renamed was followed on a close text, or
+  with its class, and not token for token. Its memory keeps its text
+  (`old_name_still_defined`) when another definition on the indexed trunk bears the old
+  bare name: a copy kept under the old name, the definition nested in a new one, or the
+  same method of another class may be the code the memory is about. This is not asked of
+  a definition that kept its name inside its module (a move), nor of a method its renamed
+  class carried with its own text unchanged.
+- A path whose file the indexed trunk still has is edited only where the text writes it
+  as the address of a definition that left that file: `name in path`, `name (path)`,
+  `name (in path)`, `name (defined in path)`, `name (declared in path)`, `In path, name`
+  where `In` opens the sentence or the list item, or `path:name`. The name is one written
+  as code, each of the two in backticks or not;
+  after `path:` no edit reaches the name, so it must be a spelling the definition still
+  has where it is (`path:Reader.get` only while the method is still `Reader`'s). Every
+  whole mention of the path must be such an address of a definition the memory is linked
+  to, and those definitions must all be in one other file. The memory must hold nothing
+  else in the old file: none of its links is there, the file defines none of their old
+  names any more, and every other name the text writes as code, however short, is a
+  definition of another file on the indexed trunk. The path then follows the definition
+  as one the trunk no longer has. A path written on its own, in a list of files, after
+  `see`, after an `in` inside the sentence (`the fixtures live in path, name uses them`)
+  or in one backticked span with the name (`` `path:name` ``) may be about the file. So
+  may one in a text that writes another name as code which may be code of that file: a
+  definition the file still has (`` `OtherTest` and `test_unicode_logging` in path ``),
+  or a name the index holds no definition for (a constant, a parameter, a name of a
+  library). The memory keeps its text (`old_name_remains`, `quoted_or_literal`).
+- An entry of `files` that names the old path is swapped for the path the link is at,
+  once the indexed trunk no longer has that file or the text gives the path as an address
+  that is edited. `memory.set` lists the paths a text spells, so the entry and the text
+  change together. An entry is left as it is, and the memory with it (`named_in_files`),
+  when the definitions of that file went to more than one file.
+
+A `changed` link to a file is not kept this way: its state is of the lines that hold the
+names the text cites, and it is read again from the new text. A memory that holds one
+keeps its text. So does a memory that names a file the code index cannot parse on the
+indexed trunk: what its new text would link to is not known. That memory stays due, the
+pass lists the file among its errors, and the text is revised by the pass that parses
+the file.
 
 Every other memory keeps its text. `namespace.validate` lists each memory whose text
 still names an old definition or path under the `info` finding `code_rename_edits`,
@@ -791,8 +846,18 @@ pass decides when a link follows the rename, and again each time a later recheck
 rewrites that link while it reads `moved` (its file changed and its lines shifted, for
 one). A memory it left, or one whose link already read `moved` under a build that
 revises no text ([rule 67](../architecture/rolling-upgrades.md#the-rules)), is taken
-up again then and revised if nothing holds it any more. Until then it stays listed, and
-a principal may apply the edit. The report writes nothing: to apply an edit,
+up again then and revised if nothing holds it any more. A memory whose link reads
+`changed` at its new place is taken up when the link lands there, and again when it
+moves on; a recheck made inside a `code.refresh` call leaves it due until the worker's
+pass has read it. A link the judge already read against the code it is at is not judged
+again for that. A link it was unsure about keeps no record of the verdict, so under the
+`revise` policy each later move of that link costs one more judgement, of the same claim
+and the same code when the text is withheld. Until then it stays listed, and a principal may apply the edit. The edits
+the report lists are for a `moved` link only. `memory.update` makes the links again from
+the new text, and a link made again reads `fresh`; it also keeps `files`. So a memory with a
+`changed` link beside the `moved` one, or with the old path in `files`, is listed with a
+reason (`link_not_settled`, `named_in_files`), and one whose only followed link reads
+`changed` is listed under `code_links_stale`. The report writes nothing: to apply an edit,
 read the sentence it changes, then call `memory.update` on the key with the revised text and
 `if_match_sha256` set to the listed hash. That is a revision by the caller, with its
 conflict check, and it is refused when the memory changed after the report read it. The
@@ -804,35 +869,41 @@ spelling the text uses: `Reader.get` becomes `Reader.fetch`, a full dotted name 
 full new one, and `self.get` keeps its receiver. The whole memory gets no edit for the
 first of these reasons that applies:
 
-| Reason                   | The memory                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_text`               | has a value that is not one string.                                                                                                                                                                                                                                                                                                                                                                             |
-| `link_not_settled`       | has a link that is pending, `changed`, `unresolved` or `missing`, that its renamed class carried, or that is hashed under older fingerprint rules.                                                                                                                                                                                                                                                              |
-| `incomplete`             | names more code than the link caps keep.                                                                                                                                                                                                                                                                                                                                                                        |
-| `overloaded`             | is linked to a definition the index numbers among several of one name.                                                                                                                                                                                                                                                                                                                                          |
-| `quoted_or_literal`      | holds the old name or path in a fenced block, a URL, a quoted string or a backticked span that is more than one name.                                                                                                                                                                                                                                                                                           |
-| `prose_occurrence`       | writes the old name as a bare word of the prose.                                                                                                                                                                                                                                                                                                                                                                |
-| `old_name_remains`       | would still hold the old name or path where no edit reaches: a plain word, a part of a longer name, a longer name written as code that names no definition on the indexed trunk (`conn.read_rows()`), the dotted module the definition left (two segments or more) outside a name written as code that names a definition on the indexed trunk, a path before a line number, or a path whose file still exists. |
-| `names_several`          | writes one name that two of its links were written against.                                                                                                                                                                                                                                                                                                                                                     |
-| `receiver_form`          | writes the name as `self.name`, `cls.name` or `this.name`, and its `files` do not name the defining file.                                                                                                                                                                                                                                                                                                       |
-| `old_name_still_defined` | spells the old name in a way that still names a definition on the indexed trunk.                                                                                                                                                                                                                                                                                                                                |
-| `new_name_present`       | already holds the new name or path.                                                                                                                                                                                                                                                                                                                                                                             |
-| `dated_claim`            | is dated (`valid_to`, `invalid_at` or `temporal_anchor`), or the sentence to edit holds a commit hash, a version tag, a year, a month (`May` only capitalised after another word), or a pull request or issue number.                                                                                                                                                                                           |
-| `about_naming`           | would be edited in a sentence about the name or the place: it holds `name`, `names`, `named`, `naming`, a word that starts with `renam` or `alias`, `called`, `formerly`, `used to`, `replaced`, `moved from`, `deprecated`, `legacy`, `before` or `previously`.                                                                                                                                                |
-| `named_in_key_or_tags`   | holds the old name or path in its `memory_key` or a tag.                                                                                                                                                                                                                                                                                                                                                        |
-| `named_in_files`         | lists the old path in `files`, which `memory.update` keeps.                                                                                                                                                                                                                                                                                                                                                     |
-| `would_unlink`           | would lose a link once revised: the new name is not one definition on the indexed trunk, or the revised text no longer names a definition or file it is linked to.                                                                                                                                                                                                                                              |
+| Reason                   | The memory                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `not_text`               | has a value that is not one string.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `link_not_settled`       | has a link that is pending, `unresolved` or `missing`, a `changed` link to a file, or a link hashed under older fingerprint rules. In the report, also any `changed` link and one its renamed class carried: only the link pass keeps such a link as it is under the revised text.                                                                                                                                                                                                               |
+| `incomplete`             | names more code than the link caps keep.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `overloaded`             | is linked to a definition the index numbers among several of one name.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `quoted_or_literal`      | holds the old name or path in a fenced block, a URL, a quoted string or a backticked span that is more than one name.                                                                                                                                                                                                                                                                                                                                                                            |
+| `prose_occurrence`       | writes the old name as a bare word of the prose.                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `old_name_remains`       | would still hold the old name or path where no edit reaches: a plain word, a part of a longer name, a longer name written as code that names no definition on the indexed trunk (`conn.read_rows()`), the dotted module the definition left (two segments or more) outside a name written as code that names a definition on the indexed trunk, a path before a line number, or a path whose file still exists and that the text does not write only as the address of definitions that left it. |
+| `names_several`          | writes one name that two of its links were written against.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `receiver_form`          | writes the name as `self.name`, `cls.name` or `this.name`, and its `files` do not name the defining file.                                                                                                                                                                                                                                                                                                                                                                                        |
+| `old_name_still_defined` | spells the old name in a way that still names a definition on the indexed trunk; a name the text gives a file as its address names only a definition of that file or of the file the link is at. For a `changed` link the link pass revises, also: the definition took another name inside its module, its own text is not the one the memory was written against, and another definition on the trunk bears the old bare name.                                                                  |
+| `new_name_present`       | already holds the new name or path, also as the end of the name to edit: `Reader.get`, once the index reads `get` as a function of its module.                                                                                                                                                                                                                                                                                                                                                   |
+| `dated_claim`            | is dated (`valid_to`, `invalid_at` or `temporal_anchor`), or the sentence to edit holds a commit hash, a version tag, a year, a month (`May` only capitalised after another word), or a pull request or issue number.                                                                                                                                                                                                                                                                            |
+| `about_naming`           | would be edited in a sentence about the name or the place: it holds `name`, `names`, `named`, `naming`, a word that starts with `renam` or `alias`, `called`, `formerly`, `used to`, `replaced`, `moved from`, `deprecated`, `legacy`, `before` or `previously`.                                                                                                                                                                                                                                 |
+| `named_in_key_or_tags`   | holds the old name or path in its `memory_key` or a tag.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `named_in_files`         | lists the old path in `files`, which `memory.update` keeps. The link pass swaps the entry in its own revision, unless the definitions of that file went to more than one file.                                                                                                                                                                                                                                                                                                                   |
+| `would_unlink`           | would lose a link once revised: the new name is not one definition on the indexed trunk, or the revised text no longer names a definition or file it is linked to.                                                                                                                                                                                                                                                                                                                               |
 
 A memory whose text names no old name or path is not listed, whatever its links, key, tags
 and `files` say: its bare name still holds after a move, or the link is back where the
 text says. A sentence ends after `.`, `!` or `?` and a space (not after a one-letter
 abbreviation such as `e.g.`), at a blank line and before a list item; a line break alone
 does not end one. The words that mark a sentence as being about the name are English, and
-`call` or `calls` is not one: it is read as calling the code. The finding reads the 2,000
-memories whose `moved` link was last checked (of those under `keys` when given), in the
-repositories the caller may read, and no high-sensitivity memory; a link whose code also
-changed is listed under `code_links_stale`. Neither the memory's key, tags, `files`,
-entities and concepts nor a line number written in its text is edited.
+`call` or `calls` is not one: it is read as calling the code. A word or a date inside an
+edited name or path marks nothing, nor does one inside a dotted name written as code that
+the edit leaves and that names a definition on the indexed trunk: the module `legacy` in
+`pkg.legacy.match` is part of the name. Any other word in backticks is read as the prose
+is, also one that a definition on the trunk bears: `` `abc1234` ``, `` `v2.x` ``,
+`` `name` `` and `` `deprecated` `` withhold as the same words without backticks do. The
+finding reads the 2,000 memories whose `moved` link
+was last checked (of those under `keys` when given), in the repositories the caller may
+read, and no high-sensitivity memory; a link whose code also changed is listed under
+`code_links_stale`. Neither the memory's key, tags, entities and concepts nor a line
+number written in its text is edited, and `files` only by the link pass's own revision.
 
 ## Time
 

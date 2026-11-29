@@ -132,31 +132,110 @@ construction. Fixed in `parse_header` in http/parse.py and `test_empty_header`. 
 passed after the change: `pytest tests/test_parse.py -q`.
 ```
 
-A session capture holds what the user and the assistant said and no tool call, so whether
-the session edited a file and which command ran its tests is read from the session's tool
-observations (`observe.record`, which the plugins send after each tool call), in the order
-of the calls. The record is written only when they show an edit and, after the last
-edit, a test run whose latest output holds the summary a runner closes a clean run with:
-`2 passed`, unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`. A
-line a runner prints for one test, file or package (`ok 1 - adds`, `PASS src/a.test.js`,
-`ok  pkg/a 0.2s`) is not one, since a failure may follow it. `test result: ok` and
-`3 passing`, which a failure may follow too, count only when the stored output was not
-cut. In an output that was cut, the summary is read only after the last cut: one ahead
-of it may be an earlier command's (`pytest a && pytest b`). A session gets no record,
-and its extraction prompt is the one above, unchanged, when:
+A session capture holds what the user and the assistant said and no tool call, so what
+the session changed and which command ran its tests are read from elsewhere. The record
+is written only for a session that changed a file other than a test and whose last test
+run after its last change passed.
 
-- it edited nothing, its last test run failed, or it sent no observations;
-- the summary of its last run is not in the stored output (the plugins store the first
-  800 characters of a command's output, and the server the start and the end of a longer
-  one);
+**What the session changed.** The plugins send it with the capture, as `changed_files`:
+the files of the checkout that differ from their state when the session began, each with
+the time it was last written. They are the files `git diff --name-only` lists against the
+newest commit made before the session began (so what the session committed counts) and
+the untracked files git does not ignore, without the ones last written before the
+session. Paths and times are sent, never content. From that list:
+
+- one of the files must not be a test (a `tests/` or `spec/` directory, a test-named
+  file), and the record must name one of those. A file a test run itself wrote and git
+  does not ignore (`.coverage`, a report) is one of them, so a session that changed
+  nothing else but tests is asked for a record, and one that names only a test file is
+  left out;
+- the session's test runs are the ones seen no earlier than the second the last of the
+  files was written, so a run seen in the same second as the last write counts as after
+  it;
+- which tool wrote a file does not matter: an edit tool, `sed -i`, a here-document,
+  `git apply`;
+- an edit that left no file changed does not count: a test file changed for a run and
+  put back after it;
+- a file that a pull, a merge, a rebase or a branch switch rewrote during the session
+  counts as changed by it;
+- a file of another repository inside the checkout (a submodule, a nested clone, a linked
+  worktree) is not in the list, since git names that repository's folder and not its
+  files.
+
+A capture carries no `changed_files` when it comes from another client, and from a
+plugin when:
+
+- the session's folder is not a checkout, no commit is older than the session, or a git
+  call fails;
+- the session's transcript is longer than 8 MB: the plugin reads its last 8 MB, which
+  show neither when the session began nor every edit-tool call;
+- a changed file was deleted, or more than 50 files changed;
+- another repository's folder inside the checkout was itself written during the session;
+- an edit tool wrote a file the list would leave out: one outside the checkout (a plan
+  or a note under the home folder), one git ignores, or one of another repository inside
+  it. The plugins read the edit-tool calls from a Claude Code transcript, so a Codex
+  session's list is sent without this check.
+
+Without the list, the session's changes are its edit-tool calls among its tool
+observations, each for the file the tool was given (the first file of a patch that
+changes several), and its test runs are the ones after the last such call. A file changed
+through the shell is then not seen: a session that edits only that way gets no record,
+and after a shell change that follows the last passing run the record still says the
+tests passed.
+
+**What ran its tests.** The test runs are read from the session's tool observations
+(`observe.record`, which the plugins send after each tool call), in the order of the
+calls. A command is a test run when it names a runner (`pytest`, `tox`, `go test`,
+`npm test`, a `runtests.py`), or when what it printed closes with a runner's summary:
+unittest's `Ran 3 tests in 0.2s`, counts beside the time the run took (`2 passed in
+0.03s`, `tests finished: 61 passed, 2 expected to fail, in 2.73 seconds`), or `3 tests, 0
+failures`. A project's own runner script and a runner started from `python -c` are test
+runs that way. A script that prints `All tests passed` and no such summary is not one:
+what it ran is not known, so its success writes no record and its failure after the last
+passing run takes none away.
+
+A command that only shows text is not a test run by what it prints, since the summary in
+its output is an earlier run's: `tail -3 /tmp/test.log`, a `git diff` of a test file. That
+is a command whose every part, between `;`, `&&`, `||`, `|` and line ends, starts with
+`cat`, `tail`, `head`, `less`, `more`, `grep`, `rg`, `wc`, `ls`, `git`, `sed -n`, `echo`,
+`cd`, `sleep` or `wait`, and a tool call whose input names no command (a poll of a
+background command's output). The braces of a group are no command of their own:
+`{ cat a.log; } 2>&1 | tail -5` only shows text. A summary shown any other way
+(`python -c`, a script that prints a log) is read as a run, and the record then lists a
+pass that may have been seen before the last change.
+
+The last run must show the summary a runner closes a clean run with: `2 passed`,
+unittest's `OK`, `# fail 0`, `Tests: 2 passed`, `3 examples, 0 failures`, or counts with a
+duration and no failure among them, also in colour. A line a runner prints for one test,
+file or package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is not one, since a
+failure may follow it. `test result: ok` and `3 passing`, which a failure may follow too,
+count only when the stored output was not cut. In an output that was cut, the summary is
+read only after the last cut: one ahead of it may be an earlier command's (`pytest a &&
+pytest b`). A session gets no record, and its extraction prompt is the one above,
+unchanged, when:
+
+- it changed nothing but tests, ran no test after its last change, its last test run
+  failed, or it sent no observations;
+- the summary of its last run is not in the stored output. The plugins store the last
+  800 characters of what a command printed, from a line start, and the server the start
+  and the end of a longer output a client sends whole. A runner that prints more than
+  that after its verdict (a line for each of many parallel workers) shows no pass;
+- the output of its last run was cut and its command may have run the tests again after
+  a run that failed, whose failure is then in the part that was not stored. That is a
+  command with a loop (`for`, `while`, `until`), whatever the loop runs, or with two runs
+  that anything but `&&` joins, as in `pytest a; pytest b`, or that `&&` joins after a
+  piped run, as in `pytest a | tail -5 && pytest b`, where the pipe hides the first run's
+  status. A run is a pipeline (the commands that `|` joins, which run once, together)
+  with a command that names a runner and does more than show text. In a command that
+  names no runner outside quoted text (a project's own script, a runner started from
+  `python -c`), every pipeline that does more than show text counts as a run, since any
+  of them may be the one: `bin/test a; bin/test b` gets no record from a cut output, and
+  neither does `export X=1; bin/test a` or
+  `source venv/bin/activate; bin/test a | tail -30`. With `&&` in place of `;` the last
+  two get one. Quoted text is not read, except the script that `sh -c` or `bash -lc` is
+  handed;
 - its runner prints no closing summary for the run (`go test` prints one line per
   package).
-
-Only an edit made through an edit tool counts as one, for the file the tool was given
-(the first file of a patch that changes several). A file changed through the shell
-(`sed -i`, `git apply`, `git checkout`) is not seen: a session that edits only that way
-gets no record, and after a shell change that follows the last passing run the record
-still says the tests passed.
 
 The calls are ordered by the time the client saw each one (`observed_at`), in whole
 seconds, and by their arrival when the client sends no time. Two calls of the same second
@@ -171,8 +250,9 @@ changed definition in backticks beside its file. The record is then checked and 
 without a model:
 
 - at most one per session, the last one the extractor wrote;
-- it names a file the session edited and at least one definition in backticks, and holds
-  no code fence and no line that starts with `-` or `+`;
+- it names a file the session changed (from a plugin's list, one that is not a test) and
+  at least one definition in backticks, and holds no code fence and no line that starts
+  with `-` or `+`;
 - its `files` are the paths its own text names, so the
   [code link pass](../../use-cases/memory-linked-to-code.md) links it to the definitions
   in them, follows their renames and marks it when they change
@@ -182,12 +262,16 @@ without a model:
   tags when it has none) and of the session: the key is one session's fix of those
   definitions, and no other session's record has it
   ([two records of the same code](#two-records-of-the-same-code));
-- its last sentence lists up to three test commands that passed after the last edit. A
-  shell tool's argv array is listed as the command it runs, without a leading `sh -c` or
-  `bash -lc`. A command of several lines is listed by its lines that run tests, without
-  the text of a here-document, and a run whose runner is named only inside such text
-  counts as a run and is not listed: a session whose only passing run is one gets no
-  record. Nothing checks that those tests exercise the changed definitions.
+- its last sentence lists up to three test commands that passed after the last change.
+  A shell tool's argv array is listed as the command it runs, without a leading `sh -c`
+  or `bash -lc`. A command of several lines is listed by its lines that run tests,
+  without the text of a here-document, and a run whose runner is named only inside such
+  text counts as a run and is not listed: a session whose only passing run is one gets
+  no record. A run known by its summary alone is listed by all its lines outside such
+  text. The plugins keep both ends of a command longer than 800 characters. Of a line
+  that holds the cut, the whole words before it are listed when they name the runner
+  (the cut may fall inside the last word), and nothing of it otherwise. Nothing checks
+  that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
 among the capture's facts as an ordinary one, since the extractor was told to state it

@@ -20,9 +20,11 @@ A memory a person pinned, locked or verified is only flagged.
 A link that sits at another name or path than the memory was written against is named
 on the reads that serve its links (`relocation`, `note`) while the text still says the
 old name. Under every policy the link pass brings that text up to a rename or move a
-link followed with its code unchanged, where the swap is certain and the memory is held
-in the repository's code namespace (`server.memory.app.code_renames.revise`); every
-other text stays as written.
+link followed, with its code unchanged or changed, where the swap is certain and the
+memory is held in the repository's code namespace
+(`server.memory.app.code_renames.revise`); every other text stays as written. A link
+whose code changed keeps its state under the revised text: the name in the text and
+the state of the code are two facts.
 
 A read says of every memory that names code which state it is in, the indexed commit
 its link was anchored at and a day (`lead`), which a pin, a lock or a label does not
@@ -84,9 +86,10 @@ DEMOTED = frozenset(_NOTES)
 def written_as(link: Mapping[str, Any]) -> tuple[str, str]:
     """(path, qualified name) the memory's text was written against: the oldest identity
     the link keeps, else its anchor (a claim the `revise` policy found to hold is
-    re-anchored where the code is, and its text still names the old place). A definition
-    link that replaced a file link was never that file: only an identity of the link's
-    own kind counts."""
+    re-anchored where the code is, and its text still names the old place; a `changed`
+    link the link pass kept under a text it revised keeps its own place as that
+    identity, and its anchor at the baseline's). A definition link that replaced a file
+    link was never that file: only an identity of the link's own kind counts."""
     of_symbol = bool(link.get("qualified_name"))
     former = [f for f in link.get("former") or [] if bool(f["name"]) == of_symbol]
     if former:
