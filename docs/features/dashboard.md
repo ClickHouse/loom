@@ -458,13 +458,13 @@ entry that would answer 403.
 | Access  | **Users**        | `/admin/users`        | Org and platform admins only: every subject, their grants (namespaces, collections and repositories) and roles, last activity, and releasing a namespace whose owner lost their password.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The Admin button shows the Review queue's count while its drawer is closed. That count is the
-review items waiting: open conflicts plus pending proposals (`memory.proposals` with
-`count_only`, every proposal past the listing's scan cap). The entry's accessible name gives
-each kind, or says a kind could not be counted, and with proposals waiting and no open conflict
-the queue opens on Proposals. Usage warns when the namespace is over its 24-hour cap, Agents
-counts clients new in the last 24 hours. The header carries a task
-bell (triage and blocked-on-person items) and a pending-approvals bell (grant requests the
-person can decide). The phone's More sheet lists the same admin entries with the same badges; a
+review items waiting: open conflicts plus pending proposals, both from the one
+`conflicts.list` count the badge reads (`count_only` answers `total` and `proposals`). A
+decision in the Proposals tab reads the count again at once. When the queue's own count finds
+proposals waiting and no open conflict, the queue opens on Proposals. Usage warns when the
+namespace is over its 24-hour cap, Agents counts clients new in the last 24 hours. The header
+carries a task bell (triage and blocked-on-person items) and a pending-approvals bell (grant
+requests the person can decide). The phone's More sheet lists the same admin entries with the same badges; a
 badge whose read fails is hidden.
 
 ## Operations the dashboard uses

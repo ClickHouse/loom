@@ -8,6 +8,7 @@ import type {
   LearningEntry,
   MemoryProposal,
   MyNamespaceEntry,
+  ReviewCounts,
   WhoAmI,
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -27,7 +28,7 @@ vi.mock("../../api", async (importOriginal) => {
   return {
     ...actual,
     listConflicts: vi.fn(),
-    countConflicts: vi.fn(async () => 0),
+    countReview: vi.fn(async () => ({ total: 0 })),
     resolveConflict: vi.fn(async () => ({ resolved: true, affected_memory_ids: [] })),
     listAllowlist: vi.fn(),
     removeAllowlist: vi.fn(async () => ({ removed: true })),
@@ -58,7 +59,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
 }));
 import { hasAutoResolved } from "../../api/audit";
 import {
-  countConflicts,
+  countReview,
   getMemoryById,
   listAllowlist,
   listAutoResolved,
@@ -206,39 +207,39 @@ describe("ReviewQueue", () => {
   });
   afterEach(() => {
     cleanup();
-    useStore.setState({ whoami: null, myNamespaces: null, adminBadges: null });
+    useStore.setState({ whoami: null, myNamespaces: null });
   });
 
-  // The sidebar's last count says what waits: proposals with no open conflict open the
-  // page on Proposals, and a tab the person picks stays when the count changes.
-  it("opens on Proposals when proposals wait and no conflict does", async () => {
+  // The page's own count says what waits: proposals with no open conflict move it to
+  // Proposals once, and later counts leave the tab alone.
+  it("opens on Proposals when its count finds proposals and no open conflict", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
-    seed("ns-a", "admin");
-    useStore.setState({
-      adminBadges: { conflicts: 0, proposals: 2, autoResolved: false, overCap: false, newAgents: 0 },
+    vi.mocked(countReview).mockResolvedValue({ total: 0, proposals: 2 });
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
+    seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
     const tab = (name: RegExp) => screen.getByRole("tab", { name });
     await waitFor(() => expect(tab(/Proposals/)).toHaveAttribute("aria-selected", "true"), WAIT);
+    // The person's pick stays: Conflicts reads its count again and the tab does not move.
     await user.click(tab(/Conflicts/));
-    act(() => {
-      useStore.setState({
-        adminBadges: { conflicts: 0, proposals: 1, autoResolved: false, overCap: false, newAgents: 0 },
-      });
-    });
+    await waitFor(() => expect(countReview).toHaveBeenCalledTimes(2), WAIT);
     expect(tab(/Conflicts/)).toHaveAttribute("aria-selected", "true");
   });
 
-  it("opens on Conflicts while a conflict is open, whatever else waits", async () => {
+  it("stays on Conflicts while a conflict is open, whatever else waits", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
-    seed("ns-a", "admin");
-    useStore.setState({
-      adminBadges: { conflicts: 1, proposals: 2, autoResolved: false, overCap: false, newAgents: 0 },
+    vi.mocked(countReview).mockResolvedValue({ total: 1, proposals: 2 });
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
+    seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
+    await waitFor(() => expect(countReview).toHaveBeenCalled(), WAIT);
     expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
   });
 
@@ -409,11 +410,11 @@ describe("ReviewQueue", () => {
         : { rows: [conflict("a/key"), conflict("a/next")], next_before_version: null },
     );
     // Each namespace has its own count: a stale decision would take one off B's.
-    vi.mocked(countConflicts).mockImplementation(async (id: { namespace: string }) =>
-      id.namespace === "ns-b" ? 5 : 2,
-    );
+    vi.mocked(countReview).mockImplementation(async (id: { namespace: string }) => ({
+      total: id.namespace === "ns-b" ? 5 : 2,
+    }));
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     let answer: (v: { resolved: boolean; affected_memory_ids: string[] }) => void = () => {};
     vi.mocked(resolveConflict).mockImplementationOnce(() => new Promise((r) => (answer = r)));
@@ -601,9 +602,9 @@ describe("ReviewQueue", () => {
   });
 
   it("a resolve takes the peers it wrote out of the queue too, and off the count", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(3);
+    vi.mocked(countReview).mockResolvedValue({ total: 3 });
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("a/x"), conflict("a/peer"), conflict("a/z")],
@@ -646,9 +647,9 @@ describe("ReviewQueue", () => {
   });
 
   it("a decision made after an earlier visit's answer moved the queue opens the conflict that follows it", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(6);
+    vi.mocked(countReview).mockResolvedValue({ total: 6 });
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     vi.mocked(listConflicts).mockImplementation(async (id) =>
       id.namespace === "ns-b"
@@ -683,9 +684,9 @@ describe("ReviewQueue", () => {
   });
 
   it("an earlier visit's answer takes its rows off the count read with them", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(3);
+    vi.mocked(countReview).mockResolvedValue({ total: 3 });
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     vi.mocked(listConflicts).mockImplementation(async (id) =>
       id.namespace === "ns-b"
@@ -779,15 +780,15 @@ describe("ReviewQueue", () => {
   });
 
   it("a count read before a decision wrote, answering after it, leaves that decision off", async () => {
-    let countA: (n: number) => void = () => {};
+    let countA: (r: ReviewCounts) => void = () => {};
     let aCounts = 0;
-    vi.mocked(countConflicts).mockImplementation(async (id: { namespace: string }) => {
-      if (id.namespace === "ns-b") return 1;
+    vi.mocked(countReview).mockImplementation(async (id: { namespace: string }) => {
+      if (id.namespace === "ns-b") return { total: 1 };
       aCounts += 1;
-      return aCounts === 1 ? 3 : new Promise<number>((r) => (countA = r));
+      return aCounts === 1 ? { total: 3 } : new Promise<ReviewCounts>((r) => (countA = r));
     });
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     vi.mocked(listConflicts).mockImplementation(async (id) =>
       id.namespace === "ns-b"
@@ -807,35 +808,35 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(aCounts).toBe(2), WAIT);
     await act(async () => answerFirst({ resolved: true, affected_memory_ids: [] }));
     // The count was read before the resolve wrote: it still says 3.
-    await act(async () => countA(3));
+    await act(async () => countA({ total: 3 }));
     await screen.findByText(/Conflict 1 of 2/, {}, WAIT);
   });
 
   it("takes the count a resolve answers with, and asks for counts fresh", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(9);
+    vi.mocked(countReview).mockResolvedValue({ total: 9 });
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a/x"), conflict("a/y")], next_before_version: 7 });
     vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [], total: 6 });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText(/Conflict 1 of 9/, {}, WAIT);
-    expect(vi.mocked(countConflicts).mock.calls.at(-1)?.[1]).toMatchObject({ fresh: true });
+    expect(vi.mocked(countReview).mock.calls.at(-1)?.[1]).toMatchObject({ fresh: true });
     await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
     // The resolve's own count, not 9 minus one.
     await screen.findByText(/Conflict 1 of 6/, {}, WAIT);
   });
 
   it("drops a count read still out when a resolve answers with its own count", async () => {
-    let lateCount: (n: number) => void = () => {};
+    let lateCount: (r: ReviewCounts) => void = () => {};
     let aCounts = 0;
-    vi.mocked(countConflicts).mockImplementation(async () => {
+    vi.mocked(countReview).mockImplementation(async () => {
       aCounts += 1;
-      return aCounts === 1 ? 5 : new Promise<number>((r) => (lateCount = r));
+      return aCounts === 1 ? { total: 5 } : new Promise<ReviewCounts>((r) => (lateCount = r));
     });
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     let reads = 0;
     vi.mocked(listConflicts).mockImplementation(async () => {
@@ -854,16 +855,16 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(aCounts).toBeGreaterThanOrEqual(2), WAIT);
     await act(async () => answer({ resolved: true, affected_memory_ids: [], total: 3 }));
     await screen.findByText(/of 3 · resolve in order/, {}, WAIT);
-    await act(async () => lateCount(5));
+    await act(async () => lateCount({ total: 5 }));
     expect(screen.getByText(/of 3 · resolve in order/)).toBeInTheDocument();
   });
 
   it("ignores a resolve's count for a namespace no longer on screen", async () => {
-    vi.mocked(countConflicts).mockImplementation(async (id: { namespace: string }) =>
-      id.namespace === "ns-b" ? 4 : 2,
-    );
+    vi.mocked(countReview).mockImplementation(async (id: { namespace: string }) => ({
+      total: id.namespace === "ns-b" ? 4 : 2,
+    }));
     onTestFinished(() => {
-      vi.mocked(countConflicts).mockImplementation(async () => 0);
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
     });
     vi.mocked(listConflicts).mockImplementation(async (id) =>
       id.namespace === "ns-b"
@@ -1816,8 +1817,8 @@ describe("ReviewQueue", () => {
   });
 
   it("does not count the old namespace's total over the new one's queue", async () => {
-    vi.mocked(countConflicts).mockImplementation(async (id: { namespace: string }) =>
-      id.namespace === "ns-a" ? 120 : new Promise<number>(() => {}),
+    vi.mocked(countReview).mockImplementation(async (id: { namespace: string }) =>
+      id.namespace === "ns-a" ? { total: 120 } : new Promise<ReviewCounts>(() => {}),
     );
     vi.mocked(listConflicts).mockImplementation(async (id: { namespace: string }) =>
       id.namespace === "ns-a"
@@ -1833,7 +1834,7 @@ describe("ReviewQueue", () => {
   });
 
   it("lists the queue in a table, says how many of the total it holds, and loads more", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(3);
+    vi.mocked(countReview).mockResolvedValue({ total: 3 });
     vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
       opts?.before_version
         ? { rows: [conflict("k/three")], next_before_version: null }
@@ -1860,7 +1861,7 @@ describe("ReviewQueue", () => {
   });
 
   it("takes a decided conflict out of the queue", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(2);
+    vi.mocked(countReview).mockResolvedValue({ total: 2 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],
       next_before_version: null,
@@ -1876,7 +1877,7 @@ describe("ReviewQueue", () => {
   });
 
   it("keeps a conflict decided while Load more reads out of the queue", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(3);
+    vi.mocked(countReview).mockResolvedValue({ total: 3 });
     let answer: (v: { rows: ConflictRow[]; next_before_version: null }) => void = () => {};
     vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
       opts?.before_version
@@ -1897,7 +1898,7 @@ describe("ReviewQueue", () => {
   });
 
   it("keeps the page Load more added while a decision was out", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(3);
+    vi.mocked(countReview).mockResolvedValue({ total: 3 });
     vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
       opts?.before_version
         ? { rows: [conflict("k/three")], next_before_version: null }
@@ -1919,7 +1920,7 @@ describe("ReviewQueue", () => {
   });
 
   it("deciding the last loaded conflict while more wait shows the queue loading, not 'No conflicts'", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(3);
+    vi.mocked(countReview).mockResolvedValue({ total: 3 });
     let reads = 0;
     vi.mocked(listConflicts).mockImplementation(async () => {
       reads += 1;
@@ -1936,7 +1937,7 @@ describe("ReviewQueue", () => {
   });
 
   it("deciding the only conflict, with none past it, says 'No conflicts' without reading again", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(1);
+    vi.mocked(countReview).mockResolvedValue({ total: 1 });
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("k/one")], next_before_version: null });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
@@ -1947,7 +1948,7 @@ describe("ReviewQueue", () => {
   });
 
   it("holds the queue's picks and the reason while a decision is out", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(2);
+    vi.mocked(countReview).mockResolvedValue({ total: 2 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],
       next_before_version: null,
@@ -1969,7 +1970,7 @@ describe("ReviewQueue", () => {
   });
 
   it("counts the queue under its heading and shows each conflict's time as a list time", async () => {
-    vi.mocked(countConflicts).mockResolvedValue(4);
+    vi.mocked(countReview).mockResolvedValue({ total: 4 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],
       next_before_version: 7,

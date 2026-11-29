@@ -159,20 +159,19 @@ describe("ProposalsPanel", () => {
     await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(2));
   });
 
-  it("lowers the sidebar's proposal count as soon as a decision lands", async () => {
+  // The sidebar reads its counts again for the namespace it shows, so a decision never
+  // changes another namespace's count and an accept that waits in Conflicts stays counted.
+  it("asks the sidebar to read its counts again once a decision lands", async () => {
     vi.mocked(api.decideProposals).mockResolvedValueOnce({
       decided: 1,
       results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
     });
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
-    useStore.setState({
-      adminBadges: { conflicts: 0, proposals: 3, autoResolved: false, overCap: false, newAgents: 0 },
-    });
+    const before = useStore.getState().reviewDecisions;
     await show([P]);
     await userEvent.click(screen.getByRole("button", { name: "Actions for deploy_window" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Reject" }));
-    await waitFor(() => expect(useStore.getState().adminBadges?.proposals).toBe(2));
-    useStore.setState({ adminBadges: null });
+    await waitFor(() => expect(useStore.getState().reviewDecisions).toBe(before + 1));
   });
 
   it("offers no decision on a key two agents proposed, shows a high one as sensitive, and says the list is cut", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -7,7 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
-  countConflicts,
+  countReview,
   listConflicts,
   resolveConflict,
   listAllowlist,
@@ -23,6 +23,7 @@ import {
   type MemoryById,
   type AutoResolvedRow,
   type ConflictRow,
+  type ReviewCounts,
   type AllowlistRow,
   type ResolveDecision,
   type LearningEntry,
@@ -121,12 +122,15 @@ export function ReviewQueue() {
   // Shown to every role; one that cannot read them sees what it needs, and nothing is read.
   // No probe: the tab reads when it opens, so the page costs no read for them.
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
-  // With proposals waiting and no open conflict (the sidebar's last count), the page starts
-  // on Proposals; a tab the person picked stays until the namespace changes.
-  const badges = useStore((s) => s.adminBadges);
-  const startTab: QueueTab = badges?.conflicts === 0 && (badges.proposals ?? 0) > 0 ? "proposals" : "conflicts";
-  const [tab, setTab] = useState<QueueTab>(startTab);
-  const picked = useRef(false);
+  const [tab, setTab] = useState<QueueTab>("conflicts");
+  // The page's first count of a namespace moves it to Proposals when proposals wait and no
+  // conflict is open, unless a tab was picked first. Later counts leave the tab alone.
+  const settled = useRef(false);
+  const settle = useCallback((r: ReviewCounts) => {
+    if (settled.current) return;
+    settled.current = true;
+    if (r.total === 0 && (r.proposals ?? 0) > 0) setTab("proposals");
+  }, []);
   // A tab that is no longer offered (its probe found nothing, or its access went) hands the
   // page back to Conflicts.
   const offered: Record<QueueTab, boolean> = {
@@ -152,7 +156,7 @@ export function ReviewQueue() {
       setSeedsUsed({ learnings: false, exceptions: false });
       // A namespace switch starts from Conflicts: the previous namespace's probes (and a tab
       // they revealed) must not outlive it.
-      picked.current = false;
+      settled.current = false;
       setTab("conflicts");
       setAutoOpened(false);
       listLearnings({ org: identity.org, namespace: identity.namespace }, "pending", LEARNINGS_READ, { signal })
@@ -172,9 +176,6 @@ export function ReviewQueue() {
     },
     [identity.org, identity.namespace],
   );
-  useEffect(() => {
-    if (!picked.current) setTab(startTab);
-  }, [startTab, scopeKey]);
   useAbortableEffect(
     (_signal, live) => {
       setProbedAuto(null);
@@ -207,7 +208,7 @@ export function ReviewQueue() {
       <Tabs
         value={tab}
         onValueChange={(t) => {
-          picked.current = true;
+          settled.current = true;
           setTab(t as QueueTab);
           if (t === "auto") setAutoOpened(true);
         }}
@@ -239,7 +240,7 @@ export function ReviewQueue() {
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
-          <ConflictsPanel />
+          <ConflictsPanel onCount={settle} />
         </Tabs.Content>
         {hasLearnings && (
           <Tabs.Content value="learnings">
@@ -290,7 +291,7 @@ export function ReviewQueue() {
 
 const CONFLICT_PAGE = 50;
 
-function ConflictsPanel() {
+function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts) => void }) {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
   const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
@@ -378,9 +379,11 @@ function ConflictsPanel() {
         .finally(() => readsOut.current.delete(goneHere));
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
-      countConflicts({ org: identity.org, namespace: identity.namespace }, { fresh: true, signal })
-        .then((n) => {
-          if (live() && !countHere.stale) setTotal(Math.max(n - countHere.taken, 0));
+      countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true, signal })
+        .then((r) => {
+          if (!live()) return;
+          if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
+          onCount(r);
         })
         .catch(() => {
           if (live()) setTotal(null);

@@ -4,7 +4,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countConflicts, countNewAgents, countProposals, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHasAutoResolved } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
@@ -34,8 +34,6 @@ export interface NavItem {
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
   badgeTone?: "default" | "warn" | "accent";
-  /** What the badge counts, read out with the entry's name (the number alone says less). */
-  badgeLabel?: string;
 }
 
 // The phone's More dialog uses the same destinations so route labels stay in sync.
@@ -183,33 +181,17 @@ export function adminItems(
   return [reviewItem(badges), ...items];
 }
 
-/** The Review queue entry. Its count is the review items waiting, open conflicts plus
- *  pending proposals, and its name says each kind or that a kind went uncounted. */
+/** The Review queue entry. Its count is the review items waiting: open conflicts plus
+ *  pending proposals. */
 function reviewItem(badges: AdminBadges | null): NavItem {
-  const conflicts = badges?.conflicts ?? null;
-  const proposals = badges?.proposals ?? null;
-  const pending = (conflicts ?? 0) + (proposals ?? 0);
-  // The icon follows what waits: conflicts warn, proposals ask, recent auto-resolutions
-  // alone use the Auto-resolved tab's icon.
-  const icon: IconName = conflicts
-    ? "warning"
-    : proposals
-      ? "question"
-      : badges?.autoResolved
-        ? "flash"
-        : "check-in-circle";
+  const conflicts = badges?.conflicts;
   return {
     id: "admin:review_queue",
     label: "Review queue",
-    icon,
-    badge: pending || undefined,
-    badgeLabel: badges ? `${countOf(conflicts, "conflict")}, ${countOf(proposals, "proposal")}` : undefined,
+    // Open conflicts warn; otherwise the entry shows the Auto-resolved tab's icon.
+    icon: conflicts ? "warning" : "flash",
+    badge: (conflicts ?? 0) + (badges?.proposals ?? 0) || undefined,
   };
-}
-
-function countOf(n: number | null, kind: string): string {
-  if (n === null) return `${kind}s not counted`;
-  return `${n} ${n === 1 ? kind : `${kind}s`}`;
 }
 
 export function Sidebar() {
@@ -226,6 +208,9 @@ export function Sidebar() {
   // Lean notification surface: badge admin items that have actionable state right now. The
   // answer is kept in the store, where the phone's More sheet reads it too.
   const badges = useStore((s) => s.adminBadges);
+  // A Review queue decision reads the badges again for the namespace shown now, and drops
+  // an answer still in flight from before it.
+  const decisions = useStore((s) => s.reviewDecisions);
   const agentsTick = useRef(0);
 
   const whoami = useStore((s) => s.whoami);
@@ -243,10 +228,10 @@ export function Sidebar() {
   const pollsBadges = roleHere === "admin" && isMemoryNamespace(identity?.namespace ?? "", myNamespaces);
 
   const visibleAdmin = adminItems(whoami, myNamespaces, identity?.namespace ?? "", badges);
-  const review = visibleAdmin.find((item) => item.id === "admin:review_queue");
+  const pending = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
 
-  // Fetch conflict and proposal counts + recent auto-resolutions + budget + agents activity on
-  // identity change and refresh every 60s. All five are fail-quiet — a missing
+  // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
+  // on identity change and refresh every 60s. All four are fail-quiet — a missing
   // backend op just leaves its badge hidden. Only for a known admin of this
   // namespace: otherwise a viewer-only token draws AUTH_INSUFFICIENT 403s on every page
   // load, and a token-only principal through the fail-open gate. Each call also passes
@@ -268,29 +253,18 @@ export function Sidebar() {
     let cancelled = false;
     const fetch_ = async () => {
       const tasks: Promise<void>[] = [];
-      const next: AdminBadges = { conflicts: null, proposals: null, autoResolved: false, overCap: false, newAgents: 0 };
+      const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
       if (canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
-          // The badge asks for the number, not 100 rows with their values (33 MB per tick
-          // on a large namespace).
-          countConflicts({ org: identity.org, namespace: identity.namespace })
-            .then((n) => {
-              next.conflicts = n;
+          // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
+          // on a large namespace). The same read counts the pending proposals.
+          countReview({ org: identity.org, namespace: identity.namespace })
+            .then((r) => {
+              next.conflicts = r.total ?? 0;
+              next.proposals = r.proposals;
             })
             .catch(() => {
               /* hide */
-            }),
-        );
-      }
-      if (canCall("memory.proposals", roleHere, whoami)) {
-        tasks.push(
-          // One count over every pending proposal in scope, past the listing's scan cap.
-          countProposals({ org: identity.org, namespace: identity.namespace })
-            .then((n) => {
-              next.proposals = n;
-            })
-            .catch(() => {
-              /* unknown: the entry says so */
             }),
         );
       }
@@ -367,7 +341,7 @@ export function Sidebar() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [identity, pollsBadges, roleHere, whoami, badgeKey]);
+  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions]);
 
   return (
     <aside
@@ -436,11 +410,11 @@ export function Sidebar() {
                 Admin
               </span>
               <span className="flex items-center gap-2">
-                {!!review?.badge && !adminOpen && (
+                {!!pending && !adminOpen && (
                   <span>
-                    <span className="sr-only">, review queue: {review.badgeLabel}</span>
+                    <span className="sr-only">, {pending} to review</span>
                     <span aria-hidden="true">
-                      <NavBadge count={review.badge} tone={badges?.conflicts ? "warn" : "default"} collapsed={false} />
+                      <NavBadge count={pending} tone={badges?.conflicts ? "warn" : "default"} collapsed={false} />
                     </span>
                   </span>
                 )}
@@ -559,7 +533,7 @@ function NavBtn({
         onActivate();
       }}
       className={`${NAV_ITEM} ${collapsed ? "justify-center px-2!" : "justify-between"}`}
-      aria-label={collapsed || item.badgeLabel ? linkName(item) : undefined}
+      aria-label={collapsed ? collapsedName(item) : undefined}
       aria-current={active ? "page" : undefined}
       aria-describedby={hint ? hintId : undefined}
     >
@@ -587,10 +561,9 @@ function NavBtn({
   );
 }
 
-/** An item's name with what its badge counts, which a collapsed rail or a bare number
- *  would otherwise hide. */
-export function linkName(item: NavItem): string {
-  if (item.badgeLabel) return `${item.label}, ${item.badgeLabel}`;
+/** A collapsed item's name: its label, and its badge's count, which the name would
+ *  otherwise hide. */
+function collapsedName(item: NavItem): string {
   if (!item.badge) return item.label;
   return item.badge >= 999 ? `${item.label}, attention required` : `${item.label}, ${item.badge}`;
 }

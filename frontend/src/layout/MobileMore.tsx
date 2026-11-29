@@ -6,16 +6,7 @@ import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { openNewDialog } from "../lib/newDialogs";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore, viewHref, type AdminBadges } from "../lib/state";
-import {
-  adminItems,
-  groupAdminItems,
-  linkName,
-  NavBadge,
-  RAIL_GROUPS,
-  SETTINGS_ITEM,
-  DOCS_ITEM,
-  type NavItem,
-} from "./Sidebar";
+import { adminItems, groupAdminItems, NavBadge, RAIL_GROUPS, SETTINGS_ITEM, DOCS_ITEM, type NavItem } from "./Sidebar";
 import { ACTIVE, PRIMARY_IDS } from "./mobileTabs";
 
 // The sheet is generated from the sidebar's own nav arrays rather than a second hand-written
@@ -118,7 +109,6 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                     onClose();
                   }}
                   aria-current={active ? "page" : undefined}
-                  aria-label={m.badgeLabel ? linkName(m) : undefined}
                   className={`flex min-h-11 items-center gap-2 border border-border p-2.5 rounded-sm transition-colors no-underline hover:no-underline text-text ${
                     active ? `${ACTIVE} font-medium` : "bg-surface-2 hover:bg-surface-3"
                   }`}
