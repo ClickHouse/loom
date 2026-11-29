@@ -43,7 +43,7 @@ _KIRO_CONFIG = {
     "win32": "%USERPROFILE%\\.kiro\\settings\\mcp.json",
 }
 # Per-client config file: the token mint's table, so its `clients` and `loom install`
-# name the same files.
+# name the same files, plus the `kiro` row, which only `loom install` has.
 _INSTALL_CLIENTS: dict[str, dict[str, str]] = {
     **CONFIG_PATHS,
     "claude-code": _CLAUDE_CODE_PROBE,
