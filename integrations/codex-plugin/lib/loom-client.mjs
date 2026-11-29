@@ -518,11 +518,24 @@ function indexedRemoteUrl(dir, tmp, root) {
   return git(["config", "--get", `remote.${name}.url`], dir);
 }
 
+/** The URL of the first remote in `git remote` order that has one, the order
+ *  the index lookup tries the remotes other than `origin` and `upstream` in
+ *  (lib/repo-scope.mjs); "" with none. */
+function firstRemoteUrl(dir) {
+  for (const name of git(["remote"], dir).split("\n").filter(Boolean)) {
+    const url = git(["config", "--get", `remote.${name}.url`], dir);
+    if (url) return url;
+  }
+  return "";
+}
+
 /** The URL the checkout's repository identity comes from ("" when not a repo
  *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; then the remote the
  *  shared index resolution matched (a fork's upstream); else
  *  the `upstream` remote over `origin`, so a fork and an upstream checkout
- *  tag their memories with one `repo:<id>`. */
+ *  tag their memories with one `repo:<id>`; else the first remote, so a
+ *  checkout that names its remotes otherwise has an identity whether or not
+ *  an index match is cached. */
 export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   const override = (process.env.LOOM_REPO_REMOTE || "").trim();
   if (override) return override;
@@ -530,7 +543,8 @@ export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   return (
     indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top) ||
     git(["config", "--get", "remote.upstream.url"], dir) ||
-    git(["config", "--get", "remote.origin.url"], dir)
+    git(["config", "--get", "remote.origin.url"], dir) ||
+    firstRemoteUrl(dir)
   );
 }
 
