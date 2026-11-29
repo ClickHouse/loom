@@ -258,8 +258,15 @@ Each refusal leaves a `memory.auto_supersede_refused` audit row with `reason`
 recorded), and `kept`: the rows left live with the row each would have retired behind,
 as ids, keys and identity, never value text. A row already under review beside that row
 is not recorded again. The conflict resolver's own audit row carries the same `reason`
-on the pair. A write whose templated substitution was refused answers `conflict`, not
-`refines`, with the rows left live as its `peers`.
+on the pair.
+
+Only a refused templated substitution changes what the write answers: `conflict`, not
+`refines`, with the rows left live as its `peers` (a peer that did retire is not
+listed). A refusal on any other path is settled after the write's verdict. A write
+whose same-key retirement was refused, or a `memory.bulk_set` whose pair inside the
+batch was refused, answers the verdict and `status` the row was written with, and its
+`conflicted` list does not name the key; the pair shows in the Review queue, on a read
+of either row and in the audit row.
 
 A row is listed once a re-read after the write finds its superseded version at the head;
 one a later write overtook is not. One the re-read could not see is listed with

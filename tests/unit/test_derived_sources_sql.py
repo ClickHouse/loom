@@ -76,10 +76,40 @@ async def test_a_summary_reads_its_own_earlier_class_and_its_derived_from_rows()
     assert {s["memory_id"]: s["memory_key"] for s in got}[ASSERTED] == "k_a"
 
 
-async def test_a_source_or_a_row_the_history_does_not_hold_comes_with_no_class() -> None:
+async def test_a_linked_row_the_history_does_not_hold_comes_with_no_class() -> None:
     ch = _local_ch(_version(ASSERTED, "k_a", "asserted", 1), _link("k_sum", SUMMARY, GONE))
     got = await reads.derived_sources("o", "ns", SUMMARY, "k_sum", limit=65, ch=ch)
-    assert _classes(got) == {(SUMMARY, ""), (GONE, "")}
+    # The summary's own version is not in the history yet: no class is made up for it.
+    assert _classes(got) == {(GONE, "")}
+
+
+async def test_a_derived_row_the_history_does_not_show_yet_stands_as_derived() -> None:
+    # Just written at a key that holds an older derived row: a replica that lags, or a
+    # commit not published yet, shows the older row's history and none of its own.
+    new = {"memory_id": SUMMARY, "memory_key": "k_sum", "source_class": "derived"}
+    ch = _local_ch(_version(OTHER, "k_sum", "derived", 1))
+    assert await reads.derived_sources("o", "ns", SUMMARY, "k_sum", limit=65, ch=ch) == []
+    got = await row_standing.as_successor(new, org="o", namespace="ns", ch=ch)
+    assert got == standing.class_standing("derived")
+    assert not standing.outranks(standing.of_row({"source_class": "derived"}), got)
+    # Rewritten as `derived` over a tool result: the class it held before still counts.
+    over = _local_ch(_version(SUMMARY, "k_sum", "external", 1))
+    got = await row_standing.as_successor(new, org="o", namespace="ns", ch=over)
+    assert got == standing.class_standing("external")
+
+
+async def test_the_lineage_is_read_your_writes() -> None:
+    class Recording(LocalCH):
+        seen: list[str] = []
+
+        async def query_all(self, sql: str, params=None, **kw):
+            self.seen.append(sql)
+            return await super().query_all(sql, params, **kw)
+
+    ch = Recording(ddl("memory_belief_sources"), ddl("memory_versions"))
+    await reads.derived_sources("o", "ns", SUMMARY, "k_sum", limit=65, ch=ch)
+    assert len(ch.seen) == 2
+    assert all("SETTINGS select_sequential_consistency = 1" in sql for sql in ch.seen)
 
 
 async def test_at_most_the_limit_of_linked_rows_is_read() -> None:

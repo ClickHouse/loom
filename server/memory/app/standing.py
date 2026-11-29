@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 _MAX_SOURCES = 64  # not a setting: the bound of one retirement's lineage read
 # The derived rows followed for one retiring row (a summary of summaries).
 _MAX_FOLLOWED = 8  # not a setting: past it a derived source counts lowest
+# The successors `behind` reads concurrently, each with its lineage.
+_READ_AT_ONCE = 16  # not a setting: the fan-out of one call
 
 
 async def _source_classes(
@@ -85,16 +87,24 @@ async def behind(
         if standing.field(row, "source_class") is not None and standing.field(row, "memory_id")
     }
     successors = sorted({str(v.get("superseded_by") or "") for v in victims} - {""})
+    gate = asyncio.Semaphore(_READ_AT_ONCE)
 
     async def one(memory_id: str) -> float:
-        try:
-            row = held.get(memory_id) or await memory_repo.get_by_id(
-                memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE, strong=True
-            )
-        except Exception as e:  # noqa: BLE001 — fails closed: an unread row counts lowest
-            log.warning("standing: a retiring row was not read: %s", error_summary(e))
-            return standing.LOWEST
-        return await as_successor(row, org=org, namespace=namespace, ch=ch)
+        async with gate:
+            try:
+                row = held.get(memory_id) or await memory_repo.get_by_id(
+                    memory_id,
+                    org=org,
+                    namespace=namespace,
+                    ch=ch,
+                    scope=WHOLE_NAMESPACE,
+                    fresh=True,
+                    strong=True,
+                )
+            except Exception as e:  # noqa: BLE001 — fails closed: an unread row counts lowest
+                log.warning("standing: a retiring row was not read: %s", error_summary(e))
+                return standing.LOWEST
+            return await as_successor(row, org=org, namespace=namespace, ch=ch)
 
     values = dict(zip(successors, await asyncio.gather(*map(one, successors)), strict=True))
     return {

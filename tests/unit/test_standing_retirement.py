@@ -247,6 +247,28 @@ async def test_a_successor_is_taken_as_held_or_read_and_an_unread_one_is_lowest(
     assert sorted(reads) == ["down", "gone", "r"]  # the held row is not read again
 
 
+async def test_successors_are_read_a_bounded_number_at_once(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory import store
+
+    flying, most = 0, 0
+
+    async def get_by_id(memory_id, **kw):
+        nonlocal flying, most
+        flying += 1
+        most = max(most, flying)
+        await asyncio.sleep(0)
+        flying -= 1
+        return SimpleNamespace(memory_id=memory_id, source_class="imported")
+
+    monkeypatch.setattr(store, "get_by_id", get_by_id)
+    victims = [{"memory_id": f"v{i}", "superseded_by": f"s{i}"} for i in range(40)]
+    got = await row_standing.behind("o", "ns", victims)
+    assert set(got.values()) == {standing.class_standing("imported")} and len(got) == 40
+    assert most == row_standing._READ_AT_ONCE
+
+
 # --- the tracker --------------------------------------------------------------------------
 
 
@@ -449,17 +471,25 @@ async def test_a_bulk_entry_whose_peer_was_left_live_answers_conflict(monkeypatc
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
     from server.memory.app.bulk_verdicts import BulkVerdictPlan
+    from server.memory.app.set_commit import set_peers
 
+    # Each entry's substitution named two peers; `held` had o1 left live, o2 retired.
+    both = set_peers(SimpleNamespace(refined_peers=[_peer("o1", "k1"), _peer("o2", "k2")]))
     state = _BulkWriteState()
     state.results = [
-        SimpleNamespace(memory_key=k, conflict_verdict="refines", peers=[], next="")
+        SimpleNamespace(memory_key=k, conflict_verdict="refines", peers=list(both), next="")
         for k in ("held", "retired")
     ]
     plan = BulkVerdictPlan()
     plan.refined = ["held", "retired"]
-    bulk_set._answer_conflict(state, plan, {"held"})
-    assert [r.conflict_verdict for r in state.results] == ["conflict", "refines"]
+    bulk_set._answer_conflict(state, plan, {"held": [_peer("o1", "k1")]})
+    held, retired = state.results
+    assert (held.conflict_verdict, retired.conflict_verdict) == ("conflict", "refines")
     assert (plan.refined, plan.conflicted) == (["retired"], ["held"])
+    # The answer names the row left live, and its hint no row that retired.
+    assert [p.memory_id for p in held.peers] == ["o1"]
+    assert "'k1'" in held.next and "k2" not in held.next
+    assert [p.memory_id for p in retired.peers] == ["o1", "o2"]
 
 
 def _batch_row(mid: str, value: str, source_class: str) -> dict[str, Any]:
@@ -507,6 +537,28 @@ async def test_a_pair_inside_one_batch_of_one_standing_retires_as_before(
     monkeypatch, emitted, flagged
 ) -> None:
     state, pairs = await _batch_pairs(monkeypatch, "extracted", "extracted")
+    assert pairs == [("old", "new")]
+    assert [r["status"] for r in state.memory_rows] == ["superseded", "active"]
+    assert flagged == [] and emitted == []
+
+
+async def test_a_derived_row_inside_one_batch_stands_as_its_lowest_source(
+    monkeypatch, emitted, flagged
+) -> None:
+    # A summary over a tool result does not retire an import written in the same batch.
+    _lineage(monkeypatch, {"new": [_source("src", "external")]})
+    state, pairs = await _batch_pairs(monkeypatch, "imported", "derived")
+    assert pairs == [] and [r["status"] for r in state.memory_rows] == ["active", "active"]
+    assert flagged == [("new", ["old"], "ns")]
+    _one_refusal(emitted, "newest_wins_contradiction", "old", "new")
+
+
+async def test_a_derived_row_inside_one_batch_with_no_source_retires_as_before(
+    monkeypatch, emitted, flagged
+) -> None:
+    # Not in the history yet and no recorded source: it stands as `derived`.
+    _lineage(monkeypatch, {"new": []})
+    state, pairs = await _batch_pairs(monkeypatch, "imported", "derived")
     assert pairs == [("old", "new")]
     assert [r["status"] for r in state.memory_rows] == ["superseded", "active"]
     assert flagged == [] and emitted == []

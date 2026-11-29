@@ -32,6 +32,7 @@ from server.memory.api.models_bulk import (
     _BulkSetEntry,
 )
 from server.memory.app import after_write, blacklist_guard, pg_admission, webhooks
+from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
     BatchRetry,
@@ -67,7 +68,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import set_next
+from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
@@ -485,10 +486,16 @@ async def _bulk_intra_batch_pairs(
                 ]
                 # An earlier row whose standing is above the later one's is not retired:
                 # the pair goes to review once the rows are in.
+                later = {
+                    j: await row_standing.as_successor(
+                        rows[j], org=input.org, namespace=input.namespace, ch=ch
+                    )
+                    for j in sorted({j for _i, j in _ib})
+                }
                 state.outranked = [
                     (rows[i], rows[j])
                     for i, j in _ib
-                    if standing.outranks(standing.of_row(rows[i]), standing.as_successor(rows[j]))
+                    if standing.outranks(standing.of_row(rows[i]), later[j])
                 ]
                 held = {(id(a), id(b)) for a, b in state.outranked}
                 _ib = [(i, j) for i, j in _ib if (id(rows[i]), id(rows[j])) not in held]
@@ -525,16 +532,20 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             res.next = set_next(res.conflict_verdict, res.peers)
 
 
-def _answer_conflict(state: _BulkWriteState, plan: BulkVerdictPlan, keys: set[str]) -> None:
-    """The entries of `keys` answer `conflict`, not `refines`: a peer each would have
-    retired was left live and flagged beside it, as `memory.set` answers."""
-    if not keys:
+def _answer_conflict(
+    state: _BulkWriteState, plan: BulkVerdictPlan, held: dict[str, list[Any]]
+) -> None:
+    """The entries of `held` (key -> the peers left live) answer `conflict` with those
+    peers, not `refines`: each was left live and flagged beside the entry's row, as
+    `memory.set` answers."""
+    if not held:
         return
-    plan.refined = [k for k in plan.refined if k not in keys]
-    plan.conflicted += sorted(keys - set(plan.conflicted))
+    plan.refined = [k for k in plan.refined if k not in held]
+    plan.conflicted += sorted(set(held) - set(plan.conflicted))
     for res in state.results:
-        if res.conflict_verdict == "refines" and res.memory_key in keys:
+        if res.conflict_verdict == "refines" and res.memory_key in held:
             res.conflict_verdict = "conflict"
+            res.peers = set_peers(ConflictResult(verdict="conflict", peers=held[res.memory_key]))
             res.next = set_next(res.conflict_verdict, res.peers)
 
 
@@ -963,7 +974,7 @@ async def _bulk_settle_verdicts(
 
         # One record per reason for the whole write, not one per verdict.
         refined_out: dict[str, list[dict[str, Any]]] = {}
-        held: set[str] = set()  # keys with a peer left live for its standing
+        held: dict[str, list[Any]] = {}  # key -> its peers left live for their standing
         for new_id, new_key, refined in plan.refines:
             refused: list[str] = []
             try:
@@ -980,7 +991,7 @@ async def _bulk_settle_verdicts(
             except Exception as e:  # noqa: BLE001 — the write stands
                 log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
             if refused:
-                held.add(new_key)
+                held[new_key] = [p for p in refined if str(p.memory_id) in refused]
         _answer_conflict(state, plan, held)
         for reason, retired in refined_out.items():
             await record_or_owe(

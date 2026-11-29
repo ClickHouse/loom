@@ -561,7 +561,9 @@ path before it stamps the earlier row. A write that names its row (`memory.updat
   sources each. One with no recorded source counts as `derived`.
 - **Fails closed.** A successor, a recorded source or a history that cannot be read
   counts lowest, so it retires nothing of a known class. The successor is the row the
-  write holds, or a read-your-writes read by id.
+  write holds, or a read-your-writes read by id, and its lineage is read the same way. A
+  `derived` successor whose own version the history does not show yet (a commit not yet
+  published) stands on the class it holds and the sources that are recorded.
 - **What a refusal leaves** (`auto_resolution.refuse_outranked`). Nothing is retired. The
   pair is flagged through `mark_peers_conflicted`, so it is a conflict like any other:
   both rows are served, the pair is listed by `conflicts.list` inside the caller's read
@@ -570,9 +572,14 @@ path before it stamps the earlier row. A write that names its row (`memory.updat
   reason (`lower_standing_successor`) and the path. A row already flagged beside that
   row is not recorded again, and a refusal owes the projection repair nothing: no row
   changed but the flag.
-- **A point write's answer.** A `refines` verdict whose peer was left live answers
-  `conflict` with that peer (`domain.conflicts.refused_refines`), from `memory.set`,
-  `memory.update` and each `memory.bulk_set` entry.
+- **A write's answer.** A `refines` verdict whose peer was left live answers `conflict`
+  (`domain.conflicts.refused_refines`), from `memory.set`, `memory.update` and each
+  `memory.bulk_set` entry; its `peers` are the rows left live, without the ones that
+  retired. Every other refusal is settled after the verdict and leaves the answer as it
+  was: a same-key refusal and a refusal of a pair inside one batch flag the new row
+  once it is in, so the write still answers its own verdict and the status the row was
+  written with. The flag shows on a read of either row, in `conflicts.list` and in the
+  audit row.
 
 Standing is computed at the retirement: no column, table or setting holds it.
 
