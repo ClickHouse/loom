@@ -193,6 +193,7 @@ async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
         str(revised["mid"]),
         org=org,
         namespace=str(revised["namespace"]),
+        fresh=True,
         strong=True,
         scope=WHOLE_NAMESPACE,
     )

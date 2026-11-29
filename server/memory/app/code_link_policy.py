@@ -138,7 +138,11 @@ async def _unpublished(org: str, row: dict[str, Any], links: list[LinkRow]) -> b
     import server.memory.store as memory_repo
 
     head = await memory_repo.get_by_id(
-        str(row["mid"]), org=org, namespace=str(row["namespace"]), scope=WHOLE_NAMESPACE
+        str(row["mid"]),
+        org=org,
+        namespace=str(row["namespace"]),
+        fresh=True,
+        scope=WHOLE_NAMESPACE,
     )
     if head is None:
         return False
