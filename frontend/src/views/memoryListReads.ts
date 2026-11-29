@@ -33,7 +33,6 @@ const MEMORIES_LIST_FIELDS = [
   "verification",
   "status",
   // The revision a hit's guidance was made for.
-  "version",
   "version_text",
 ];
 
