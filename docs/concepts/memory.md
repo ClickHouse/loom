@@ -808,11 +808,14 @@ memory's links from the new text before it writes and stores them with it:
   after `path:` no edit reaches the name, so it must be a spelling the definition still
   has where it is (`path:Reader.get` only while the method is still `Reader`'s). Every
   whole mention of the path must be such an address of a definition the memory is linked
-  to, those definitions must all be in one other file, and the old file must define none
-  of their old names any more. The path then follows the definition as one the trunk no
-  longer has. A path written on its own, in a list of files, after `see` or in one
-  backticked span with the name (`` `path:name` ``) may be about the file: the memory
-  keeps its text (`old_name_remains`, `quoted_or_literal`).
+  to, and those definitions must all be in one other file. The memory must hold nothing
+  else in the old file: none of its links is there, and the file defines none of their
+  old names any more and no other name the text writes as code. The path then follows the
+  definition as one the trunk no longer has. A path written on its own, in a list of
+  files, after `see` or in one backticked span with the name (`` `path:name` ``) may be
+  about the file, and so may one that also places a definition still in that file
+  (`` `OtherTest` and `test_unicode_logging` in path ``): the memory keeps its text
+  (`old_name_remains`, `quoted_or_literal`).
 - An entry of `files` that names the old path is swapped for the path the link is at,
   once the indexed trunk no longer has that file or the text gives the path as an address
   that is edited. `memory.set` lists the paths a text spells, so the entry and the text
@@ -886,14 +889,16 @@ and `files` say: its bare name still holds after a move, or the link is back whe
 text says. A sentence ends after `.`, `!` or `?` and a space (not after a one-letter
 abbreviation such as `e.g.`), at a blank line and before a list item; a line break alone
 does not end one. The words that mark a sentence as being about the name are English, and
-`call` or `calls` is not one: it is read as calling the code. A word or a date inside a
-name written as code, or inside an edited path, marks nothing: the module `legacy` in
-`pkg.legacy.match` is part of the name. The finding reads the 2,000
-memories whose `moved` link was last checked (of those under `keys` when given), in the
-repositories the caller may read, and no high-sensitivity memory; a link whose code also
-changed is listed under `code_links_stale`. Neither the memory's key, tags, entities and
-concepts nor a line number written in its text is edited, and `files` only by the link
-pass's own revision.
+`call` or `calls` is not one: it is read as calling the code. A word or a date inside an
+edited name or path marks nothing, nor does one inside a name written as code that the
+edit leaves, when that name is dotted or names a definition on the indexed trunk: the
+module `legacy` in `pkg.legacy.match` is part of the name. Any other word in backticks is
+read as the prose is: `` `abc1234` ``, `` `v2` `` and `` `deprecated` `` withhold as the
+same words without backticks do. The finding reads the 2,000 memories whose `moved` link
+was last checked (of those under `keys` when given), in the repositories the caller may
+read, and no high-sensitivity memory; a link whose code also changed is listed under
+`code_links_stale`. Neither the memory's key, tags, entities and concepts nor a line
+number written in its text is edited, and `files` only by the link pass's own revision.
 
 ## Time
 
