@@ -230,6 +230,25 @@ describe("ReviewQueue", () => {
     expect(tab(/Conflicts/)).toHaveAttribute("aria-selected", "true");
   });
 
+  it("keeps Conflicts when a resolve overtakes the first count", async () => {
+    let first: (r: ReviewCounts) => void = () => {};
+    vi.mocked(countReview).mockImplementationOnce(() => new Promise<ReviewCounts>((r) => (first = r)));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [], total: 0 });
+    onTestFinished(() => {
+      vi.mocked(resolveConflict).mockClear();
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(resolveConflict).toHaveBeenCalled(), WAIT);
+    // The count read before the resolve says no conflict and two proposals.
+    await act(async () => first({ total: 0, proposals: 2 }));
+    expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("stays on Conflicts while a conflict is open, whatever else waits", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(countReview).mockResolvedValue({ total: 1, proposals: 2 });

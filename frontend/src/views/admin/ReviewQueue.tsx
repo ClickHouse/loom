@@ -124,12 +124,13 @@ export function ReviewQueue() {
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
   const [tab, setTab] = useState<QueueTab>("conflicts");
   // The page's first count of a namespace moves it to Proposals when proposals wait and no
-  // conflict is open, unless a tab was picked first. Later counts leave the tab alone.
+  // conflict is open, unless a tab was picked first. Later counts leave the tab alone, and a
+  // count a decision overtook (null) keeps Conflicts, where that decision was made.
   const settled = useRef(false);
-  const settle = useCallback((r: ReviewCounts) => {
+  const settle = useCallback((r: ReviewCounts | null) => {
     if (settled.current) return;
     settled.current = true;
-    if (r.total === 0 && (r.proposals ?? 0) > 0) setTab("proposals");
+    if (r && r.total === 0 && (r.proposals ?? 0) > 0) setTab("proposals");
   }, []);
   // A tab that is no longer offered (its probe found nothing, or its access went) hands the
   // page back to Conflicts.
@@ -291,7 +292,7 @@ export function ReviewQueue() {
 
 const CONFLICT_PAGE = 50;
 
-function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts) => void }) {
+function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void }) {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
   const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
@@ -383,7 +384,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts) => void }) {
         .then((r) => {
           if (!live()) return;
           if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
-          onCount(r);
+          onCount(countHere.stale || countHere.taken > 0 ? null : r);
         })
         .catch(() => {
           if (live()) setTotal(null);
