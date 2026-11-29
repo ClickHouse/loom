@@ -65,7 +65,10 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         raise ValidationError("count_only counts every pending proposal; leave `only` empty")
     ch = get_client()
     if input.count_only:
-        return MemoryProposalsOutput(total=await _pending_count(ch, input))
+        return MemoryProposalsOutput(
+            total=await _pending_count(ch, input),
+            policy=await _p.policy_for(input.org, input.namespace, ch=ch),
+        )
     where, params = _pending_filter(input)
     params["cap"] = settings.memory_proposals_scan_cap
     rows = await ch.query_all(

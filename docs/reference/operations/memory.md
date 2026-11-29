@@ -1566,7 +1566,7 @@ List facts on trial (written with memory.set proposed=true) with the graded runs
 | `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals the policy thresholds would decide now (accept or reject); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, newest first. |
-| `count_only` | `bool` | `False` | Answer only `total`, the exact number of pending proposals that match prefix and tags, with no proposal, graded count or policy read; default off. |
+| `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix and tags, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

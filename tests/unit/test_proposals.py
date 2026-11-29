@@ -557,11 +557,11 @@ async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monke
 
     ch = _CountingCH(n=settings.memory_proposals_scan_cap + 500)
 
-    async def no_policy(*args, **kwargs):
-        raise AssertionError("a count reads no policy")
+    async def policy(*args, **kwargs):
+        return pp.ProposalPolicy()
 
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
-    monkeypatch.setattr(p, "policy_for", no_policy)
+    monkeypatch.setattr(p, "policy_for", policy)
     out = await proposals_ops.handle_memory_proposals(
         MemoryProposalsInput(org="o", namespace="n", count_only=True)
     )
@@ -592,6 +592,29 @@ async def test_count_only_counts_what_the_listing_would_list(monkeypatch):
     list_params.pop("cap")
     assert where(count_sql) == where(list_sql) and count_params == list_params
     assert count_params["p"] == "lesson_" and count_params["tags"] == ["deploy"]
+
+
+# The response model's default policy is manual: a count answers the namespace's own.
+async def test_count_only_answers_the_namespace_policy(monkeypatch):
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    auto = pp.ProposalPolicy(mode="auto", min_passes=3, reject_after_fails=2)
+
+    async def policy(org, namespace, **kwargs):
+        assert (org, namespace) == ("o", "n")
+        return auto
+
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: _CountingCH(n=4))
+    monkeypatch.setattr(p, "policy_for", policy)
+    out = await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", count_only=True)
+    )
+    assert out.model_dump(mode="json") == {
+        "proposals": [],
+        "total": 4,
+        "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
+    }
 
 
 async def test_count_only_refuses_a_ready_filter_in_the_handler(monkeypatch):

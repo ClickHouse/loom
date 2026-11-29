@@ -31,8 +31,8 @@ class MemoryProposalsInput(BaseModel):
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
-    # Answer only `total`, the exact number of pending proposals that match prefix and
-    # tags, with no proposal, graded count or policy read; default off.
+    # Answer `total`, the exact number of pending proposals that match prefix and tags,
+    # and the namespace's `policy`, with no proposal or graded count read; default off.
     count_only: bool = False
 
 
