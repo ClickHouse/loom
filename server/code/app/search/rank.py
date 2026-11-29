@@ -24,6 +24,7 @@ from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -47,9 +48,9 @@ async def _rank_units(
 ) -> list[CodeUnit]:
     """Turn the fused rows into units and apply the relevance priors in
     order: provenance, fan-in, fusion signals, kind prior, outcome boost, the personal
-    tie-break, rerank, and last the named definitions' place. Their explanation
-    parts land on `st`."""
-    result, work, constrained, shape = st.result, st.work, st.constrained, st.shape
+    tie-break, rerank, and last the named definitions' place (before the rerank when it
+    is the listwise pick). Their explanation parts land on `st`."""
+    work, constrained, shape = st.work, st.constrained, st.shape
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
     card_rows, concept_rows, hyde_rows = st.card_rows, st.concept_rows, st.hyde_rows
     history_units = st.history_units
@@ -135,21 +136,47 @@ async def _rank_units(
     # request's endpoint: the top 50; the deployment's kind-gated default: its
     # own top) via the rerank service (builtin:openai / builtin:cohere /
     # operator endpoint). Fail-open: any error keeps the fused order. Under a
-    # request budget it is skipped or cut at what is left (rerank.py).
-    ranked, st.reranked = await _rerank_stage(
+    # request budget it is skipped or cut at what is left (rerank.py). The named
+    # definitions take their place with it.
+    ranked = await _rerank_and_place(
         rerank_endpoint,
         query,
         ranked,
-        work,
-        result,
+        held,
+        st,
         prose=not constrained and shape != "symbol",
     )
-
-    # ---- the named definitions, after every stage that orders the ranking: the priors
-    # and the tie-break decide on a score gap, and a definition level with the first
-    # unit has none. One a reranker read is served after the reranker's first unit too.
-    ranked = _place_definitions(ranked, held, st.definition_rows)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
     return ranked
+
+
+async def _rerank_and_place(
+    rerank_endpoint: str,
+    query: str,
+    ranked: list[CodeUnit],
+    held: list[CodeUnit],
+    st: _SearchState,
+    *,
+    prose: bool,
+) -> list[CodeUnit]:
+    """The rerank stage and the named definitions' place. The definitions go in after
+    every stage that orders the ranking: the priors and the tie-break decide on a score
+    gap, and a definition level with the first unit has none; one a reranker read is
+    served after the reranker's first unit too. The listwise pick is the one stage that
+    reads them: they are placed before it, as candidates, and its picks are served ahead
+    of them."""
+    pick = rerank_endpoint == BUILTIN_PICK
+    if pick:
+        ranked = _place_definitions(ranked, held, st.definition_rows)
+    ranked, st.reranked = await _rerank_stage(
+        rerank_endpoint,
+        query,
+        ranked,
+        st.work,
+        st.result,
+        prose=prose,
+        issue=st.shape == "issue",
+    )
+    return ranked if pick else _place_definitions(ranked, held, st.definition_rows)
