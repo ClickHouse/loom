@@ -85,20 +85,12 @@ test("a changed test names its own command; a file no runner takes, a test the c
     line("src/a.py", gone, () => true),
     `Loom tests for src/a.py: pytest tests/gone.py${LINKED}`,
   );
-  // A changed test that another test is named beside is still a test: its command is no check of its own edit.
-  const mixed = {
-    tests: [...own.tests, { test_path: "tests/test_b.py", why: "static_call", run: "pytest tests/test_b.py" }],
-  };
-  assert.equal(
-    line("tests/test_a.py", mixed),
-    "Loom tests for tests/test_a.py: pytest tests/test_a.py tests/test_b.py",
-  );
   // Tests named by path alone give nothing to run, so nothing is said of them.
   const paths = {
     tests: [{ test_path: "src/x/tests/gtest_parts.cpp", why: "static_call", run: "", run_unknown: true }],
   };
   assert.equal(line("src/a.cpp", paths), "Loom tests for src/a.cpp: no known runner: src/x/tests/gtest_parts.cpp");
-  // A caller that has said it once in a tool call leaves it off the call's other lines.
+  // A caller that has said it once in the session leaves it off the session's other lines.
   assert.equal(
     renderAdvice("src/a.py", adviceTests("src/a.py", gone), { note: false }),
     "Loom tests for src/a.py: pytest tests/gone.py",
@@ -1345,6 +1337,7 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-tmp-")));
   const sources = ["a", "b", "d", "f", "j", "k", "m", "n", "old"].map((n) => `src/${n}.py`);
   const tests = ["a", "b", "c", "e", "g", "h", "i", "m", "n"].map((n) => `tests/test_${n}.py`);
+  tests.push("pkg/tests/test_p.py");
   for (const f of [...sources, ...tests]) {
     fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
     fs.writeFileSync(path.join(dir, f), "def f():\n    return 1\n");
@@ -1390,12 +1383,13 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
           obligations: true,
           tests: [
             ...(body.files || [])
-              .filter((f) => f.startsWith("tests/"))
+              .filter((f) => /(?:^|\/)tests\//.test(f))
               .map((f) => ({ test_path: f, why: "changed_test", run: `pytest ${f}` })),
+            // No runner is known for the test of src/m.py.
             ...stem.map((n) => ({
               test_path: `tests/test_${n}.py`,
               why: "test_map",
-              run: `pytest tests/test_${n}.py`,
+              run: n === "m" ? "" : `pytest tests/test_${n}.py`,
             })),
           ],
           unlinked: stem.length ? [{ qualified_name: "m::g" }] : [],
@@ -1465,10 +1459,8 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
       context(edited),
       /^Loom blast radius for src\/b\.py \(edited m::g\): 1 caller in 1 file: m::caller \(c\.py\)\. /,
     );
-    assert.match(
-      context(edited),
-      new RegExp(` Loom tests for src/b\\.py: (?:\\S+ -m )?pytest tests/test_b\\.py${LINKED_RE}$`),
-    );
+    // What the tests are was said on the session's first such line, by the other hook: not again.
+    assert.match(context(edited), / Loom tests for src\/b\.py: (?:\S+ -m )?pytest tests\/test_b\.py$/);
     assert.doesNotMatch(context(edited), /tests reaching it/);
     // The shell hook leaves an edit tool's call to that hook, and the file is asked about once.
     assert.equal(
@@ -1494,14 +1486,25 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
       "Loom tests for src/d.py: the index links no test to m::g",
     );
     assert.equal(await shell("sed -i s/2/3/ src/d.py"), null);
-    // A command that changes two source files says what their tests are once, on its first line.
+    // A session's first line with a command for a source file's tests says what they are, whichever
+    // line of the call it is: not a changed test's line, nor one that names tests by path alone.
+    write("pkg/tests/test_p.py", "def test_g():\n    assert True\n");
     write("src/m.py", "def g():\n    return 2\n");
     write("src/n.py", "def g():\n    return 2\n");
+    const fresh = (command) =>
+      run("loom-test-gate", "PostToolUse", { session_id: "t", tool_name: "Bash", tool_input: { command } });
     assert.match(
-      context(await shell("sed -i s/1/2/ src/m.py src/n.py")),
+      context(await fresh("sed -i s/1/2/ pkg/tests/test_p.py src/m.py src/n.py")),
       new RegExp(
-        `^Loom tests for src/m\\.py: (?:\\S+ -m )?pytest tests/test_m\\.py${LINKED_RE}\nLoom tests for src/n\\.py: (?:\\S+ -m )?pytest tests/test_n\\.py$`,
+        "^Loom tests for pkg/tests/test_p\\.py: (?:\\S+ -m )?pytest pkg/tests/test_p\\.py\n" +
+          "Loom tests for src/m\\.py: no known runner: tests/test_m\\.py\n" +
+          `Loom tests for src/n\\.py: (?:\\S+ -m )?pytest tests/test_n\\.py${LINKED_RE}$`,
       ),
+    );
+    // The session's later source files get their command alone.
+    assert.match(
+      context(await fresh("sed -i s/2/3/ src/a.py")),
+      /^Loom tests for src\/a\.py: (?:\S+ -m )?pytest tests\/test_a\.py$/,
     );
     // After an edit tool that line names no test, so the radius keeps its own count.
     write("src/f.py", "def g():\n    return 2\n");

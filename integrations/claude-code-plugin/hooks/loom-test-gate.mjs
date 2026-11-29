@@ -4,7 +4,7 @@
 // PostToolUse, the default (LOOM_TEST_GATE unset): after a shell command
 // that changed files in a loom-indexed repo, ask `code.test_gate` about each
 // one and attach ONE line per file naming the command of the tests the
-// index links to it and, once per call, saying what those tests are, or
+// index links to it and, once per session, saying what those tests are, or
 // naming the command of the file itself when it is a test, or the changed
 // functions the index links no test to when there is no test to name; once
 // per file and once per test per session. The line rides the tool result, so it

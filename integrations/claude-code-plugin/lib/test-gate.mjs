@@ -3,10 +3,10 @@
 // The gate names the tests a change obliges, from `code.test_gate`. By
 // default it names them when the file is edited: the tool call that changed
 // a file carries one line with the command of the tests the index links to
-// it and, once per call, what those tests are (`LINKED_TESTS`), or the command
-// of the file itself when it is a test, or the changed functions the index
-// links no test to when it has no test to name; once per file per session
-// (`adviceFiles`, `adviceLines`).
+// it and, once per session, what those tests are (`LINKED_TESTS`), or the
+// command of the file itself when it is a test, or the changed functions the
+// index links no test to when it has no test to name; once per file per
+// session (`adviceFiles`, `adviceLines`).
 //
 // At Stop it holds a session that ran no test since its last code change.
 // When the agent is about to stop with uncommitted changes in a
@@ -202,12 +202,12 @@ export function adviceTests(rel, gate, testExists) {
 }
 
 // What the edit-time line says of the tests whose command it gives for a
-// source file. A session told only which tests they are still writes scripts
-// of its own to check behaviour those tests already check. It is the index's
-// view of the tests: nothing here knows what the repository's contributors
-// run, or that the command is theirs. It says nothing of the change either: a
-// test that fails without a fix is often not written yet, so a pass of the
-// existing ones does not show that the fix is right.
+// source file, so that a session need not write a script of its own to check
+// behaviour those tests already check. It is the index's view of the tests:
+// nothing here knows what the repository's contributors run, or that the
+// command is theirs. It says nothing of the change either: a test that fails
+// without a fix is often not written yet, so a pass of the existing ones does
+// not show that the fix is right.
 const LINKED_TESTS =
   "the index links these existing tests to this file; behaviour they cover needs no separate script.";
 
@@ -520,10 +520,11 @@ function newest(map, max = 300) {
 
 /** Adds `keys` to the session's test-advice map `field` (`seen`: files asked
  *  about; `retried`: files to ask about once more; `named`: tests a line
- *  named). The state is read and written here
- *  with nothing between, not locked: two hooks of one session that write in
- *  the same instant (parallel tool calls) keep one's entries, and the other's
- *  file is then asked about twice or its test named twice. */
+ *  named; `noted`: `linked`, once a line has carried `LINKED_TESTS`). The
+ *  state is read and written here with nothing between, not locked: two hooks
+ *  of one session that write in the same instant (parallel tool calls) keep
+ *  one's entries, and the other's file is then asked about twice, its test
+ *  named twice or the sentence said twice. */
 function remember(sessionId, field, keys) {
   const state = readSessionState("testadvice", sessionId);
   const map = { ...state[field] };
@@ -544,7 +545,7 @@ function remember(sessionId, field, keys) {
  * named once per session: the test file a session edits after the source
  * file it tests adds no second line with the same command. A test the call's
  * own command runs is not named (`runsHere`): the line would arrive on the
- * result of that run. `LINKED_TESTS` ends the first line of the call that
+ * result of that run. `LINKED_TESTS` ends the first line of the session that
  * gives a source file's tests a command, and no later one: the sentence is
  * the same for each. Only the diff's paths, hunk ranges and function names
  * are sent (`diffHeaders`).
@@ -591,16 +592,14 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
   let python;
   const lines = [];
   const printed = [];
-  let noted = false;
+  let noted = Boolean(state.noted);
   for (const [i, [rel]] of asked.entries()) {
     const tests = adviceTests(rel, gates[i], testExists);
     const fresh = tests.filter((t) => !named[t.test_path] && !(t.run && runsHere(command, String(t.run))));
     if (python === undefined && fresh.some((t) => isPytest(t.run))) python = checkoutPython(root);
     // Definitions are named only for a file with no test to run in this checkout.
     const unlinked = tests.length ? "" : unlinkedNames(gates[i]).list;
-    // A changed test whose own command an earlier line named is still a test.
-    const note = !noted && !tests.some((t) => String(t.test_path) === rel);
-    const text = renderAdvice(rel, fresh, { python, unlinked, note });
+    const text = renderAdvice(rel, fresh, { python, unlinked, note: !noted });
     if (!text) continue;
     noted ||= text.endsWith(LINKED_TESTS);
     // A test folded into "(+N more)" was not shown, so its own change still names it.
@@ -611,6 +610,7 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
     lines.push({ rel, text, tests: fresh.length });
   }
   if (printed.length) remember(payload.session_id, "named", printed);
+  if (noted && !state.noted) remember(payload.session_id, "noted", ["linked"]);
   return lines;
 }
 

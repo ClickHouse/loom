@@ -497,7 +497,8 @@ session changes that file, and only when the command names the file's path, the 
 differs from `HEAD`, it was written after the session began, and there is something to
 name: a test the index links to it and the checkout has, the file itself when it is a
 test, or, with no such test, the changed functions the index links no test to. One
-sentence after the first source file's command says what the named tests are. It
+sentence after the session's first command for a source file's tests says what the
+named tests are. It
 stays quiet for a file whose tests an earlier line named or the command itself ran, a
 comment-only change, an untracked file, a file already asked about in the session, an
 unavailable index or a request that failed twice, and always with `LOOM_TEST_GATE=block`
@@ -638,7 +639,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit)             | `loom-file-context.mjs`     | the same block before an edit of a file not shown yet in this agent context, or shown more than 30 min ago                                                                                                                                                                                                                                                                                                                                                     | `LOOM_FILE_CONTEXT=off`                                                                                                            |
 | PostToolUse (Loom tools)                                      | `loom-mentor-hint.mjs`      | lifts a result's `hint` into context, once per hint code per session                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_MENTOR_HINTS=off`                                                                                                            |
 | PostToolUse (Edit, Write, MultiEdit)                          | `loom-blast-radius.mjs`     | one line from `code.impact`: callers, tests reaching the change, co-change files not yet touched; on a file's first edit, the test gate's line beside it in place of the tests                                                                                                                                                                                                                                                                                 | `LOOM_BLAST_RADIUS=off`                                                                                                            |
-| PostToolUse (Bash, PowerShell)                                | `loom-test-gate.mjs`        | one line per file the command changed, naming the command of the file's tests and, once per call, what those tests are, or the changed functions the index links no test to (`code.test_gate`); once per file and per test per session, on the tool result ([the test gate](#the-test-gate))                                                                                                                                                                   | `LOOM_TEST_GATE=off`                                                                                                               |
+| PostToolUse (Bash, PowerShell)                                | `loom-test-gate.mjs`        | one line per file the command changed, naming the command of the file's tests and, once per session, what those tests are, or the changed functions the index links no test to (`code.test_gate`); once per file and per test per session, on the tool result ([the test gate](#the-test-gate))                                                                                                                                                                | `LOOM_TEST_GATE=off`                                                                                                               |
 | UserPromptSubmit                                              | `loom-record.mjs`           | the prompt's one process: runs `loom-prompt-pack` and `loom-prompt-recall` in the hook and prints their context as one answer, writes the run's begin to the session's run state, and hands the prompt's recording scripts (`loom-run`, the namespace audit) to a detached process                                                                                                                                                                             | each script's own                                                                                                                  |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | `loom-record.mjs`           | the event's one process: runs the scripts the session waits for in the hook (the PostToolUse rows above, each for its tools, and the three Stop gates below) and prints their answers as one, and runs the event's recording scripts (the other rows for those events) in one process: detached after a tool call and at Stop, so the session does not wait for their requests, and in the hook itself at SessionEnd and before a compaction                   | each script's own                                                                                                                  |
 | PostToolUse, PostToolUseFailure (any tool)                    | `loom-capture.mjs`          | one episodic observation per tool call (`observe.record`); a failed call is typed `error`                                                                                                                                                                                                                                                                                                                                                                      | none                                                                                                                               |
@@ -777,7 +778,7 @@ an indexed checkout, the tool call that first changes a file comes back with one
 line when Loom has a test to name for it:
 
 ```text
-Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.py — the index links these existing tests to this file; behaviour they cover needs no separate script.
+Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.py
 ```
 
 - **What it names.** For a source file, the tests `code.test_gate` links to it through
@@ -785,15 +786,15 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
   For a test file, the file itself. A test is given as one command where the harness is
   known (`LOOM_CODE_TEST_GATE_RUN_TEMPLATES` on the server adds yours) and by path where
   it is not. For pytest the line names the checkout's interpreter without starting it.
-- **What the tests are.** After the command of a source file's tests the line says that
-  the index links these existing tests to the file, and that behaviour they cover needs
-  no separate script. An agent that is told only which tests exist often still writes
-  scripts of its own to check what those tests already check. The sentence is the
-  index's view, in the same words every time, so a tool call that changes several files
-  carries it once, on the first such line. It does not say that the command is the one
-  your contributors run, and it makes no claim about your change: the test that fails
-  without a fix is often not written yet, so a pass of the existing tests does not show
-  that the fix is right. A changed test file's line, a line that names tests by path
+- **What the tests are.** After the command of a source file's tests the line ends
+  `— the index links these existing tests to this file; behaviour they cover needs no separate script.`
+  The sentence is there so that an agent need not write a script of its own to check
+  what those tests already check. It is the index's view, in the same words every time,
+  so a session reads it once, on the first line that gives a source file's tests a
+  command. It does not say that the command is the one your contributors run, and it
+  makes no claim about your change: the test that fails without a fix is often not
+  written yet, so a pass of the existing tests does not show that the fix is right. A
+  later source file's line, a changed test file's line, a line that names tests by path
   alone and a line with no test carry no such sentence.
 - **With no test to name.** A source file with no such test in the checkout gets the
   changed functions in place of a command: `the index links no test to Router::match`.
