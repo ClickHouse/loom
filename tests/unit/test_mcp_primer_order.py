@@ -13,6 +13,7 @@ import pytest
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.settings import settings
 from server.transport import mcp_primer, mcp_tools
+from server.transport.mcp_schemas import set_tool_loading
 
 PROFILE = "<section label='persona'>" + "be terse. " * 600 + "</section>"
 NAMESPACE = "agent-a-long-default-namespace-name"
@@ -199,6 +200,50 @@ def test_a_plugin_connection_in_one_mode_gets_that_planes_sentence(
     # only a mode that lists a memory or tracker call is told to name its namespace
     assert "pass `namespace` (`code-a`, `mem-b`)" in texts["plugin-memory"]
     assert "namespace" not in texts["plugin-code"]
+
+
+def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plugin's headers helper sends `X-Loom-Tool-Loading: on-demand` from a checkout
+    whose instruction file names no Loom call. The listing then marks no schema to load
+    upfront, and the paragraph has no sentence about the code tools: the memory sentence
+    alone, and nothing in code mode. Another profile reads no such header, and a
+    deployment's explicit list still loads its tools and has them named."""
+
+    def said(profile: str | None, toolset: str = "coding") -> tuple[str, set[str]]:
+        text = asyncio.run(
+            mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+        )
+        tools = asyncio.run(mcp_tools._tools_descriptor(schema_profile=profile, toolset=toolset))
+        upfront = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
+        return _split(text)[0].strip(), upfront
+
+    monkeypatch.setattr(settings, "mcp_always_load_tools", "auto")
+    before = {profile: said(profile) for profile in ("plugin", "plugin-code", "plugin-memory")}
+    others = {profile: said(profile) for profile in (None, "compact", "full")}
+    try:
+        for header in ("on-demand", " On-Demand "):
+            set_tool_loading(header)
+            both, upfront = said("plugin")
+            assert not upfront
+            assert both == before["plugin-memory"][0] and "loom_code" not in both
+            assert said("plugin-code") == ("", set())
+            assert said("plugin-memory") == before["plugin-memory"]
+            # a profile whose instructions name its upfront tools keeps both
+            assert {profile: said(profile) for profile in others} == others
+        # the deployment's own list is loaded, and named, whatever the client asks
+        monkeypatch.setattr(settings, "mcp_always_load_tools", "code.search,code.symbol")
+        text, upfront = said("plugin-code")
+        assert upfront == {"loom_code_search", "loom_code_symbol"}
+        assert text.startswith("Use `loom_code_symbol` or `loom_code_search` first")
+        monkeypatch.setattr(settings, "mcp_always_load_tools", "auto")
+        # any other value is no ask
+        for header in ("eager", "", None):
+            set_tool_loading(header)
+            assert {profile: said(profile) for profile in before} == before, header
+    finally:
+        set_tool_loading(None)
 
 
 def test_a_plugin_connection_in_code_mode_carries_no_profile(wired_caller: list[Any]) -> None:

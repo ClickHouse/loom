@@ -10,7 +10,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
-import { checkoutScope, entryMode, headersFor, hookToken, projectDir } from "../bin/loom-mcp-headers.mjs";
+import {
+  checkoutScope,
+  entryMode,
+  headersFor,
+  hookToken,
+  loadingHeader,
+  projectDir,
+} from "../bin/loom-mcp-headers.mjs";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { cachePathFor, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -168,6 +176,56 @@ test("the helper names the project directory in its URL's fragment, not the chec
   // a URL without a fragment (the Codex entry): the checkout the helper runs in
   const codex = { LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: "http://h/mcp?toolset=coding" };
   assert.equal(run(codex, box).parsed["X-Loom-Code-Scope"], "clickhouse/code-plugin");
+});
+
+test("the plugin's entry asks for its tool schemas on demand in a project whose instruction file holds no Loom block", () => {
+  const ON_DEMAND = { "X-Loom-Tool-Loading": "on-demand" };
+  const plugin = (dir, mode = "both") => ({
+    CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
+  });
+  const repo = gitRepo();
+  const sub = path.join(repo, "src");
+  fs.mkdirSync(sub);
+  // No instruction file, and one without the block: nothing there asks for a Loom call.
+  assert.deepEqual(loadingHeader(repo, plugin(repo)), ON_DEMAND);
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Project\n");
+  assert.deepEqual(loadingHeader(repo, plugin(repo, "code")), ON_DEMAND);
+  // The file is the checkout's, whichever of its folders the session opened.
+  assert.deepEqual(loadingHeader(sub, plugin(sub)), ON_DEMAND);
+  // With the block, as setup writes it or as an older plugin wrote it, the schemas stay loaded up front.
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), `# Project\n\n${instructionBlock()}\n`);
+  assert.deepEqual(loadingHeader(repo, plugin(repo)), {});
+  assert.deepEqual(loadingHeader(sub, plugin(sub)), {});
+  const older = instructionBlock().replace("first code lookup", "first lookup");
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), `${older}\n`);
+  assert.deepEqual(loadingHeader(repo, plugin(repo)), {});
+  // A block in the AGENTS.md that CLAUDE.md imports counts, and one it does not import does not.
+  fs.writeFileSync(path.join(repo, "AGENTS.md"), `${instructionBlock()}\n`);
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Project\n");
+  assert.deepEqual(loadingHeader(repo, plugin(repo)), ON_DEMAND);
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "@AGENTS.md\n");
+  assert.deepEqual(loadingHeader(repo, plugin(repo)), {});
+  // Outside a checkout the directory's own file is read.
+  const { cwd: bare } = sandbox();
+  assert.deepEqual(loadingHeader(bare, plugin(bare)), ON_DEMAND);
+  fs.writeFileSync(path.join(bare, "CLAUDE.md"), `${instructionBlock()}\n`);
+  assert.deepEqual(loadingHeader(bare, plugin(bare)), {});
+  // Only the plugin's own entry is asked: another profile's listing reads no such header, and an
+  // unsubstituted or empty fragment names no project.
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Project\n");
+  fs.rmSync(path.join(repo, "AGENTS.md"));
+  assert.deepEqual(loadingHeader(repo, { CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${repo}` }), {});
+  assert.deepEqual(
+    loadingHeader(repo, { CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?schema_profile=compact#${repo}` }),
+    {},
+  );
+  assert.deepEqual(loadingHeader(repo, {}), {});
+  for (const dir of ["", "${CLAUDE_PROJECT_DIR}"]) assert.deepEqual(loadingHeader(dir, plugin(dir)), {}, dir);
+  // The helper, run as Claude Code runs it, sends the header beside the bearer.
+  assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off", ...plugin(repo) }).parsed, {
+    Authorization: "Bearer env.tok",
+    ...ON_DEMAND,
+  });
 });
 
 test("projectDir: the fragment as it is, whatever the path holds", () => {

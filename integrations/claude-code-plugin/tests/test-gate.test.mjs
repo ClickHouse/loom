@@ -552,7 +552,14 @@ test("checkoutPython runs no pytest.py planted in the checkout", () => {
 import http from "node:http";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { declinesTests, lastCodeChange, newestChange, runAnswered, testedSince } from "../lib/test-gate.mjs";
+import {
+  declinesTests,
+  lastCodeChange,
+  newestChange,
+  runAnswered,
+  runnerMissing,
+  testedSince,
+} from "../lib/test-gate.mjs";
 import { cachedUnindexed, cachePathFor } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -981,6 +988,18 @@ test("any test run that finished since the change counts, whatever it ran and ho
     "pip install -e . \\\n  && pytest",
     // A line continuation joins the run to its tool.
     "make \\\n  test",
+    // A repository's own runner, started as a script or called from an inline one.
+    "python runtests.py app.test_writer --parallel=1 2>&1 | tail -15",
+    "cd /repo/tests && python runtests.py app schema 2>&1 | grep -E 'OK|FAIL'",
+    "python -W ignore tests/runtests.py app.test_writer",
+    "python3.11 /repo/tests/run_tests.py -k writer",
+    "./runtests.py app_views",
+    "tests/runtests.py app_views",
+    "bash run-tests.sh",
+    "bin/test pkg/solvers",
+    "python bin/test pkg/core",
+    "python -c \"import pkg; pkg.test('pkg/solvers/tests/test_core.py')\" 2>&1 | tail -10",
+    'python -c "\nimport pkg\npkg.test()\n"',
   ]) {
     assert.equal(testedSince(bash(command, FAILED), since), true, command);
     assert.equal(testedSince(call("PowerShell", { command }), since), true, command);
@@ -1040,6 +1059,15 @@ test("any test run that finished since the change counts, whatever it ran and ho
     "make install test",
     "make ci test",
     "mvn clean install test",
+    // A command that reads a runner script, or names one in an argument, starts none.
+    "head -60 /repo/tests/runtests.py",
+    "grep -n parallel tests/runtests.py",
+    "git log -1 -- tests/runtests.py",
+    "sed -n 1,20p bin/test",
+    "ls bin/test",
+    "python scripts/myruntests_helper.py",
+    "python -c \"print(open('tests/runtests.py').read())\"",
+    "python -c \"import re; print(re.compile('a').match('a'))\"",
   ]) {
     assert.equal(testedSince(bash(command, ""), since), false, command);
   }
@@ -1098,7 +1126,55 @@ test("a tool and its argument are read up to 256 characters apart, and a long li
   const before = process.cpuUsage();
   assert.equal(ran(`x install ${"make test ".repeat(2000)}`), true);
   assert.equal(ran(`${" npm".repeat(44)} rm${" tests".repeat(18)}`.repeat(70)), false);
+  // A repository's own runner is looked for behind each interpreter and inside each inline script.
+  assert.equal(ran("python -x ".repeat(2000)), false);
+  assert.equal(ran(`python -c "${"a.b(".repeat(5000)}"`), false);
+  assert.equal(ran("python -c x ".repeat(1700)), false);
   assert.ok(process.cpuUsage(before).user < 2e6);
+});
+
+test("a session whose every runner was answered as not installed has no runner to start", () => {
+  const PYTEST = "cd /work && python -m pytest tests/test_a.py -x 2>&1 | tail -30";
+  for (const [command, answer] of [
+    [PYTEST, ".venv/bin/python: No module named pytest"],
+    ["pytest tests -q", "bash: pytest: command not found"],
+    ["pytest tests -q", "/bin/sh: 1: pytest: not found"],
+    ["tox -e py", "zsh: command not found: tox"],
+    ["env X=1 pytest", "env: pytest: No such file or directory"],
+    ["npm test", "sh: 1: npm: not found"],
+  ]) {
+    assert.equal(runnerMissing(bash(command, answer)), true, answer);
+  }
+  for (const [command, answer] of [
+    ["pytest tests -q", PASSED],
+    // A runner that started and failed on the code under test is there.
+    ["pytest tests -q", "E   ModuleNotFoundError: No module named 'flask'\n1 error in 0.10s"],
+    ["pytest tests -q", "ModuleNotFoundError: No module named 'pytest_cov'"],
+    // A script started from the wrong directory is not a missing runner.
+    ["python runtests.py x", "python: can't open file 'runtests.py': [Errno 2] No such file or directory"],
+    // A long answer is a run's output, whatever line it holds.
+    ["pytest tests -q", `${"x".repeat(2100)}\nbash: pytest: command not found`],
+    // A command that starts no runner says nothing about one.
+    ["git diff", "bash: pytest: command not found"],
+  ]) {
+    assert.equal(runnerMissing(bash(command, answer)), false, answer);
+  }
+  const missing = bash(PYTEST, ".venv/bin/python: No module named pytest");
+  // One runner that started, before or after, is a runner the session has.
+  assert.equal(runnerMissing([...missing, ...bash("python tests/runtests.py x", "Ran 3 tests\n\nOK")]), false);
+  assert.equal(runnerMissing([...bash(SUITE, FAILED), ...missing]), false);
+  // A run with no result yet may have started; a sidechain's answer is not the session's.
+  assert.equal(runnerMissing([...missing, bash("pytest tests", "")[0]]), false);
+  assert.equal(runnerMissing(bash(PYTEST, "python: No module named pytest", { isSidechain: true })), false);
+  assert.equal(runnerMissing([]), false);
+  // A Codex rollout's shell call is read by its output row.
+  const item = (payload) => ({ type: "response_item", timestamp: new Date(1e12).toISOString(), payload });
+  const rollout = (output) => [
+    item({ type: "function_call", name: "shell", call_id: "c1", arguments: '{"command":["pytest","tests","-q"]}' }),
+    item({ type: "function_call_output", call_id: "c1", output }),
+  ];
+  assert.equal(runnerMissing(rollout("bash: pytest: command not found")), true);
+  assert.equal(runnerMissing(rollout("3 passed in 0.10s")), false);
 });
 
 test("the last code change is the most recently written code file that can be read", () => {
@@ -1172,6 +1248,7 @@ test("the hook holds the stop of a session that ran no test since its last code 
   }
   fs.appendFileSync(path.join(dir, "src/a.py"), "def g():\n    return 2\n");
   const ranBefore = bash(SUITE, PASSED);
+  const missingBefore = bash("python -m pytest tests/test_a.py -q", ".venv/bin/python: No module named pytest");
   const change = call("Edit", { file_path: path.join(dir, "src/a.py") }, "updated");
   // The change is as old as the session's first row, until something rewrites a file.
   const touch = (file, when) => fs.utimesSync(path.join(dir, file), when, when);
@@ -1235,7 +1312,20 @@ test("the hook holds the stop of a session that ran no test since its last code 
       return edited;
     };
     assert.equal(await stop("d-doc-after-run", [...ran, later("docs/guide.md")], ""), "");
-    assert.equal(requests.length, asked, "a stop that passes on a test run asks the server nothing");
+    // So does a run of the repository's own runner.
+    const own = bash("python tests/runtests.py app.test_writer 2>&1 | tail -20", "Ran 46 tests in 0.151s\n\nOK");
+    assert.equal(await stop("d-own-runner", [change, own], ""), "");
+    // A session whose only runner was answered as not installed, here before the change, has nothing to run.
+    assert.equal(await stop("d-no-runner", [missingBefore, change], ""), "");
+    assert.equal(
+      requests.length,
+      asked,
+      "a stop that passes on a test run, or with no runner, asks the server nothing",
+    );
+    // One runner that started is a runner to run again.
+    assert.match(await stop("d-one-started", [ranBefore, missingBefore, change], ""), /"decision":"block"/);
+    // LOOM_TEST_GATE=block reads no missing runner: it passes only on a whole pytest run of the named tests.
+    assert.match(await stop("b-no-runner", [missingBefore, change]), /"decision":"block"/);
     // A second code file written after the run is: the run saw the first one only.
     assert.match(await stop("d-run-between", [...ran, later("src/b.py")], ""), /"decision":"block"/);
     execFileSync("git", ["checkout", "-q", "--", "src/b.py", "docs/guide.md"], { cwd: dir });

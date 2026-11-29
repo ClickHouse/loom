@@ -665,16 +665,49 @@ const FETCHED = String.raw`\s(?:(?:un)?install|add|i|ci|get|remove|rm|update|upg
 // build -x test`), and `test.skip`, Maven's property (`mvn package
 // -Dmaven.test.skip=true`).
 const LEFT_OUT = String.raw`\s-x\s+\S*`;
+const PROGRAMS = String.raw`py\.?test|unittest|tox|nox|jest|vitest|mocha|nextest|rspec|phpunit|ctest|clickhouse-test`;
+const TOOLS = String.raw`go|cargo|npm|pnpm|yarn|bun|deno|make|mvn|gradle|gradlew|dotnet|swift|bazel|mix|rake|node`;
 const RUNNER = new RegExp(
-  String.raw`(?<![\w.-])(?:(?<!import\s)(?:py\.?test|unittest|tox|nox|jest|vitest|mocha|nextest|rspec|phpunit|ctest|clickhouse-test)(?![\w.-])(?<!${FETCHED})` +
-    String.raw`|(?:go|cargo|npm|pnpm|yarn|bun|deno|make|mvn|gradle|gradlew|dotnet|swift|bazel|mix|rake|node)\s${SPAN}(?<![A-Za-z])tests?(?![a-z]|\.skip)(?<!${FETCHED}|${LEFT_OUT})` +
+  String.raw`(?<![\w.-])(?:(?<!import\s)(?:${PROGRAMS})(?![\w.-])(?<!${FETCHED})` +
+    String.raw`|(?:${TOOLS})\s${SPAN}(?<![A-Za-z])tests?(?![a-z]|\.skip)(?<!${FETCHED}|${LEFT_OUT})` +
     String.raw`|(?:make|npm|pnpm|yarn|bun|rake)\s${SPAN}(?<=\s)test[a-z](?<!${FETCHED})` +
     String.raw`|gradlew?\s${SPAN}[a-z]Test(?![A-Za-z])(?<!${LEFT_OUT}))`,
 );
 
-/** True when `command` starts a test runner (`RUNNER`), read as the shell
- *  reads it: a backslash at a line's end joins the next line to it. */
-const startsRunner = (command) => RUNNER.test(command.replace(/\\\n/g, ""));
+// A repository's own runner, started and not read: a script named `runtests`,
+// `run_tests` or `run-tests`, or `bin/test`, as the command's first word or
+// handed to an interpreter after at most eight flags (`python
+// tests/runtests.py app.tests`, `python -W ignore tests/runtests.py`,
+// `./runtests.py`, `bin/test pkg/core`), and a package's own test function
+// called from an inline script (`python -c "import pkg;
+// pkg.test('pkg/core')"`). `head tests/runtests.py` starts nothing. The
+// script's path is read 256 characters deep and the inline script 600, so a
+// long line costs time in proportion to its length.
+const STARTED = String.raw`(?:(?:^|[;&|(])\s*|(?<![\w./-])(?:python[\d.]*|sh|bash)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,8})`;
+const OWN_RUNNER = new RegExp(
+  String.raw`${STARTED}(?:[\w./-]{0,256}\/)?(?:run[_-]?tests?(?:\.\w+)?|bin\/test)(?=\s|$)` +
+    String.raw`|(?<![\w./-])python[\d.]*\s+-c\s[\s\S]{0,600}?(?<![\w.])[A-Za-z_]\w*\.test\(`,
+  "m",
+);
+
+/** True when `command` starts a test runner (`RUNNER`, `OWN_RUNNER`), read as
+ *  the shell reads it: a backslash at a line's end joins the next line to it. */
+const startsRunner = (command) => {
+  const text = command.replace(/\\\n/g, "");
+  return RUNNER.test(text) || OWN_RUNNER.test(text);
+};
+
+// What a shell or Python answers when the runner a command names is not
+// installed: `.venv/bin/python: No module named pytest`, `bash: pytest:
+// command not found`, `sh: 1: tox: not found`, `zsh: command not found: jest`,
+// `env: pytest: No such file or directory`. A runner that started prints more
+// than this, so a longer answer is no such answer.
+const MISSING = new RegExp(
+  String.raw`No module named ['"]?(?:${PROGRAMS})(?![\w.-])` +
+    String.raw`|(?<![\w./-])(?:${PROGRAMS}|${TOOLS}): (?:(?:command )?not found|No such file or directory)` +
+    String.raw`|command not found: (?:${PROGRAMS}|${TOOLS})(?![\w.-])`,
+);
+const MISSING_MAX_CHARS = 2000;
 
 /** True for the name of a Codex rollout's shell tool, under any of the names
  *  `normalizeToolName` folds onto Bash. */
@@ -703,13 +736,41 @@ function rolloutCommand(call) {
  * pop in a later command rewrites the changed files after the run.
  */
 export function testedSince(objs, since) {
+  const { runs, done } = runnerCalls(objs);
+  return runs.some((id) => !(done.get(id)?.at < since));
+}
+
+/**
+ * True when the session's environment has no test runner it could start: the
+ * transcript holds a shell command that starts a runner, and every such
+ * command was answered that the runner is not installed (`MISSING`). A run
+ * with no result, or with any other answer, started. Holding the stop would
+ * ask for a run the session has already seen refused.
+ */
+export function runnerMissing(objs) {
+  const { runs, done } = runnerCalls(objs);
+  return (
+    runs.length > 0 &&
+    runs.every((id) => {
+      if (!done.has(id)) return false;
+      const text = contentText(done.get(id).content);
+      return text.length <= MISSING_MAX_CHARS && MISSING.test(text);
+    })
+  );
+}
+
+/** The shell commands of a transcript that start a test runner, by call id
+ *  (`runs`), and each call's result as `{ at, content }` (`done`): the time
+ *  of its result row in epoch ms and what it printed. Claude Code rows and
+ *  Codex rollout calls, sidechains skipped. */
+function runnerCalls(objs) {
   const done = new Map();
   const runs = [];
   for (const o of objs || []) {
     const at = Date.parse((o && o.timestamp) || "");
     if (o?.type === "response_item") {
       const call = o.payload || {};
-      if (/_output$/.test(call.type)) done.set(call.call_id, at);
+      if (/_output$/.test(call.type)) done.set(call.call_id, { at, content: call.output });
       else if (rolloutShell(call.name) && startsRunner(rolloutCommand(call))) {
         runs.push(call.call_id);
       }
@@ -717,7 +778,7 @@ export function testedSince(objs, since) {
     }
     const content = o && !o.isSidechain && o.message && o.message.content;
     for (const b of Array.isArray(content) ? content : []) {
-      if (o.type === "user" && b?.type === "tool_result") done.set(b.tool_use_id, at);
+      if (o.type === "user" && b?.type === "tool_result") done.set(b.tool_use_id, { at, content: b.content });
       else if (
         o.type === "assistant" &&
         b?.type === "tool_use" &&
@@ -728,7 +789,7 @@ export function testedSince(objs, since) {
       }
     }
   }
-  return runs.some((id) => !(done.get(id) < since));
+  return { runs, done };
 }
 
 // Documentation and prose by name: a test run answers no change to one. A
