@@ -460,7 +460,9 @@ entry that would answer 403.
 The Admin button shows the Review queue's count while its drawer is closed. That count is the
 review items waiting: open conflicts plus pending proposals, both from the one
 `conflicts.list` count the badge reads (`count_only` answers `total` and `proposals`). A
-decision in the Proposals tab reads the count again at once. When the queue's own count finds
+decision in the Proposals tab reads the count again at once, counted fresh rather than from a
+replica's minute-long cache, which only the replica that took the decision drops. The minute's
+polls read the cache. When the queue's own count finds
 proposals waiting and no open conflict, the queue opens on Proposals. Usage warns when the
 namespace is over its 24-hour cap, Agents counts clients new in the last 24 hours. The header
 carries a task bell (triage and blocked-on-person items) and a pending-approvals bell (grant

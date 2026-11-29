@@ -213,7 +213,7 @@ describe("Sidebar admin drawer", () => {
     render(<Sidebar />);
     await painted();
     expect(countReview).toHaveBeenCalledTimes(1);
-    expect(countReview).toHaveBeenCalledWith({ org: "dev", namespace: "team-a" });
+    expect(countReview).toHaveBeenCalledWith({ org: "dev", namespace: "team-a" }, { fresh: false });
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("5");
   });
 
@@ -253,6 +253,7 @@ describe("Sidebar admin drawer", () => {
     act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
     await painted();
     expect(countReview).toHaveBeenCalledTimes(2);
+    expect(countReview).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-a" }, { fresh: true });
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("1");
     await act(async () => before({ total: 0, proposals: 2 }));
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("1");
@@ -277,8 +278,34 @@ describe("Sidebar admin drawer", () => {
     act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
     await painted();
     expect(countReview).toHaveBeenCalledTimes(3);
-    expect(countReview).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b" });
+    expect(countReview).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b" }, { fresh: true });
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
+  });
+
+  // A decision drops only the deciding replica's cached count: the read it starts counts
+  // fresh, and the minute's polls after it read the cache again.
+  it("counts fresh after a decision and from the cache on the minute's polls", async () => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      sessionStorage.clear();
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      useStore.setState({ view: "admin:health" });
+      render(<Sidebar />);
+      await painted();
+      act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
+      await painted();
+      const [minute] = intervals.mock.calls.filter(([, ms]) => ms === 60_000).pop() ?? [];
+      act(() => (minute as () => void)());
+      await painted();
+      const id = { org: "dev", namespace: "team-a" };
+      expect(vi.mocked(countReview).mock.calls).toEqual([
+        [id, { fresh: false }],
+        [id, { fresh: true }],
+        [id, { fresh: false }],
+      ]);
+    } finally {
+      intervals.mockRestore();
+    }
   });
 
   // Closed, the Admin button carries the queue's count and says what it counts.
@@ -392,7 +419,7 @@ describe("the admin list on every width", () => {
     act(() => useStore.setState({ identity: { org: "other", namespace: "team-a", agent: "loom-ui" } }));
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
-    expect(countReview).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" });
+    expect(countReview).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, { fresh: false });
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 

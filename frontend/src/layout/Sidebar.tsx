@@ -178,20 +178,16 @@ export function adminItems(
     return item;
   });
   if (!isMemoryNamespace(namespace, mine)) return items;
-  return [reviewItem(badges), ...items];
-}
-
-/** The Review queue entry. Its count is the review items waiting: open conflicts plus
- *  pending proposals. */
-function reviewItem(badges: AdminBadges | null): NavItem {
   const conflicts = badges?.conflicts;
-  return {
+  // The Review queue counts the review items waiting: open conflicts plus pending proposals.
+  const review: NavItem = {
     id: "admin:review_queue",
     label: "Review queue",
     // Open conflicts warn; otherwise the entry shows the Auto-resolved tab's icon.
     icon: conflicts ? "warning" : "flash",
-    badge: (conflicts ?? 0) + (badges?.proposals ?? 0) || undefined,
+    badge: (conflicts ?? 0) + (badges?.proposals ?? 0),
   };
+  return [review, ...items];
 }
 
 export function Sidebar() {
@@ -211,6 +207,7 @@ export function Sidebar() {
   // A Review queue decision reads the badges again for the namespace shown now, and drops
   // an answer still in flight from before it.
   const decisions = useStore((s) => s.reviewDecisions);
+  const decisionsCounted = useRef(decisions);
   const agentsTick = useRef(0);
 
   const whoami = useStore((s) => s.whoami);
@@ -257,8 +254,12 @@ export function Sidebar() {
       if (canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
-          // on a large namespace). The same read counts the pending proposals.
-          countReview({ org: identity.org, namespace: identity.namespace })
+          // on a large namespace). The same read counts the pending proposals. A decision drops
+          // only its own replica's cache, so the first read after one counts fresh.
+          countReview(
+            { org: identity.org, namespace: identity.namespace },
+            { fresh: decisionsCounted.current !== (decisionsCounted.current = decisions) },
+          )
             .then((r) => {
               next.conflicts = r.total ?? 0;
               next.proposals = r.proposals;

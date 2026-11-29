@@ -1039,15 +1039,15 @@ export async function listConflicts(
 
 /** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
  *  pending (absent from a server that does not count them). `fresh` counts now instead of
- *  answering from the replica's minute-long cache (the review queue; the sidebar badge takes
- *  the cache). */
+ *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
+ *  after a decision; its minute polls take the cache). */
 export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
 ): Promise<ReviewCounts> {
   return post(
     "/v1/conflicts.list",
-    { org: id.org, namespace: id.namespace, count_only: true, ...(opts.fresh ? { fresh: true } : {}) },
+    { org: id.org, namespace: id.namespace, count_only: true, fresh: opts.fresh },
     opts.signal,
   );
 }
