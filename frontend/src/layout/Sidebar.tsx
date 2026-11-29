@@ -258,7 +258,7 @@ export function Sidebar() {
           // only its own replica's cache, so the first read after one counts fresh.
           countReview(
             { org: identity.org, namespace: identity.namespace },
-            { fresh: decisionsCounted.current !== (decisionsCounted.current = decisions) },
+            { fresh: decisionsCounted.current !== decisions },
           )
             .then((r) => {
               next.conflicts = r.total ?? 0;
@@ -316,6 +316,8 @@ export function Sidebar() {
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
       if (cancelled) return;
+      // Counted once its answer is shown: a read cut off by a re-run leaves the next one fresh.
+      decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });
       writeSession(badgeKey, next);
     };

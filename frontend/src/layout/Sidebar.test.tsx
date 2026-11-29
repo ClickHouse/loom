@@ -308,6 +308,28 @@ describe("Sidebar admin drawer", () => {
     }
   });
 
+  // A fresh read cut off by a re-run never shows its answer, so the next read counts fresh.
+  it("counts fresh again when the read after a decision is cut off", async () => {
+    sessionStorage.clear();
+    let cutOff: (r: ReviewCounts) => void = () => {};
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    render(<Sidebar />);
+    await painted();
+    vi.mocked(countReview).mockReturnValueOnce(new Promise<ReviewCounts>((r) => (cutOff = r)));
+    act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
+    await painted();
+    act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
+    await painted();
+    await act(async () => cutOff({ total: 0, proposals: 0 }));
+    const id = { org: "dev", namespace: "team-a" };
+    expect(vi.mocked(countReview).mock.calls).toEqual([
+      [id, { fresh: false }],
+      [id, { fresh: true }],
+      [id, { fresh: true }],
+    ]);
+  });
+
   // Closed, the Admin button carries the queue's count and says what it counts.
   it("names the review count on the closed Admin button", async () => {
     sessionStorage.clear();
