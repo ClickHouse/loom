@@ -78,7 +78,7 @@ const headers = [
     <Text size="sm" color="muted">No domains reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">The directory groups published activity by namespace contact domain. Successful requests and active installations use the directory window. User and serving process counts use the latest measured UTC day, which can include partial-day snapshots. A dash marks unavailable data.</Text>
+      <Text size="sm" color="muted">The directory groups published activity by namespace contact domain. Successful requests and active installations use the directory window, including live activity reported today. User and serving process counts use the latest measured UTC day and can reflect part of that day. A dash marks unavailable data.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
