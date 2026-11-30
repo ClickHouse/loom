@@ -1110,7 +1110,7 @@ test("local-first is off by default; the option or the env turns it on", () => {
   assert.equal(localFirstOn({ CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: "true" }), true);
 });
 
-test("readsOnly: a command certain to have written no file, and nothing it cannot be sure of", () => {
+test("readsOnly: a command that reads as having written no file, and nothing it cannot be sure of", () => {
   // The shapes sessions read with: one program or several, piped or in a list.
   for (const command of [
     'grep -n "SerializedInstances" tests/db/test_writer.py',
@@ -1123,10 +1123,17 @@ test("readsOnly: a command certain to have written no file, and nothing it canno
     "git --no-pager log --oneline -5 2>&1 | tail -3",
     "git -C /repo status --short",
     "git -c core.pager=cat show HEAD --stat",
-    // Quoted text is the program's own: a comparison, a pattern with a bracket.
-    "awk 'NR>=10 && NR<=20' f.py",
+    // Quoted text is the program's own: a comparison, a pattern with a bracket or an escape.
     'grep -n "a > b" f.py 2>/dev/null',
     'grep -c "f(x)" f.py >/dev/null 2>&1',
+    "grep -n 'a\\|b' f.py",
+    'grep -n "foo\\.bar" f.py',
+    `echo "it's" fine`,
+    // sed that prints by line number or pattern; sort and uniq to the terminal.
+    "sed -n '/def f/,/^$/p' a.py",
+    "sed -n -e 1p -e '5,$p' a.py",
+    "sort -u names.txt | uniq -c",
+    "tree -L 2 src",
     // A variable set for the program is not the program.
     "LC_ALL=C grep -n x f.py",
   ]) {
@@ -1141,6 +1148,30 @@ test("readsOnly: a command certain to have written no file, and nothing it canno
     "echo x >> f.py",
     "cat f.py 2>err.log",
     "cat > f.py <<EOF\nx = 1\nEOF",
+    // An option, an operand or a script that names the file the result goes to, or runs a program.
+    "sort -o f.py f.py",
+    "sort -uo f.py f.py",
+    "sort --output=f.py f.py",
+    "uniq a.txt b.txt",
+    "tree -o out.txt",
+    "git diff --output=fix.patch",
+    "sed -n 'w out.txt' f.py",
+    "sed 's/a/b/w out.txt' f.py",
+    "sed -ne 'w out.txt' f.py",
+    "sed '1e touch g.py' f.py",
+    "sed -f edit.sed f.py",
+    "rg --pre ./run.sh x",
+    `awk '{print > "out.txt"}' f.py`,
+    `awk 'BEGIN{system("touch f.py")}'`,
+    "awk -i inplace '{print}' f.py",
+    "awk 'NR>=10 && NR<=20' f.py",
+    // Quoting this does not read: an escaped quote, an escape outside quotes, a quoted program, a quote left open.
+    'echo "5\\" pipe" > notes.md; cat "notes.md"',
+    'echo "a\\"" ; touch f.py ; echo "b\\""',
+    "sort \\-o out.txt f.py",
+    "'sort' -o out.txt f.py",
+    'sort -"o" out.txt f.py',
+    'grep "x f.py',
     // A program that may write anything: an interpreter, a test run, one this list does not hold.
     "python - <<EOF\nopen('f.py','w').write('x')\nEOF",
     "python -m pytest tests -q",
@@ -1160,6 +1191,9 @@ test("readsOnly: a command certain to have written no file, and nothing it canno
     "echo $(sed -i s/a/b/ f.py)",
     'echo "$(touch f.py)"',
     "echo `touch f.py`",
+    // An apostrophe inside double quotes closes nothing.
+    `echo "it's" \`touch f.py\` "it's"`,
+    `echo "it's $(touch f.py) it's"`,
     "(cd src; touch f.py)",
     "{ touch f.py; }",
     "grep x f.py & touch g.py",

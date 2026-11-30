@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { forFileBody, lookupFileContext, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
-import { cachePathFor, primaryNamespaceOf, readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS, cachePathFor, primaryNamespaceOf, readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "clickhouse", namespace: "jdoe-ns", tags: ["project:ClickHouse", "repo:gh-1"] };
@@ -136,8 +136,10 @@ test("teamRulesLine: one primer line naming the namespace, empty when none", () 
 
 /** Run loom-file-context on an Edit of src/a.cpp in a checkout whose cached repo
  *  entry names the team namespace code-x, against a server answering `rendered`.
- *  Returns the for_file request and the text after the recalled-data block. */
-async function runFileContextHook(rendered) {
+ *  Returns the for_file request and the text after the recalled-data block.
+ *  `event` and `call` make it another tool call, `cached` another cache entry,
+ *  `env` more of the hook's environment; `seen` is every request. */
+async function runFileContextHook(rendered, { event, call, cached = {}, env = {} } = {}) {
   const hook = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-fc-hook-")));
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-fc-tmp-")));
@@ -149,7 +151,14 @@ async function runFileContextHook(rendered) {
   g("commit", "-qm", "c");
   fs.writeFileSync(
     cachePathFor(dir, tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x-1", primaryNamespace: "code-x" }),
+    JSON.stringify({
+      ts: Date.now(),
+      indexed: true,
+      org: "o",
+      namespace: "code-x-1",
+      primaryNamespace: "code-x",
+      ...cached,
+    }),
   );
   const seen = [];
   const srv = http.createServer((req, res) => {
@@ -158,13 +167,14 @@ async function runFileContextHook(rendered) {
     req.on("end", () => {
       seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ total: 2, rendered }));
+      const row = { org: "o", namespace: "code-x-1", repo: "o/x", branch: "main", primary_namespace: "code-x" };
+      res.end(JSON.stringify(req.url === "/v1/code.repos" ? { repos: [row] } : { total: 2, rendered }));
     });
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   try {
     const out = await new Promise((resolve) => {
-      const child = spawn(process.execPath, [hook], {
+      const child = spawn(process.execPath, event ? [hook, event] : [hook], {
         cwd: dir,
         env: hostEnv({
           PATH: process.env.PATH,
@@ -174,6 +184,7 @@ async function runFileContextHook(rendered) {
           LOOM_API_KEY: "t",
           LOOM_ORG: "o",
           LOOM_NAMESPACE: "me",
+          ...env,
         }),
       });
       let stdout = "";
@@ -185,6 +196,7 @@ async function runFileContextHook(rendered) {
           tool_input: { file_path: path.join(dir, "src/a.cpp") },
           cwd: dir,
           session_id: "s",
+          ...call,
         }),
       );
     });
@@ -193,6 +205,7 @@ async function runFileContextHook(rendered) {
     return {
       asked: seen.find((x) => x.url === "/v1/memory.for_file"),
       after: ctx.slice(ctx.indexOf(">", close) + 1),
+      seen,
     };
   } finally {
     srv.close();
@@ -226,6 +239,32 @@ test("the hook passes the file's path and the team namespace through to the guid
         'Rows left out of the block: memory.for_file(path="src/a.cpp", extra_namespaces=["code-x"]) returns every row in its hits.',
       ].join("\n"),
   );
+});
+
+test("a shell read renews a lapsed repository entry, so its file's team rules are still asked for", async () => {
+  // No hook runs before a shell command, so nothing else renews the entry of a
+  // session that reads through the shell.
+  const read = { tool_name: "Bash", tool_input: { command: "cat src/a.cpp" } };
+  const lapsed = { ts: Date.now() - CACHE_TTL_MS - 1000 };
+  const env = { LOOM_CODE_REPO: "o/x" };
+  const rendered = [HEAD, TEAM_ROW].join("\n");
+  const urls = (r) => r.seen.map((x) => x.url);
+  const renewed = await runFileContextHook(rendered, { event: "PostToolUse", call: read, cached: lapsed, env });
+  assert.deepEqual(urls(renewed), ["/v1/code.repos", "/v1/code.index_status", "/v1/memory.for_file"]);
+  assert.deepEqual(renewed.asked.body.extra_namespaces, ["code-x"]);
+  // A fresh entry is read, not asked for again.
+  const fresh = await runFileContextHook(rendered, { event: "PostToolUse", call: read, env });
+  assert.deepEqual(urls(fresh), ["/v1/memory.for_file"]);
+  assert.deepEqual(fresh.asked.body.extra_namespaces, ["code-x"]);
+  // The entry is the code index's: a mode without it looks nothing up.
+  const memory = await runFileContextHook(rendered, {
+    event: "PostToolUse",
+    call: read,
+    cached: lapsed,
+    env: { ...env, LOOM_MODE: "memory" },
+  });
+  assert.deepEqual(urls(memory), ["/v1/memory.for_file"]);
+  assert.equal("extra_namespaces" in memory.asked.body, false);
 });
 
 test("the hook restates a left-out team decision line and a more line of ceiling-hidden rows", async () => {

@@ -442,6 +442,10 @@ async function askIndexedRepo(
         { token: bearer, timeoutMs: left },
       );
       entry = hitEntry(now(), match, status);
+    } else {
+      // Stamped when it is answered, as a hit is: a process waiting for this
+      // lookup takes an entry written since it began to wait.
+      entry = { ts: now(), indexed: false };
     }
   }
   const key = scopeKey(root, env);

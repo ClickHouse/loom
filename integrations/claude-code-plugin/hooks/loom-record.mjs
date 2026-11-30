@@ -11,10 +11,9 @@
 // one answer: what has come when the wait for each is over, so one that is
 // still running then has no answer and the others keep theirs. Of those it
 // starts only the ones wired for the call's tool whose plane the install's
-// mode runs, of a prompt's two lookups and the test gate at Stop only the
-// ones the install's options turn on, and after a shell command the tests
-// line only when the command may have written a file: where none is, the
-// hook loads no script.
+// mode runs, of a prompt's two lookups only the ones the install's options
+// turn on, and after a shell command the tests line only when the command
+// may have written a file: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -27,7 +26,8 @@
 //       started.
 //       Before a compaction the event's scripts run here and the hook exits
 //       when they have returned: the compaction's primer reads the
-//       working-memory note they write.
+//       working-memory note they write. So they do at SessionEnd where
+//       LOOM_SESSION_END_WAIT is on, for a host that ends with the client.
 //   node loom-record.mjs <Event> <client or -> <job file>
 //       the detached copy, and the replay of a job file a dead copy left:
 //       runs the event's recording scripts in this one process, each as if
@@ -41,22 +41,24 @@
 // does not outlive the machine: a host torn down at the client's exit (a
 // container whose entrypoint is the client, a CI runner that kills what a
 // job leaves behind) loses what a copy had not sent by then, so such a host
-// waits for the job files to go before it ends. A copy that cannot be
+// sets LOOM_SESSION_END_WAIT: its SessionEnd hook then sends the session's
+// close itself, inside the client's budget, and returns when the run's close
+// is answered. A copy that cannot be
 // started records nothing for that event, and one that dies leaves its job
 // file to be replayed; no cursor has moved, so the next Stop sends the
 // conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`, `gateMode`); the
-// launcher reads the planes and switches of the scripts the host waits for
-// (WAITED) only to leave one unloaded. What the launcher does itself, keeping
-// the run's begin, is the ledger's.
+// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`); the launcher reads
+// the planes and switches of the scripts the host waits for (WAITED) only to
+// leave one unloaded. What the launcher does itself, keeping the run's begin,
+// is the ledger's.
 
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
   commandText,
-  gateHoldsStop,
+  envSwitch,
   parsePayload,
   planeEnabled,
   printHookAnswer,
@@ -83,9 +85,13 @@ export const RECORDERS = {
   SessionEnd: ["loom-capture", "loom-conversation", "loom-run", "loom-session-memory", "loom-session-brief"],
 };
 
-/** The events whose recording scripts run in the hook, which exits when they
- *  have returned. */
-const RECORDED_IN_HOOK = new Set(["PreCompact"]);
+/** Whether `event`'s recording scripts run in the hook, which exits when they
+ *  have returned: before a compaction, and at SessionEnd where
+ *  LOOM_SESSION_END_WAIT is on, for a host that is torn down when the client
+ *  exits and would end a detached copy before it had sent anything. */
+function recordedInHook(event, env = process.env) {
+  return event === "PreCompact" || (event === "SessionEnd" && envSwitch("LOOM_SESSION_END_WAIT", false, env));
+}
 
 /** The scripts whose answer the host waits for, in the order their answers
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
@@ -107,7 +113,9 @@ export const WAITED = {
     { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
     { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
-    // The tests line is for a file the command changed: one that only reads changed none.
+    // The tests line rides a command that may have written a file. One that only
+    // reads wrote none: a file changed out of the hooks' sight waits for the next
+    // command that names it and may have written.
     {
       script: "loom-test-gate",
       tools: "Bash|PowerShell",
@@ -116,8 +124,7 @@ export const WAITED = {
     },
   ],
   Stop: [
-    // A held stop is one more model request: only where the install asks for it.
-    { script: "loom-test-gate", planes: ["code"], on: gateHoldsStop },
+    { script: "loom-test-gate", planes: ["code"] },
     { script: "loom-validate-gate", planes: ["memory"] },
     { script: "loom-namespace-health", planes: ["memory"] },
   ],
@@ -182,7 +189,7 @@ function keepBegin(payload) {
 
 async function hook(script, event, client) {
   const raw = await readStdinText();
-  if (RECORDED_IN_HOOK.has(event)) {
+  if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
     process.stdin.destroy();

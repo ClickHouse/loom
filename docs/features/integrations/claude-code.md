@@ -65,8 +65,7 @@ end of this section are the exceptions. The plugin sends:
   against `HEAD`, to `code.impact` (`LOOM_BLAST_RADIUS=off` stops it);
 - the first time a session changes a file in an indexed checkout, with an edit tool or a
   shell command that names it, the outline of that file's uncommitted diff, to
-  `code.test_gate` (`LOOM_TEST_GATE=off` stops it). Where the install turns the gate's
-  stop on (`stop_test_gate`), it goes once more at the Stop of a
+  `code.test_gate` (`LOOM_TEST_GATE=off` stops it), and once more at the Stop of a
   session that ran no test since its last code change, for the files it changed. With
   `LOOM_TEST_GATE=block` the outline goes at Stop only, for the files the session changed,
   or for the whole uncommitted tree when the client gives no transcript. A diff's outline, up to 200,000
@@ -186,7 +185,6 @@ plugin, not the server.
 | `prompt_pack_pick` | `false`                                        | `true` has the server's pick model choose a bug report's code pointers (same as `LOOM_PROMPT_PACK_PICK=on`; [below](#model-picked-pointers-for-a-bug-report)) |
 | `prompt_recall`    | `first`                                        | `first`, `on` or `off`: the memory recall for a prompt (same as `LOOM_PROMPT_RECALL`)                                                                         |
 | `prompt_context`   | `true`                                         | `false` stops everything the plugin adds to a prompt, code pointers and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                     |
-| `stop_test_gate`   | `false`                                        | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))              |
 
 Every option is optional; Claude Code asks once, and an empty answer falls back to the
 [lookups below](#configuration).
@@ -557,7 +555,7 @@ stays quiet for a file whose tests an earlier line named or the command itself r
 comment-only change, an untracked file, a file already asked about in the session, an
 unavailable index or a request that failed twice, and always with `LOOM_TEST_GATE=block`
 or `off`. A command that only reads (`grep`, `cat`, `sed -n`, `git diff` and the like,
-with nothing redirected to a file) changed no file: it gets no line, starts no git
+with nothing redirected to a file) wrote no file: it gets no line, starts no git
 process and sends no request.
 
 Headless sessions support `hookSpecificOutput.additionalContext`; ordinary visible
@@ -638,8 +636,7 @@ claude plugin install loom@loom --config mode=code
   which loads a script the session waits for only where the mode runs its plane. In code
   mode a shell command starts no hook before it, unless it runs `gh`, and the launcher
   after it, which runs the tests line alone and only for a command that may have written
-  a file; an edit runs the blast radius; a Stop runs the test gate where the install
-  asks for it (`stop_test_gate`). After a
+  a file; an edit runs the blast radius; a Stop runs the test gate. After a
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
   plane is off sends no request and prints nothing.
@@ -705,7 +702,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | PostToolUse, PostToolUseFailure (any tool)                    | `loom-capture.mjs`          | one episodic observation per tool call (`observe.record`); a failed call is typed `error`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | none                                                                                                                               |
 | Stop, SessionEnd                                              | `loom-conversation.mjs`     | appends new chat turns to the conversation plane (`conversation.append`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_CAPTURE_CONVERSATIONS=false`                                                                                                 |
 | Stop                                                          | `loom-usage.mjs`            | posts the session's token usage to `cost.record_turns`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_USAGE=off`                                                                                                                   |
-| Stop                                                          | `loom-test-gate.mjs`        | off unless the install turns it on (`stop_test_gate`, or `LOOM_TEST_GATE=stop`): for changes this session made, blocks "done" once with the tests `code.test_gate` says the change obliges, unless a test runner ran since the last code change or your latest prompt ends with "Do not run the tests"; with `LOOM_TEST_GATE=block`, unless pytest ran the named tests to its summary line and nothing was edited or run since ([the test gate](#the-test-gate))                                                                                                   | `LOOM_TEST_GATE=off`                                                                                                               |
+| Stop                                                          | `loom-test-gate.mjs`        | for changes this session made, blocks "done" once with the tests `code.test_gate` says the change obliges, unless a test runner ran since the last code change or your latest prompt ends with "Do not run the tests"; with `LOOM_TEST_GATE=block`, unless pytest ran the named tests to its summary line and nothing was edited or run since ([the test gate](#the-test-gate))                                                                                                                                                                                    | `LOOM_TEST_GATE=off`                                                                                                               |
 | Stop                                                          | `loom-validate-gate.mjs`    | blocks once when `namespace.validate` finds errors or warnings on the memory keys this session wrote                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `LOOM_VALIDATE_GATE=off`                                                                                                           |
 | Stop                                                          | `loom-namespace-health.mjs` | one line when `namespace.audit` finds a critical misuse of the namespace, pointing at the `loom-optimize` skill; the audit is asked once per session, by the first prompt's detached process, and told at a Stop                                                                                                                                                                                                                                                                                                                                                   | `LOOM_NAMESPACE_HEALTH=off`                                                                                                        |
 | Stop, PreCompact                                              | `loom-working-memory.mjs`   | refreshes the working-memory note (`session:<project>`): goal, git status, files edited, last reply; the primer of a new conversation on another branch than the note names leaves it out                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_WORKING_MEMORY=off`                                                                                                          |
@@ -751,7 +748,8 @@ that knows its outcome calls `run.complete` itself.
   and the client's process, so a session's close lands after the client has exited and
   the client cannot cancel it. It does not outlive a machine or container that is torn
   down when the client exits, which loses what the process had not sent by then: such a
-  host waits until `$TMPDIR` holds no `loom-record-*.json` or `loom-flush-*.json` file.
+  host sets `LOOM_SESSION_END_WAIT=true`, and the SessionEnd hook sends the session's
+  close itself (**SessionEnd budget**, below).
 - The launcher also runs, in its own process, the scripts whose answer the session waits
   for and prints what they answered as one answer, so an event starts one process: at a
   prompt the two lookups (the code pointers and the recall), after a tool call the file's
@@ -778,7 +776,12 @@ that knows its outcome calls `run.complete` itself.
 ends the ones still running. The plugin's one entry, the launcher, hands the event to a
 detached process and returns, so it needs no more: the run's close, the extraction's
 start, the last turns, session memory and the brief are sent by a process the client
-does not end.
+does not end. A machine or container torn down the moment the client exits ends that
+process too. With `LOOM_SESSION_END_WAIT=true` in the session's environment the hook
+sends them itself and returns when the run's close is answered, about half a second
+against a server that answers at once; `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` raises
+the client's budget for a slower one
+([headless sessions](../../guides/headless-bots.md#the-plugin-loaded-by-path)).
 
 ### What a prompt gets
 
@@ -925,10 +928,10 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
 - **Only a runner the checkout uses.** The index derives `pytest <path>` from a test
   file's name, and a repository that runs its tests another way fails that command at
   set-up. So the line gives a pytest command only where the checkout configures pytest
-  for the test: `pytest.ini`, `.pytest.ini`, a `[tool.pytest…]` table in `pyproject.toml`,
-  `[pytest]` in `tox.ini` or `[tool:pytest]` in `setup.cfg`, in the test's folder or one
-  above it. Elsewhere the tests are listed by path, for you to run with the repository's
-  own runner:
+  for the test: `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, a
+  `conftest.py`, a `[tool.pytest…]` table in `pyproject.toml`, `[pytest]` in `tox.ini` or
+  `[tool:pytest]` in `setup.cfg`, in the test's folder or one above it. Elsewhere the
+  tests are listed by path, for you to run with the repository's own runner:
 
   ```text
   Loom tests for app/db/serializer.py: no known runner: tests/db/test_serializer.py
@@ -943,14 +946,13 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
   never runs the tests has still been told which ones they are. A file is asked about at
   its first change only, so a function changed later in the same file is not named. A
   test that shell command itself runs is not named on its own result. A shell command
-  that only reads changed no file, so the session waits for nothing after it.
-- **At the end of the session, only if you turn it on.** By default no stop is held: a
-  held stop costs the session at least one more model request and the time of a test
-  run, and the tests were named at the edit. Install with `--config stop_test_gate=true`
-  (or set `LOOM_TEST_GATE=stop`) to have a session that ran no test since its last code
-  change held once per distinct change, with the tests the change obliges and the
-  functions the index links no test to. Any test run since that change lets the stop
-  pass: a shell command that starts a test
+  that only reads wrote no file, so the session waits for no git call and no request
+  after it; a file changed out of the hooks' sight, by a formatter run that names no
+  file, is named at the next command that names it and may have written.
+- **At the end of the session.** A session that ran no test since its last code change
+  is held once per distinct change, with the tests the change obliges and the functions
+  the index links no test to. A held stop costs the session one more model request, so
+  any test run since that change lets the stop pass: a shell command that starts a test
   runner and finished no earlier than the newest write among the code files the session
   changed. A documentation or prose file (`.md`, `.rst`, a changelog, a `.txt` file under `docs/`)
   written after the run holds nothing. The gate reads that command for a runner's name only. Which tests ran and how they went cannot be read
@@ -1044,9 +1046,11 @@ the Grep tool and the Bash tool respectively.
 
 Start with `/loom:loom-status`; it names the cause in one line. It runs its checks with
 `sh`: on Windows without Git Bash, run `node <plugin root>/bin/loom-client-status.mjs`
-instead. The session start always prints the checkout's line (outside an indexed
-checkout it says why no index was looked up), so a start that prints nothing is a
-fault unless `LOOM_INJECT_CONTEXT=false` or `LOOM_CODE_MAP=false` is set.
+instead. A session start that prints nothing is the working state where the session's
+MCP connection carries the indexed checkout and there is no memory to prime. A checkout
+no index holds, one with no git remote and a lookup the server did not answer each
+still print their line, unless `LOOM_INJECT_CONTEXT=false` or `LOOM_CODE_MAP=false` is
+set.
 
 | Symptom                                                      | Cause                                              | Fix                                                                                                                                                                                                                |
 | ------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1060,7 +1064,7 @@ fault unless `LOOM_INJECT_CONTEXT=false` or `LOOM_CODE_MAP=false` is set.
 | a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update loom@loom`                                                                                                                                                                                   |
 | every tool listed twice                                      | a user-scope `loom` MCP entry beside the plugin    | `claude mcp remove loom`                                                                                                                                                                                           |
 | reads denied in a repo you work on locally                   | the checkout is indexed and the file is unmodified | `--config local_first=true` or `LOOM_CODE_LOCAL_FIRST=on`                                                                                                                                                          |
-| `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off)                                                                                                                                                                  |
+| `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
 
 ## Other clients
 

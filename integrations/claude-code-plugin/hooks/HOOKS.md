@@ -40,8 +40,9 @@ is JSON on stdin.
   hook and the host process, and the host cannot end it (**SessionEnd
   budget**, below). It does not outlive a machine or container
   that is torn down when the client exits: what the process had not sent by
-  then is lost, so such a host waits until no `loom-record-*.json` or
-  `loom-flush-*.json` file is left in `$TMPDIR` before it ends. When the
+  then is lost, so such a host sets `LOOM_SESSION_END_WAIT=true` and its
+  SessionEnd hook sends the session's close itself (**SessionEnd budget**,
+  below). When the
   detached process cannot be started, the event's records
   are lost; when it dies, its job file stays, the client status check counts
   it, and `node loom-record.mjs <Event> - <job file>` replays it. Either
@@ -64,9 +65,9 @@ is JSON on stdin.
   the recall; a file's memory, then its tests line; the reasons of the gates
   that hold a stop as one block. Of those it loads only the scripts for the
   call's tool whose plane the install's mode runs (**Modes**, below), of a
-  prompt's two lookups and the test gate at Stop only the ones the options
-  turn on, after a shell command the tests line only when the command may
-  have written a file (**loom-test-gate**, below), and
+  prompt's two lookups only the ones the options turn on, after a shell
+  command the tests line only when the command may have written a file
+  (**loom-test-gate**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
@@ -77,12 +78,12 @@ is JSON on stdin.
   with the checkout lookup the scripts share. Before a tool call the host
   starts the one script wired for the tool, the shunt or the file context,
   and before a shell command none, unless the command runs `gh`.
-- **A hook is waited for only where it may have something to add.** A shell
-  command that only reads starts no process before it and, after it, one
-  that loads no code script; no stop is held unless the install asks for it
-  (the `stop_test_gate` option); the session's end waits for a hand-off; and
-  a session whose MCP connection carries the checkout is told nothing about
-  it at its start (**loom-session-start, the plugin's own MCP entry**).
+- **Where a hook has nothing to add, less is waited for.** Under Claude Code
+  a shell command starts no process before it unless it runs `gh` and, after
+  one that only reads, a process that loads no code script; the session's
+  end waits for a hand-off; and a session whose MCP connection carries the
+  checkout is told nothing about it at its start (**loom-session-start, the
+  plugin's own MCP entry**).
 - **A prompt waits for the code pointers, where they are on, no longer than
   one bound** (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms), which their repository lookup
   and their answer share: pointers that have not arrived by then are
@@ -142,7 +143,7 @@ receives on stdout.
 | Stop, detached                                                | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                      | no token                           |
 | Stop, detached                                                | loom-conversation     | transcript, last_assistant_message | none                                                | conversation.append via the flusher                                                                                                                                                                                                      | `LOOM_CAPTURE_CONVERSATIONS=false` |
 | Stop, detached                                                | loom-usage            | transcript                         | none                                                | cost.record_turns                                                                                                                                                                                                                        | `LOOM_USAGE=off`                   |
-| Stop, in loom-record                                          | loom-test-gate        | transcript, cwd                    | JSON block once                                     | only with the `stop_test_gate` option or LOOM_TEST_GATE=stop: code.test_gate, when the transcript shows no test run since the last code change (`testedSince`); with LOOM_TEST_GATE=block, unless the named tests ran                    | off unless asked for               |
+| Stop, in loom-record                                          | loom-test-gate        | transcript, cwd                    | JSON block once                                     | code.test_gate, when the transcript shows no test run since the last code change (`testedSince`); with LOOM_TEST_GATE=block, unless the named tests ran                                                                                  | `LOOM_TEST_GATE=off`               |
 | Stop, in loom-record                                          | loom-validate-gate    | transcript                         | JSON block once                                     | namespace.validate                                                                                                                                                                                                                       | `LOOM_VALIDATE_GATE=off`           |
 | Stop, in loom-record                                          | loom-namespace-health | cwd, session_id                    | JSON block once                                     | none: tells the stored verdict once (namespace.audit is asked here by a wiring with no detached process, on the first Stop, and when the prompt's ask is overdue)                                                                        | `LOOM_NAMESPACE_HEALTH=off`        |
 | Stop, detached                                                | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set when the note changed                                                                                                                                                                                                 | `LOOM_WORKING_MEMORY=off`          |
@@ -187,11 +188,11 @@ record: the run and its usage counters.
   nothing; a script of one plane returns before it reads its payload. The
   wiring is the same in every mode: an event starts its one process, and
   `loom-record` loads the scripts the host waits for only where the mode
-  runs their plane and, for a prompt's two lookups and the test gate at
-  Stop, the options turn them on. In code mode a shell command starts no
+  runs their plane and, for a prompt's two lookups, the options turn them
+  on. In code mode a shell command starts no
   process before it, unless it runs `gh`, and `loom-record` after it, which
   runs the tests line alone and only for a command that may have written a
-  file; a Stop runs the test gate alone, where the install asks for it; a
+  file; a Stop runs the test gate alone; a
   compaction has nothing to record.
 - **The ledger runs in every mode.** `run.begin` carries the first prompt
   (the run's goal), `run.complete` the last assistant text, and
@@ -219,7 +220,7 @@ record: the run and its usage counters.
 | loom-capture          | memory (observations, crystallize, recalled keys); code (`code.outcome`)            |
 | loom-code-shunt       | code; its `gh` issue-search redirect asks the tracker and runs with memory too      |
 | loom-conversation     | memory                                                                              |
-| loom-file-context     | memory                                                                              |
+| loom-file-context     | memory; where code runs, a read renews the checkout's lapsed repository entry       |
 | loom-flush            | memory: every job it delivers is a memory script's                                  |
 | loom-mentor-hint      | memory and code together: a hint names the plane a session is not using             |
 | loom-namespace-health | memory                                                                              |
@@ -646,9 +647,8 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   prompt. A wiring that starts the script at Stop only (Codex, a hand-wired
   client) asks on the first Stop and waits for the answer. Later stops make
   no call.
-- **loom-test-gate.** Names the tests of a changed file, and, where the
-  install asks for it, holds the stop of a session that ran no test since
-  its last code change. It names
+- **loom-test-gate.** Names the tests of a changed file, and holds the
+  stop of a session that ran no test since its last code change. By default it names
   them when the file changes: after a Bash or
   PowerShell command (and, through loom-blast-radius, after an edit tool)
   it takes the dirty paths the call named or targeted that were written
@@ -668,29 +668,28 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   for a runner the checkout proves it uses (`provenRuns`): the index derives
   `pytest <path>` from a test file's name, and a repository with its own
   runner fails that command at set-up, so a pytest command is printed only
-  where pytest.ini, .pytest.ini, a `[tool.pytest…]` table in pyproject.toml,
-  `[pytest]` in tox.ini or `[tool:pytest]` in setup.cfg is in the test's
+  where pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, a conftest.py,
+  a `[tool.pytest…]` table in pyproject.toml, `[pytest]` in tox.ini or
+  `[tool:pytest]` in setup.cfg is in the test's
   folder or one above it, up to the checkout's root. Elsewhere the test is
   named by its path ("no known runner"), and a changed test file with
   nothing else to name gets no line.
-  A shell command that only reads changed no file, so it starts no git
+  A shell command that only reads wrote no file, so it starts no git
   process and asks nothing (`readsOnly` in lib/shell-command.mjs: every
   part of it, across `;`, `&&`, `||`, `|` and line ends, starts a program
-  that writes no file, such as `grep`, `cat`, `sed` without `-i`, `ls`,
-  `find` without `-delete` or `-exec`, or a reading `git` subcommand, and
-  nothing is redirected to a file; a substitution, a subshell, a test run,
-  an interpreter and any other program count as a write). Under Claude Code
+  that writes no file, such as `grep`, `cat`, `ls`, `sed` that only prints
+  by line number or pattern, `sort` and `tree` without `-o`, `find` without
+  `-delete` or `-exec`, or a reading `git` subcommand without `--output`,
+  and nothing is redirected to a file; a substitution, a subshell, an
+  escape outside single quotes, a test run, an interpreter, `awk` and any
+  other program count as a write). Under Claude Code
   `loom-record` then loads no test gate. A file changed out of the hooks'
-  sight is named at the next command that names it and may have written.
+  sight (a formatter run that names no file) is named at the next command
+  that names it and may have written, not at a read of it.
   A call that names no
   unasked dirty file costs one git call and no request; in a checkout the
   shared cache says is not indexed, no git call either.
-  At Stop the gate does nothing unless the install turns it on: the
-  `stop_test_gate` option, or LOOM_TEST_GATE=stop (the variable outranks the
-  option). A held stop costs the session at least one more model request and
-  the time of a test run, so it is the person's choice; under Claude Code
-  `loom-record` loads no test gate at a Stop without it. Turned on, with
-  uncommitted changes this session made in a loom-indexed
+  At Stop, with uncommitted changes this session made in a loom-indexed
   repo (dirty paths the transcript shows an edit tool targeted or a shell
   command named, written since the session's first row; a tree left dirty
   before the session gates nothing; in a Codex rollout the calls read are
@@ -700,7 +699,10 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   obligations and blocks the stop once per distinct change with a reason
   naming them: the tests and the definitions a coverage run measured
   unexecuted. A definition the index links no test to is named beside the
-  tests ("the index links no test to") and holds no stop by itself. With LOOM_TEST_GATE=stop a stop passes, and asks the server nothing, when
+  tests ("the index links no test to") and holds no stop by itself. The
+  reason names a command as the edit-time line does, only for a runner the
+  checkout proves it uses; with LOOM_TEST_GATE=block it names the command
+  the index gives, since only a run of it passes that stop. By default a stop passes, and asks the server nothing, when
   the transcript holds a shell command that starts a test runner and
   finished no earlier than the newest write among the changed code files,
   documentation and prose left out by name
@@ -719,9 +721,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   Code stop passes only when its transcript already answers the ask to run
   the named tests (`runAnswered` in lib/test-gate.mjs); a Codex rollout
   answers nothing there.
-  LOOM_TEST_GATE=off disables both; `advise` is the default spelled out,
-  for a session of an install that holds stops; LOOM_TEST_GATE_DEPTH sets
-  hops (1-3).
+  LOOM_TEST_GATE=off disables both; LOOM_TEST_GATE_DEPTH sets hops (1-3).
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns; the server prices them. Not wired for Codex, whose
@@ -797,8 +797,15 @@ server took longer than the budget to answer.
 What a detached process cannot outlive is its machine. A host torn down the
 moment the client exits (a container whose entrypoint is the client, a CI
 runner that kills what a job leaves behind) loses what the process had not
-sent by then: such a host waits until `$TMPDIR` holds no
-`loom-record-*.json` or `loom-flush-*.json` file before it ends. A process
+sent by then. Such a host sets `LOOM_SESSION_END_WAIT=true`: `loom-record`
+then runs the five scripts in the hook and exits when they have returned,
+about half a second, most of it the conversation script's settle. By then
+`run.complete` is answered, `observe.crystallize` is sent, and the flushers
+that carry session memory and the brief have run beside it for most of that
+time; the last turns are handed to a flusher just before, and a host torn
+down in that instant can lose them, unless it waits until `$TMPDIR` holds
+no `loom-flush-*.json` file. The hook then has the client's budget, which
+`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` raises for a slow server. A process
 that died leaves its job file, which the client status check counts and
 `node loom-record.mjs SessionEnd - <job file>` replays. Codex gives the
 event one second and starts each script itself, so `loom-run.mjs` awaits
@@ -815,8 +822,7 @@ reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url` and `token`
 (read by `lib/loom-client.mjs`), `mode` (also on the MCP URL, so it outranks
 `LOOM_MODE`; **Modes**, above),
 `local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`, `prompt_context`
-(**What a prompt gets**, above), `stop_test_gate` (**loom-test-gate**, above) and
-`code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
+(**What a prompt gets**, above) and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
 the file `LOOM_API_KEY_FILE` names (token only), then
 ~/.loom/config.json (`LOOM_CONFIG_FILE`), then ~/.loom/token
 (token only, with `LOOM_API_KEY_FILE` unset), then the plugin's `plugin-defaults.json`
@@ -866,6 +872,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
 | `LOOM_PROMPT_PACK_PICK` (off), `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                      | prompt-pack                   | the listwise pick for a bug report, sent only on `high`; the bound of such a prompt             |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |
+| `LOOM_SESSION_END_WAIT` (off)                                                                                                                 | loom-record                   | on: the SessionEnd hook sends the session's close itself, for a host that ends with the client  |
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                       | tools never observed; read dedupe window                                                        |
 | `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                  | capture; wait for the last reply to flush                                                       |
 | `LOOM_USAGE` (on)                                                                                                                             | usage                         | usage counters                                                                                  |

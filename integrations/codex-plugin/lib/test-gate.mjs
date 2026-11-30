@@ -1,7 +1,7 @@
 // Helpers for the loom-test-gate hook (unit-tested).
 //
-// The gate names the tests a change obliges, from `code.test_gate`. It names
-// them when the file is edited: the tool call that changed
+// The gate names the tests a change obliges, from `code.test_gate`. By
+// default it names them when the file is edited: the tool call that changed
 // a file carries one line with the command of the tests the index links to
 // it, or of the file itself when it is a test, or with the changed functions
 // the index links no test to when it has no test to name; once per file per
@@ -13,12 +13,9 @@
 // checkout configures no pytest the test files are named without a command
 // (`provenRuns`).
 //
-// At Stop it holds nothing unless the install opts in (`gateMode` in
-// lib/loom-client.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
-// held stop costs the session at least one more model request, so it is the
-// person's choice. Opted in, it holds a session that ran no test since its
-// last code change. When the agent is about to stop with uncommitted changes
-// in a loom-indexed repo, it asks
+// At Stop it holds a session that ran no test since its last code change.
+// When the agent is about to stop with uncommitted changes in a
+// loom-indexed repo, it asks
 // `code.test_gate` what the change obliges: the tests to run
 // (evidence-ordered, with a run command when derivable) and the touched
 // definitions a coverage run measured unexecuted. If either list is non-empty
@@ -29,9 +26,10 @@
 // show that no test runs it. The second stop on the
 // same change passes: the agent has seen the obligation and either ran the
 // tests or chose not to, and a gate that nags is a gate that gets disabled.
-// Any test run since the last write to a changed code file lets the stop pass
-// before anything is asked (`testedSince`, `lastCodeChange`): which tests it
-// ran and how they went is the agent's to
+// A block costs the session one more model request, so by default any test
+// run since the last write to a changed code file lets the stop pass before
+// anything is asked (`testedSince`, `lastCodeChange`): which tests it ran
+// and how they went is the agent's to
 // judge, and a hook that reads shell text to decide it blocks sessions that
 // ran them. With LOOM_TEST_GATE=block nothing is named at edit time and the
 // stop passes only when the transcript shows the named tests ran on the tree
@@ -51,6 +49,7 @@ import {
   contentText,
   DIFF_ARGS,
   diffHeaders,
+  envSwitch,
   extractFiles,
   git,
   gitToplevel,
@@ -63,6 +62,21 @@ import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 import { parseLines, readRange } from "./transcript.mjs";
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "str_replace_editor", "apply_patch"]);
+
+/** What the gate does, from LOOM_TEST_GATE: "advise" names an edited file's
+ *  tests on the tool call that edited it and holds the stop of a session that
+ *  ran no test since its last code change (unset, or any on-word); "block" names
+ *  nothing and holds the stop until the named tests ran; "off" does neither. */
+export function gateMode(env = process.env) {
+  if (
+    String(env.LOOM_TEST_GATE ?? "")
+      .trim()
+      .toLowerCase() === "block"
+  ) {
+    return "block";
+  }
+  return envSwitch("LOOM_TEST_GATE", true, env) ? "advise" : "off";
+}
 
 /** The hops `code.test_gate` follows: LOOM_TEST_GATE_DEPTH, 1 to 3. */
 export function gateDepth(env = process.env) {
@@ -158,19 +172,25 @@ export function renderGate(gate, { maxRuns = 4, maxNames = 4, python, testExists
 
 const isPytest = (run) => /^pytest(\s|$)/.test(String(run || ""));
 
-// The files pytest reads its settings from, with the section it reads in
-// each; its own ini file needs none.
+// The files that show a checkout runs pytest: the ones it reads its settings
+// from, with the section it reads in each (its own files need none), and a
+// `conftest.py`, which only pytest loads: a repository that runs pytest on its
+// defaults has no settings file.
 const PYTEST_CONFIG = [
   ["pytest.ini", null],
   [".pytest.ini", null],
+  ["pytest.toml", null],
+  [".pytest.toml", null],
+  ["conftest.py", null],
   ["pyproject.toml", /^\s*\[tool\.pytest(?:\.ini_options)?\]/m],
   ["tox.ini", /^\s*\[pytest\]/m],
   ["setup.cfg", /^\s*\[tool:pytest\]/m],
 ];
 
 /** Whether the checkout at `root` configures pytest for `testPath`: one of
- *  pytest's settings files, with its section, in the test's folder or one
- *  above it up to the root, which is where pytest looks for it. */
+ *  pytest's settings files, with its section, or a `conftest.py`, in the
+ *  test's folder or one above it up to the root, which is where pytest looks
+ *  for them. */
 export function configuresPytest(root, testPath) {
   const top = path.resolve(root);
   let dir = path.dirname(path.resolve(top, String(testPath || "")));

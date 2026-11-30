@@ -179,34 +179,6 @@ export function unknownRecallValue(env = process.env) {
   return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
 }
 
-// --- the test gate -------------------------------------------------------------
-
-/** What the test gate does (hooks/loom-test-gate.mjs), from LOOM_TEST_GATE,
- *  else the `stop_test_gate` option. `advise`, when nothing is set: an edited
- *  file's tests are named on the tool call that edited it, and no stop is
- *  held. `stop` (the option on): they are named, and the stop of a session
- *  that ran no test since its last code change is held once. `block`: nothing
- *  is named at edit time, and a stop is held until the named tests ran.
- *  `off`: neither. An on-word reads as nothing set. */
-export function gateMode(env = process.env) {
-  const v = String(env.LOOM_TEST_GATE ?? "")
-    .trim()
-    .toLowerCase();
-  if (["advise", "stop", "block"].includes(v)) return v;
-  if (OFF_WORDS.has(v)) return "off";
-  return envSwitch("CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE", false, env) ? "stop" : "advise";
-}
-
-/** Whether the gate names an edited file's tests at edit time. */
-export function gateAdvises(env = process.env) {
-  return ["advise", "stop"].includes(gateMode(env));
-}
-
-/** Whether the gate may hold a stop: it asks nothing at Stop otherwise. */
-export function gateHoldsStop(env = process.env) {
-  return ["stop", "block"].includes(gateMode(env));
-}
-
 // --- auth + scoping ----------------------------------------------------------
 
 // File-based config for a hosted/remote Loom: ~/.loom/config.json may hold

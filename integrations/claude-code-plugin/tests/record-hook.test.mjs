@@ -452,7 +452,12 @@ test("after a shell command one hook prints the file's memory and its tests line
     );
     assert.deepEqual(codeReads, { code: 0, stdout: "", stderr: "" });
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
-    assert.deepEqual(loom.ops.slice(quietFrom), []);
+    // Code mode records no observation: one that arrives now is the read's before it,
+    // which its copy sends without waiting for the answer.
+    assert.deepEqual(
+      loom.ops.slice(quietFrom).filter((op) => op !== "observe.record"),
+      [],
+    );
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -564,7 +569,7 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
   }
 });
 
-test("a Stop the test gate holds, where the install asks for it, is held through the launcher: its reason alone in code mode, and before the validate gate's", async () => {
+test("a Stop the test gate holds is held through the launcher: its reason alone in code mode, and before the validate gate's", async () => {
   const box = sandbox();
   // The session edited a source file of an indexed checkout and ran no test since.
   changedCheckout(box);
@@ -576,21 +581,14 @@ test("a Stop the test gate holds, where the install asks for it, is held through
   const loom = await heldLoom({ replies: { "code.test_gate": owed, "namespace.validate": VALIDATE } });
   loom.release();
   // The audit a first Stop asks is a third gate's: these cases are the other two.
-  // The install turns the test gate's stop on.
   const stop = (session, extra, script) =>
     runLauncher(
       ["Stop"],
-      env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off", CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true", ...extra }),
+      env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off", ...extra }),
       payload("Stop", box, { session_id: session, stop_hook_active: false }),
       { script },
     );
   try {
-    // By default the stop is not the test gate's: in code mode the hook loads no
-    // script and asks the server nothing about the change.
-    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", CLAUDE_PLUGIN_OPTION_MODE: "code" };
-    assert.deepEqual(await stop("default", off), { code: 0, stdout: "", stderr: "" });
-    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
-    assert.ok(!loom.ops.includes("code.test_gate"), loom.ops.join(", "));
     // The gate as a hook of its own, as another wiring starts it.
     const alone = JSON.parse((await stop("alone", {}, path.join(root, "hooks", "loom-test-gate.mjs"))).stdout);
     assert.equal(alone.decision, "block");
@@ -1069,6 +1067,29 @@ test("a session's close lands when the host is gone the moment its SessionEnd ho
       `answered: ${loom.answered.join(", ")}`,
     );
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("with LOOM_SESSION_END_WAIT the SessionEnd hook returns with its records sent, for a host that ends with the client", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release(); // run.complete is awaited: answer at once
+  try {
+    withTmpdir(box.tmp, () => writeRunBegun(SESSION, `cc-${SESSION}`));
+    // A hand-off, had there been one, would stay: the copy dies at its start.
+    const waiting = { ...dyingCopy(box), LOOM_SESSION_END_WAIT: "true" };
+    const r = await runHook("SessionEnd", box, loom.url, waiting);
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    // Nothing is left to a process that a torn-down host would end first.
+    assert.deepEqual(handedOff(box), []);
+    for (const op of ["observe.crystallize", "run.complete"]) assert.ok(loom.ops.includes(op), `${op} not sent yet`);
+    // The conversation hook reads the transcript only after its settle, which
+    // outlasts the run's close; it, session memory and the brief go through
+    // the flusher.
+    await arrived(loom, ["memory.set_from_messages", "conversation.append", "session.brief_save"]);
   } finally {
     await loom.close();
     await removeSandbox(box);

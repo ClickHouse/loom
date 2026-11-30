@@ -74,12 +74,6 @@
       "description": "On by default. Off: the plugin adds nothing to a prompt and sends its text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers and no memory recall. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
       "default": true
     },
-    "stop_test_gate": {
-      "type": "boolean",
-      "title": "Hold a stop until tests ran",
-      "description": "Off by default. On: in an indexed repository, the end of a session that changed code and ran no test since is held once, with the tests the code index links to the change (LOOM_TEST_GATE=stop does the same). A held stop costs the session at least one more model request. Off, an edited file's tests are still named on the tool call that edited it.",
-      "default": false
-    },
     "code_repo": {
       "type": "string",
       "title": "Code index repository",

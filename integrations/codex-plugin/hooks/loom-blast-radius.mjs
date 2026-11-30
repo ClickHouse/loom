@@ -28,7 +28,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  gateAdvises,
   git,
   gitToplevel,
   planeEnabled,
@@ -46,11 +45,11 @@ import { relativeForLookup, targetPath } from "../lib/file-context.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { blastPayload, blastSignature, decideEmit, impactBody, renderBlast } from "../lib/blast-radius.mjs";
-import { adviceFiles, adviceLines } from "../lib/test-gate.mjs";
+import { adviceFiles, adviceLines, gateMode } from "../lib/test-gate.mjs";
 
 const CODE = planeEnabled("code");
 const ENABLED = CODE && envSwitch("LOOM_BLAST_RADIUS", true);
-const ADVISE = CODE && gateAdvises();
+const ADVISE = CODE && gateMode() === "advise";
 const MAX_NAMES = Number(process.env.LOOM_BLAST_MAX_NAMES || 5);
 const DEPTH = Math.min(2, Math.max(1, Number(process.env.LOOM_BLAST_DEPTH || 1)));
 const PER_HOP = Math.min(500, Math.max(1, Number(process.env.LOOM_BLAST_PER_HOP || 50)));

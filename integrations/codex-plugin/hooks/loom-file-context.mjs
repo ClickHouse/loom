@@ -14,7 +14,8 @@
 // request. The same request reads the repository's primary code namespace
 // (team file rules and design decisions, marked "Team rule (by …)" or
 // "Decision (by …)") when the checkout's cached repo entry names one (a
-// fresh cache: the primer and the shunt write it).
+// fresh cache: the primer and the shunt write it, and a read renews one that
+// has lapsed).
 //
 // One lookup per session, agent context and file. Seen files are kept in
 // $TMPDIR (sessionStatePath "file-context") by their path on disk, keyed
@@ -73,11 +74,12 @@ import {
   targetPath,
   teamRulesNamespace,
 } from "../lib/file-context.mjs";
-import { readCache } from "../lib/repo-scope.mjs";
+import { readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 
 const EVENT = process.argv[2] || "";
 const ENABLED = planeEnabled("memory") && envSwitch("LOOM_FILE_CONTEXT", true);
+const CODE = planeEnabled("code");
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 // A read's result is held for its lookups: stdin, git and the request each
@@ -146,6 +148,13 @@ async function afterRead(payload, token, wait) {
   if (!unseen.length) return;
 
   const scope = resolveScope(cwd);
+  // Nothing looks the checkout up before a shell command, so a session that
+  // reads through the shell lets the shared entry lapse, and with it the team
+  // namespace of this request. A lapsed one is renewed here, inside a read's
+  // bound, where the mode runs the code index it comes from.
+  if (CODE && !readCache(root)) {
+    await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS });
+  }
   // An empty answer is also an answer for this session, unless the request
   // may have lacked a repository id (repoLookupUnanswered). Read where the
   // request's ids are: another hook's repository lookup can be answered while

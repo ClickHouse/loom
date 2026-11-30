@@ -808,6 +808,30 @@ test("a lookup waits for another process's answer no longer than its own bound, 
   fs.rmSync(held);
 });
 
+test("two lookups of a checkout no index holds, started together, ask the server once", async (t) => {
+  const { home, dir } = checkout(t);
+  const asked = [];
+  // Slow enough that the second has started before the first is answered.
+  const post = async (op) => {
+    asked.push(op);
+    await new Promise((r) => setTimeout(r, 200));
+    return { repos: [] };
+  };
+  const lookup = () => lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post, timeoutMs: 3000 });
+  const first = lookup();
+  await new Promise((r) => setTimeout(r, 50));
+  const both = await Promise.all([first, lookup()]);
+  // The second takes the first's answer, which is as definite as a hit.
+  assert.deepEqual(
+    both.map((r) => [r.entry.indexed, Boolean(r.entry.unresolved)]),
+    [
+      [false, false],
+      [false, false],
+    ],
+  );
+  assert.deepEqual(asked, ["code.repos"]);
+});
+
 test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {
   const { home, dir } = checkout(t, "x/y", false);
   const loom = await fakeLoom();
