@@ -66,6 +66,62 @@ an automatic erasure callback or coordinate concurrent glossary editors.
 
 See the [measured results](./results.md#scoped-glossary-retrieval-on-bge-small).
 
+### Dashboard alias experiment
+
+With the same server and CLI environment still running, execute these commands in order.
+Each run creates and erases its own reporting namespace. Use fresh output paths.
+
+```bash
+.venv/bin/python -m bench.glossary_dashboard --base-url http://127.0.0.1:7790 \
+    --out /tmp/glossary_dashboard.jsonl
+.venv/bin/python -m bench.glossary_dashboard --base-url http://127.0.0.1:7790 \
+    --curation-check --out /tmp/glossary_dashboard_curation.jsonl
+```
+
+The first command indexes the 22 titles and available alert conditions from the shipped
+[dashboard](../../deploy/dashboards/code_plane.json) as separate chunks in one source.
+It uses the tile IDs and alert names as aliases for those titles. All arms share the
+same reader, source version, depth of two and 240-character context budget. The ablation
+repeats the original question in the source-restricted search. It keeps every other
+glossary step. Each question sees all six arm orders across six passes; pass `r` shuffles
+questions with seed `1457 + r`, starting at zero.
+
+The second command changes only the reviewed spellings of the two IDs `agents` and
+`errors` and adds twelve questions. It compares the literal and qualified lists in
+four blocks (literal, qualified, qualified, literal). Every request reads the active
+list. The output header maps tile IDs to the exact source chunks and includes the query
+labels. Subsequent rows preserve hit order, glossary markers, clarification, timed
+operations and errors. To score first-passage accuracy, check whether the first tile is
+in the question's gold set. To count misleading endorsements, count marked hits whose
+tile is outside that set. The runner checks the observed scope, revision, chunk and text
+before recording a tile ID.
+
+For example, this recounts top-two success, first-passage relevance, and misleading
+endorsements from an archive. Set the path to the follow-up to score the two policies.
+
+```python
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+
+path = Path("/tmp/glossary_dashboard.jsonl")
+header, *rows = map(json.loads, path.read_text().splitlines())
+counts = defaultdict(Counter)
+for row in rows:
+    tally = counts[row["arm"]]
+    tally["requests"] += 1
+    if "error" in row:
+        tally["errors"] += 1
+        continue
+    gold = set(header["queries"][row["question"]]["gold"])
+    hits = row["hits"]
+    tally["full"] += not row["clarification"] and gold <= {h["tile"] for h in hits}
+    tally["first"] += bool(hits) and hits[0]["tile"] in gold
+    tally["wrong_mark"] += sum(h["glossary_revision"] is not None and h["tile"] not in gold for h in hits)
+for arm, tally in counts.items():
+    print(arm, dict(tally))
+```
+
 ## 1. Prepare a server with real providers
 
 A bench on fake providers measures nothing

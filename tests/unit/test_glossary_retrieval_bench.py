@@ -54,6 +54,26 @@ def test_only_reviewed_chunk_is_definition_evidence():
     assert run_query(entries, searches, "AAA") == run_query(entries, searches, enabled=False)
 
 
+def test_alias_search_recovers_a_definition_only_the_canonical_term_finds():
+    question = "Which accounts qualify for AA?"
+    term = "Enabled identity"
+    uri = "reports/accounts"
+    mention = passage(uri, 0, "For AA, see the definitions in this report.")
+    definition = passage(uri, 1, "Enabled identity counts people who can log in.")
+
+    def call(op, **body):
+        if op == "knowledge.get":
+            return {"found": True, "revision": 3, "content": json.dumps([["AA", term, uri, 1, 1]])}
+        return {"results": [definition] if body["query"] == term else [mention]}
+
+    assert retrieve(call, SCOPE, question, False).citations[0]["text"] == mention["content"]
+    result = retrieve(call, SCOPE, question, True)
+    assert [(hit["text"], hit["glossary_revision"]) for hit in result.citations] == [
+        (definition["content"], 3),
+        (mention["content"], None),
+    ]
+
+
 @pytest.mark.parametrize("cause", ["depth", "characters"])
 def test_incomplete_ambiguous_context_requests_clarification(cause):
     terms = ["Enabled identity", "Paying customer", "Engaged workspace"]
