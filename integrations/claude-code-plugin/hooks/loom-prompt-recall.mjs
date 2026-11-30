@@ -5,9 +5,9 @@
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the plane-tagged blocks the session has not seen, only when
 // memory is not abstaining and its retrieval_confidence clears the bar. Whole
-// records (the first one cut to the cap when none fits), and none that states
-// code as it was before a change the checkout's HEAD already holds
-// (lib/prompt-recall.mjs).
+// records (one is cut, at a sentence and with its key, only when it is the one
+// record there is to give), and none that states code as it was before a
+// change the checkout's HEAD already holds (lib/prompt-recall.mjs).
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -19,7 +19,8 @@
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
-//                                      out, and the first is cut to the cap when none fits
+//                                      out, and the first is cut to the cap, at a sentence,
+//                                      when none fits
 
 import fs from "node:fs";
 import {

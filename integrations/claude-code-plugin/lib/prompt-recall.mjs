@@ -5,9 +5,12 @@
 // one context.pack per PROMPT, restricted to the planes a prompt can use
 // mid-session (memories, decisions, procedures — the session primer already
 // carried working memory, profile and the memory stack), gated on memory's
-// own abstain and confidence, whole records chosen under a character cap (the
-// first one cut to it when none fits), and never the same citation twice in a
-// session. Per prompt, never per tool turn.
+// own abstain and confidence, whole records chosen under a character cap, and
+// never the same citation twice in a session. A record is cut only when it is
+// the one record there is to give: a block's only record that the server cut,
+// or the first record when none fits the cap. It then ends at a sentence, with
+// a mark that it is cut and the key to read it whole by (cutRecord). Per
+// prompt, never per tool turn.
 //
 // The hook is the reader that holds the checkout, so it is where a record is
 // compared with it: the pack lists each record that states code as it was
@@ -303,11 +306,17 @@ export async function heldCommits(res, cwd, timeoutMs = 1000) {
   return new Set(commits.filter((_, i) => answers[i] === ""));
 }
 
+// What the server ends a block with when it cut it to its section's budget.
+const SERVER_CUT = /\s*\.\.\.\[truncated\]$/;
+
 /** A block's text as the lines before its first item and its items. An item
  *  opens with "- " and holds the lines that follow it (the server indents a
- *  continuation). A block the server cut ends inside its last item, which is
- *  left out with the cut's marker. Each item's citation is the block's at the
- *  same place, "" when the two lists do not line up. */
+ *  continuation). A block the server cut ends inside its last item: that item
+ *  is left out with the cut's marker when the block holds a whole one, and is
+ *  kept without the marker as a record to cut (`cut`) when it is the block's
+ *  only one (one decision or one procedure longer than its section's budget).
+ *  Each item's citation is the block's at the same place, "" when the two
+ *  lists do not line up. */
 export function blockItems(b) {
   const lead = [];
   const items = [];
@@ -320,8 +329,10 @@ export function blockItems(b) {
   }
   const cites = Array.isArray(b.citations) ? b.citations.map(String) : [];
   const lined = items.length <= cites.length;
-  if (b.truncated) items.pop();
-  return { lead, cites, items: items.map((text, i) => ({ text, cite: lined ? cites[i] : "" })) };
+  const cut = Boolean(b.truncated) && items.length === 1;
+  if (b.truncated && !cut) items.pop();
+  const texts = cut ? [items[0].replace(SERVER_CUT, "")] : items;
+  return { lead, cites, items: texts.map((text, i) => ({ text, cite: lined ? cites[i] : "", cut })) };
 }
 
 /** One item as the prompt gets it, or null for one it does not get: a record
@@ -350,35 +361,60 @@ function promptRecord(item, change, holds) {
   };
 }
 
-// The labels the pack explains in the sentences a block opens with.
-const EXPLAINED = /\b(?:unlinked|changed_in|code_state)\b/g;
+// The labels the pack explains in the sentences a block opens with, each as a
+// line carries it.
+const EXPLAINED = { unlinked: "code_state=unlinked", code_state: "code_state=", changed_in: "changed_in=" };
+const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state)\b/g;
+// A line's labels: its brackets and, on a decision, the day and the code state
+// after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
+// server escapes `=` and brackets in a key or a name, so the record's own text
+// cannot write one.
+const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
 
 /** The opening sentences of a block that still apply to the `lines` kept: one
- *  that explains a label stays only while a kept line carries that label. A
- *  memory's line carries it in its brackets and a decision's after them
- *  (`(code_state=changed rev=…)`), so the whole line is read. */
+ *  that explains a label stays only while a kept line carries that label among
+ *  its labels. The word in a record's text (an unlinked node) is no label. */
 function leadFor(lead, lines) {
+  const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
   return lead.filter((sentence) => {
-    const words = sentence.match(EXPLAINED);
-    return !words || words.some((w) => lines.some((line) => line.includes(w)));
+    const words = sentence.match(EXPLAINED_WORDS);
+    return !words || words.some((w) => labels.some((label) => label.includes(EXPLAINED[w])));
   });
 }
 
 const partText = (parts) =>
   parts.map((p) => `<${p.tag}>\n${[...leadFor(p.lead, p.lines), ...p.lines].join("\n")}\n</${p.tag}>`).join("\n");
 
-// What a record cut to the room ends with.
-const CUT = "\n...[truncated]";
+// Where a sentence, a procedure's step or a line of a record's text ends.
+const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
+
+/** `text`, one record's line, in at most `max` characters, as a record that is
+ *  cut: its text up to the end of the last sentence, step or line that fits
+ *  (the last word when it holds no such end), then a mark that says it is cut
+ *  and names `key`, under which the whole record is read. null when `max`
+ *  leaves no room for the line's labels and some of its text: a citation cut
+ *  short names no record. */
+function cutRecord(text, max, key) {
+  const mark = ` ...[cut here: the whole record is under ${key}]`;
+  const labels = text.indexOf("] ") + 2;
+  const body = text.slice(labels, Math.max(0, max - mark.length)).trimEnd();
+  if (labels < 2 || !body) return null;
+  let end = 0;
+  for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
+  const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
+  return `${text.slice(0, labels)}${kept}${mark}`;
+}
 
 /**
  * Render the recall records the session has not seen, in pack order, tagged by
  * plane label, inside the recalled-data block: at most `cap` blocks, and whole
  * records, each added while the text stays within `maxChars` (a record that
- * does not fit is left out). When none fits, the first is added cut to the
- * room (CUT), so that a record longer than the cap still reaches the model
- * under its citation. `holds(commit)` says whether the checkout holds a
- * commit, and is asked once for each commit; see promptRecord for what that
- * leaves out.
+ * does not fit is left out, never cut between the others). A block's only
+ * record that the server cut is added as a cut record (cutRecord). When no
+ * record fits, the first is added cut to the room the same way, so that a
+ * record longer than the cap still reaches the model under its key.
+ * `holds(commit)` says whether the checkout holds a commit, and is asked once
+ * for each commit; see promptRecord for what that leaves out.
  * Returns {text, seen}; "" when no record is new, or the room is too small
  * for the first one's labels.
  */
@@ -413,21 +449,22 @@ export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS,
     const part = { tag: b.label || b.section, lead, lines: [] };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
       const own = record.cite ? [record.cite] : cites;
-      first ??= { tag: part.tag, lead, text: record.text, cites: own };
-      const added = { ...part, lines: [...part.lines, record.text] };
-      if (partText([...parts, added]).length > room) continue;
-      part.lines.push(record.text);
+      // The key a cut record is read whole by: its citation, else its label's.
+      const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];
+      first ??= { tag: part.tag, lead, text: record.text, cites: own, key };
+      const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
+      if (!line || partText([...parts, { ...part, lines: [...part.lines, line] }]).length > room) continue;
+      part.lines.push(line);
       shown(own);
     }
     if (part.lines.length) parts.push(part);
     if (parts.length >= cap) break;
   }
   if (!parts.length && first) {
-    const { tag, lead, text, cites } = first;
-    const kept = text.length - (partText([{ tag, lead, lines: [text] }]).length - room) - CUT.length;
-    // The line's labels stay whole: a citation cut short names no record.
-    if (kept > text.indexOf("] ") + 1) {
-      parts.push({ tag, lead, lines: [`${text.slice(0, kept).trimEnd()}${CUT}`] });
+    const { tag, lead, text, cites, key } = first;
+    const line = cutRecord(text, text.length - (partText([{ tag, lead, lines: [text] }]).length - room), key);
+    if (line) {
+      parts.push({ tag, lead, lines: [line] });
       shown(cites);
     }
   }

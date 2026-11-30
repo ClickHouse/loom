@@ -69,10 +69,12 @@ async function handOff(payload, journal, recalledKeys) {
   // every edit-tool call, so its session's change is not known.
   const whole = fileSize(transcript) <= MAX_TRANSCRIPT_BYTES;
   const began = sessionStart(objs);
-  const changed = whole ? changedFiles(payload.cwd || process.cwd(), began, editedFiles(objs)) : null;
+  const edited = editedFiles(objs);
+  const changed = whole ? changedFiles(payload.cwd || process.cwd(), began, edited) : null;
   if (changed) body.changed_files = changed;
-  // The commit that holds those changes, once the session committed them all.
-  const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began) : "";
+  // The commit that holds those changes, when HEAD's history has one of the
+  // session's own that touches every file its edit tool wrote.
+  const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began, edited) : "";
   if (commit) body.extra_tags.push(`change:${commit}`);
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });

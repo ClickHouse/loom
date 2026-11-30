@@ -108,9 +108,12 @@ test("a record of code before a commit in the checkout's history is not recalled
     execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmp, encoding: "utf8" }).trim();
   git("init", "-q");
   const began = Date.now() - 60_000;
-  git("commit", "-q", "--allow-empty", "-m", "the fix");
+  fs.mkdirSync(path.join(tmp, "src"));
+  fs.writeFileSync(path.join(tmp, "src/a.py"), "fixed\n");
+  git("add", "src/a.py");
+  git("commit", "-q", "-m", "the fix");
   // The commit as the SessionEnd capture of the fixing session names it.
-  const fix = await changeCommit(tmp, began);
+  const fix = await changeCommit(tmp, began, [path.join(tmp, "src/a.py")]);
   assert.equal(fix, git("rev-parse", "HEAD"));
   git("commit", "-q", "--allow-empty", "-m", "later work");
   response.section_meta.memories.session_changes = {

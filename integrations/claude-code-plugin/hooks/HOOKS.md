@@ -496,10 +496,15 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
-  is left out. When none fits, the first is added cut to the cap and ends
-  with `...[truncated]`, so a record longer than the cap still reaches the
-  model under its citation; a cap with no room for that record's labels
-  adds nothing. The pack
+  is left out, and a record the pack cut after a whole one is left out with
+  it. A record is cut only when it is the one record there is to give: a
+  block's only record that the pack cut (one decision or one procedure
+  longer than its section's budget), or the first record when none fits the
+  cap. It ends at its last whole sentence, procedure step or line (at a
+  word when it holds none), followed by
+  `...[cut here: the whole record is under <key>]`, the key being its
+  citation; a cap with no room for that record's labels adds nothing. The
+  pack
   lists the records that state code as it was before a change their own
   session made (the cause of a bug it fixed, its fix record), each with the
   commit that holds that change when its capture sent one
@@ -706,14 +711,22 @@ holds`, then what was fixed and the test commands), and a record whose
   commit made before the session began and the untracked files git does not
   ignore, without the ones last written before the session. A file that a
   pull, a merge, a rebase or a branch switch rewrote during the session is
-  among them. That is at most four git calls of at most a second each. When
-  that list holds a file, nothing in the checkout is modified or untracked
-  (`git status --porcelain`) and `HEAD` was committed after the session
-  began, every change is in `HEAD`, and the capture carries the tag
-  `change:<HEAD>`: the commit that holds what the session changed, which a
-  later session's recall compares with its own checkout
-  (**loom-prompt-recall**). Two more git calls of at most a second each, run
-  beside the event's other scripts and not ahead of them. The
+  among them. That is at most four git calls of at most a second each. The
+  capture carries the tag `change:<HEAD>`, the commit that holds what the
+  session changed, which a later session's recall compares with its own
+  checkout (**loom-prompt-recall**), only when the checkout shows that `HEAD`
+  holds it: that list holds a file, nothing in the checkout is modified or
+  untracked (`git status --porcelain --untracked-files=normal`, so a
+  `status.showUntrackedFiles` setting hides none), and `HEAD`'s history has
+  a commit made since the session began that touches every file the
+  session's edit tool wrote (`git log --since`). A clean checkout on a new
+  commit does not show it: a session that commits its change on one branch
+  and then checks out a newer one ends on a commit without that change, and
+  names none. Nor does a session name one whose transcript shows no
+  edit-tool call (a change made by a command, or by Codex's patch tool,
+  which the hook does not read), or whose change is spread over commits of
+  which none touches every file. Three more git calls of at most a second
+  each, run beside the event's other scripts and not ahead of them. The
   list is left out, and the server reads the session's edit-tool calls
   instead, when the transcript is longer than the 8 MB the hook reads (its
   tail shows neither when the session began nor every edit-tool call), the

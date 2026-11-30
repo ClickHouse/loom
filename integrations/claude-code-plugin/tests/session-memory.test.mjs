@@ -589,7 +589,8 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
     assert.equal(inside.messages.length, 2);
     assert.deepEqual(inside.changed_files, [{ path: "src/a.py", modified_at: written }]);
     // The change is in no commit yet, so the capture names none.
-    assert.equal(await changeCommit(dir, Date.now() - 60_000), "");
+    const wrote = [path.join(dir, "src/a.py")];
+    assert.equal(await changeCommit(dir, Date.now() - 60_000, wrote), "");
     assert.deepEqual(
       inside.extra_tags.filter((t) => t.startsWith("change:")),
       [],
@@ -624,11 +625,16 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
       ["src/a.py"],
     );
     assert.ok(committed.extra_tags.includes(`change:${head}`), committed.extra_tags.join(" "));
-    assert.equal(await changeCommit(dir, Date.now() - 60_000), head);
-    // A clean checkout whose HEAD is older than the session (a branch switched to
-    // at its end) holds none of the session's commits.
-    assert.equal(await changeCommit(dir, Date.now() + 60_000), "");
-    assert.equal(await changeCommit(dir, 0), "", "no start time, nothing known");
+    const began = Date.now() - 60_000;
+    assert.equal(await changeCommit(dir, began, wrote), head);
+    assert.equal(await changeCommit(dir, began, ["src/a.py"]), head, "a path relative to the session's folder");
+    // No commit made since the session began touches the file: the session's change is in none.
+    assert.equal(await changeCommit(dir, Date.now() + 60_000, wrote), "");
+    assert.equal(await changeCommit(dir, 0, wrote), "", "no start time, nothing known");
+    assert.equal(await changeCommit(dir, began), "", "no edit-tool call says which commit is the session's");
+    assert.equal(await changeCommit(dir, began, [...wrote, path.join(tmp, "elsewhere.py")]), "");
+    // A second file the tool wrote, which the commit does not touch.
+    assert.equal(await changeCommit(dir, began, [...wrote, path.join(dir, "src/b.py")]), "");
   } finally {
     server.close();
     // The flusher removes its job once the post is answered.
@@ -637,6 +643,40 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
       await new Promise((r) => setTimeout(r, 20));
     }
     fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a session that ends on a branch without its commit names no commit", async () => {
+  const { dir } = checkout();
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: dir, encoding: "utf8" }).trim();
+  try {
+    const began = Date.now() - 60_000;
+    const wrote = [path.join(dir, "src/a.py")];
+    const trunk = git("rev-parse", "--abbrev-ref", "HEAD");
+    // The session commits its fix on a branch of its own.
+    git("checkout", "-q", "-b", "fix");
+    fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+    git("commit", "-q", "-m", "fix a", "src/a.py");
+    const fix = git("rev-parse", "HEAD");
+    assert.equal(await changeCommit(dir, began, wrote), fix);
+    // It then checks out the trunk, which another change has moved on since the
+    // session began: a clean checkout on a new commit that lacks the fix.
+    git("checkout", "-q", trunk);
+    fs.writeFileSync(path.join(dir, "README.md"), "newer\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "newer work");
+    assert.equal(fs.readFileSync(path.join(dir, "src/a.py"), "utf8"), "one\n");
+    assert.equal(await changeCommit(dir, began, wrote), "");
+    // Once the trunk has the fix in its history, its tip holds it.
+    git("merge", "-q", "--no-edit", "fix");
+    assert.equal(await changeCommit(dir, began, wrote), git("rev-parse", "HEAD"));
+    // An untracked file is a change no commit holds, also where status hides it.
+    git("config", "status.showUntrackedFiles", "no");
+    fs.writeFileSync(path.join(dir, "src/new.py"), "x\n");
+    assert.equal(await changeCommit(dir, began, wrote), "");
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

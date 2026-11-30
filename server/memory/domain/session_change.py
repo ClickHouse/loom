@@ -39,6 +39,9 @@ TAG = fix_record.SESSION_CHANGE_TAG
 COMMIT_PREFIX = "change:"
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 UNKNOWN = "unknown"
+# A path the text gives from the root of the file system, as an edit tool is given one.
+# `detect_value_files` reads no path that follows a slash.
+_ROOTED = re.compile(r"(?<![\w./@~-])~?/((?:[\w.@-]+/)+[\w.@-]*\w)")
 # What a reply says once of the memories it serves under the label.
 NOTE = (
     "A memory marked changed_in was written by a session that then changed the code it "
@@ -74,24 +77,36 @@ def label(state: str) -> str:
     return f" changed_in={state[:12]}" if state else ""
 
 
+def _names_changed(text: str, changed: Sequence[str]) -> bool:
+    """Whether `text` names one of the `changed` files: by a path relative to the
+    repository, as `fix_record.names_edit` compares one, or by a path from the root of
+    the file system that ends with a changed path."""
+    if fix_record.names_edit(detect_value_files(text), changed):
+        return True
+    rooted = [f"/{m[1]}" for m in _ROOTED.finditer(text)]
+    tails = ["/" + c.replace("\\", "/").lstrip("/") for c in changed]
+    return any(path.endswith(tail) for path in rooted for tail in tails)
+
+
 def mark(
     facts: Sequence[Mapping[str, Any]], changed: Sequence[str], commit: str = ""
 ) -> list[dict[str, Any]]:
     """`facts` with the `session-change` tag where it holds: on a fact the extractor
     tagged so, and on the fix record, when its text names one of the files its session
     `changed` (as `fix_record.session_changes` lists them), with `change:<commit>` beside
-    it when the capture named the `commit` that holds the change. The tag is taken off a
-    fact whose text names no such file: no tool call shows the change it claims. The
-    fact's `files` are not read, since they also hold the paths of the turns it cites,
-    which may name a changed file the claim is not about. A fact about a changed file
-    that the extractor did not tag stays as it is, since it holds after the change too."""
+    it when the capture named the `commit` that holds the change. The text names a file
+    by a path relative to the repository or from the root of the file system
+    (`_names_changed`). The tag is taken off a fact whose text names no such file: no
+    tool call shows the change it claims. The fact's `files` are not read, since they
+    also hold the paths of the turns it cites, which may name a changed file the claim
+    is not about. A fact about a changed file that the extractor did not tag stays as it
+    is, since it holds after the change too."""
     out: list[dict[str, Any]] = []
     for fact in facts:
-        named = detect_value_files(str(fact.get("value") or ""))
         given = [str(t) for t in fact.get("tags") or []]
         tags = [t for t in given if t != TAG and not commit_of([t])]
         claimed = TAG in given or fix_record.is_fix_record(fact)
-        if claimed and fix_record.names_edit(named, changed):
+        if claimed and _names_changed(str(fact.get("value") or ""), changed):
             tags += [TAG, f"{COMMIT_PREFIX}{commit}"] if commit else [TAG]
         out.append({**fact, "tags": tags})
     return out

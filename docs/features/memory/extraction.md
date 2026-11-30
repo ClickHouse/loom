@@ -341,15 +341,20 @@ another file. The fix record gets the tag too, and so does the cause of a record
 not written, each when its own text names such a file. A record that names only a test
 file among the session's edits, which a capture without `changed_files` can write, is
 not marked. The changed files are the ones the fix record reads, `changed_files` or the
-session's edit-tool calls, whether or not a test run passed after them. A fact about a
-changed file that the extractor did not tag is not marked.
+session's edit-tool calls, whether or not a test run passed after them. The text names a
+file by a path relative to the repository or by one from the root of the file system, as
+an edit tool is given it. A fact about a changed file that the extractor did not tag is
+not marked.
 
 A capture's client that knows which commit holds the session's change sends it as the
 tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none), and
 the marked facts carry it, no other fact of the capture. The
-Claude Code and Codex plugins send the checkout's `HEAD` when the session changed files,
-nothing in the checkout is modified or untracked at its end, and `HEAD` was committed
-after the session began.
+Claude Code plugin sends the checkout's `HEAD` when the session changed files, nothing in
+the checkout is modified or untracked at its end, and `HEAD`'s history has a commit made
+since the session began that touches every file the session's edit tool wrote. A session
+that commits its change on one branch and ends on another that lacks it sends no commit,
+and neither does one whose transcript shows no edit-tool call, which is every Codex
+session: the hook does not read Codex's patch tool.
 
 No read leaves such a memory out: a checkout is the caller's, and Loom does not see it.
 [`context.pack`](../../reference/operations/context.md#contextpack) says what it knows:
@@ -381,9 +386,15 @@ What the mark does not cover:
   and the commit when the session committed its work, so a prompt in a checkout with
   that commit does not get it, although no run shows the defect gone.
 - A session that ends with a modified or untracked file names no commit, and its marked
-  facts read `changed_in=unknown`. A later capture of the same session that states a
-  fact in the same words reinforces the stored row and leaves its tags as they are, so
-  it does not add the commit.
+  facts read `changed_in=unknown`. So does one that ends on a branch without its own
+  commit, one whose change is spread over commits of which none touches every file its
+  edit tool wrote, and one that changed files only through a command. A later capture
+  of the same session that states a fact in the same words reinforces the stored row
+  and leaves its tags as they are, so it does not add the commit.
+- The plugin names `HEAD` from the files a commit touches, not from their content. A
+  session that commits its change on one branch and ends on another, where a commit
+  made since the session began touches every file its edit tool wrote, names that
+  branch's tip, which may lack the change.
 - The commit is the one the session made. A change that reaches a later checkout as
   another commit (a squash merge, an amended or rebased commit) is not in that
   checkout's history, so the record is added as written, after the unmarked ones.
