@@ -13,10 +13,14 @@ on a laptop, `loom up` boots one in a few minutes: [quickstart](getting-started/
 ### How do I give Claude Code, Codex or Cursor long-term memory?
 
 Use the Claude Code or Codex plugins for session-start context and capture.
-For Cursor, install the [plugin](features/integrations/cursor.md#plugin) for MCP tools
-and [Loom skills](features/integrations/standalone-skills.md). The local single-user
-MCP connection and read-only memory search are tested in Cursor. The plugin does
-not load memory at session start. To record conversations, set up the separate
+Cursor saves and recalls memories through MCP. Use the [Cursor plugin](features/integrations/cursor.md#plugin)
+for a local single-user server or a team server with OAuth. For a team server without
+OAuth, configure MCP with [`loom install --client cursor`](features/integrations/cursor.md#mcp-tools)
+and [install the skills separately](features/integrations/standalone-skills.md).
+The local single-user MCP connection and read-only memory search are tested in Cursor.
+
+The Cursor plugin does not load memory at session start. To record conversations,
+turn on conversation logging for the namespace and register the separate
 [`sessionEnd` hook](features/integrations/cursor.md#transcript-capture).
 
 For other supported MCP clients, see [`loom install`](reference/cli.md#connect-a-client).
