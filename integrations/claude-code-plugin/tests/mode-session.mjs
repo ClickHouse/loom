@@ -243,6 +243,8 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
       },
     });
     await fire("Stop", { stop_hook_active: false, last_assistant_message: reply });
+    // Let the detached prompt and recording jobs finish before closing the run.
+    await settled(box, server);
     await fire("SessionEnd", { reason: "exit" });
     await settled(box, server);
     const context = asked.map((d) => {
