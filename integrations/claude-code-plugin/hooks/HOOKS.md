@@ -381,7 +381,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   read, so its primer keeps the full scope line, the arbitration rules, the
   full repository tag line and the recording line.
 - **loom-session-start, collections line.** One `collection.list` for the
-  session's org, cached a minute per (server, org, token); when the token
+  session's org at each start. When the token
   reads shared collections, a few lines list up to six (how a search covers
   them is the server's own instructions' to say), those the caller holds most on first, one JSON line
   each with the caller's role and description. When the caller writes one of
