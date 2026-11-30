@@ -5,8 +5,17 @@ use std::{
 
 use crate::{
     token::{claim_allows, role_on},
+    wire_models::{NAMESPACE_HINT_EXCLUSIONS, OP_POLICIES},
     OpCapability, OpsCapabilitiesOutput, TokenClaims,
 };
+
+pub(crate) fn supports_namespace_hint(op: &str) -> bool {
+    // Some ops take a namespace without authorizing the request on it.
+    NAMESPACE_HINT_EXCLUSIONS.binary_search(&op).is_err()
+        && OP_POLICIES
+            .iter()
+            .any(|(name, _, _, keys, _)| *name == op && keys.contains(&"namespace"))
+}
 
 /// Operations and request fields an application needs from the server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,9 +101,12 @@ impl Capabilities {
     }
 
     /// Compare the named namespace's token role with the operation's declared
-    /// role. `None` means the comparison is unavailable. Live authorization
-    /// can differ from this hint.
+    /// role for operations with a bound namespace. `None` means the comparison
+    /// is unavailable. Live authorization can differ from this hint.
     pub fn can_call(&self, op: &str, namespace: Option<&str>) -> Option<bool> {
+        if !supports_namespace_hint(op) {
+            return None;
+        }
         claim_allows(self.claims.as_ref()?, namespace?, self.required_role(op)?)
     }
 

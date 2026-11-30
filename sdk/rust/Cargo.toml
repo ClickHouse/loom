@@ -31,6 +31,7 @@ derive_more = { version = "2", features = ["display"] }
 log = "0.4"
 httpdate = "1"
 tokio = { version = "1", features = ["sync", "time"] }
+unicode-general-category = "0.6"
 
 [dev-dependencies]
 sha2 = "0.10"

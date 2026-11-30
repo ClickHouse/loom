@@ -155,7 +155,7 @@ impl Client {
         self.onboarding(|client| async move { client.mentor().await })
     }
 
-    /// [`crate::Client::mentor`] over the last `window_seconds`.
+    /// See [`crate::Client::mentor_with_window`]; the response reports the window used.
     pub fn mentor_with_window(
         &self,
         window_seconds: i64,

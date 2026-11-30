@@ -415,10 +415,9 @@ async fn guide_and_mentor_ask_their_operations_for_this_identity() {
     let mentor = client.mentor().await.unwrap();
     assert_eq!(mentor.hints.len(), 4);
     assert_eq!(mentor.hints[3].text, "hint 3");
-    assert_eq!(
-        client.mentor_with_window(3600).await.unwrap().hints.len(),
-        4
-    );
+    let brief = client.mentor_with_window(3600).await.unwrap();
+    assert_eq!(brief.window_seconds, 604800_i64.into());
+    assert_eq!(brief.hints.len(), 4);
     let guide = server.request().await;
     assert_eq!(guide.body, json!({"org": "org", "part": "skill"}));
     let default = server.request().await;
@@ -515,6 +514,12 @@ async fn a_consumer_label_is_stamped_on_bodies_that_name_none() {
         (json!({"q": 1, "consumer": null}), json!("crm")),
         (json!({"q": 1, "consumer": ""}), json!("crm")),
         (json!({"q": 1, "consumer": " - "}), json!("crm")),
+        (json!({"q": 1, "consumer": "\u{200b}"}), json!("crm")),
+        (json!({"q": 1, "consumer": "\u{e000}"}), json!("crm")),
+        (
+            json!({"q": 1, "consumer": "\u{200b}東京"}),
+            json!("\u{200b}東京"),
+        ),
         (json!({"q": 1, "consumer": "own"}), json!("own")),
         (json!({"q": 1, "consumer": 7}), json!(7)),
     ];

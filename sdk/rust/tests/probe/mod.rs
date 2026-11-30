@@ -335,6 +335,43 @@ async fn can_call_compares_the_served_role_with_the_token() {
 }
 
 #[tokio::test]
+async fn namespace_write_scope_is_not_used_for_org_authorized_operations() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let payload =
+        br#"{"org":"acme","namespaces":["eng","ops"],"roles":["org_admin"],"ns_write":["ops"]}"#;
+    let token = format!("header.{}.signature", URL_SAFE_NO_PAD.encode(payload));
+    let server = Server::new(vec![
+        response(
+            200,
+            json!({
+                "ops": [
+                    served("org_admin", "extraction_policy.get"),
+                    served("viewer", "mentor.guide"),
+                    served("viewer", "future.op"),
+                    served("writer", "memory.set"),
+                    served("viewer", "memory.get")
+                ]
+            }),
+            "",
+        ),
+        response(200, "{}", ""),
+    ]);
+    let client = with_token(&server, &token);
+    assert_eq!(
+        client.can_call("extraction_policy.get").await.unwrap(),
+        None
+    );
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(false));
+    assert_eq!(client.can_call("memory.get").await.unwrap(), Some(true));
+    let caps = client.permissions(Duration::from_secs(60)).await.unwrap();
+    assert_eq!(caps.can_call("extraction_policy.get", Some("eng")), None);
+    assert_eq!(caps.can_call("extraction_policy.get", Some("ops")), None);
+    assert_eq!(caps.callable(Some("eng")), ["memory.get"]);
+    assert_eq!(caps.callable(Some("ops")), ["memory.get", "memory.set"]);
+}
+
+#[tokio::test]
 async fn can_call_does_not_apply_claims_to_another_org_or_namespace() {
     let server = Server::new(vec![response(200, served_roles(), "")]);
     for (org, namespace) in [("other", "eng"), ("", "eng"), ("acme", "ops")] {

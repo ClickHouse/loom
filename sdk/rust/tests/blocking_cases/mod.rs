@@ -216,7 +216,9 @@ fn blocking_guide_and_mentor_follow_the_async_rules() {
             .unwrap(),
         "# Loom"
     );
-    assert_eq!(client.mentor_with_window(3600).unwrap().hints.len(), 4);
+    let brief = client.mentor_with_window(3600).unwrap();
+    assert_eq!(brief.window_seconds, 604800_i64.into());
+    assert_eq!(brief.hints.len(), 4);
     assert_eq!(request(&server).body, json!({"org": "org", "part": "all"}));
     assert_eq!(
         request(&server).body,

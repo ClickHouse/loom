@@ -15,11 +15,12 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    token::decode_token_claims, ApiError, CallFailure, CallMetadata, CallOptions, CallResult,
-    Capabilities, DeleteResponse, Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse,
-    SetRequest, SetResponse, TokenClaims,
+    capabilities::supports_namespace_hint, token::decode_token_claims, ApiError, CallFailure,
+    CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse, Error, GetResponse,
+    RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse, TokenClaims,
 };
 use tokio::sync::Mutex;
+use unicode_general_category::{get_general_category, GeneralCategory};
 
 const DEFAULT_URL: &str = "http://localhost:7777";
 /// How long a capabilities snapshot answers `can_call` before it is fetched again.
@@ -185,10 +186,7 @@ impl Client {
         {
             return Ok(None);
         }
-        let binds_namespace = crate::wire_models::OP_POLICIES
-            .iter()
-            .any(|(name, _, _, keys, _)| *name == op && keys.contains(&"namespace"));
-        if !binds_namespace {
+        if !supports_namespace_hint(op) {
             return Ok(None);
         }
         let caps = self.permissions(CAPS_MAX_AGE).await?;
@@ -206,14 +204,14 @@ impl Client {
             .map_err(|failure| failure.error)
     }
 
-    /// The store's advice to this agent: `mentor.brief` for this identity over
-    /// the server's default window, the planes it never uses, the hints with
-    /// the counts behind them, and whether past hints were followed.
+    /// Request `mentor.brief` for this agent using the server's default lookback.
+    /// The response's `window_seconds` reports the window the server used.
     pub async fn mentor(&self) -> Result<crate::MentorBriefOutput, Error> {
         self.brief(None).await
     }
 
     /// [`Client::mentor`] with a requested lookback of `window_seconds`.
+    /// Read the response's `window_seconds` for the window the server used.
     pub async fn mentor_with_window(
         &self,
         window_seconds: i64,
@@ -742,12 +740,29 @@ fn default_agent_name() -> String {
 /// The server bounds the ledger's `consumer` column to this many characters.
 const CONSUMER_MAX_CHARS: usize = 64;
 
-/// The `consumer` label as the server stores it: without control characters,
-/// stripped, at most 64 characters; empty for a blank or the wire's `-`.
+/// The server keeps printable Unicode characters and ASCII space.
 fn consumer_label(value: &str) -> String {
+    use GeneralCategory::{
+        Control, Format, LineSeparator, ParagraphSeparator, PrivateUse, SpaceSeparator, Surrogate,
+        Unassigned,
+    };
+
     let text: String = value
         .chars()
-        .filter(|c| *c == ' ' || (!c.is_control() && !c.is_whitespace()))
+        .filter(|&c| {
+            c == ' '
+                || !matches!(
+                    get_general_category(c),
+                    Control
+                        | Format
+                        | LineSeparator
+                        | ParagraphSeparator
+                        | PrivateUse
+                        | SpaceSeparator
+                        | Surrogate
+                        | Unassigned
+                )
+        })
         .collect();
     let text = text.trim();
     if text.is_empty() || text == "-" {

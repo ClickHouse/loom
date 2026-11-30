@@ -47,7 +47,7 @@ application's dependencies. The crate name is `clickhouse-loom`; Rust imports it
 as `clickhouse_loom`.
 
 The repository build uses reqwest with Rustls and HTTP/2. It also depends on
-serde, serde_json, Tokio, rand, uuid, httpdate, log, derive_more and base64.
+serde, serde_json, Tokio, rand, uuid, httpdate, log and derive_more.
 
 ## Use
 
@@ -108,28 +108,13 @@ Server setup is covered in the
 ## Configuration
 
 `Client::builder(org, namespace, agent)` accepts `base_url`, `api_key`, `timeout`,
-`user_id`, `session_id`, `run_id`, `consumer`, `retry`, `pacing` and
-`ratelimit_max_wait`.
+`user_id`, `session_id`, `run_id`, `retry`, `pacing` and `ratelimit_max_wait`.
 The default timeout is 60 seconds per attempt. It covers the whole HTTP request
 and response body. The server address comes from `LOOM_BASE_URL`, defaulting to
 `http://localhost:7777`. The token comes from `LOOM_API_KEY`; without a token,
 requests carry no Authorization header.
 Explicit settings override the environment. `.api_key("")` disables authorization.
 Empty environment values are treated as unset.
-
-An empty org lets Loom resolve it from the configured plane, token, or local
-installation. On a tokenless single-user server, an empty namespace lets Loom
-fill the namespace for supported memory and search operations. Empty builder
-values leave an org or namespace named in a request intact. Supply a namespace
-when the operation requires an explicit target.
-
-A blank agent name uses `sdk-rust:<program>`, based on the executable's name.
-Explicit `"-"` and `"*"` retain their operation-specific meanings.
-
-`.consumer(label)` names the product this process speaks for. The label is
-stamped on every operation body that names none (absent, null, empty or `-`);
-a body that names its own takes precedence. A consumer claim in the verified
-token takes precedence on the server. An empty builder label stamps nothing.
 
 Builder identity values apply to declared caller and authorship fields.
 `knowledge_add` and `knowledge_upsert` receive agent and session identity;
@@ -574,51 +559,6 @@ An empty request returns `ok = true`.
 `probe_with_options` accepts `CallOptions` and returns `CallResult<ProbeReport>`
 with the capability response's metadata. The blocking client provides the same
 methods without `.await`.
-
-## What the token may call
-
-`token_claims` decodes the bearer token's payload without verifying it.
-`permissions(max_age)` returns the deployment's served
-operations paired with those claims, reusing a snapshot at most `max_age` old;
-a zero age fetches again. `can_call(op)` compares the declared minimum role
-with the token's claimed role and write scope for the client's explicit org and
-namespace. It returns `None` if the SDK cannot make that comparison. The server
-checks live grants, revocation and other policies on every call.
-
-```rust
-# async fn example(bot: clickhouse_loom::Client) -> Result<(), clickhouse_loom::Error> {
-let write_hint = bot.can_call("memory.set").await?;
-let caps = bot.permissions(std::time::Duration::ZERO).await?;
-println!("write role hint: {write_hint:?}; build: {}", caps.build_commit);
-# Ok(())
-# }
-```
-
-## Guide and mentor
-
-`guide(part)` returns `mentor.guide` as Markdown for the system prompt of an
-agent that has no plugin to carry it: `MentorGuideInputPart::Skill` is the loop,
-where each kind of state goes and how to read answers; `Reference` is every
-plane with its operations; `All` is both.
-
-`mentor()` returns `mentor.brief` for this identity over the server's default
-window: the planes it never uses, the hints with the counts behind them, and
-whether past hints were followed. `mentor_with_window(seconds)` requests a
-lookback window.
-
-```rust
-use clickhouse_loom::{Client, MentorGuideInputPart};
-
-# async fn example(bot: Client) -> Result<(), clickhouse_loom::Error> {
-let _skill = bot.guide(MentorGuideInputPart::All).await?;
-let brief = bot.mentor_with_window(7 * 24 * 3600).await?;
-println!("{} sessions, {} hints", brief.sessions, brief.hints.len());
-# Ok(())
-# }
-```
-
-Guide and mentor calls use a ten second timeout per attempt. They run only
-when called. The blocking client provides the same methods without `.await`.
 
 ## Blocking calls
 
