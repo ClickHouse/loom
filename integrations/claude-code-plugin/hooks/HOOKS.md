@@ -65,9 +65,9 @@ is JSON on stdin.
   the recall; a file's memory, then its tests line; the reasons of the gates
   that hold a stop as one block. Of those it loads only the scripts for the
   call's tool whose plane the install's mode runs (**Modes**, below), of a
-  prompt's two lookups only the ones the options turn on, after a shell
-  command the tests line only when the command may have written a file
-  (**loom-test-gate**, below), and
+  prompt's two lookups and the test gate at Stop only the ones the options
+  turn on, after a shell command the tests line only when the command may
+  have written a file (**loom-test-gate**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
@@ -80,7 +80,9 @@ is JSON on stdin.
   and before a shell command none, unless the command runs `gh`.
 - **Where a hook has nothing to add, less is waited for.** Under Claude Code
   a shell command starts no process before it unless it runs `gh` and, after
-  one that only reads, a process that loads no code script; the session's
+  one that only reads, a process that loads no code script; no stop is the
+  test gate's to hold unless the install asks for it (the `stop_test_gate`
+  option); the session's
   end waits for a hand-off; and a session whose MCP connection carries the
   checkout is told nothing about it at its start (**loom-session-start, the
   plugin's own MCP entry**).
@@ -143,7 +145,7 @@ receives on stdout.
 | Stop, detached                                                | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                      | no token                           |
 | Stop, detached                                                | loom-conversation     | transcript, last_assistant_message | none                                                | conversation.append via the flusher                                                                                                                                                                                                      | `LOOM_CAPTURE_CONVERSATIONS=false` |
 | Stop, detached                                                | loom-usage            | transcript                         | none                                                | cost.record_turns                                                                                                                                                                                                                        | `LOOM_USAGE=off`                   |
-| Stop, in loom-record                                          | loom-test-gate        | transcript, cwd                    | JSON block once                                     | code.test_gate, when the transcript shows no test run since the last code change (`testedSince`); with LOOM_TEST_GATE=block, unless the named tests ran                                                                                  | `LOOM_TEST_GATE=off`               |
+| Stop, in loom-record                                          | loom-test-gate        | transcript, cwd                    | JSON block once                                     | only with the `stop_test_gate` option or LOOM_TEST_GATE=stop: code.test_gate, when the transcript shows no test run since the last code change (`testedSince`); with LOOM_TEST_GATE=block, unless the named tests ran                    | off unless asked for               |
 | Stop, in loom-record                                          | loom-validate-gate    | transcript                         | JSON block once                                     | namespace.validate                                                                                                                                                                                                                       | `LOOM_VALIDATE_GATE=off`           |
 | Stop, in loom-record                                          | loom-namespace-health | cwd, session_id                    | JSON block once                                     | none: tells the stored verdict once (namespace.audit is asked here by a wiring with no detached process, on the first Stop, and when the prompt's ask is overdue)                                                                        | `LOOM_NAMESPACE_HEALTH=off`        |
 | Stop, detached                                                | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set when the note changed                                                                                                                                                                                                 | `LOOM_WORKING_MEMORY=off`          |
@@ -188,11 +190,11 @@ record: the run and its usage counters.
   nothing; a script of one plane returns before it reads its payload. The
   wiring is the same in every mode: an event starts its one process, and
   `loom-record` loads the scripts the host waits for only where the mode
-  runs their plane and, for a prompt's two lookups, the options turn them
-  on. In code mode a shell command starts no
+  runs their plane and, for a prompt's two lookups and the test gate at
+  Stop, the options turn them on. In code mode a shell command starts no
   process before it, unless it runs `gh`, and `loom-record` after it, which
   runs the tests line alone and only for a command that may have written a
-  file; a Stop runs the test gate alone; a
+  file; a Stop runs the test gate alone, where the install asks for it; a
   compaction has nothing to record.
 - **The ledger runs in every mode.** `run.begin` carries the first prompt
   (the run's goal), `run.complete` the last assistant text, and
@@ -654,8 +656,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   prompt. A wiring that starts the script at Stop only (Codex, a hand-wired
   client) asks on the first Stop and waits for the answer. Later stops make
   no call.
-- **loom-test-gate.** Names the tests of a changed file, and holds the
-  stop of a session that ran no test since its last code change. By default it names
+- **loom-test-gate.** Names the tests of a changed file, and, where the
+  install asks for it, holds the stop of a session that ran no test since
+  its last code change. It names
   them when the file changes: after a Bash or
   PowerShell command (and, through loom-blast-radius, after an edit tool)
   it takes the dirty paths the call named or targeted that were written
@@ -696,12 +699,17 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   A call that names no
   unasked dirty file costs one git call and no request; in a checkout the
   shared cache says is not indexed, no git call either.
-  At Stop, with uncommitted changes this session made in a loom-indexed
+  At Stop the gate does nothing unless the install turns it on: the
+  `stop_test_gate` option, or LOOM_TEST_GATE=stop (the variable outranks the
+  option). A held stop costs the session at least one more model request and
+  the time of a test run, so it is the person's choice; under Claude Code
+  `loom-record` loads no test gate at a Stop without it. Turned on, with
+  uncommitted changes this session made in a loom-indexed
   repo (dirty paths the transcript shows an edit tool targeted or a shell
   command named, written since the session's first row; a tree left dirty
   before the session gates nothing; in a Codex rollout the calls read are
   `apply_patch` and the shell tool under each name `rolloutShell` takes,
-  in either mode), it sends the change's paths, hunk
+  in either holding mode), it sends the change's paths, hunk
   ranges and function names only (`diffHeaders`) to code.test_gate for its
   obligations and blocks the stop once per distinct change with a reason
   naming them: the tests and the definitions a coverage run measured
@@ -709,7 +717,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   tests ("the index links no test to") and holds no stop by itself. The
   reason names a command as the edit-time line does, only for a runner the
   checkout proves it uses; with LOOM_TEST_GATE=block it names the command
-  the index gives, since only a run of it passes that stop. By default a stop passes, and asks the server nothing, when
+  the index gives, since only a run of it passes that stop. With LOOM_TEST_GATE=stop a stop passes, and asks the server nothing, when
   the transcript holds a shell command that starts a test runner and
   finished no earlier than the newest write among the changed code files,
   documentation and prose left out by name
@@ -728,7 +736,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   Code stop passes only when its transcript already answers the ask to run
   the named tests (`runAnswered` in lib/test-gate.mjs); a Codex rollout
   answers nothing there.
-  LOOM_TEST_GATE=off disables both; LOOM_TEST_GATE_DEPTH sets hops (1-3).
+  LOOM_TEST_GATE=off disables both; `advise` is the default spelled out,
+  for a session of an install that holds stops; LOOM_TEST_GATE_DEPTH sets
+  hops (1-3).
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns; the server prices them. Not wired for Codex, whose
@@ -829,7 +839,8 @@ reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url` and `token`
 (read by `lib/loom-client.mjs`), `mode` (also on the MCP URL, so it outranks
 `LOOM_MODE`; **Modes**, above),
 `local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`, `prompt_context`
-(**What a prompt gets**, above) and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
+(**What a prompt gets**, above), `stop_test_gate` (**loom-test-gate**, above) and
+`code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
 the file `LOOM_API_KEY_FILE` names (token only), then
 ~/.loom/config.json (`LOOM_CONFIG_FILE`), then ~/.loom/token
 (token only, with `LOOM_API_KEY_FILE` unset), then the plugin's `plugin-defaults.json`

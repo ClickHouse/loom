@@ -11,9 +11,10 @@
 // one answer: what has come when the wait for each is over, so one that is
 // still running then has no answer and the others keep theirs. Of those it
 // starts only the ones wired for the call's tool whose plane the install's
-// mode runs, of a prompt's two lookups only the ones the install's options
-// turn on, and after a shell command the tests line only when the command
-// may have written a file: where none is, the hook loads no script.
+// mode runs, of a prompt's two lookups and the test gate at Stop only the
+// ones the install's options turn on, and after a shell command the tests
+// line only when the command may have written a file: where none is, the
+// hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -41,24 +42,26 @@
 // does not outlive the machine: a host torn down at the client's exit (a
 // container whose entrypoint is the client, a CI runner that kills what a
 // job leaves behind) loses what a copy had not sent by then, so such a host
-// sets LOOM_SESSION_END_WAIT: its SessionEnd hook then sends the session's
-// close itself, inside the client's budget, and returns when the run's close
-// is answered. A copy that cannot be
-// started records nothing for that event, and one that dies leaves its job
-// file to be replayed; no cursor has moved, so the next Stop sends the
-// conversation turns again.
+// sets LOOM_SESSION_END_WAIT: its SessionEnd hook then runs the event's
+// scripts itself, inside the client's budget, and returns when they have:
+// the run's close is answered by then, and session memory, the brief and the
+// last turns are with the flushers those scripts start, which such a host
+// can still end. A copy that cannot be started records nothing for that
+// event, and one that dies leaves its job file to be replayed; no cursor has
+// moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`); the launcher reads
-// the planes and switches of the scripts the host waits for (WAITED) only to
-// leave one unloaded. What the launcher does itself, keeping the run's begin,
-// is the ledger's.
+// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`, `gateMode`); the
+// launcher reads the planes and switches of the scripts the host waits for
+// (WAITED) only to leave one unloaded. What the launcher does itself, keeping
+// the run's begin, is the ledger's.
 
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
   commandText,
   envSwitch,
+  gateHoldsStop,
   parsePayload,
   planeEnabled,
   printHookAnswer,
@@ -124,7 +127,8 @@ export const WAITED = {
     },
   ],
   Stop: [
-    { script: "loom-test-gate", planes: ["code"] },
+    // A held stop is one more model request: only where the install asks for it.
+    { script: "loom-test-gate", planes: ["code"], on: gateHoldsStop },
     { script: "loom-validate-gate", planes: ["memory"] },
     { script: "loom-namespace-health", planes: ["memory"] },
   ],

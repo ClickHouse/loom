@@ -325,6 +325,27 @@ function claimHeld(file) {
   }
 }
 
+/**
+ * Remove the claim of `key` if it is still `dead`, the claim this process
+ * read there as left by one that died. Two processes can read the same dead
+ * claim, and the second would remove the live one the first has created
+ * since. So the file is moved aside, which one process alone can do to it,
+ * and anything but that dead claim goes back, unless a third process has
+ * taken the lookup meanwhile.
+ */
+export function dropClaim(key, dead, tmp = os.tmpdir()) {
+  const file = claimPath(key, tmp);
+  const aside = tmpStatePath(`lookup-aside-${process.pid}`, key, { tmp });
+  try {
+    fs.renameSync(file, aside);
+    const moved = readJsonFile(aside, null);
+    if (!moved || moved.pid !== dead.pid || moved.until !== dead.until) fs.linkSync(aside, file);
+  } catch {
+    // Gone already, or taken again: the exclusive create decides.
+  }
+  removeFile(aside);
+}
+
 /** Take the lookup of `key` for `ms`: true when this process holds it. */
 function takeClaim(key, ms, tmp) {
   const file = claimPath(key, tmp);
@@ -332,7 +353,8 @@ function takeClaim(key, ms, tmp) {
   // A claim that reads as one and is not held was left by a process that
   // died: it is replaced. A file that does not read (a claim being written,
   // a file that is not ours) is left, and the create below fails on it.
-  if (readJsonFile(file, null)) removeFile(file);
+  const dead = readJsonFile(file, null);
+  if (dead) dropClaim(key, dead, tmp);
   try {
     // An exclusive create follows no link and replaces no file.
     const until = Date.now() + Math.min(ms, CLAIM_MAX_MS - CLAIM_GRACE_MS) + CLAIM_GRACE_MS;

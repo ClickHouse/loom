@@ -156,10 +156,21 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("mcp__plugin_loom_loom__loom_code_grep", "code"), []);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
-  const at = (event, mode) => waitedScripts(event, {}, { LOOM_MODE: mode });
-  assert.deepEqual(at("Stop", "both"), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
-  assert.deepEqual(at("Stop", "code"), ["loom-test-gate"]);
+  const at = (event, mode, env = {}) => waitedScripts(event, {}, { LOOM_MODE: mode, ...env });
+  // No stop is the test gate's unless the install asks for it: in code mode a Stop loads no script.
+  assert.deepEqual(at("Stop", "both"), ["loom-validate-gate", "loom-namespace-health"]);
+  assert.deepEqual(at("Stop", "code"), []);
   assert.deepEqual(at("Stop", "memory"), ["loom-validate-gate", "loom-namespace-health"]);
+  for (const asked of [
+    { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true" },
+    { LOOM_TEST_GATE: "stop" },
+    { LOOM_TEST_GATE: "block" },
+  ]) {
+    assert.deepEqual(at("Stop", "both", asked), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
+    assert.deepEqual(at("Stop", "code", asked), ["loom-test-gate"]);
+    assert.deepEqual(at("Stop", "memory", asked), ["loom-validate-gate", "loom-namespace-health"]);
+  }
+  assert.deepEqual(at("Stop", "code", { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true", LOOM_TEST_GATE: "off" }), []);
   // A payload that names no tool starts no script wired for one.
   assert.deepEqual(waitedScripts("PostToolUse", parsePayload("not json"), { LOOM_MODE: "both" }), []);
   assert.deepEqual(at("SessionEnd", "both"), []);

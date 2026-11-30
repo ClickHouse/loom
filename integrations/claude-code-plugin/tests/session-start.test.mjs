@@ -28,6 +28,7 @@ import {
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import {
+  dropClaim,
   HEADER_NOTE_MS,
   headerCarries,
   lookupIndexedRepo,
@@ -35,6 +36,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
+import { tmpStatePath } from "../lib/tmp-state.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -806,6 +808,32 @@ test("a lookup waits for another process's answer no longer than its own bound, 
   assert.equal(shared.status, null);
   assert.equal(answers.length, before);
   fs.rmSync(held);
+});
+
+test("a dead claim is removed while it is the one that was read, and a claim taken since stays", (t) => {
+  const { home } = checkout(t, "");
+  const key = "checkout";
+  const dead = { pid: 2 ** 22 - 1, until: Date.now() + 30000 };
+  const live = { pid: process.pid, until: Date.now() + 30000 };
+  const names = () => fs.readdirSync(home).filter((name) => name.startsWith("loom-lookup-"));
+  const put = (file, claim) => fs.writeFileSync(file, JSON.stringify(claim), { mode: 0o600 });
+  dropClaim(key, dead, home);
+  assert.deepEqual(names(), [], "nothing to remove, and nothing left behind");
+  const file = tmpStatePath("lookup", key, { tmp: home });
+  put(file, dead);
+  dropClaim(key, dead, home);
+  assert.deepEqual(names(), []);
+  // Another process read the same dead claim, removed it and took the lookup:
+  // this one's removal finds that claim, which is not the one it read.
+  put(file, live);
+  dropClaim(key, dead, home);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), live);
+  assert.equal(fs.statSync(file).nlink, 1);
+  assert.deepEqual(names(), [path.basename(file)]);
+  // So does a claim that is being written, which does not read yet.
+  fs.writeFileSync(file, "", { mode: 0o600 });
+  dropClaim(key, dead, home);
+  assert.deepEqual(names(), [path.basename(file)]);
 });
 
 test("two lookups of a checkout no index holds, started together, ask the server once", async (t) => {

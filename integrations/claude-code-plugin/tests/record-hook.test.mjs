@@ -569,7 +569,7 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
   }
 });
 
-test("a Stop the test gate holds is held through the launcher: its reason alone in code mode, and before the validate gate's", async () => {
+test("a Stop the test gate holds, where the install asks for it, is held through the launcher: its reason alone in code mode, and before the validate gate's", async () => {
   const box = sandbox();
   // The session edited a source file of an indexed checkout and ran no test since.
   changedCheckout(box);
@@ -581,14 +581,21 @@ test("a Stop the test gate holds is held through the launcher: its reason alone 
   const loom = await heldLoom({ replies: { "code.test_gate": owed, "namespace.validate": VALIDATE } });
   loom.release();
   // The audit a first Stop asks is a third gate's: these cases are the other two.
+  // The install turns the test gate's stop on.
   const stop = (session, extra, script) =>
     runLauncher(
       ["Stop"],
-      env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off", ...extra }),
+      env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off", CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true", ...extra }),
       payload("Stop", box, { session_id: session, stop_hook_active: false }),
       { script },
     );
   try {
+    // By default the stop is not the test gate's: in code mode the hook loads no
+    // script and asks the server nothing about the change.
+    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", CLAUDE_PLUGIN_OPTION_MODE: "code" };
+    assert.deepEqual(await stop("default", off), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.ok(!loom.ops.includes("code.test_gate"), loom.ops.join(", "));
     // The gate as a hook of its own, as another wiring starts it.
     const alone = JSON.parse((await stop("alone", {}, path.join(root, "hooks", "loom-test-gate.mjs"))).stdout);
     assert.equal(alone.decision, "block");

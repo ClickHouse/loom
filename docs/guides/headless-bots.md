@@ -212,13 +212,14 @@ plugin's ID, `loom@inline`, in `--settings` (`settings` in the SDKs):
 The MCP entry's listing and the hooks both follow it. `LOOM_MODE` alone moves the hooks
 and leaves the listing on `both`.
 
-**Stop gates.** Three of the plugin's Stop hooks can hold the end of a session once: the
-test gate, when the session changed code and ran no test since; the validate gate, on
-findings about the memory keys the session wrote; and the namespace-health line. A held
-stop is one more model turn. A harness that runs the tests itself, or caps the session's
-turns, turns them off with `LOOM_TEST_GATE=off`, `LOOM_VALIDATE_GATE=off` and
-`LOOM_NAMESPACE_HEALTH=off` in the session's environment. Mode `memory` runs no test
-gate, and mode `code` runs the test gate alone at a Stop
+**Stop gates.** Two of the plugin's Stop hooks can hold the end of a session once: the
+validate gate, on findings about the memory keys the session wrote; and the
+namespace-health line. A held stop is one more model turn. A harness that caps the
+session's turns sets `LOOM_VALIDATE_GATE=off` and `LOOM_NAMESPACE_HEALTH=off` in the
+session's environment. The test gate holds no stop unless the install turns it on
+(`stop_test_gate`, or `LOOM_TEST_GATE=stop`): then it holds a session that changed code
+and ran no test since. Mode `memory` runs no test gate, and mode `code` runs no gate at
+a Stop without it
 ([what the hooks do](../features/integrations/claude-code.md#what-the-hooks-do)).
 
 **The session's end.** The plugin's SessionEnd hook hands the session's close (the run's
