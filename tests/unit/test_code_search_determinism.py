@@ -233,7 +233,9 @@ async def test_pull_requests_merged_in_one_second_come_higher_number_first(read:
         _pr(5, "2024-06-01 10:00:00"),
         _pr(12, "2024-05-01 10:00:00"),
     ]
-    rows = await _in_both_layouts((ddl("code_pr_history"),), prs, read, "pr_number")
+    # the reads compare each merge with the indexed head's bound, a state row
+    tables = (ddl("code_pr_history"), ddl("code_index_state"))
+    rows = await _in_both_layouts(tables, prs, read, "pr_number")
     assert rows == [(5,), (12,), (11,)]
 
 

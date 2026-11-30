@@ -513,7 +513,8 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
 - `stem_partner`: the file's name holds the stem of an edited file (`test_foo.py` for
   `foo.py`), among the test map's rows. It says nothing about a touched definition.
 - `test_map`: mined history ties the file to an edited file, and says nothing about a
-  touched definition.
+  touched definition. The history is the merged changes the indexed commit contains
+  ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)).
 - `file_neighbor`: the file calls `callees` other definitions of the edited files and says
   nothing about a touched definition. Neighbours are a lead when little else is known:
   they are listed only while the other kinds leave fewer than four rows, and never more
