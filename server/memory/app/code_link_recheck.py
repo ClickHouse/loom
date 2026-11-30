@@ -866,7 +866,9 @@ async def _clause_files(
     anchored at the head: a link to a file was made when its record was first read, at
     the file's text from before the change, and the record states the file after it.
     Not a file `moves` links a definition in: that link is dropped for the finer one
-    (`_file_links_beside`)."""
+    (`_file_links_beside`). Nor a link anchored at a commit that holds the commit its
+    record names: it was read after the change already, and a record none of whose
+    names is linked is shown by its commit at every later head."""
     if not memories:
         return []
     by_id = {m["mid"]: m for m in memories}
@@ -878,12 +880,14 @@ async def _clause_files(
             continue
         if (a["memory_id"], a["path"]) in finer or a["anchored_commit"] == head:
             continue
+        memory = by_id[a["memory_id"]]
         clause = fix_record.waiting_files(
-            by_id[a["memory_id"]].get("tags") or [],
-            link_pass.text_of(by_id[a["memory_id"]]["value"]),
+            memory.get("tags") or [], link_pass.text_of(memory["value"])
         )
         if clause and not any(path_matches(a["path"], f) for f in clause):
             continue  # a file the cause names: it is stated as the session found it
+        if await links.holds_change(org, cns, a["anchored_commit"], memory):
+            continue
         try:
             here = await links.at_head(
                 files, head, Definition(a["path"], "", ""), cited.get(a["memory_id"], [])

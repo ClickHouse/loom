@@ -5149,6 +5149,47 @@ async def test_a_fix_record_whose_commit_the_index_holds_is_linked_as_current(
     assert c1 != c2
 
 
+async def test_a_fix_record_shown_by_its_commit_alone_has_its_file_read_once(
+    env, monkeypatch
+) -> None:
+    """A record whose one name trunk never defines is shown by the commit it names, at
+    every head that has it. Its file is read again at the first of them only: a later
+    edit of a line it cites is a change to the code it is about."""
+    repo = env
+    extra = "from http.parse import parse_header\n\nLIMIT = 8\n"
+    paths = ["http/parse.py", "http/extra.py"]
+    c1 = repo.commit({"http/parse.py": _HEADER, "http/extra.py": extra})
+    c2 = repo.commit({"http/extra.py": extra.replace("parse_header", "parse_header, parse")})
+    await _index(TRUNK, repo, c1, paths)
+    record = (
+        "`parse_header` in http/parse.py answered None for a blank line, so the limit was "
+        "never applied. Fixed in `http.extra.Limiter.parse` in http/extra.py."
+    )
+    mid = await _coding_session(
+        monkeypatch, "s-1", record, edited="/work/widgets/http/extra.py", tags=(f"change:{c2}",)
+    )
+    await _pass()
+    name = ("", "http.extra.Limiter.parse", "pending")
+    cause = ("http/parse.py", "parse_header", "fresh", c1)
+    assert await _fix_links(mid) == [(*name, c1), ("http/extra.py", "", "fresh", c1), cause]
+
+    # The head holds the commit the record names: its file is read there.
+    await _index(TRUNK, repo, c2, ["http/extra.py"])
+    await _pass()
+    assert await _fix_links(mid) == [(*name, c1), ("http/extra.py", "", "fresh", c2), cause]
+
+    # A later head holds it too, and the file is not read again.
+    c3 = repo.commit({"http/extra.py": extra.replace("parse_header", "parse_header as parse")})
+    await _index(TRUNK, repo, c3, ["http/extra.py"])
+    await _pass()
+    (changed,) = [link for link in await _links(mid) if link["state"] != "fresh"]
+    assert (changed["path"], changed["state"], changed["changed_since"]) == (
+        "http/extra.py",
+        "changed",
+        c3,
+    )
+
+
 async def test_a_sessions_fix_record_is_written_whole_and_linked_once_trunk_has_its_change(
     env, monkeypatch
 ) -> None:
