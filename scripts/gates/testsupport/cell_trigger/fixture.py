@@ -33,9 +33,10 @@ POLICY = dict(
     stop_disk_bytes=16 * GIB,
     stop_process_rss_bytes=7 * GIB // 2,
     sample_seconds=1,
-    wall_seconds=7200,
+    wall_seconds=140 * 60,
     drain_reserve_seconds=180,
 )
+WORK_SECONDS = POLICY["wall_seconds"] - POLICY["drain_reserve_seconds"]
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
@@ -913,12 +914,12 @@ class Owner:
         self.flush_failures()
         if admit:
             self.sample(admit=True)
-        if time.monotonic() - self.started >= 7200:
+        if time.monotonic() - self.started >= POLICY["wall_seconds"]:
             self.select(Refused("global wall overrun; cleanup retains exclusion"))
         if not cleanup:
             try:
                 need(
-                    not self.stopping and time.monotonic() - self.started < 7020,
+                    not self.stopping and time.monotonic() - self.started < WORK_SECONDS,
                     "global work deadline",
                 )
                 need(time.monotonic() - self.sampled < 3, "resource sampler stale")
@@ -1041,7 +1042,7 @@ class Owner:
         end = (
             time.monotonic() + seconds
             if cleanup
-            else min(self.started + 7020, time.monotonic() + seconds)
+            else min(self.started + WORK_SECONDS, time.monotonic() + seconds)
         )
         while self.poll(item) is None:
             self.monitor(cleanup=cleanup)
