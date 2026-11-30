@@ -14,16 +14,31 @@ fn request(server: &Server) -> Request {
 
 #[test]
 fn authenticated_empty_namespaces_are_omitted_in_blocking_calls() {
-    let server = Server::new(vec![response(200, json!({"version": 1}), "")]);
+    let server = Server::new(
+        (0..4)
+            .map(|_| response(200, json!({"version": 1}), ""))
+            .collect(),
+    );
     let client = blocking::Client::builder("acme", "", "bot")
         .base_url(&server.url)
         .api_key("writer-token")
         .build()
         .unwrap();
     client.set(SetRequest::new("key", "fact")).unwrap();
-    let sent = request(&server);
-    assert_eq!(sent.headers["authorization"], "Bearer writer-token");
-    assert!(!sent.body.as_object().unwrap().contains_key("namespace"));
+    for namespace in [" \t ", "\u{2003}"] {
+        client
+            .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(namespace))
+            .unwrap();
+    }
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace("target"))
+        .unwrap();
+    for _ in 0..3 {
+        let sent = request(&server);
+        assert_eq!(sent.headers["authorization"], "Bearer writer-token");
+        assert!(!sent.body.as_object().unwrap().contains_key("namespace"));
+    }
+    assert_eq!(request(&server).body["namespace"], "target");
 }
 
 #[test]

@@ -440,7 +440,7 @@ async fn guide_and_mentor_ask_their_operations_for_this_identity() {
 #[tokio::test]
 async fn authenticated_calls_omit_empty_namespaces_and_keep_explicit_targets() {
     let server = Server::new(
-        (0..3)
+        (0..6)
             .map(|_| response(200, json!({"version": 1}), ""))
             .collect(),
     );
@@ -450,20 +450,27 @@ async fn authenticated_calls_omit_empty_namespaces_and_keep_explicit_targets() {
         .build()
         .unwrap();
     client.set(SetRequest::new("key", "fact")).await.unwrap();
-    client
-        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(""))
-        .await
-        .unwrap();
+    for namespace in ["", " \t ", "\u{2003}"] {
+        client
+            .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(namespace))
+            .await
+            .unwrap();
+    }
     client
         .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace("target"))
         .await
         .unwrap();
-    for _ in 0..2 {
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(" target "))
+        .await
+        .unwrap();
+    for _ in 0..4 {
         let request = server.request().await;
         assert_eq!(request.headers["authorization"], "Bearer writer-token");
         assert!(!request.body.as_object().unwrap().contains_key("namespace"));
     }
     assert_eq!(server.request().await.body["namespace"], "target");
+    assert_eq!(server.request().await.body["namespace"], " target ");
 }
 
 #[tokio::test]

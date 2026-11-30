@@ -385,8 +385,12 @@ impl Client {
             }
         }
         // Missing namespaces get tokenless defaults or required-field validation.
-        // An empty string can instead reach a write handler as a real target.
-        if fields.get("namespace").is_some_and(|value| value == "") {
+        // A blank string can instead reach a write handler as a real target.
+        if fields
+            .get("namespace")
+            .and_then(Value::as_str)
+            .is_some_and(|namespace| namespace.trim().is_empty())
+        {
             fields.remove("namespace");
         }
         // A body that names its own consumer wins.
@@ -740,8 +744,9 @@ fn agent_name_for(program: &str, executable_extension: &str) -> String {
         program
     } else {
         program
-            .strip_suffix(&format!(".{executable_extension}"))
-            .unwrap_or(program)
+            .rsplit_once('.')
+            .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(executable_extension))
+            .map_or(program, |(stem, _)| stem)
     };
     format!(
         "sdk-rust:{}",
@@ -871,9 +876,13 @@ mod tests {
     fn executable_names_strip_only_the_platform_suffix() {
         for (program, extension, expected) in [
             ("myapp.exe", "exe", "sdk-rust:myapp"),
+            ("APP.EXE", "exe", "sdk-rust:APP"),
+            ("myapp.ExE", "exe", "sdk-rust:myapp"),
+            ("机器人.EXE", "exe", "sdk-rust:机器人"),
             ("myapp", "exe", "sdk-rust:myapp"),
             ("myapp.", "", "sdk-rust:myapp."),
             ("myapp.exe", "", "sdk-rust:myapp.exe"),
+            ("APP.EXE", "", "sdk-rust:APP.EXE"),
             ("", "", "sdk-rust:bot"),
         ] {
             assert_eq!(agent_name_for(program, extension), expected);
