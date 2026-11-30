@@ -69,12 +69,7 @@ the plane it uses: `claude plugin install loom@loom --config mode=code`.
   command that may have written a file, the blast radius after an edit and,
   where the install asks for it, the test gate at Stop, and
   none after a call that has only memory's. The recording scripts are
-  loaded in every mode, and each checks its plane itself. A tool call that
-  leaves nothing to add and nothing to record is the exception: the launcher
-  reads the payload, loads nothing else and starts no second process. In
-  `code` mode that is every call but an edit, a shell command that may have
-  written a file, a Loom code tool's answer and the read or grep that
-  follows one.
+  loaded in every mode, and each checks its plane itself.
 - **The three skills are listed in every mode.** A skill's description is
   fixed text the client loads at start.
 - **The listing needs a server that reads `?mode=`.** An older server ignores

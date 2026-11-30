@@ -71,12 +71,7 @@ is JSON on stdin.
   turn on, after a shell command the test line only when the command may
   have written a file (**loom-test-gate**, below), and
   none where there is none; the recording scripts are loaded in every mode,
-  and each checks its plane itself. After a tool call the launcher first
-  reads what the call leaves to do, with the payload and four files that
-  import no other (`lib/hook-input.mjs`, `lib/switches.mjs`,
-  `lib/shell-command.mjs`, `lib/after-tool.mjs`): where no script's answer
-  is waited for and `loom-capture` records nothing, it exits with no other
-  file loaded and no process started. One that throws or does not load has no answer and the
+  and each checks its plane itself. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
   is over: a second before the launcher's own exit (twice the request bound
   plus ten seconds), and two seconds for the file context after a read.
@@ -123,7 +118,7 @@ is JSON on stdin.
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
 
-The payload is normalized once (`normalizePayload` in `lib/hook-input.mjs`):
+The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
 client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 `tool_result`, `output`, `user_prompt`) fold onto them, and a field of the
@@ -198,7 +193,7 @@ record: the run and its usage counters.
 | `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
-  `lib/switches.mjs`). One whose plane is off sends no request and prints
+  `lib/loom-client.mjs`). One whose plane is off sends no request and prints
   nothing; a script of one plane returns before it reads its payload. The
   wiring is the same in every mode: an event starts its one process, and
   `loom-record` loads the scripts the host waits for only where the mode
@@ -569,8 +564,12 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   counts), with one bound: the stash file is written by the detached
   process of the loom_code_* result's hook, after that hook has returned,
   so a read or grep whose hook starts before the file is there is not
-  handed off. A model request sits between an answer and the call that
-  follows it.
+  handed off and its `code.outcome` is not sent. That is every read or
+  grep sent in one message with the session's first loom_code_* call:
+  no model request separates them, and the model chose them before it
+  read the answer. A call made after the model has read the answer
+  starts a request later, and once the file exists every later answer's
+  reads are handed off.
 - **loom-prompt-recall.** The hook sends its request bound (`LOOM_HOOK_TIMEOUT_MS`,
   else five round trips, 3,000 to 8,000 ms) as the pack's `deadline_ms`: the
   server leaves out a section still running three quarters of it after the

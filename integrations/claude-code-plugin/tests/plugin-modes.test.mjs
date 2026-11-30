@@ -17,7 +17,7 @@ import {
   promptPointersOn,
   promptRecallMode,
   unknownRecallValue,
-} from "../lib/switches.mjs";
+} from "../lib/loom-client.mjs";
 import { runSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

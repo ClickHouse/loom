@@ -45,15 +45,19 @@
 //                                   the answer waits for a model call
 
 import {
+  envNumber,
+  envSwitch,
+  gateAdvises,
   gitToplevel,
+  planeEnabled,
   postBounded,
+  promptPointersOn,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { envNumber, envSwitch, gateAdvises, planeEnabled, promptPointersOn } from "../lib/switches.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import {
   PICK_CAP,

@@ -47,6 +47,7 @@ import path from "node:path";
 import {
   gitToplevel,
   pathUnder,
+  planeEnabled,
   postBounded,
   readStdinJson,
   realPath,
@@ -55,8 +56,8 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  envSwitch,
 } from "../lib/loom-client.mjs";
-import { planeEnabled, envSwitch } from "../lib/switches.mjs";
 import {
   READ_FILES_PER_CALL,
   READ_LOOKUP_TIMEOUT_MS,

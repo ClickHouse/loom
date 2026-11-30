@@ -252,27 +252,6 @@ test("with no credential the launcher hands nothing off", async () => {
   }
 });
 
-test("until a tool call leaves it something to do the launcher has loaded four files, which import no other", () => {
-  const loaded = new Set();
-  const load = (file) => {
-    const src = fs.readFileSync(file, "utf8");
-    for (const m of src.matchAll(/^(?:import|export)\s[^;]*?"(\.[^"]+)";/gm)) {
-      const dep = path.resolve(path.dirname(file), m[1]);
-      if (!loaded.has(dep)) {
-        loaded.add(dep);
-        load(dep);
-      }
-    }
-  };
-  load(HOOK);
-  assert.deepEqual([...loaded].map((file) => path.relative(root, file).split(path.sep).join("/")).sort(), [
-    "lib/after-tool.mjs",
-    "lib/hook-input.mjs",
-    "lib/shell-command.mjs",
-    "lib/switches.mjs",
-  ]);
-});
-
 const LOOM_TOOL = "mcp__plugin_loom_loom__";
 /** Tool calls by what they are to the capture script and the scripts the host waits for. */
 const CALLS = {

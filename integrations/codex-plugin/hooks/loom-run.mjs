@@ -22,6 +22,7 @@
 // recorded. LOOM_RUN_LEDGER=off disables.
 
 import {
+  planeEnabled,
   postBounded,
   postBoundedResult,
   readStdinJson,
@@ -32,7 +33,6 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { planeEnabled } from "../lib/switches.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import {
   beginBody,

@@ -23,10 +23,10 @@ import {
   loomTokenPath,
   normalizeUrl,
   pluginDefaults,
+  promptPointersAsked,
   readConfigFile,
   writeConfigMerged,
 } from "./loom-client.mjs";
-import { promptPointersAsked } from "./switches.mjs";
 import { readJsonFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 /** The server Claude Code's MCP entry was told to call: the install option,

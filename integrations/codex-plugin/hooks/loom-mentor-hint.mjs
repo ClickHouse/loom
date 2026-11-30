@@ -11,8 +11,7 @@
 //
 //   LOOM_MENTOR_HINTS=off   disable
 
-import { readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
-import { envSwitch, planeEnabled } from "../lib/switches.mjs";
+import { envSwitch, planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { decideShow, extractHint, hintPayload, isLoomTool, renderHint } from "../lib/mentor-hint.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 

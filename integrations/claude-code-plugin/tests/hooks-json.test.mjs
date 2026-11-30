@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
-import { parsePayload } from "../lib/hook-input.mjs";
+import { parsePayload } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));

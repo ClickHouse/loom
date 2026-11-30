@@ -25,7 +25,7 @@
 // stop names the test files without a command (`provenRuns`).
 //
 // At Stop it holds nothing unless the install opts in (`gateMode` in
-// lib/switches.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
+// lib/loom-client.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
 // held stop costs the session at least one more model request, so it is the
 // person's choice. Opted in, it holds a session that ran no test since its
 // last code change. When the agent is about to stop with uncommitted changes
@@ -57,14 +57,15 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { commandText, normalizeToolName } from "./hook-input.mjs";
 import {
+  commandText,
   contentText,
   DIFF_ARGS,
   diffHeaders,
   extractFiles,
   git,
   gitToplevel,
+  normalizeToolName,
   pathUnder,
   postBounded,
   resolveServerUrl,

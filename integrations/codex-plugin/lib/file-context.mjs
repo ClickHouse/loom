@@ -8,8 +8,15 @@
 // session should cost one lookup, not ten.
 
 import path from "node:path";
-import { commandText, normalizeToolName } from "./hook-input.mjs";
-import { git, patchFiles, pathUnder, repoIdentity, shuntCachePath } from "./loom-client.mjs";
+import {
+  commandText,
+  git,
+  normalizeToolName,
+  patchFiles,
+  pathUnder,
+  repoIdentity,
+  shuntCachePath,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile } from "./tmp-state.mjs";

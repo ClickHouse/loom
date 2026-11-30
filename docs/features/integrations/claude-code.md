@@ -688,11 +688,7 @@ claude plugin install loom@loom --config mode=code
   asks for it (`stop_test_gate`). After a
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
-  plane is off sends no request and prints nothing. A tool call that leaves nothing to
-  add and nothing to record is the exception: the launcher reads the payload, loads
-  nothing else and starts no second process. In code mode that is every call but an
-  edit, a shell command that may have written a file, a Loom code tool's answer and the
-  read or grep that follows one.
+  plane is off sends no request and prints nothing.
 - **The three skills are listed in every mode**: a skill's description is fixed text the
   client loads at start.
 - **The listing needs a server that reads `?mode=`** ([MCP reference](../../reference/mcp.md)).

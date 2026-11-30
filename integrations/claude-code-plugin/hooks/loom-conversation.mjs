@@ -15,6 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   contentText,
+  envNumber,
+  envSwitch,
+  planeEnabled,
   postFireAndForget,
   readStdinJson,
   redactHead,
@@ -26,7 +29,6 @@ import {
   toolImageTurn,
   truncate,
 } from "../lib/loom-client.mjs";
-import { envNumber, envSwitch, planeEnabled } from "../lib/switches.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";

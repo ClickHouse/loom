@@ -13,7 +13,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersAsked } from "./switches.mjs";
+import { planeEnabled, pluginMode, promptPointersAsked } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 

@@ -8,8 +8,15 @@
 // Off-switch: LOOM_SESSION_MEMORY=off. Needs a writer token; fire-and-forget
 // through the detached flusher so the agent never waits on the request.
 
-import { readStdinJson, resolveScope, resolveToken, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
-import { envSwitch, planeEnabled } from "../lib/switches.mjs";
+import {
+  envSwitch,
+  planeEnabled,
+  readStdinJson,
+  resolveScope,
+  resolveToken,
+  runHookMain,
+  scheduleExit,
+} from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import {
   changeCommit,

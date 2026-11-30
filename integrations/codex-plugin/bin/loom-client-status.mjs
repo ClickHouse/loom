@@ -22,8 +22,8 @@ import {
   resolveScope,
   resolveServerUrl,
   tokenLookup,
+  unknownRecallValue,
 } from "../lib/loom-client.mjs";
-import { unknownRecallValue } from "../lib/switches.mjs";
 import {
   entryIsFixed,
   helperEnvHidden,

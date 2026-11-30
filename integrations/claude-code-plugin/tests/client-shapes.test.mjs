@@ -5,8 +5,15 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandText, normalizeToolName } from "../lib/hook-input.mjs";
-import { extractFiles, hookClient, inferActionType, patchFiles, runPrefixFor } from "../lib/loom-client.mjs";
+import {
+  commandText,
+  extractFiles,
+  hookClient,
+  inferActionType,
+  normalizeToolName,
+  patchFiles,
+  runPrefixFor,
+} from "../lib/loom-client.mjs";
 import { runIdFor, beginBody } from "../lib/run-hook.mjs";
 import { targetPath } from "../lib/file-context.mjs";
 import { sessionMemoryBody } from "../lib/session-memory.mjs";

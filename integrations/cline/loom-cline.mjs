@@ -13,8 +13,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { gitToplevel, readStdinJson, redactHead, resolveToken } from "../claude-code-plugin/lib/loom-client.mjs";
-import { envSwitch, promptRecallMode } from "../claude-code-plugin/lib/switches.mjs";
+import {
+  envSwitch,
+  gitToplevel,
+  promptRecallMode,
+  readStdinJson,
+  redactHead,
+  resolveToken,
+} from "../claude-code-plugin/lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../claude-code-plugin/lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../claude-code-plugin/lib/tmp-state.mjs";
 

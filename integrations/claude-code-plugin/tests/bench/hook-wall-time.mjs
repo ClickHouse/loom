@@ -12,11 +12,7 @@
 //
 //   node tests/bench/hook-wall-time.mjs --plugin <plugin dir> [--latency 300]
 //        [--tools 55] [--stops 3] [--runs 5] [--settle <ms>] [--json out.json]
-//        [--mode both|memory|code] [--pointers on]
-//
-// With `--pointers on` the install asks for the prompt's code pointers and the
-// stub answers the search with one definition the hook sends, so a prompt
-// waits for one request and prints.
+//        [--mode both|memory|code]
 //
 // To compare two revisions, run it on each one's plugin directory (for
 // `main`: `git archive origin/main integrations/claude-code-plugin | tar -x
@@ -33,7 +29,7 @@ import { hostStarts } from "../hook-if.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 function args(argv) {
-  const o = { plugin: "", latency: 300, tools: 55, stops: 3, runs: 5, json: "", settle: "", mode: "", pointers: "" };
+  const o = { plugin: "", latency: 300, tools: 55, stops: 3, runs: 5, json: "", settle: "", mode: "" };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i].replace(/^--/, "");
     if (!(k in o)) throw new Error(`unknown argument ${argv[i]}`);
@@ -70,13 +66,6 @@ async function stub(latencyMs) {
       } else if (op === "code.index_status") answer = { path_prefixes: [], git_head: "" };
       else if (op === "run.begin") answer = { run_id: body.run_id };
       else if (op === "code.test_gate") answer = { tests: [], untested: [] };
-      else if (op === "code.search") {
-        answer = {
-          retrieval_risk: "low",
-          retrieval_confidence: 0.9,
-          results: [{ path: "src/m1.py", start_line: 1, end_line: 2, symbol: "f1", kind: "function" }],
-        };
-      }
       setTimeout(() => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(answer));
@@ -151,7 +140,6 @@ async function session(o, manifest, server) {
     ...(o.settle === "" ? {} : { LOOM_CONV_SETTLE_MS: o.settle }),
     // The install's `mode` option, as Claude Code hands it to a hook.
     ...(o.mode ? { CLAUDE_PLUGIN_OPTION_MODE: o.mode } : {}),
-    ...(o.pointers === "on" ? { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" } : {}),
   };
   const events = []; // {event, tool, ms, hooks: [{script, ms}]}
   let n = 0;

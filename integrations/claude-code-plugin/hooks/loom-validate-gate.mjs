@@ -12,6 +12,7 @@
 // LOOM_VALIDATE_GATE=off disables.
 
 import {
+  planeEnabled,
   postBounded,
   readStdinJson,
   resolveScope,
@@ -19,8 +20,8 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  envSwitch,
 } from "../lib/loom-client.mjs";
-import { planeEnabled, envSwitch } from "../lib/switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { readAllLines } from "../lib/transcript.mjs";
 import { decideBlock, gatePayload, keysSignature, renderValidate, writtenKeys } from "../lib/validate-gate.mjs";

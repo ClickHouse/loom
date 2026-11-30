@@ -1,16 +1,14 @@
 // What a tool call leaves for hooks/loom-capture.mjs to record, read from the
 // payload alone. The capture hook decides with these, and the launcher
-// (hooks/loom-record.mjs) asks `recordsToolCall` before it loads the client:
-// a call that leaves nothing is handed to no process. One existence check on
-// disk, no request, and no import beyond the two files the launcher reads a
-// payload with.
+// (hooks/loom-record.mjs) asks `recordsToolCall` before it hands a call to a
+// detached process: a call that leaves nothing is handed to none. One
+// existence check on disk and no request.
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { commandText, normalizeToolName } from "./hook-input.mjs";
-import { planeEnabled } from "./switches.mjs";
+import { commandText, normalizeToolName, planeEnabled } from "./loom-client.mjs";
 
 // A call to loom's own tools is not observed — its input IS a
 // memory (observing loom_memory_set copies the value outside the key the
@@ -72,9 +70,12 @@ export function followsCodeAnswer(tool, toolInput) {
  * a meta tool, and in code mode every call of a session that asked the index
  * nothing. A stash whose traces have all lapsed still reads as held, so the
  * answer errs towards recording. The stash is written by the detached copy of
- * the code answer's hook, after that hook has returned: a read whose hook
- * starts before the file is there is not handed off. The model request
- * between an answer and the call that follows it gives the copy that time.
+ * the code answer's hook, after that hook has returned: a read or grep whose
+ * hook starts before the file is there is not handed off, and its outcome is
+ * not reported. That is every read or grep sent in one message with the
+ * session's first code answer, which no model request separates from it. A
+ * call the model makes after it has read the answer starts a request later,
+ * and once the file exists a later answer's reads are all handed off.
  */
 export function recordsToolCall(payload, env = process.env, tmp = os.tmpdir()) {
   const tool = normalizeToolName(payload.tool_name || "");

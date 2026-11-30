@@ -15,13 +15,6 @@
 // ones the install's options turn on, and after a shell command the tests
 // line only when the command may have written a file: where none is, the
 // hook loads no script.
-// After a tool call it first reads what the call leaves to do, with the
-// payload and the four files imported below: where no script's answer is
-// waited for and the capture script would record nothing
-// (`recordsToolCall`, lib/after-tool.mjs), it exits there, with nothing else
-// loaded and no process started. In code mode that is every call but an
-// edit, a shell command that may have written a file, a Loom code tool's
-// answer and the read or grep that follows one.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -32,7 +25,7 @@
 //       meanwhile, and the hook prints what they answered.
 //       With no credential there is nothing to record, and nothing is
 //       started; nor is a copy after a tool call the capture script records
-//       nothing of.
+//       nothing of (`recordsToolCall`, lib/after-tool.mjs).
 //       Before a compaction the event's scripts run here and the hook exits
 //       when they have returned: the compaction's primer reads the
 //       working-memory note they write. So they do at SessionEnd where
@@ -64,24 +57,26 @@
 // (WAITED) only to leave one unloaded. What the launcher does itself, keeping
 // the run's begin, is the ledger's.
 
-// The four files a tool call is read with: they import no other, and the
-// client is loaded only by an event that has something to do (`load`).
 import { recordsToolCall } from "../lib/after-tool.mjs";
-import { commandText, parsePayload, readStdinText } from "../lib/hook-input.mjs";
+import { spawnDetached } from "../lib/flush-job.mjs";
+import {
+  agentMode,
+  commandText,
+  envSwitch,
+  gateHoldsStop,
+  parsePayload,
+  planeEnabled,
+  printHookAnswer,
+  promptPointersOn,
+  promptRecallMode,
+  readStdinText,
+  resolveScope,
+  resolveToken,
+  runHooksTogether,
+} from "../lib/loom-client.mjs";
+import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
-import { envSwitch, gateHoldsStop, planeEnabled, promptPointersOn, promptRecallMode } from "../lib/switches.mjs";
-
-/** The libraries an event with something to do runs on, loaded when it has. */
-let lib;
-async function load() {
-  const [client, flush, runHook, state] = await Promise.all([
-    import("../lib/loom-client.mjs"),
-    import("../lib/flush-job.mjs"),
-    import("../lib/run-hook.mjs"),
-    import("../lib/tmp-state.mjs"),
-  ]);
-  lib = { client, flush, runHook, state };
-}
+import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
  *  SessionEnd loom-run reads the recalled-key stash before
@@ -164,7 +159,7 @@ export function waitedScripts(event, payload, env = process.env) {
 }
 
 function run(raw, names, payload, waits) {
-  return lib.client.runHooksTogether(
+  return runHooksTogether(
     raw,
     names.map((name) => new URL(`./${name}.mjs`, import.meta.url).href),
     payload,
@@ -176,8 +171,8 @@ function run(raw, names, payload, waits) {
  *  After a tool call the capture script is the one recorder, and it says
  *  (`recordsToolCall`); every other event has a script that always records
  *  (the ledger runs in every mode). */
-function records(event, payload, env = process.env) {
-  return RECORDERS[event].some((name) => name !== "loom-capture") || recordsToolCall(payload, env);
+function records(event, payload) {
+  return RECORDERS[event].some((name) => name !== "loom-capture") || recordsToolCall(payload);
 }
 
 /** One answer for the host from what each script answered, in their order,
@@ -199,9 +194,8 @@ export function mergedAnswer(event, answers) {
  *  copy then asks nothing. */
 function keepBegin(payload) {
   try {
-    const { resolveScope, resolveToken } = lib.client;
-    if (!planeEnabled("ledger") || !lib.runHook.runLedgerEnabled() || !resolveToken()) return;
-    if (payload.session_id) lib.runHook.keepRunBegin(payload, () => resolveScope(payload.cwd || process.cwd()));
+    if (!planeEnabled("ledger") || !runLedgerEnabled() || !resolveToken()) return;
+    if (payload.session_id) keepRunBegin(payload, () => resolveScope(payload.cwd || process.cwd()));
   } catch {
     /* nothing kept: the copy asks no begin, and the hook still hands off and looks up */
   }
@@ -213,44 +207,37 @@ async function hook(script, event, client) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
     process.stdin.destroy();
-    await load();
     return run(raw, RECORDERS[event]);
   }
   // Parsed once: the hook reads the tool's name and the run's begin from it,
   // and the scripts it runs read it too.
   const payload = parsePayload(raw);
-  const rows = waitedRows(event, payload);
-  const recorded = records(event, payload);
-  // A tool call with nothing to add to and nothing to record of: the client
-  // is not loaded and no process started.
-  if (!rows.length && !recorded) process.exit(0);
-  await load();
   // Started first: they share what the hook looks up about the checkout below.
+  const rows = waitedRows(event, payload);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
-  if (recorded && (lib.client.agentMode() || lib.client.resolveToken())) {
+  if (records(event, payload) && (agentMode() || resolveToken())) {
     if (event === "UserPromptSubmit") keepBegin(payload);
-    lib.flush.spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
+    spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.
-  if (answer) lib.client.printHookAnswer(answer, () => process.exit(0));
+  if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);
 }
 
 async function replay(event, jobPath) {
-  await load();
   let raw = null;
   try {
-    raw = lib.state.readPrivateFile(jobPath);
+    raw = readPrivateFile(jobPath);
   } catch {
     /* missing, or not a file of ours: nothing to record */
   }
   if (raw !== null) await run(raw, RECORDERS[event]);
-  lib.state.removeFile(jobPath);
+  removeFile(jobPath);
 }
 
 const [, script, event, client, jobPath] = process.argv;
