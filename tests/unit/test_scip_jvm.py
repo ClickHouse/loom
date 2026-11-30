@@ -221,3 +221,24 @@ def test_a_non_maven_index_leaves_no_jvm_map_behind():
     run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
     assert not run.is_jvm
     assert c._JVM is None
+
+
+def test_a_prefixed_index_scopes_qualified_names_under_the_module_dir():
+    """A module converted with --path-prefix (scip-java runs inside the module
+    dir, so its paths are module-relative) carries the prefix in its scope —
+    the fast tier spells the file `java-mod/src/...`, and a qname without the
+    prefix would never meet the fast tier's row."""
+    data = _index(
+        _document("src/main/java/example/App.java", app),
+        _document("src/main/java/example/Greeter.java", greeter),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="java-mod")
+    assert run.is_jvm
+    assert c._JVM[_JAVA + "example/App#"] == ("java-mod.src.main.java.example.App::App", "class")
+    assert c._JVM[_JAVA + "example/Greeter#greet()."] == (
+        "java-mod.src.main.java.example.Greeter::Greeter.greet",
+        "function",
+    )
+    out = c._convert_document(_document("src/main/java/example/App.java", app), run)
+    (edge,) = out["edges"]
+    assert edge["to_qualified_name"] == "java-mod.src.main.java.example.Greeter::Greeter.greet"

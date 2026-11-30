@@ -80,23 +80,26 @@ def test_parse_passes_a_local_symbol_through():
 @pytest.mark.parametrize(
     ("pkg", "descs", "want"),
     [
-        (["example"], [("type", "User", None)], f"scip maven {_PKG} {_VER} example/ User#"),
-        (["example"], [("term", "User", None)], f"scip maven {_PKG} {_VER} example/ User."),
+        # the descriptor chain is contiguous (the head's four fields are the
+        # space-separated ones): scip-java and scip-clang spell symbols so,
+        # and a consumer's full-coverage parse requires it
+        (["example"], [("type", "User", None)], f"scip maven {_PKG} {_VER} example/User#"),
+        (["example"], [("term", "User", None)], f"scip maven {_PKG} {_VER} example/User."),
         (
             ["example"],
             [("type", "User", None), ("method", "greet", None)],
-            f"scip maven {_PKG} {_VER} example/ User# greet().",
+            f"scip maven {_PKG} {_VER} example/User#greet().",
         ),
         (
             ["example"],
             [("type", "User", None), ("method", "greet", None), ("param", "greeting", None)],
-            f"scip maven {_PKG} {_VER} example/ User# greet(). (greeting)",
+            f"scip maven {_PKG} {_VER} example/User#greet().(greeting)",
         ),
         # a name outside the identifier charset is backtick-quoted, a backtick doubled
         (
             ["scala"],
             [("type", "Int", None), ("method", ">=", "+3")],
-            f"scip maven {_PKG} {_VER} scala/ Int# `>=`(+3).",
+            f"scip maven {_PKG} {_VER} scala/Int#`>=`(+3).",
         ),
     ],
 )
@@ -106,7 +109,7 @@ def test_format_writes_the_scip_grammar(pkg, descs, want):
 
 def test_format_escapes_a_backtick_by_doubling_it():
     got = c.format_scip_symbol(["example"], [("method", "a`b", None)], _PKG, _VER)
-    assert got == f"scip maven {_PKG} {_VER} example/ `a``b`()."
+    assert got == f"scip maven {_PKG} {_VER} example/`a``b`()."
 
 
 def _semanticdb():
@@ -175,13 +178,15 @@ def test_convert_document_maps_symbols_roles_and_kinds():
     assert doc.language == "Scala"
 
     by_symbol = {o.symbol: o for o in doc.occurrences}
-    user = f"scip maven {_PKG} {_VER} example/ User#"
-    greet = f"scip maven {_PKG} {_VER} example/ User# greet()."
+    user = f"scip maven {_PKG} {_VER} example/User#"
+    greet = f"scip maven {_PKG} {_VER} example/User#greet()."
     assert by_symbol[user].symbol_roles & scip_pb.Definition
     assert by_symbol[greet].symbol_roles & scip_pb.Definition
-    assert f"scip maven {_PKG} {_VER} scala/ Int#" in by_symbol
-    assert not by_symbol[f"scip maven {_PKG} {_VER} scala/ Int#"].symbol_roles & scip_pb.Definition
-    assert "local0" in by_symbol  # a local passes through as its own symbol
+    assert f"scip maven {_PKG} {_VER} scala/Int#" in by_symbol
+    assert not by_symbol[f"scip maven {_PKG} {_VER} scala/Int#"].symbol_roles & scip_pb.Definition
+    # a local passes through in SCIP's own spelling (`local 0`, the space
+    # included — `local0` would read as a scheme to a consumer)
+    assert "local 0" in by_symbol
 
     # a same-line range stays three numbers
     assert list(by_symbol[user].range) == [2, 6, 10]
@@ -189,7 +194,7 @@ def test_convert_document_maps_symbols_roles_and_kinds():
     infos = {si.symbol: si for si in doc.symbols}
     assert infos[user].kind == scip_pb.SymbolInformation.Kind.Class
     assert infos[greet].kind == scip_pb.SymbolInformation.Kind.Method
-    assert infos[f"scip maven {_PKG} {_VER} example/ User."].kind == scip_pb.SymbolInformation.Kind.Object
+    assert infos[f"scip maven {_PKG} {_VER} example/User."].kind == scip_pb.SymbolInformation.Kind.Object
     assert infos[user].display_name == "User"
 
 
@@ -198,7 +203,7 @@ def test_convert_document_writes_a_four_number_range_for_two_lines():
     doc = _document(pb)
     doc.occurrences[0].range.end_line = doc.occurrences[0].range.start_line + 2
     out = c.convert_document(doc, _PKG, _VER)
-    user = f"scip maven {_PKG} {_VER} example/ User#"
+    user = f"scip maven {_PKG} {_VER} example/User#"
     by_symbol = {o.symbol: o for o in out.occurrences}
     assert list(by_symbol[user].range) == [2, 6, 4, 10]
 

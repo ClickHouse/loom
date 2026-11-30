@@ -17,6 +17,7 @@ documents into the scip-java index of the same build.
 from __future__ import annotations
 
 import argparse
+import re
 import os
 import sys
 from pathlib import Path
@@ -142,7 +143,10 @@ def parse_semanticdb_symbol(sym: str) -> tuple[list[str] | None, list[tuple] | N
 
 
 # ---------------------------------------------------------------------------
-# The SCIP symbol grammar: "scip maven <name> <version> example/ User# greet()."
+# The SCIP symbol grammar: "scip maven <name> <version> example/User#greet()."
+# — four space-separated head fields, then a CONTIGUOUS descriptor chain
+# (scip-java and scip-clang spell symbols so, and a consumer's whole-chain
+# parse requires it).
 # ---------------------------------------------------------------------------
 
 
@@ -159,32 +163,38 @@ def format_scip_symbol(
     package_name: str,
     package_version: str,
 ) -> str:
-    parts = ["scip", "maven", package_name, package_version]
+    chain: list[str] = []
     for seg in package_segments or []:
-        parts.append(_scip_escape(seg) + "/")
+        chain.append(_scip_escape(seg) + "/")
     for kind, name, disambig in descriptors or []:
         esc = _scip_escape(name)
         if kind == "namespace":
-            parts.append(esc + "/")
+            chain.append(esc + "/")
         elif kind == "type":
-            parts.append(esc + "#")
+            chain.append(esc + "#")
         elif kind == "term":
-            parts.append(esc + ".")
+            chain.append(esc + ".")
         elif kind == "method":
-            parts.append(esc + (f"({disambig})." if disambig else "()."))
+            chain.append(esc + (f"({disambig})." if disambig else "()."))
         elif kind == "param":
-            parts.append("(" + esc + ")")
+            chain.append("(" + esc + ")")
         elif kind == "tparam":
-            parts.append("[" + esc + "]")
+            chain.append("[" + esc + "]")
         else:
             raise ValueError(f"unknown descriptor kind: {kind!r}")
-    return " ".join(parts)
+    return " ".join(["scip", "maven", package_name, package_version, "".join(chain)])
+
+
+_LOCAL_RE = re.compile(r"^local(\d+)$")
 
 
 def convert_symbol(sym: str, package_name: str, package_version: str) -> str:
     pkg, descs, is_local = parse_semanticdb_symbol(sym)
     if is_local:
-        return sym  # a local stays in its document's scope
+        # SCIP spells a local `local 0` (the space included); SemanticDB
+        # `local0`. A consumer reads the first token of a symbol as its
+        # scheme, so the unspaced form would read as one.
+        return _LOCAL_RE.sub(r"local \1", sym)
     return format_scip_symbol(pkg, descs, package_name, package_version)
 
 

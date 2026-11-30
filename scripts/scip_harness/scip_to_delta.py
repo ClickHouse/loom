@@ -454,13 +454,19 @@ _JVM_SCIP_KINDS: dict[str, str] = {
 }
 
 
-def _jvm_module_scope(rel: str) -> str:
+def _jvm_module_scope(rel: str, path_prefix: str = "") -> str:
     """A JVM document's scope: its path dotted with the extension dropped —
     `src/main/java/example/App.java` → `src.main.java.example.App`, the fast
-    tier's Java lane spelling (`module_scope` on the server side)."""
+    tier's Java lane spelling (`module_scope` on the server side). A module
+    converted with --path-prefix (scip-java runs inside the module dir, so
+    its paths are module-relative) carries the prefix in front: the fast tier
+    spells the file `<module>/src/main/java/…`, and a scope without the prefix
+    would never meet the fast tier's row."""
     name = rel.rsplit("/", 1)[-1]
     stem = rel[: rel.rfind(".")] if "." in name else rel
-    return stem.replace("/", ".")
+    scope = stem.replace("/", ".")
+    prefix = path_prefix.strip("/").replace("/", ".")
+    return f"{prefix}.{scope}" if prefix else scope
 
 
 def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
@@ -496,7 +502,7 @@ def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
     return ".".join(chain), shape
 
 
-def _jvm_prepass(data, scip_pb2) -> dict[str, tuple[str, str]]:
+def _jvm_prepass(data, scip_pb2, path_prefix: str = "") -> dict[str, tuple[str, str]]:
     """Every JVM definition's (qualified name, kind), index-wide, before any
     document converts. The qualified name is scoped by the document that
     defines the symbol — the fast tier's spelling — so a reference in another
@@ -513,7 +519,7 @@ def _jvm_prepass(data, scip_pb2) -> dict[str, tuple[str, str]]:
         pass
     out: dict[str, tuple[str, str]] = {}
     for doc in _stream_documents(data, scip_pb2):
-        scope = _jvm_module_scope(doc.relative_path)
+        scope = _jvm_module_scope(doc.relative_path, path_prefix)
         table: dict[str, str] = {}
         for si in doc.symbols:
             kind = _JVM_SCIP_KINDS.get(names.get(int(getattr(si, "kind", 0)), ""), "")
@@ -1175,7 +1181,7 @@ def _prepare(
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
     # lands on the row its target defines
-    _JVM = _jvm_prepass(data, scip_pb2) if is_jvm else None
+    _JVM = _jvm_prepass(data, scip_pb2, path_prefix) if is_jvm else None
     # Go symbols take the fast tier's package scope
     _GO = (
         _GoContext(src.root if src.available else None, path_prefix)
