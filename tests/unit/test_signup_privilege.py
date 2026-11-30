@@ -75,6 +75,9 @@ def _refusal(**kw: Any) -> dict[str, Any]:
         "me@example.com.",
         "me@example",
         "m" * 65 + "@example.com",
+        "é" * 33 + "@example.com",
+        "an　a@example.com",
+        "ana@-bücher.de",
     ],
 )
 def test_signup_rejects_a_malformed_email(ch: _CH, email: str) -> None:
@@ -83,7 +86,9 @@ def test_signup_rejects_a_malformed_email(ch: _CH, email: str) -> None:
     assert ch.inserts == []
 
 
-@pytest.mark.parametrize("email", [" Me+Loom@Team.Example.COM ", "me@gmail.com"])
+@pytest.mark.parametrize(
+    "email", [" Me+Loom@Team.Example.COM ", "me@gmail.com", "ana@bücher.de", "δοκιμή@example.com"]
+)
 def test_signup_accepts_a_valid_email(ch: _CH, email: str) -> None:
     assert _signup(email=email).subject == "eve"
 

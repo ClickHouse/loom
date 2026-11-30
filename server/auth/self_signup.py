@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
+import idna
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -51,12 +52,9 @@ from server.settings import settings
 
 router = APIRouter()
 
-_EMAIL_ATOM = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_EMAIL_ATOM = r"(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]|[^\x00-\x7f])+"
 _SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
-_SIGNUP_EMAIL_DOMAIN = re.compile(
-    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
-    r"(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)"
-)
+_SIGNUP_EMAIL_DOMAIN = re.compile(r".+\.(?:[a-z]{2,63}|xn--[a-z0-9-]+)")
 
 
 async def provision_account(
@@ -212,6 +210,24 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
         return await _claim_checked(input, org, namespace, subject, ch)
 
 
+def _valid_signup_email(email: str) -> bool:
+    local, _, domain = email.rpartition("@")
+    if not local.isprintable() or not domain.isprintable():
+        return False
+    if not _SIGNUP_EMAIL_LOCAL.fullmatch(local):
+        return False
+    local_bytes = len(local.encode("utf-8"))
+    if local_bytes > 64:
+        return False
+    try:
+        ascii_domain = idna.encode(domain, uts46=True).decode("ascii")
+    except idna.IDNAError:
+        return False
+    return local_bytes + 1 + len(ascii_domain) <= 254 and bool(
+        _SIGNUP_EMAIL_DOMAIN.fullmatch(ascii_domain)
+    )
+
+
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
@@ -229,13 +245,7 @@ async def _claim_checked(
     await _refuse_empowered(ch, org, namespace)
 
     contact_email = input.email.strip().lower()
-    local, _, domain = contact_email.rpartition("@")
-    if (
-        len(contact_email) > 254
-        or len(local) > 64
-        or not _SIGNUP_EMAIL_LOCAL.fullmatch(local)
-        or not _SIGNUP_EMAIL_DOMAIN.fullmatch(domain)
-    ):
+    if not _valid_signup_email(contact_email):
         raise HTTPException(
             status_code=400,
             detail={
