@@ -63,7 +63,7 @@ async def _postgres_metadata() -> dict[str, str]:
         # A slow Postgres must not hold up the ClickHouse activity reports.
         async with asyncio.timeout(2):
             version = await pg.fetchval("SHOW server_version")
-    except (pg.PostgresUnavailableError, TimeoutError):
+    except Exception:  # noqa: BLE001 — ClickHouse activity can still be reported without a Postgres version
         return metadata
     if isinstance(version, str) and (match := _POSTGRES_VERSION.match(version)):
         metadata["postgres_version"] = match[0]

@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from asyncpg import InvalidPasswordError
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.insights.store import adoption_telemetry as adoption_store
@@ -37,12 +38,13 @@ def test_postgres_hosting_checks_managed_endpoint_suffix(dsn: str, hosting: str 
     assert adoption_telemetry._postgres_hosting(dsn) == hosting
 
 
-async def test_postgres_version_timeout_keeps_the_reportable_hosting_label(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("error", [TimeoutError, InvalidPasswordError])
+async def test_postgres_version_failure_keeps_the_reportable_hosting_label(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "adoption_telemetry_postgres_hosting", "cloud")
-    monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(side_effect=error))
     assert await adoption_telemetry._postgres_metadata() == {"postgres_hosting": "cloud"}
 
 
