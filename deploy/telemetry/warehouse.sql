@@ -433,9 +433,17 @@ SELECT
     sum(daily.embedding_tokens) AS embedding_tokens
 FROM loom_product_analytics.loom_external_adoption_daily AS daily
 LEFT JOIN (
-    SELECT day, installation_id, sum(disclosed_requests) AS operations
-    FROM loom_product_analytics.loom_adoption_domain_daily
-    WHERE day BETWEEN today_utc - 730 AND today_utc AND disclosed_requests > 0
+    WITH
+        schema_version = 3 AND window_end = toDateTime(day + 1, 'UTC')
+            AND daily_successful_requests IS NOT NULL AS complete_day,
+        arraySum(item -> item.successful_requests, user_domains) AS disclosed_requests
+    SELECT
+        day,
+        installation_id,
+        coalesce(maxOrNullIf(disclosed_requests, complete_day),
+                 sumIf(disclosed_requests, schema_version = 2)) AS operations
+    FROM loom_product_analytics.loom_external_adoption_windows
+    WHERE day BETWEEN today_utc - 730 AND today_utc AND schema_version IN (2, 3)
     GROUP BY day, installation_id
 ) AS attributed USING (day, installation_id)
 ARRAY JOIN [30, 90, 365] AS range_days

@@ -113,7 +113,9 @@ shows contact domains with attributed successful requests in the lookback period
 and orders names by those requests. Overview totals include activity with or
 without a reported contact domain. The one-year view uses the 90-day directory.
 The overview breaks down successful requests with and without published domain
-attribution across the selected window's completed UTC days.
+attribution across the selected window's completed UTC days. For each installation
+and day, the breakdown uses the full-day report when available and the half-day
+reports otherwise.
 The directory counts requests and active installations from all disclosed
 activity. Snapshots and completed daily reports provide active users and serving
 processes for the latest measured UTC day. The Loom, ClickHouse, and Postgres
