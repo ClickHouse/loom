@@ -23,7 +23,6 @@ on:
       - "Rust dependency advisories"
       - "Rust SDK API compatibility"
       - "Rust dependency graph"
-      - "Synthetic memory load"
       - "TypeScript API report"
       - "workflow lint"
       - "workflow security findings"

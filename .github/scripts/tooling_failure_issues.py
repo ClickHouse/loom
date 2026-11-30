@@ -35,7 +35,6 @@ WORKFLOWS = {
     "rust-dependency-graph.yml": ("rust-graph", "Rust dependency graph"),
     "scorecard.yml": ("scorecard", "OpenSSF Scorecard"),
     "sdk-native.yml": ("native-sdk", "Native SDK checks"),
-    "service-load.yml": ("memory-load", "Synthetic memory load"),
     "typescript-api-report.yml": ("typescript-api", "TypeScript SDK API report"),
     "workflow-lint.yml": ("workflow-lint", "Workflow lint"),
     "zizmor.yml": ("workflow-audit", "Workflow security audit execution"),
