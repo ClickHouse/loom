@@ -469,18 +469,27 @@ administrator has not calibrated can read answerable prompts `medium` or `high` 
 send none
 ([`code.calibrate`](../../operations/code-index-operations.md#first-index)). Supply a task inside `<issue>...</issue>` when a harness adds instructions;
 the existing query helper extracts that block. It also reads a prompt that opens as labelled
-lines (`repo: ...`, `base_commit: ...`, `problem_statement: ...`), with or without a lead-in line
-that ends in a colon: the search text is the value of the first line labelled `issue`, `task`,
-`problem`, `question`, `request` or `query` (or one of these with `statement`, `description`,
-`text` or `body`) that follows one to twelve labelled lines whose value is one word, to the end
-of the prompt. Labelled lines of prose, and labelled lines further down a prompt, are searched
-as written.
+lines (`repo: ...`, `base_commit: ...`, `problem_statement: ...`): one to twelve labelled lines
+whose value is one word, then a line labelled `issue`, `task`, `problem`, `question`, `request`
+or `query` (or one of these with `statement`, `description`, `text` or `body`). The search text
+is that line's value, to the end of the prompt. The lines above it are left out whatever they
+hold (`file: src/a.py`, or `task: T-123` above a `problem_statement:` line). One line may stand
+above the labelled lines and is left out too: a lead-in that has no label of its own and ends
+in a file name and a colon (`Fix the issue described in ../task.yaml:`). A prompt with any
+other first line (a question that ends in a colon, a labelled line of prose), with a labelled
+line of prose above the request, or with the labelled lines further down, is searched as
+written.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
 even if the answer is empty or abstains. A clear named definition, caller or impact
 question skips default recall and leaves that attempt available. Mixed requests for
 saved memory, decisions, conventions or lessons still qualify, as do conceptual tasks.
 Use `on` when recall on each qualifying prompt, including named code questions, is wanted.
+Whether a prompt qualifies, names a definition or asks for saved memory is read from the same
+text as the code pointers' search: the inside of an `<issue>` block, or the request line's
+value of a prompt that opens as labelled lines. A request there that opens `Use only the
+provided source` gets neither recall nor pointers, and one that opens `Remember ...`
+qualifies for recall and gets no pointers. The memory search itself is sent the whole prompt.
 
 The plugin's startup instructions name no tool to call first, and its `loom-code`
 skill can load automatically. The agent follows the repository's own instruction file

@@ -142,14 +142,17 @@ const INSTRUCTION_RE =
   /\b(do not|don't|never)\s+(edit|modify|change|write|run|build)\b|\b(end|finish|format)\s+your\s+(reply|answer|response)\b|\breply\s+with\b|\bJSON\s+list\b|\bfor example\s+\[/i;
 
 // A prompt that opens as a card of `label: value` lines, up to the value of the field
-// that holds the request: an optional lead-in line that ends in a colon, one to twelve
-// fields whose value is one word (a task id, a repository, a commit), then `issue:`,
-// `task:`, `problem_statement:` and the like. A labelled line of prose (`Context: we
-// are moving ...`) is part of the request, so it makes no card. The match is at the
-// start only: labelled lines pasted below a question (a configuration file with a
-// `task:` key) are not a card either.
+// that holds the request: an optional lead-in line, one to twelve fields whose value is
+// one word (a task id, a repository, a commit), then `issue:`, `task:`,
+// `problem_statement:` and the like. As many fields as can be are taken, so a request
+// label with a one-word value (`task: T-123`) above the request is a field. A lead-in
+// has no label of its own and ends in a file name and a colon (`... based on
+// ../task.yaml:`). Any other first line is the request or part of it and makes no card:
+// a question that ends in a colon above pasted configuration with a `task:` key, a
+// labelled line of prose (`Context: we are moving ...`). The match is at the start
+// only, so labelled lines further down a prompt are not a card either.
 const CARD_REQUEST_RE =
-  /^(?:[^\n]*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}?[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?=\S)/i;
+  /^(?:(?![ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t])[^\n]*[\w/]\.[A-Za-z]\w*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?=\S)/i;
 
 /** The text to search the index with: the request inside a wrapper block, or
  *  the value of the request field of a card of labelled lines, when there is

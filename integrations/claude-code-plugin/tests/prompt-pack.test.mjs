@@ -14,11 +14,13 @@ import {
   codeLookup,
   issueShaped,
   lookupBody,
+  memoryRequested,
   pickHolds,
   renderPack,
   searchBody,
   searchQuery,
   shouldAsk,
+  shouldRecall,
   worthSending,
 } from "../lib/prompt-pack.mjs";
 
@@ -267,11 +269,22 @@ test("a prompt that opens as a card of labelled lines is searched by its request
     query,
     "the value starts on the next line",
   );
-  // Not a card: one labelled line, a labelled line of prose above the request, labelled
-  // lines below a question, no request field, and a request too short to search with.
+  assert.equal(
+    searchQuery(`repo: project/project\ntask: T-123\nproblem_statement: ${report}`),
+    query,
+    "a request label with a one-word value is a field",
+  );
+  assert.equal(searchQuery(card.replace(/\n/g, "\r\n")), query, "CRLF line ends");
+  // Not a card: one labelled line, a labelled line of prose above the request, a first
+  // line that is no lead-in (a question that ends in a colon, a labelled line, with or
+  // without a file name), labelled lines below a question, no request field, and a
+  // request too short to search with.
   for (const prose of [
     "Task: why does the merge selector skip small parts?",
     "Context: the merge selector skips small parts.\nTask: find where it decides and say why.",
+    "Why does this pipeline step not run when I push:\nname: build\nimage: node:20\ntask: compile the frontend and upload artifacts",
+    "Context: the selector skips small parts, see config:\nrepo: a/b\nTask: find where it decides",
+    "Context: the selector skips small parts, see config.yaml:\nrepo: a/b\nTask: find where it decides",
     "why does this job fail on the merge selector?\n\nname: build\ntask: compile the merge selector",
     "repo: project/project\nbranch: main\nwhere is the merge selector decided?",
     "repo: project/project\nissue: fix it",
@@ -279,12 +292,35 @@ test("a prompt that opens as a card of labelled lines is searched by its request
     assert.equal(searchQuery(prose), prose.replace(/\s+/g, " "), prose);
 });
 
-test("a long run of labelled lines, colons or leading whitespace is matched in linear time", () => {
+test("a card is asked about, recalled for and looked up as its request field reads", () => {
+  const card = (request) => `Solve the task in ../task.yaml:\n  repo: project/project\n  task: ${request}`;
+  const supplied = card("Use only the provided source. What does the merge selector return?");
+  assert.equal(shouldAsk(supplied), false);
+  assert.equal(codeLookup(supplied), null);
+  for (const asksMemory of [false, true]) assert.equal(shouldRecall(supplied, asksMemory), false);
+  const saved = card("Remember how we name the merge selector settings.");
+  assert.equal(memoryRequested(saved), true);
+  assert.equal(codeLookup(saved), null, "a memory request gets no code pointers");
+  assert.equal(shouldRecall(saved, true), true);
+  assert.deepEqual(codeLookup(card("Where is MergeSelector::select defined?")), {
+    op: "code.symbol",
+    name: "MergeSelector::select",
+    includeBody: false,
+  });
+  const report = card("the merge selector skips small parts after a restart");
+  assert.equal(memoryRequested(report), false);
+  assert.equal(codeLookup(report).op, "code.search");
+  assert.equal(shouldRecall(report, false), true);
+});
+
+test("a long run of labelled lines, colons, dotted words or leading whitespace is matched in linear time", () => {
   const prompts = [
     "k: v\n".repeat(20000) + "issue: why does the merge selector skip parts?",
     "a: ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
     " ".repeat(20000) + "repo: project/project\n" + "issue:" + " ".repeat(20000),
     "repo: " + "x".repeat(20000) + " y\nissue: why does the merge selector skip parts?",
+    "a.b ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
   ];
   const start = performance.now();
   for (const prompt of prompts) searchQuery(prompt);
