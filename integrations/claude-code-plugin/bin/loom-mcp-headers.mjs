@@ -24,12 +24,12 @@
 // For Claude Code's plugin entry (its URL names `schema_profile=plugin`) it
 // also asks the server to mark no tool schema to load up front:
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
-// (the instruction block names the search for a task that does not say where
-// its code is, or for one the prompt's pointers miss where they are on), and a
-// schema loaded up front is read on every request of a session that may never
-// call it; the tools stay listed for the client's tool search. An entry in
-// memory mode sends none: its listing holds no code tool and loads none up
-// front.
+// (the instruction block names the search for code the agent's own search
+// misses and for a task that names no file or symbol, or for one the prompt's
+// pointers miss where they are on), and a schema loaded up front is read on
+// every request of a session that may never call it; the tools stay listed
+// for the client's tool search. An entry in memory mode sends none: its
+// listing holds no code tool and loads none up front.
 //
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the

@@ -366,8 +366,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   it reads with. The
   helper also sends the header `X-Loom-Tool-Loading: on-demand`. Nothing
   asks every session for a Loom call (the instruction block names the search
-  for a task that does not say where its code is, or, where loom-prompt-pack
-  brings the index's pointers with the prompt, for a task they miss), so the
+  for code the agent's own search misses and for a task that names no file or
+  symbol, or, where loom-prompt-pack brings the index's pointers with the
+  prompt, for a task they miss), so the
   server marks no tool schema to load up front and its startup instructions
   say nothing about the code tools (in code mode there are none); every tool
   stays listed for the client's tool search, and the first Loom call of a

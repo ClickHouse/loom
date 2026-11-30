@@ -45,8 +45,8 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   client's tool search, and the startup paragraph says nothing about the code
   tools, so in `code` mode there are no instructions. The Claude Code plugin
   sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
-  its instruction block names the search only for a task that does not say where its
-  code is. Any other value, and the header on
+  its instruction block names the search only for code the agent's own search misses
+  and for a task that names no file or symbol. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
   list still loads its tools. A `plugin` connection's `tools/list` follows this
   header, so its `cacheScope` is `private`.

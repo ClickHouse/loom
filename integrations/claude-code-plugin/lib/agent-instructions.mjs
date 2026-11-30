@@ -2,13 +2,14 @@
 // file: CLAUDE.md for Claude Code, AGENTS.md for Codex. An agent follows what
 // its project's instruction file says and rarely acts on a tool listing or a
 // server's instructions alone. The block is one text, kept between two
-// markers so setup can replace or remove it and nothing else. It names a code
-// tool only: the hooks already put Loom's memory in a session.
+// markers so setup can replace or remove it and nothing else. It names code
+// tools only: the hooks already put Loom's memory in a session.
 //
 // Every request of every session re-reads the block: each line states one
 // fact the agent acts on (when a search of the index is worth a request,
-// where the index's answer to a prompt is when the prompt hook brings one,
-// that results need checking).
+// which tools answer for a definition's callers and tests, where the index's
+// answer to a prompt is when the prompt hook brings one, that results need
+// checking).
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -30,10 +31,13 @@ const CHECK = "- The index holds committed code: check what it returns against t
 // The block has one text for each setting of the prompt's code pointers
 // (`promptPointersAsked`, the `prompt_pack` option alone). Off, which is the
 // default, nothing has searched the index for the agent: the block says when
-// a search of its own is worth a request.
+// a call to it is worth a request, and asks for none before the agent's own
+// search. A line that puts the search ahead of that search costs every task
+// a tool lookup and the call, also where the agent's own command finds the
+// code.
 const SEARCH_LINES = [
-  "- When a task does not say where its code is, call `loom_code_search` with the task as " +
-    "`query` before searching the files: it returns the matching definitions with paths and line ranges.",
+  "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
+  "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
   CHECK,
 ];
 // On, the prompt hook has searched the index with the prompt before the agent

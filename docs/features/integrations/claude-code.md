@@ -236,18 +236,24 @@ next session. Commit the file: teammates get the block from the repository.
 
 ## Loom
 
-- When a task does not say where its code is, call `loom_code_search` with the task as `query` before searching the files: it returns the matching definitions with paths and line ranges.
+- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.
+- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 44 words and 362 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 270 bytes, read by every request of a session.
+The block is 40 words and 360 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 268 bytes, read by every request of a session.
 
-The first line says when a search of the index is worth a request: a task that names its
-file or function needs none. The entry loads no tool schema up front, so that call costs
-one tool-search request first ([below](#the-mcp-entry-and-its-header-helper)).
+The block asks for no first call. The first line says when a search of the index is
+worth a request: after the agent's own search has missed the code, or for a task that
+names no file or symbol to search for. The entry loads no tool schema up front, so a
+Loom call costs one tool-search request first
+([below](#the-mcp-entry-and-its-header-helper)), and a session told to search the index
+ahead of its own lookup pays both requests on every task, also where its own first
+command finds the code. The second line names the tools that answer with a symbol's
+callers and the tests linked to it.
 
 **With the prompt's code pointers on** ([`prompt_pack`](#what-a-prompt-gets)) setup
 writes another text, 46 words and 361 bytes (269 passed to the model):
@@ -286,7 +292,7 @@ a session with the context on would (the outdated line only where the block is f
 other `prompt_pack` setting), and leaves the setting setup reads as the install's
 `prompt_pack` has it.
 
-Either block is the same for the `code` and `both` [modes](#modes) and names a code tool
+Either block is the same for the `code` and `both` [modes](#modes) and names code tools
 only. Memory needs no line: the hooks put the session primer and the first prompt's
 recall into the session, and a line asking for `loom_context_pack` would fetch the same
 context again. Setup therefore writes nothing, and says why, in two cases:
@@ -339,7 +345,8 @@ Check the setup in this order:
 
 1. Check that the repository's `CLAUDE.md` holds [the instruction block](#the-instruction-block);
    `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
-   it the agent calls `loom_code_search` for a task that does not say where its code is.
+   it the agent calls `loom_code_search` when its own search misses the code or the task
+   names no file or symbol.
    With `prompt_pack` on the block is the pointers one, and the agent calls the search
    only for a task the prompt's pointers do not cover.
 2. Run `claude plugin list` and check that `loom@loom` is enabled. The plugin and server
@@ -384,9 +391,9 @@ the entry lists the code tools alone; in memory mode it lists no code tool and
 loads none up front.
 
 Nothing tells every session to call a Loom tool:
-[the instruction block](#the-instruction-block) names the search for a task that does
-not say where its code is, or, where the prompt hook brings the index's pointers with
-the prompt, for a task they miss. Every request of a session would re-read three schemas it may never
+[the instruction block](#the-instruction-block) names the search for code the agent's
+own search misses and for a task that names no file or symbol, or, where the prompt hook
+brings the index's pointers with the prompt, for a task they miss. Every request of a session would re-read three schemas it may never
 use, so the entry's header helper asks the server to load none up front
 (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed for tool search,
 the first Loom call of a session costs one tool-search request, and the startup
