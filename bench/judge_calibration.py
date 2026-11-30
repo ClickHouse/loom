@@ -12,6 +12,10 @@ labelled set is CONSTRUCTED from the gold answers:
 * known-wrong: another item's gold from the same category, same shape —
   the topical-but-wrong answer a lenient judge waves through.
 
+Fixed LoCoMo challenge cases also check omissions, vague answers, contradictions,
+complete paraphrases and dates. Their results are reported separately so these
+deliberately difficult examples do not change the gate's sampled TPR and FPR.
+
 Adversarial items (no gold) are excluded. The judge prompt and model are
 `bench/locomo_qa.py`'s own, so the rates describe the instrument the bench
 runs. Output JSON feeds `--judge-calibration` on every gate
@@ -158,6 +162,8 @@ async def run(args: argparse.Namespace) -> int:
         return 2
     data = json.loads(Path(args.dataset).read_text())
     probes = build_probes(data, int(args.n), int(args.seed))
+    cases_path = Path(__file__).with_name("fixtures") / "locomo_judge_cases.jsonl"
+    cases = [json.loads(line) for line in cases_path.read_text(encoding="utf-8").splitlines()]
     usage = {"tin": 0, "tout": 0, "calls": 0}
     sem = asyncio.Semaphore(max(1, int(args.concurrency)))
     async with httpx.AsyncClient() as client:
@@ -176,8 +182,20 @@ async def run(args: argparse.Namespace) -> int:
                     p["label"] = "ERROR"
                     p["error"] = str(e)[:120]
 
-        await asyncio.gather(*(_one(p) for p in probes))
+        await asyncio.gather(*(_one(p) for p in probes + cases))
     summary = summarize(probes, args.judge_model)
+    by_type: dict[str, dict[str, int]] = {}
+    for case in cases:
+        counts = by_type.setdefault(
+            case["case_type"], {"total": 0, "misclassified": 0, "errors": 0}
+        )
+        counts["total"] += 1
+        if case["label"] == "ERROR":
+            counts["errors"] += 1
+        elif case["label"] != case["truth"]:
+            counts["misclassified"] += 1
+    summary["challenge_by_type"] = by_type
+    summary["judge_rubric"] = _JUDGE_TEMPLATE
     summary.update(
         {
             "dataset": str(args.dataset),
@@ -190,7 +208,7 @@ async def run(args: argparse.Namespace) -> int:
         }
     )
     if args.probes_out:
-        Path(args.probes_out).write_text("\n".join(json.dumps(p) for p in probes) + "\n")
+        Path(args.probes_out).write_text("\n".join(json.dumps(p) for p in probes + cases) + "\n")
     if not summary["n_pos"] or not summary["n_neg"]:
         # TPR 0 / FPR 0 from zero judged probes reads as a calibration (J = 0);
         # write none, so no gate picks it up.
