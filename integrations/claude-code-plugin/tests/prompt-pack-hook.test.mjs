@@ -363,6 +363,13 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
     assert.deepEqual(await quiet.ask(report), { code: 0, out: "", err: "" }, pick);
     assert.equal(quiet.seen[0].body.rerank, "builtin:pick");
   }
+  // The confidence is in the first pick: when that is no place to edit, the picks below it are not sent for it.
+  const migration = { ...results[0], path: "app/migrations/0001_initial.py" };
+  const reply = { "code.search": { ...answer("high")["code.search"], results: [migration, ...results.slice(1)] } };
+  const misplaced = await contractFixture(t, reply, { LOOM_PROMPT_PACK_PICK: "on" });
+  assert.deepEqual(await misplaced.ask(report), { code: 0, out: "", err: "" });
+  const unpicked = await contractFixture(t, reply);
+  assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
   // the environment outranks the install option
   const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
   const stays = await contractFixture(t, answer(""), env);
@@ -370,7 +377,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   assert.equal("rerank" in stays.seen[0].body, false);
 });
 
-test("a search answer injects its pointers only when one of them is worth carrying", async (t) => {
+test("a search answer injects only its places to edit, one pointer per place", async (t) => {
   const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
   const prompt = "How are nested record prefixes combined before validation?";
   const preambles = await contractFixture(
@@ -397,22 +404,48 @@ test("a search answer injects its pointers only when one of them is worth carryi
   );
   assert.equal((await tests.ask(prompt)).out, "");
   const context = async (fixture, ask) => JSON.parse((await fixture.ask(ask)).out).hookSpecificOutput.additionalContext;
+  const LEAD = "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
   assert.match(
     await context(tests, "Which tests cover how nested record prefixes are combined?"),
     /tests\/test_parser\.py:3-9 test_prefixes/,
   );
-  // Documentation and source the hook does not hold to definitions are the file's content.
+  // A document is a place for a prompt that names its file or asks for documentation.
   const pages = await contractFixture(
     t,
     answer([
-      { path: "docs/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
+      { path: "pages/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
       { path: "CHANGES", start_line: 1, end_line: 40, kind: "other" },
     ]),
   );
-  assert.match(
-    await context(pages, "Update the record settings page to mention the new prefix default"),
-    /- docs\/settings\/records\.md:12-40\n- CHANGES:1-40/,
+  assert.equal((await pages.ask("Update the record settings page to mention the new prefix default")).out, "");
+  assert.equal(
+    await context(pages, "Update pages/settings/records.md to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40`,
   );
+  assert.equal(
+    await context(pages, "Update the documentation of the record settings to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40\n- CHANGES:1-40`,
+  );
+  // What is not a place does not ride along with what is, and a class and its own methods are one place.
+  const mixed = await contractFixture(
+    t,
+    answer([
+      {
+        path: "app/migrations/0001_initial.py",
+        start_line: 6,
+        end_line: 47,
+        symbol: "Migration",
+        kind: "class_skeleton",
+      },
+      { path: "src/parser.py", start_line: 18, end_line: 31, kind: "other" },
+      { path: "src/records.py", start_line: 879, end_line: 1025, symbol: "RecordIndex", kind: "class_skeleton" },
+      { path: "src/records.py", start_line: 934, end_line: 969, symbol: "RecordIndex::combine", kind: "function" },
+      { path: "release/fabfile.py", start_line: 172, end_line: 197, symbol: "gitrepos", kind: "function" },
+    ]),
+    { LOOM_PROMPT_PACK_TOP_K: "5" },
+  );
+  assert.equal(await context(mixed, prompt), `${LEAD}\n- src/records.py:879-1025 RecordIndex`);
+  // Source the hook does not hold to definitions is the file's content.
   const ruby = await contractFixture(
     t,
     answer([

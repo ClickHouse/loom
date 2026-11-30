@@ -1,5 +1,3 @@
-# Keeps the workflows' commit-pinned actions current. Actions only: the
-# Python and npm dependencies move through their lockfiles by hand.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -11,4 +9,39 @@ updates:
     open-pull-requests-limit: 2
     groups:
       actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directories: [/, /extractor]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 1
+    versioning-strategy: increase-if-necessary
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+      # These pins move with the lint and type-check baselines.
+      - dependency-name: mypy
+        update-types: [version-update:semver-minor, version-update:semver-patch]
+      - dependency-name: ruff
+        update-types: [version-update:semver-minor, version-update:semver-patch]
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories: [/docs, /frontend, /sdk/typescript]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 1
+    versioning-strategy: increase-if-necessary
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+    groups:
+      npm-dependencies:
         patterns: ["*"]
