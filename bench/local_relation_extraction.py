@@ -25,14 +25,18 @@ accuracy (exact boundaries among predictions that overlap a labeled entity of
 their type), relation precision and recall (endpoints matched by overlap),
 wrong-direction relations, corrections per note (the edits that turn the
 candidates into the labels: a proxy for the time spent correcting them),
-notes per second, CPU seconds per note, cold start and peak memory. Coverage
+notes per second, CPU seconds per note, cold start and peak memory, false
+relations by category, and, per negation wording, how many denied relations
+the arm extracted: each one is a wrong edge in the graph. Coverage
 is the share of notes the arm answered; a note it skipped scores as no
 candidates, and an arm whose model cannot be loaded is reported unavailable.
 
 The corpus (`bench/fixtures/service_notes.jsonl`) holds plain statements,
 inverted word order, several relations in one note, negated dependencies,
 ambiguous names, and notes that state only relations outside the declared
-set. `--write-fixture` regenerates it from the templates below.
+set. A note that denies a relation labels it under `denied`, with its
+wording under `negation`. `--write-fixture` regenerates it from the templates
+below.
 
     PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
         --arms writer,rules,spans,chat --chat-base-url http://localhost:11434/v1 \
@@ -52,7 +56,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +96,9 @@ class Note:
     text: str
     entities: tuple[Entity, ...]
     relations: tuple[Relation, ...]
+    # The relation the note states does not hold, and the wording that says so.
+    denied: tuple[Relation, ...] = ()
+    negation: str = ""
 
 
 @dataclass
@@ -194,6 +201,28 @@ _TEMPLATES: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
     ("undeclared", "{s} and {s2} share a dashboard.", ()),
     ("undeclared", "The deploy window moves to Tuesday.", ()),
 )
+# Templates that deny a relation: template -> (wording, denied relation). Extracting
+# the denied relation would put a wrong edge in the graph.
+_DENIED: dict[str, tuple[str, tuple[str, str, str]]] = {
+    "{s} no longer depends on {s2}.": ("no longer depends", ("s", "depends_on", "s2")),
+    "{s} does not depend on {d}; the migration removed that call.": (
+        "does not depend",
+        ("s", "depends_on", "d"),
+    ),
+    "The {t} is not the owner of {s}.": ("is not the owner", ("s", "owned_by", "t")),
+    "{s} stopped reading from {d} after the cutover.": (
+        "stopped reading",
+        ("s", "depends_on", "d"),
+    ),
+    "{s} was moved away from the {t}; {p} is the owner now.": (
+        "moved away",
+        ("s", "owned_by", "t"),
+    ),
+    "{s} is owned by the {t}, not the {ts}.": ("owned by X, not Y", ("s", "owned_by", "ts")),
+}
+NEGATION_FORMS = tuple(form for form, _ in _DENIED.values())
+
+
 _SLOT_TYPE = {"s": "service", "d": "datastore", "t": "team", "p": "person"}
 _SLOT_RE = re.compile(r"\{(\w+)\}")
 _PER_CATEGORY = {
@@ -244,7 +273,10 @@ def render(category: str, template: str, relations: Any, rng: random.Random) -> 
     text = text[0].upper() + text[1:]
     rels = tuple(Relation(spans[h], t, spans[o]) for h, t, o in relations)
     entities = tuple(sorted(spans.values(), key=lambda e: e.start))
-    return Note("", category, text, entities, rels)
+    if template not in _DENIED:
+        return Note("", category, text, entities, rels)
+    form, (h, t, o) = _DENIED[template]
+    return Note("", category, text, entities, rels, (Relation(spans[h], t, spans[o]),), form)
 
 
 def generate(seed: int = 7) -> list[Note]:
@@ -263,15 +295,13 @@ def generate(seed: int = 7) -> list[Note]:
                 continue
             seen.add(note.text)
             made += 1
-            notes.append(
-                Note(f"{category}-{made:03d}", category, note.text, note.entities, note.relations)
-            )
+            notes.append(replace(note, id=f"{category}-{made:03d}"))
     return notes
 
 
 def note_to_json(note: Note) -> dict[str, Any]:
     index = {e: i for i, e in enumerate(note.entities)}
-    return {
+    out: dict[str, Any] = {
         "id": note.id,
         "category": note.category,
         "text": note.text,
@@ -283,14 +313,31 @@ def note_to_json(note: Note) -> dict[str, Any]:
             {"head": index[r.head], "type": r.type, "tail": index[r.tail]} for r in note.relations
         ],
     }
+    if note.denied:
+        out["denied"] = [
+            {"head": index[r.head], "type": r.type, "tail": index[r.tail]} for r in note.denied
+        ]
+        out["negation"] = note.negation
+    return out
 
 
 def note_from_json(raw: dict[str, Any]) -> Note:
     entities = tuple(Entity(e["start"], e["end"], e["type"]) for e in raw["entities"])
-    relations = tuple(
-        Relation(entities[r["head"]], r["type"], entities[r["tail"]]) for r in raw["relations"]
+
+    def relations(key: str) -> tuple[Relation, ...]:
+        return tuple(
+            Relation(entities[r["head"]], r["type"], entities[r["tail"]]) for r in raw.get(key, ())
+        )
+
+    return Note(
+        raw["id"],
+        raw["category"],
+        raw["text"],
+        entities,
+        relations("relations"),
+        relations("denied"),
+        raw.get("negation", ""),
     )
-    return Note(raw["id"], raw["category"], raw["text"], entities, relations)
 
 
 def load_notes(path: Path) -> list[Note]:
@@ -376,6 +423,11 @@ def score_note(note: Note, got: Extraction | None) -> Counts:
         c.entity_fp + c.entity_fn - boundary_fixes + c.relation_fp + c.relation_fn - flips
     )
     return c
+
+
+def denied_extracted(note: Note, got: Extraction) -> int:
+    """Candidates that state a relation the note says does not hold."""
+    return sum(any(_matches(rel, d) for d in note.denied) for rel in dict.fromkeys(got.relations))
 
 
 def _ratio(num: int, den: int) -> float | None:
@@ -661,6 +713,7 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
     first_s = wall_s = 0.0
     cpu_started = time.process_time()
     skipped: list[str] = []
+    denied = dict.fromkeys(NEGATION_FORMS, 0)
     for i, note in enumerate(notes):
         t0 = time.perf_counter()
         try:
@@ -675,10 +728,13 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
         counts = score_note(note, got)
         total.add(counts)
         by_category[note.category].add(counts)
+        if note.denied and got is not None:
+            denied[note.negation] += denied_extracted(note, got)
     cpu_s = time.process_time() - cpu_started
     out: dict[str, Any] = {"arm": name, "available": True, "version": arm.version}
     out.update(summarize(total))
     out["by_category"] = {c: summarize(v) for c, v in by_category.items() if v.notes}
+    out["denied_relations_extracted"] = denied
     out["skipped"] = skipped
     out["notes_per_s"] = round(len(notes) / wall_s, 1) if wall_s else None
     out["cold_start_s"] = round(load_s + first_s, 3)
@@ -769,6 +825,15 @@ def render_report(results: list[dict[str, Any]]) -> str:
                 _cell(r["by_category"].get(c, {}).get("relation_false_positives"))
                 for c in CATEGORIES
             ]
+            lines.append(f"| {r['arm']} | " + " | ".join(cells) + " |")
+    lines += ["", "Denied relations extracted (wrong graph edges), by wording:", ""]
+    lines += [
+        "| arm | " + " | ".join(NEGATION_FORMS) + " |",
+        "|" + " --- |" * (len(NEGATION_FORMS) + 1),
+    ]
+    for r in results:
+        if r["available"]:
+            cells = [_cell(r["denied_relations_extracted"].get(f)) for f in NEGATION_FORMS]
             lines.append(f"| {r['arm']} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 

@@ -142,3 +142,46 @@ def test_an_arm_whose_model_cannot_be_loaded_is_reported_unavailable() -> None:
         "coverage": 0.0,
     }
     assert "unavailable: no --chat-model" in lre.render_report([result])
+
+
+def test_every_negation_in_the_fixture_labels_the_relation_it_denies() -> None:
+    notes = lre.load_notes(lre.FIXTURE)
+    denying = [n for n in notes if n.denied]
+    assert {n.negation for n in denying} == set(lre.NEGATION_FORMS)
+    assert all(n.negation for n in notes if n.category == "negated")
+    for note in denying:
+        assert note.negation in note.text or note.negation == "owned by X, not Y"
+        for rel in note.denied:
+            assert {rel.head, rel.tail} <= set(note.entities) and lre.signature_allows(rel)
+        assert not set(note.denied) & set(note.relations)
+
+
+class _DenyingArm:
+    """States every labeled and every denied relation, as a model that ignores negation would,
+    plus one relation that is wrong but not denied."""
+
+    in_process = True
+    version = "test"
+
+    def __init__(self, notes: list[lre.Note]) -> None:
+        self._by_text = {n.text: n for n in notes}
+
+    def load(self) -> None:
+        pass
+
+    def extract(self, text: str) -> lre.Extraction:
+        note = self._by_text[text]
+        head = note.entities[0]
+        unrelated = lre.Relation(head, "depends_on", lre.Entity(head.start, head.end, "datastore"))
+        return lre.Extraction(list(note.entities), [*note.relations, *note.denied, unrelated])
+
+
+def test_only_denied_relations_count_as_wrong_edges_by_wording(monkeypatch) -> None:
+    one_per_form = {n.negation: n for n in lre.generate() if n.denied}
+    notes = [*one_per_form.values(), GOLD]
+    monkeypatch.setattr(lre, "build_arm", lambda name, notes, args: _DenyingArm(notes))
+    result = lre.run_arm("spans", notes, argparse.Namespace())
+    assert result["denied_relations_extracted"] == dict.fromkeys(lre.NEGATION_FORMS, 1)
+    report = lre.render_report([result])
+    assert "Denied relations extracted (wrong graph edges), by wording:" in report
+    assert "| spans | " + " | ".join(["1"] * len(lre.NEGATION_FORMS)) + " |" in report
