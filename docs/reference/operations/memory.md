@@ -871,7 +871,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `path` | `str` | The path matched, normalised to repo-relative form. |
 | `total` | `int` | Number of `hits` returned (after the `top_k` cut). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
-| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget. |
+| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the others left. |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 

@@ -124,11 +124,15 @@ class MemoryForFileOutput(BaseModel):
     total: int
     # Matching rows: `constraint`-tagged first, then pinned, then by confidence,
     # then newest; a row the conflict check linked to an older one of its namespace is
-    # placed above it (two typed decisions keep their order).
+    # placed above it (two typed decisions keep their order). The rows the caller wrote in
+    # their other namespaces (a deployment whose default scope is all_mine) follow these,
+    # in the same order among themselves.
     hits: list[_MemoryForFileHit]
-    # Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget.
-    # A row that names code says on its line its code state, the commit its link was
-    # anchored at and the day it was first written, and one sentence after the header says
+    # Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget;
+    # a row the caller wrote in another of their namespaces on one capped line, in the room
+    # the others left. A row that names code says on its line its code state, the commit
+    # its link was anchored at and the day it was first written, and one sentence after the
+    # header says
     # what was compared: no code for an unlinked row, the repository as indexed for the
     # others, never the caller's checkout. Empty when total == 0.
     rendered: str = ""
