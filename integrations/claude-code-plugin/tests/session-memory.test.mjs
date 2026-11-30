@@ -589,7 +589,7 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
     assert.equal(inside.messages.length, 2);
     assert.deepEqual(inside.changed_files, [{ path: "src/a.py", modified_at: written }]);
     // The change is in no commit yet, so the capture names none.
-    assert.equal(changeCommit(dir, Date.now() - 60_000), "");
+    assert.equal(await changeCommit(dir, Date.now() - 60_000), "");
     assert.deepEqual(
       inside.extra_tags.filter((t) => t.startsWith("change:")),
       [],
@@ -624,11 +624,11 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
       ["src/a.py"],
     );
     assert.ok(committed.extra_tags.includes(`change:${head}`), committed.extra_tags.join(" "));
-    assert.equal(changeCommit(dir, Date.now() - 60_000), head);
+    assert.equal(await changeCommit(dir, Date.now() - 60_000), head);
     // A clean checkout whose HEAD is older than the session (a branch switched to
     // at its end) holds none of the session's commits.
-    assert.equal(changeCommit(dir, Date.now() + 60_000), "");
-    assert.equal(changeCommit(dir, 0), "", "no start time, nothing known");
+    assert.equal(await changeCommit(dir, Date.now() + 60_000), "");
+    assert.equal(await changeCommit(dir, 0), "", "no start time, nothing known");
   } finally {
     server.close();
     // The flusher removes its job once the post is answered.

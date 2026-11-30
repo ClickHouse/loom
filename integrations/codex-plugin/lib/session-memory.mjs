@@ -46,6 +46,7 @@ const ASK_FIELDS = new Set([
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
  *  turns start with "<"), assistant text blocks joined. Sidechains skipped. */
+import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -113,6 +114,15 @@ export function changedFiles(cwd, since, edited = []) {
   return out;
 }
 
+/** One git call's stdout, asked without holding the process: the event's
+ *  other scripts run in it, and one of them closes the run within a second.
+ *  null when git fails or does not answer within `timeoutMs`. */
+const gitBeside = (args, cwd, timeoutMs = 1000) =>
+  new Promise((done) => {
+    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true };
+    execFile("git", args, opts, (failed, stdout) => done(failed ? null : stdout));
+  });
+
 /** The commit that holds what the session changed, when the checkout at `cwd`
  *  says so: HEAD, once every changed file is committed (nothing in the checkout
  *  is modified or untracked) in a commit made since the session began (`since`,
@@ -120,12 +130,15 @@ export function changedFiles(cwd, since, edited = []) {
  *  and when git does not answer in time. The capture carries it as a
  *  `change:<commit>` tag, and a later session in a checkout that holds the
  *  commit is not told, as a present fact, what the code was before it. */
-export function changeCommit(cwd, since) {
+export async function changeCommit(cwd, since) {
   const root = since ? gitToplevel(cwd) : "";
   if (!root) return "";
-  const ask = (args) => git(args, root, { timeoutMs: 1000, raw: true, fallback: null });
-  if (ask(["status", "--porcelain", "-z"]) !== "") return "";
-  const [head, committed] = (ask(["show", "-s", "--format=%H %ct", "HEAD"]) || "").trim().split(" ");
+  const [status, shown] = await Promise.all([
+    gitBeside(["status", "--porcelain", "-z"], root),
+    gitBeside(["show", "-s", "--format=%H %ct", "HEAD"], root),
+  ]);
+  if (status !== "") return "";
+  const [head, committed] = (shown || "").trim().split(" ");
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head || "")) return "";
   return Number(committed) >= Math.floor(since / 1000) ? head : "";
 }

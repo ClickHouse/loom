@@ -46,12 +46,12 @@ async function main() {
   const journal = readJournal(sid);
   removeFile(recalledStashPath(sid));
   if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
-    handOff(payload, journal, recalledKeys);
+    await handOff(payload, journal, recalledKeys);
   }
   scheduleExit(0);
 }
 
-function handOff(payload, journal, recalledKeys) {
+async function handOff(payload, journal, recalledKeys) {
   const transcript = payload.transcript_path || "";
   // The transcript's turns when the client names one this script can read;
   // the turn journal's otherwise.
@@ -72,7 +72,7 @@ function handOff(payload, journal, recalledKeys) {
   const changed = whole ? changedFiles(payload.cwd || process.cwd(), began, editedFiles(objs)) : null;
   if (changed) body.changed_files = changed;
   // The commit that holds those changes, once the session committed them all.
-  const commit = changed && changed.length ? changeCommit(payload.cwd || process.cwd(), began) : "";
+  const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began) : "";
   if (commit) body.extra_tags.push(`change:${commit}`);
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });

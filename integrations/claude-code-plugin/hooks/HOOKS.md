@@ -711,8 +711,8 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   began, every change is in `HEAD`, and the capture carries the tag
   `change:<HEAD>`: the commit that holds what the session changed, which a
   later session's recall compares with its own checkout
-  (**loom-prompt-recall**). At most four more git calls, each of at most a
-  second. The
+  (**loom-prompt-recall**). Two more git calls of at most a second each, run
+  beside the event's other scripts and not ahead of them. The
   list is left out, and the server reads the session's edit-tool calls
   instead, when the transcript is longer than the 8 MB the hook reads (its
   tail shows neither when the session began nor every edit-tool call), the
