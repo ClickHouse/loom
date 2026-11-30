@@ -156,6 +156,7 @@ by default, and the example's request keeps each one off whatever the deployment
 | Hypothetical-answer leg: a model writes a passage to embed | `LOOM_CODE_SEARCH_HYDE_MODEL`                                 | `llm_legs: "none"`     |
 | Concept expansion by a model                               | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` naming a model        | `llm_legs: "none"`     |
 | Reranker over the fused results                            | `rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `rerank: "none"`       |
+| Listwise pick: a model chooses among the ranked results    | `rerank: "builtin:pick"` and `LOOM_CODE_SEARCH_PICK_MODEL`    | `rerank: "none"`       |
 
 One model call is outside the request's control. A deployment that exports scores to
 Langfuse and sets `LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE` above 0 has a model grade a sample

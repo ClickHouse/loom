@@ -35,6 +35,7 @@ from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
+from server.llm.client import LLMResult
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
 
@@ -1084,6 +1085,40 @@ def test_a_definition_the_reranker_read_is_still_served_after_its_first_unit() -
         res = _search(_Repo(), "why does load_quota() fail", rerank_endpoint="builtin:x")
     assert [u.unit_id for u in res.units] == ["c", "b", "a"]
     assert res.units[1].score == res.units[0].score < res.units[2].score
+
+
+def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them() -> None:
+    class _Picks:
+        provider, model = "stub", "pick-model"
+
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            self.user = user
+            return LLMResult(
+                text='{"picks": [3, 1], "confidence": "high"}',
+                tokens_in=1,
+                tokens_out=1,
+                provider="stub",
+                model="pick-model",
+            )
+
+    model = _Picks()
+    with (
+        patch.object(settings, "code_search_pick_model", "pick-model"),
+        patch("server.llm.client.get_llm_client_without_fallback", lambda name, **k: model),
+    ):
+        res = _search(_Repo(), "why does parse_quota() fail", rerank_endpoint="builtin:pick")
+    # d, which only the definition leg found, is a candidate where it is served without
+    # the pick, second; the model's two picks are served first and nothing is placed
+    # after them a second time
+    candidates = model.user.split("Candidates:\n")[1].split("\n\n")[0].split("\n")
+    assert [line.split()[1] for line in candidates] == [
+        "src/a.cpp:1-5",
+        "src/d.cpp:1-5",
+        "src/c.cpp:1-5",
+        "src/b.cpp:1-5",
+    ]
+    assert [u.unit_id for u in res.units] == ["b", "d", "a", "c"]
+    assert res.pick_confidence == "high"
 
 
 def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:

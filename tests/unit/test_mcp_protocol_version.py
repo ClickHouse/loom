@@ -288,6 +288,13 @@ def test_a_listing_that_follows_the_repository_header_is_the_clients_own(
         assert {"loom_op", "loom_search", "loom_memory_set"} <= names
     finally:
         reset_code_scope(bound)
+    # A plugin connection's `tools/list` follows its `X-Loom-Tool-Loading` header; its
+    # prompts and resources follow the URL alone.
+    monkeypatch.setattr(settings, "mcp_schema_profile", "standard")
+    for profile in ("plugin", "plugin-code", "plugin-memory"):
+        assert listed("tools/list", profile)["cacheScope"] == "private"
+        assert listed("prompts/list", profile)["cacheScope"] == "public"
+        assert listed("resources/list", profile)["cacheScope"] == "public"
 
 
 def test_tools_list_order_is_deterministic() -> None:
