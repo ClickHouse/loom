@@ -499,7 +499,13 @@ method appended to a class whose last line is its last method's). A changed line
 every definition, or one that is not placed, touches nothing and adds `unmapped_changes`
 to `causes`; so does a changed source file that touches no definition.
 
-Each row of `tests` is one test file with the kind of evidence in `why`, strongest first:
+Each row of `tests` is one test file with the kind of evidence in `why`, strongest first.
+The one test file named after an edited Python module (`test_foo.py` for `foo.py`)
+carries `named_for` with the module's path and comes right after the `changed_test` and
+`coverage` rows, whatever its kind: the repository keeps the module's tests there. The
+index reads the name from its file table. Of several such files the one that shares more
+directories with the module is the named one; a tie names none, and a package's
+`__init__.py` has none.
 
 - `changed_test`: the file is in the diff. It says nothing about a touched definition; a
   changed test runs.
@@ -510,8 +516,9 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
   (`links_to`), with the nearest `hop` and how many of its tests do (`callers`).
-- `stem_partner`: the file's name holds the stem of an edited file (`test_foo.py` for
-  `foo.py`), among the test map's rows. It says nothing about a touched definition.
+- `stem_partner`: the file is named after an edited file: the `named_for` file of a
+  Python module, or a test-map row whose name holds the stem of an edited file. It says
+  nothing about a touched definition.
 - `test_map`: mined history ties the file to an edited file, and says nothing about a
   touched definition.
 - `file_neighbor`: the file calls `callees` other definitions of the edited files and says
@@ -526,6 +533,15 @@ through a fixture). Within a kind a file a call chain names a test in is first, 
 nearest hop before the others, then the file linked to more of the touched definitions,
 then the one with more tests doing so, then the more specific `coverage` row. A test file
 is listed once, under its strongest kind.
+
+A `static_call` row at two or more hops and a `file_neighbor` row are leads: a base class
+that every test reaches through its subclasses, or a file many tests call into, links to
+dozens of test files. When every row of a change is a lead, `tests` names at most four of
+them, the strongest first, and `tests_unnamed` counts the ones left out. The cut does not
+fall between leads the order cannot tell apart: when the fifth is as strong as the
+fourth, every lead of that strength is left out, so seven files that each call one
+definition of the edited file name none. A row of any other kind keeps the whole list,
+and `tests_unnamed` is then 0.
 
 The touched definitions land in two lists with different meanings:
 
@@ -543,7 +559,8 @@ The touched definitions land in two lists with different meanings:
   string-dispatched entry points and public APIs the call graph holds no edge for. A
   `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
 
-`obligations` is true while `tests` or `untested` is non-empty. A green test says as much
+`obligations` is true while `tests` or `untested` is non-empty, so a change whose leads
+are all counted in `tests_unnamed` obliges none. A green test says as much
 as its row's `why`: a `coverage` test was measured executing a touched definition; a
 `static_call` test is linked to one by a call chain and usually, not always, runs it; a
 `stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the

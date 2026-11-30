@@ -160,6 +160,28 @@ def test_mirror_test_paths_finds_the_modules_named_after_a_source_module() -> No
     assert tcv.mirror_test_paths("src/pkg/io.py", ["tests/test_io.py"]) == []
 
 
+def test_named_test_path_is_the_one_file_that_carries_the_modules_name() -> None:
+    tests = [
+        "tests/migrations/test_state.py",
+        "tests/model_regress/test_state.py",
+        "tests/state/test_views.py",  # a directory named after the module names no file
+        "tests/support/state.py",  # nor does the bare name
+    ]
+    # of two files with the name, the one that shares more directories with the module
+    assert tcv.named_test_path("django/db/migrations/state.py", tests) == (
+        "tests/migrations/test_state.py"
+    )
+    # neither shares more with this module: the name alone does not say which tests it
+    assert tcv.named_test_path("django/contrib/sessions/state.py", tests) == ""
+    assert tcv.named_test_path("src/_pytest/capture.py", ["testing/test_capture.py"]) == (
+        "testing/test_capture.py"
+    )
+    assert tcv.named_test_path("pkg/state.py", tests[2:]) == ""
+    # `test_fields.py` is the test of a `fields.py`, not of the package `fields/`
+    assert tcv.named_test_path("pkg/fields/__init__.py", ["tests/test_fields.py"]) == ""
+    assert tcv.named_test_path("pkg/io.py", ["tests/test_io.py"]) == ""
+
+
 def test_a_module_named_like_a_test_keeps_its_name() -> None:
     # one affix is read: `test_unittest` carries `unittest`, not `unit`
     tests = ["testing/test_unittest.py", "testing/test_unit.py", "testing/test_doctest.py"]
