@@ -123,7 +123,9 @@ class DescriptionProviderGuardTest(unittest.IsolatedAsyncioTestCase):
                     ),
                     insert_rows=AsyncMock(),
                 )
-                args = argparse.Namespace(top_pct=100, suffix="", concurrency=1, limit=0)
+                args = argparse.Namespace(
+                    top_pct=100, suffix="", concurrency=1, limit=0, max_usd=0.0
+                )
                 with (
                     patch.object(code_maintenance, "connect_code_plane", new_callable=AsyncMock),
                     patch.object(
