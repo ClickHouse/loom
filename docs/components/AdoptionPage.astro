@@ -228,7 +228,7 @@ const directory = {
           : selectedGrowth === "domains"
             ? <AdoptionMetricPair
                 label="Active domains"
-                description={"Each named company domain with a successful request counts once per period." +
+                description={"Each assigned domain with a successful request counts once per period." +
                   (directoryDays === days ? "" : ` Uses the ${directoryDays}-day directory.`)}
                 rows={activeDomainSeries}
                 {grain}

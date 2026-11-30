@@ -405,12 +405,18 @@ FROM (
     WINDOW window_scope AS (PARTITION BY installation_id, range_days)
 ) AS activity
 LEFT JOIN (
-    SELECT installation_id, range_days, min(domain) AS domain
-    FROM loom_product_analytics.loom_adoption_disclosed_domain_daily AS disclosed
-    ARRAY JOIN [30, 90] AS range_days
-    WHERE day >= today_utc - range_days AND disclosed.domain NOT IN personal_domains
-    GROUP BY installation_id, range_days
-    HAVING min(disclosed.domain) = max(disclosed.domain)
+    SELECT installation_id, range_days,
+           multiIf(length(companies) = 1, companies[1],
+                   empty(companies) AND length(reported) = 1, reported[1], '') AS domain
+    FROM (
+        SELECT installation_id, range_days,
+               groupUniqArrayIf(2)(domain, domain NOT IN personal_domains) AS companies,
+               groupUniqArray(2)(domain) AS reported
+        FROM loom_product_analytics.loom_adoption_disclosed_domain_daily
+        ARRAY JOIN [30, 90] AS range_days
+        WHERE day >= today_utc - range_days
+        GROUP BY installation_id, range_days
+    )
 ) AS candidate USING (installation_id, range_days);
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
