@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - .github/workflows/codeql-extended.yml
-      - .github/workflows/codeql-extended-scan.yml
   schedule:
     - cron: "37 4 * * 3"
   workflow_dispatch:
@@ -19,20 +18,85 @@ concurrency:
 
 jobs:
   scan_pr:
-    name: Scan the pull request
+    name: Scan the pull request (${{ matrix.language }})
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: ./.github/workflows/codeql-extended-scan.yml
-    with:
-      publish: false
+    env:
+      CODEQL_UPLOAD_MODE: never
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: &scan_strategy
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps: &scan_steps
+      - name: Require normal logging for CodeQL
+        if: runner.debug == '1'
+        shell: bash
+        run: |
+          echo "Turn off step debugging so detailed analysis stays in GitHub Security."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          dependency-caching: false
+          queries: security-extended
+          config: |
+            paths:
+              - server/
+              - sdk/typescript/src/
+              - frontend/src/
+            paths-ignore:
+              - "**/tests/**"
+              - "**/*.test.ts"
+              - "**/*.test.tsx"
+              - "**/*.test-d.ts"
+              - frontend/src/test/**
+      - id: scan
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: /suite:security-extended/language:${{ matrix.language }}
+          upload: ${{ env.CODEQL_UPLOAD_MODE }}
+          upload-database: false
+      - name: Report findings by rule
+        shell: bash
+        env:
+          SARIF_DIR: ${{ steps.scan.outputs.sarif-output }}
+        run: |
+          test -d "$SARIF_DIR"
+          shopt -s nullglob
+          reports=("$SARIF_DIR"/*.sarif)
+          test "${#reports[@]}" -gt 0
+          for report in "${reports[@]}"; do
+            jq -s -e '
+              length == 1 and
+              (.[0].runs | type == "array" and length > 0 and all(.[];
+                type == "object" and
+                ((has("results") | not) or (.results | type == "array" and
+                  all(.[]; type == "object" and (.ruleId | type) == "string")))
+              ))
+            ' "$report" >/dev/null
+          done
+          jq -s -r '
+            [.[].runs[].results[]?] as $results
+            | "Findings: \($results | length)", "",
+              ($results | group_by(.ruleId)[] | "- \(.[0].ruleId): \(length)")
+          ' "${reports[@]}" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    name: Publish default-branch findings
+    name: Publish default-branch findings (${{ matrix.language }})
     if: github.repository == 'ClickHouse/loom' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     permissions:
       contents: read
       security-events: write # Upload default-branch SARIF to GitHub Security.
-    uses: ./.github/workflows/codeql-extended-scan.yml
-    with:
-      publish: true
+    env:
+      CODEQL_UPLOAD_MODE: always
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: *scan_strategy
+    steps: *scan_steps
