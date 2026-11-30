@@ -479,8 +479,8 @@ not part of the value. The lines above it are left out whatever they hold (`file
 or `task: T-123` above a `problem_statement:` line). One line may stand above the labelled
 lines and is left out too: a lead-in that has no label of its own and ends in a file path and
 a colon (`Fix the issue described in ../task.yaml:`). A prompt with any other first line (a
-question that ends in a colon or in a dotted name with no path, such as `Node.js:` or
-`ci.yml:`, a labelled line of prose), with a labelled line of prose above the request, or
+question that ends in a colon, in a URL or in a dotted name with no path, such as `Node.js:`
+or `ci.yml:`, a labelled line of prose), with a labelled line of prose above the request, or
 with the labelled lines further down, is searched as written.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,

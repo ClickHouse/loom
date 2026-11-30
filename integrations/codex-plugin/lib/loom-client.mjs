@@ -170,10 +170,8 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
-/** A recall setting that names no mode, "" when it names one or nothing is
- *  set. `prompt_recall` is free text at install: such a value turns the recall
- *  off, and the status check prints it, so only its first characters: text
- *  pasted into the wrong option is not shown whole. */
+/** The recall setting when it names no mode, "" when it names one or is unset.
+ *  Cut to 24 characters, because the status check prints it. */
 export function unknownRecallValue(env = process.env) {
   const v = promptRecallValue(env);
   return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
