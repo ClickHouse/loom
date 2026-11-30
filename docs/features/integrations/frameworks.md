@@ -938,21 +938,32 @@ adapter makes no model call itself; its tests supply native memory objects direc
 Pydantic AI extends an agent through tools and toolsets. `loom_toolset` returns Loom's
 agent verbs as a `FunctionToolset`, the same `AgentTools` as the
 [OpenAI Agents SDK](#openai-agents-sdk) adapter. Install with
-`pip install 'clickhouse-loom[pydantic-ai]==1.3.0' 'pydantic-ai-slim[anthropic]'` (`pydantic-ai-slim`
-2.68 or a later 2.x, plus the extra for your model's provider).
+`pip install 'clickhouse-loom[pydantic-ai]'`. Install the `pydantic-ai-slim` extra for
+your model's provider, such as `pydantic-ai-slim[anthropic]`.
+
+Await `recall_seat` with your configured Pydantic AI model and the authenticated
+user's ID. This example exposes only the recall tool; it does not give the model
+a memory write tool.
 
 ```python
 from loom import Agent
 from loom.integrations.pydantic_ai import loom_toolset
 from pydantic_ai import Agent as PydanticAgent
+from pydantic_ai.models import Model
 
-async with Agent(org="acme", namespace="support") as loom_agent:
-    assistant = PydanticAgent(
-        "anthropic:claude-sonnet-5-5",
-        instructions="Recall what you know about the user before answering.",
-        toolsets=[loom_toolset(loom_agent, user_id="alice")],
-    )
-    result = await assistant.run("Book my usual seat to Lisbon")
+
+async def recall_seat(model: Model, user_id: str) -> str:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("Recall needs an authenticated user ID")
+
+    async with Agent(org="acme", namespace="support") as loom_agent:
+        assistant = PydanticAgent(
+            model,
+            instructions="Search memory for the user's seat preference before answering.",
+            toolsets=[loom_toolset(loom_agent, user_id=user_id, only=["loom_recall"])],
+        )
+        result = await assistant.run("Which seat do I usually choose?")
+        return result.output
 ```
 
 `user_id`, `session_id` and `run_id` bind every call to one scope; `only=[...]` keeps a
