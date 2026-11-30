@@ -44,7 +44,7 @@ _POSTGRES_VERSION = re.compile(r"^\d+(?:\.\d+){0,2}(?:(?:beta|rc)\d+|devel)?(?=\
 
 def _postgres_hosting(dsn: str) -> str:
     parsed = urlsplit(dsn)
-    host_spec = parsed.netloc.rsplit("@", 1)[-1] or parse_qs(parsed.query).get("host", [""])[0]
+    host_spec = parsed.netloc.rsplit("@", 1)[-1] or parse_qs(parsed.query).get("host", [""])[-1]
     hosts = (
         unquote(endpoint).partition(":")[0].lower().rstrip(".") for endpoint in host_spec.split(",")
     )

@@ -25,6 +25,7 @@ def test_adoption_is_enabled_with_automatic_postgres_hosting_by_default() -> Non
     [
         ("postgresql://user:secret@db.pg.clickhouse.cloud:5432/loom", "cloud"),
         ("postgresql:///loom?host=db.pg.clickhouse.cloud", "cloud"),
+        ("postgresql:///loom?host=local&host=db.pg.clickhouse.cloud", "cloud"),
         ("postgresql://primary.neon.tech,secondary.neon.tech/loom", "cloud"),
         ("postgresql://localhost/loom", "oss"),
         ("postgresql://db.pg.clickhouse.cloud.example/loom", "oss"),
