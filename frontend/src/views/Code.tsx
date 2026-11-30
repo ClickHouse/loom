@@ -1093,13 +1093,14 @@ const LABEL = "block text-xs font-medium text-text-muted mb-1";
 /** The Select value standing for "detect the producer from the tree" (an empty producer). */
 const DETECT = "detect";
 
-type Producer = "" | "go" | "typescript" | "clang" | "python";
+type Producer = "" | "go" | "typescript" | "clang" | "python" | "jvm";
 const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
   { value: "", label: "Detect from the tree" },
   { value: "go", label: "Go (scip-go)" },
   { value: "typescript", label: "TypeScript / JavaScript (scip-typescript)" },
   { value: "clang", label: "C / C++ (scip-clang)" },
   { value: "python", label: "Python (scip-python)" },
+  { value: "jvm", label: "Java / Scala (scip-java + semanticdb-scalac)" },
 ];
 
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source

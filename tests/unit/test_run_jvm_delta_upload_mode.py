@@ -155,15 +155,6 @@ def test_the_watermark_at_git_head_is_current_wherever_the_checkout_sits(repos) 
     assert calls == ""
 
 
-def test_an_entry_the_worker_owns_is_left_to_the_worker(repos) -> None:
-    out, calls = _run(
-        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="worker"
-    )
-    assert "worker owns the jvm tier" in out
-    assert calls == ""
-    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
-
-
 @pytest.mark.parametrize("producer", ["go", "typescript", "python"])
 def test_a_checkout_another_worker_moves_is_never_touched(repos, producer: str) -> None:
     out, calls = _run(
@@ -403,3 +394,53 @@ def test_a_window_without_jvm_changes_writes_no_delta_in_worker_mode(docs_repos)
     assert not any(out_dir.glob("*.json"))  # the worker advances the watermark itself
     calls = Path(str(r["calls"]))
     assert not calls.exists() or calls.read_text() == ""
+
+
+def test_a_module_whose_conversion_fails_does_not_kill_the_pass(tmp_path: Path) -> None:
+    """One module's delivery failure (a converter error, a refused upload) is
+    that module's skip line — the loop goes on, the other modules' deltas are
+    written, and the pass exits nonzero so the caller knows it was partial.
+    Killing the loop instead would strand the un-started modules: the applied
+    batches already advanced the watermark to head."""
+    import subprocess
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    for mod, src in (("m1", "class A {}\n"), ("m2", "class B {}\n")):
+        (work / mod).mkdir()
+        (work / mod / "pom.xml").write_text(_POM.replace("mod", mod))
+        (work / mod / "a.java").write_text(src)
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    failer = _FAKE_PYTHON.replace(
+        'echo "py $(basename "$1") $*" >>"$CALLS"',
+        'if [[ "$*" == *"--path-prefix m2"* ]]; then echo "boom" >&2; exit 1; fi\n'
+        'echo "py $(basename "$1") $*" >>"$CALLS"',
+    )
+    for fname, body in (("python", failer), ("scip-java", _FAKE_SCIP_JAVA), ("mvn", _FAKE_MVN)):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    out_dir = tmp_path / "deltas"
+    out_dir.mkdir()
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT_DIR": str(out_dir),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0  # partial, and the caller hears it
+    assert "skip m2: conversion failed" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert f"--dry-run {out_dir}/m1.json" in calls  # the healthy module still delivered
+    assert f"--dry-run {out_dir}/m2.json" not in calls

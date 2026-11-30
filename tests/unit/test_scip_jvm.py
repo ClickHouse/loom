@@ -58,18 +58,18 @@ def jvm_map():
     [
         (
             _JAVA + "example/App#",
-            ("src.main.java.example.App::App", "class", _JAVA + "example/App#"),
+            ("src.main.java.example.App::App", "class", "example/App#"),
         ),
         (
             _JAVA + "example/App#main().",
-            ("src.main.java.example.App::App.main", "function", _JAVA + "example/App#main()."),
+            ("src.main.java.example.App::App.main", "function", "example/App#main()."),
         ),
         (
             _JAVA + "example/App#`<init>`().",
             (
                 "src.main.java.example.App::App.App",
                 "function",
-                _JAVA + "example/App#`<init>`().",
+                "example/App#`<init>`().",
             ),
         ),
         (
@@ -77,7 +77,7 @@ def jvm_map():
             (
                 "src.main.java.example.Greeter::Greeter.greet",
                 "function",
-                _JAVA + "example/Greeter#greet().",
+                "example/Greeter#greet().",
             ),
         ),
         (
@@ -85,7 +85,7 @@ def jvm_map():
             (
                 "src.main.java.example.Greeter::Greeter.greet",
                 "function",
-                _JAVA + "example/Greeter#greet(+2).",
+                "example/Greeter#greet(+2).",
             ),
         ),
         (
@@ -93,7 +93,7 @@ def jvm_map():
             (
                 "src.main.java.example.Greeter::Greeter.prefix",
                 "field",
-                _JAVA + "example/Greeter#prefix.",
+                "example/Greeter#prefix.",
             ),
         ),
         (
@@ -101,7 +101,7 @@ def jvm_map():
             (
                 "src.main.scala.example.User::User.greet",
                 "function",
-                _SCALA + "example/User#greet().",
+                "example/User#greet().",
             ),
         ),
     ],
@@ -206,17 +206,20 @@ def test_a_maven_index_prepares_as_jvm_and_converts():
     assert rows["src.main.java.example.App::App"]["kind"] == "class"
     main = rows["src.main.java.example.App::App.main"]
     assert main["kind"] == "function"
-    assert main["signature"] == _JAVA + "example/App#main()."
+    # the signature is the descriptor chain; the full symbol string rides
+    # along as scip_symbol
+    assert main["signature"] == "example/App#main()."
+    assert main["scip_symbol"] == _JAVA + "example/App#main()."
     assert main["name"] == "main"
 
-    # one edge: main calls Greeter#greet(), with both signatures the full
-    # symbol strings — the same source the rows carry, so the ids match
+    # one edge: main calls Greeter#greet(), with both signatures the same
+    # chain source the rows carry, so the ids match
     (edge,) = out["edges"]
     assert edge["edge_kind"] == "calls"
     assert edge["from_qualified_name"] == "src.main.java.example.App::App.main"
-    assert edge["from_signature"] == _JAVA + "example/App#main()."
+    assert edge["from_signature"] == "example/App#main()."
     assert edge["to_qualified_name"] == "src.main.java.example.Greeter::Greeter.greet"
-    assert edge["to_signature"] == _JAVA + "example/Greeter#greet()."
+    assert edge["to_signature"] == "example/Greeter#greet()."
     assert edge["line"] == 9
 
     other = c._convert_document(
@@ -281,3 +284,24 @@ def test_a_prefixed_index_scopes_qualified_names_under_the_module_dir():
     out = c._convert_document(_document("src/main/java/example/App.java", app), run)
     (edge,) = out["edges"]
     assert edge["to_qualified_name"] == "java-mod.src.main.java.example.Greeter::Greeter.greet"
+
+
+def test_a_coordinate_or_version_change_keeps_the_symbol_id():
+    """The signature is the descriptor chain, never the module's maven
+    coordinate or version: a pom bump changes the symbol string but not the
+    signature, so the rows re-key onto the same ids and the edges survive —
+    an id embedding the version would tombstone every unchanged file's row on
+    a bump and drop its edges from callers."""
+    c._JVM = {
+        _JAVA + "example/App#main().": ("src.main.java.example.App::App.main", "function"),
+        "semanticdb maven maven/com.example/demo 2.0.0 example/App#main().": (
+            "src.main.java.example.App::App.main",
+            "function",
+        ),
+    }
+    try:
+        one = c._parse_symbol(_JAVA + "example/App#main().")
+        two = c._parse_symbol("semanticdb maven maven/com.example/demo 2.0.0 example/App#main().")
+        assert one == two
+    finally:
+        c._JVM = None

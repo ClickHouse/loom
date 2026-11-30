@@ -63,8 +63,7 @@ else
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD only says where
   # the last pass left it), the entry's bare clone, and who may move the
-  # checkout: the in-process jvm worker, or another tier's worker whose
-  # checkout it is. "-" stands for an empty field so `read` keeps the columns
+  # checkout: another tier's worker whose checkout it is. "-" stands for an empty field so `read` keeps the columns
   # aligned.
   IDENT=$(
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
@@ -89,7 +88,7 @@ async def m():
     if producer in ("go", "typescript", "python") and "jvm" not in extras:
         owner = producer  # its in-process worker moves this checkout
     elif cfg and not producer and not extras:
-        owner = "none"  # the entry names no jvm tier: explicit, no build-file inference
+        owner = "none"  # nothing names a jvm tier: no producer, no extra, no build-file inference
     else:
         owner = "manual"
     print(org, ns, wm or "-", head or "-", bare or "-", owner)
@@ -99,10 +98,6 @@ PYEOF
   )
   read -r ORG NS BASE HEAD_SHA BARE OWNER <<<"$IDENT"
   [[ "$BASE" == "-" ]] && BASE=""
-  if [[ "$OWNER" == "worker" ]]; then
-    echo ">> $NS: the code_scip_jvm_delta worker owns the jvm tier — skipping"
-    exit 0
-  fi
   if [[ "$OWNER" == "none" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
     exit 0
@@ -245,7 +240,7 @@ try:
     a = root.findtext(f"{ns}artifactId") or ""
     v = root.findtext(f"{ns}version") or root.findtext(f"{ns}parent/{ns}version") or "0.0.0"
     print((g or "jvm") + ":" + (a or "index"), v)
-except Exception:
+except Exception:  # a malformed pom must not kill the module: the fallback stands
     print("jvm:index", "0.0.0")
 ' "$CHECKOUT/$dir/pom.xml" 2>/dev/null || true)
     [[ -n "$coord" ]] || coord="jvm:index 0.0.0"
@@ -270,13 +265,27 @@ except Exception:
     fi
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
-    DELTA_OUT="$DELTA_OUT_DIR/${prefix//\//__}.json" convert_delta "${args[@]}" | tail -1
+    out="$DELTA_OUT_DIR/${prefix//\//__}.json"
   else
-    convert_delta "${args[@]}" | tail -1
+    out=""
+  fi
+  # A module's delivery failure (a converter error, a refused upload, the
+  # apply wait timing out) is that module's skip line — the loop goes on and
+  # the pass exits nonzero at the end, the Go tier's xargs shape. Killing the
+  # loop here would strand the un-started modules: the applied batches
+  # already advanced the watermark to head.
+  if ! DELTA_OUT="$out" convert_delta "${args[@]}" | tail -1; then
+    echo "skip $dir: conversion failed" >&2
+    DELIVERY_FAILED=1
+    return 0
   fi
   echo "done $dir"
 }
 
+DELIVERY_FAILED=""
 for dir in "${DIRS[@]}"; do
   run_module "$dir"
 done
+if [[ -n "$DELIVERY_FAILED" ]]; then
+  exit 1
+fi

@@ -63,8 +63,8 @@ class CodeScipIngestInput(_CodeIdentity):
     commit_sha: str = ""
     # The commit the delta was computed from; recorded on the batch row.
     base_sha: str = ""
-    # The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go); it
-    # picks the watermark key the batch advances, '' = the C++ key `scip_commit`.
+    # The indexer that built the delta (scip-clang, scip-python, scip-typescript, scip-go,
+    # scip-jvm); it picks the watermark key the batch advances, '' = the C++ key `scip_commit`.
     producer: str = ""
     payload: str  # one part of the JSON-encoded ScipDelta
     # The holder of the entry's lease the delta was built under (`loom code entry-lock`

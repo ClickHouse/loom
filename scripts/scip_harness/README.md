@@ -223,7 +223,7 @@ A pom without the plugin is simply Java-only. Declaring it takes a
 `provided`-scope dependency on `org.scalameta:semanticdb-scalac_<scala>`,
 a copy of the plugin jar into `target` (the maven-dependency-plugin), and
 scalac args
-`-Yrangepos -P:semanticdb:sourceroot:<repo root> -Xplugin-require:semanticdb -Xplugin:<the jar>`;
+`-Yrangepos -P:semanticdb:sourceroot:${project.basedir} -Xplugin-require:semanticdb -Xplugin:<the jar>` — the sourceroot is the MODULE's own root, so the emitted document paths are module-relative like scip-java's and the pass's `--path-prefix` applies the module directory exactly once;
 `tests/fixtures/scip_jvm/` in this repository wires all of it.
 
 What the converter makes of a maven symbol — scip-java's
@@ -255,6 +255,10 @@ DELTA_OUT_DIR=/tmp/deltas SCIP_JAVA=scip-java MAVEN=mvn \
   scripts/scip_harness/run_jvm_delta.sh <checkout> --full $(git -C <checkout> rev-parse HEAD)
 LOOM_API_KEY=<writer> scripts/scip_harness/run_jvm_delta.sh <checkout> http://127.0.0.1:7777 <org> <namespace>
 ```
+
+An upload applies only when the `code_scip_apply` worker runs — enable it
+(`code_scip_apply_enabled`, off by default), or the harness uploads its
+batches, waits out the status poll and exits nonzero with nothing applied.
 
 A producer whose build fails is a skip line on stderr (`skip <dir>: mvn
 failed: …`), never a dead pass; scip-java exiting 0 without an index is a

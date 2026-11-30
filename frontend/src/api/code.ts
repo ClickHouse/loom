@@ -107,7 +107,7 @@ export async function addCodeRepo(
     exclude?: string[];
     /** Skip generated files (on by default) and the compiler tier ("" = inferred). */
     exclude_generated?: boolean;
-    scip_producer?: "" | "go" | "typescript" | "clang" | "python";
+    scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
     /** More branches chosen at add time, each its own index. */
     branches?: string[];
   },

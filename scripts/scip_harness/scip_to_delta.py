@@ -604,17 +604,20 @@ def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
 
 def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
     """A maven-scheme symbol through the definition map the prepass built:
-    (qualified name, kind, the full symbol string). The string is the
-    signature — symbol ids hash the qualified name with the normalized
-    signature, and an edge endpoint whose signature differs from its row's
-    lands on another id, so both carry the same source. None for a symbol
-    the index defines nowhere (a JDK target): not an edge target here."""
+    (qualified name, kind, signature). The signature is the descriptor CHAIN —
+    never the module's maven coordinate or version: symbol ids hash the
+    qualified name with the normalized signature, and an id embedding the
+    version would tombstone every unchanged file's row on a pom bump and drop
+    its edges from callers. Rows and edge endpoints both come through here,
+    so the same source holds on both. None for a symbol the index defines
+    nowhere (a JDK target): not an edge target here."""
     if _JVM is None:
         return None
     entry = _JVM.get(symbol)
     if entry is None:
         return None
-    return entry[0], entry[1], symbol
+    parts = symbol.split(" ", 4)
+    return entry[0], entry[1], parts[4]
 
 
 def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
