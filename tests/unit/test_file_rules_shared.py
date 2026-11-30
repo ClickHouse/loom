@@ -545,11 +545,13 @@ async def test_merged_rows_keep_top_k_and_budget(monkeypatch: pytest.MonkeyPatch
 
 
 _ME = "process:sa:ci"
+_ME_BEFORE = "process:ci"  # another spelling of the caller's principal
 
 
 class _OwnCH(_NsCH):
     """`_NsCH`, and the one statement over the caller's other namespaces: the rows of
-    `nss` that `actor` wrote, each with its namespace; with `linked`, those ids alone."""
+    `nss` that one of `actors` wrote (every row when it names none), each with its
+    namespace; with `linked`, those ids alone."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         p = dict(params or {})
@@ -560,7 +562,7 @@ class _OwnCH(_NsCH):
             dict(r) | {"row_namespace": ns}
             for ns in p["nss"]
             for r in self.by_ns.get(ns, [])
-            if r["actor"] == p["actor"]
+            if not p["actors"] or r["actor"] in p["actors"]
         ]
         if "linked" in p:
             return [r for r in rows if r["memory_id"] in p["linked"]]
@@ -571,8 +573,9 @@ def _fan_out(monkeypatch: pytest.MonkeyPatch, scope: str, others: list[str]) -> 
     """The deployment's default scope set to `scope`, the caller (`_ME`) holding the
     namespaces `others` beside the addressed one; returns the scopes the fan-out was
     asked with."""
-    from server.auth import fanout
+    from server.auth import context, fanout
     from server.memory.app import provenance
+    from server.memory.app.search import trace
 
     asked: list[str | None] = []
 
@@ -580,8 +583,13 @@ def _fan_out(monkeypatch: pytest.MonkeyPatch, scope: str, others: list[str]) -> 
         asked.append(namespace_scope)
         return fanout.Split([namespace, *others], [])
 
+    async def spellings(org: str, me: str) -> list[str]:
+        return [me, _ME_BEFORE]
+
     monkeypatch.setattr(fanout, "namespaces_to_search", fake)
+    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="sa:ci"))
     monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
+    monkeypatch.setattr(trace, "reader_actors", spellings)
     monkeypatch.setattr(mff.settings, "memory_search_default_namespace_scope", scope)
     return asked
 
@@ -602,7 +610,7 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
         {
             "session": [_row("mine", "A note of this session.", actor=_ME)],
             "records": [
-                _row("lesson", "`run` retries on code 115.", actor=_ME),
+                _row("lesson", "`run` retries on code 115.", actor=_ME_BEFORE),
                 _row("theirs", "Another person's note on the file.", actor="human:bob"),
             ],
             "code-x": [_row("rule", "Keep the bucket count.", tags=["constraint"])],
@@ -619,10 +627,13 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
     # one statement for the caller's other namespaces, whatever their number: by the
     # request's `repo:` tags alone, and without a namespace the request named
     own = [c for c in ch.calls if "nss" in c]
-    assert [(c["nss"], c["actor"], c["tags"]) for c in own] == [(["records"], _ME, ["repo:x"])]
+    assert [(c["nss"], c["actors"], c["tags"]) for c in own] == [
+        (["records"], [_ME, _ME_BEFORE], ["repo:x"])
+    ]
     assert sorted(c["ns"] for c in ch.calls if "ns" in c) == ["code-x", "session"]
-    # the request's own rows first, in their order; then the caller's row from elsewhere.
-    # Another person's row there is a team's, and is not read
+    # the request's own rows first, in their order; then the caller's row from elsewhere,
+    # under any spelling of their principal. Another person's row there is a team's, and
+    # is not read
     assert [(h.namespace, h.memory_key) for h in out.hits] == [
         ("code-x", "rule"),
         ("session", "mine"),
@@ -641,20 +652,47 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
 
 
 @pytest.mark.asyncio
-async def test_with_no_row_of_the_requests_own_the_callers_other_rows_are_the_block(
-    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+@pytest.mark.parametrize("session_rows", [0, 1])
+async def test_a_row_from_elsewhere_prints_capped_with_or_without_a_row_of_the_requests_own(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, session_rows: int
 ) -> None:
     long = _row("design/x", json.dumps("d" * 7000), tags=["decision"], memory_type="decision")
-    ch = _OwnCH({"records": [_row("lesson", "v", actor=_ME), long | {"actor": _ME}]})
+    ch = _OwnCH(
+        {
+            "session": [_row("mine", "v")] * session_rows,
+            "records": [_row("lesson", "v", actor=_ME), long | {"actor": _ME}],
+        }
+    )
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
     out = await mff.handle_memory_for_file(_request())
     lines = out.rendered.splitlines()
-    # no team heading, no removal footer; a decision left out at the ceiling is named
-    # with the namespace memory.get reads it in
-    assert lines[0].startswith("Loom: 2 memories") and '- lesson (namespace "records"): v' in lines
-    assert out.truncated and 'design/x (namespace "records")' in lines[-1]
+    # the header counts every row; no team heading, no removal footer
+    assert (
+        lines[0].startswith(f"Loom: {2 + session_rows} memories") and out.total == 2 + session_rows
+    )
+    assert '- lesson (namespace "records"): v' in lines
+    # a decision of the caller's from elsewhere is one capped line that names where it is
+    decision = next(ln for ln in lines if ln.startswith("- design/x"))
+    assert (
+        decision.startswith('- design/x (namespace "records") [decision]') and len(decision) < 320
+    )
     assert not any("memory.delete" in ln or "Team rule" in ln for ln in lines)
+
+
+@pytest.mark.asyncio
+async def test_with_auth_off_every_row_of_the_other_namespaces_is_the_single_users(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import context
+
+    ch = _OwnCH({"records": [_row("lesson", "v", actor="-")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    monkeypatch.setattr(context, "current_auth", lambda: None)
+    out = await mff.handle_memory_for_file(_request())
+    assert [c["actors"] for c in ch.calls if "nss" in c] == [[]]
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "lesson")]
 
 
 @pytest.mark.asyncio
@@ -690,15 +728,16 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
     assert not alone.truncated and alone.rendered.count("\n- s") == 4
     used = len(alone.rendered)
     _fan_out(monkeypatch, "all_mine", ["records"])
-    # a budget the four rows fill: the fifth row has no room and costs none of them its line
+    # a budget the four rows fill: the fifth row has no room and costs none of them its
+    # line. It is on no "… more" line: the call that line names would not list it
     tight = await mff.handle_memory_for_file(_request(token_budget=(used + 3) // 4))
     assert [h.memory_key for h in tight.hits] == ["s0", "s1", "s2", "s3", "lesson"]
-    assert tight.rendered.count("\n- s") == 4 and "lesson (namespace" not in tight.rendered
-    assert tight.truncated and tight.rendered.splitlines()[-1].startswith("- … 1 more;")
+    assert tight.rendered.splitlines()[1:] == alone.rendered.splitlines()[1:]
+    assert tight.rendered.splitlines()[0].startswith("Loom: 5 memories") and tight.truncated
     assert tight._served_rows == [("session", f"s{i}") for i in range(4)]
     roomy = await mff.handle_memory_for_file(_request(token_budget=180 + 60))
-    assert roomy.rendered.splitlines()[0].startswith("Loom: 5 memories")
     assert roomy.rendered.splitlines()[-1].startswith('- lesson (namespace "records"): yyy')
+    assert not roomy.truncated
 
 
 @pytest.mark.asyncio
@@ -708,17 +747,25 @@ async def test_a_newer_row_stays_above_the_older_one_it_contradicts_through_the_
     old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
     new = _row(
         "new",
-        "never retry on 115",
+        "never retry on 115: " + "the reason at length " * 7,
         actor=_ME,
         conflict_with=["id-old"],
         updated_at=datetime(2026, 9, 25, 10, 0),
     )
-    ch = _OwnCH({"session": [_row("s0", "x")], "records": [old, new]})
+    ch = _OwnCH({"session": [_row("s0", "x" * 200)], "records": [old, new]})
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
     out = await mff.handle_memory_for_file(_request(top_k=2))
     # one place left: the newer rule takes it, never the older one alone
     assert [h.memory_key for h in out.hits] == ["s0", "new"]
+    # a budget with room for the older line and not the newer: neither prints
+    small = await mff.handle_memory_for_file(_request(token_budget=100))
+    assert [h.memory_key for h in small.hits] == ["s0", "new", "old"]
+    printed = [ln.split(":", 1)[0] for ln in small.rendered.splitlines() if ln.startswith("- ")]
+    assert printed == ["- s0"] and small.truncated
+    roomy = await mff.handle_memory_for_file(_request(token_budget=400))
+    printed = [ln.split(" ", 2)[1] for ln in roomy.rendered.splitlines() if ln.startswith("- ")]
+    assert printed == ["s0:", "new", "old"]
 
 
 @pytest.mark.asyncio

@@ -201,9 +201,10 @@ The `loom_search` MCP tool and `context.pack` use the same fan-out. `memory.for_
 no `namespace_scope`: it reads the addressed namespace and the ones the call names. Where
 the deployment's default is `all_mine` (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`) and
 the call names its repository with a `repo:` tag, it also serves the rows the caller wrote
-in their other namespaces, so a lesson of theirs that a prompt is served is also served
-for the file it is about. Those rows take the places `top_k` and the token budget leave
-after the others, and each line names its namespace. Another person's row in a shared
+in their other namespaces (under any spelling of their principal; every row with auth
+off), so a lesson of theirs that a prompt is served is also served for the file it is
+about. Those rows take the places `top_k` and the token budget leave after the others,
+each on one capped line that names its namespace. Another person's row in a shared
 namespace is not read this way: a team's rows come from the namespaces the call names.
 Memory search lists the
 namespaces in scope in `namespaces_searched` (a tiered search can stop before the last of

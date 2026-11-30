@@ -6862,9 +6862,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.save_message": {"rewrite": 350},
     "memory.bulk_get": {"audited": 130},
-    # "own_namespaces": the read of the caller's other namespaces, bounded at 500 ms, beside
-    # the base scan (a deployment whose default scope is all_mine).
-    "memory.for_file": {"own_namespaces": 650},
+    # "own_namespaces": the caller's other namespaces were read too, beside the base scan
+    # and within their own 500 ms bound (a deployment whose default scope is all_mine).
+    "memory.for_file": {"own_namespaces": 550},
     "memory.append_batch": {"webhook": 350},
     "memory.bulk_set": {"webhook": 350},
     "memory.delete": {"webhook": 80},
