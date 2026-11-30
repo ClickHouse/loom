@@ -1066,6 +1066,21 @@ async def commit_time(git_dir: str, sha: str) -> int:
     return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
 
 
+async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
+    """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
+    first, at most `limit`."""
+    out = await run(
+        git_dir,
+        "log",
+        "--first-parent",
+        f"--max-count={int(limit)}",
+        "--format=%H %ct",
+        _object_id(sha),
+        "--",
+    )
+    return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
+
+
 async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str, int]]:
     """sha → (subject, committer unix seconds) for every sha the clone holds, in one
     `git log --no-walk` rather than two subprocesses per row (870 ms for a page of

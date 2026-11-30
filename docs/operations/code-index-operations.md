@@ -54,12 +54,17 @@ when the deployment indexes more than one repository.
   `--allow-fake-embedder` (development only).
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
   under `var/code_repos` (bind-mounted into the containers). The host operator shares
-  that directory with them through a group, gid 999 here. Prepare it once:
+  that directory with them through a group, gid 999 here. Prepare it once.
 
   ```bash
+  mkdir -p var/code_repos
   sudo chgrp -R 999 var/code_repos && sudo chmod -R g+rwX,o-rwx var/code_repos
   sudo find var/code_repos -type d -exec chmod g+s {} +
   ```
+
+  For a blue-green deploy from another checkout, point its `var/code_repos` symlink
+  at the existing mirror directory. Compose requires the bind source to exist.
+  Before switching the proxy, `redeploy.sh` checks access as both container users.
 
   The setgid bit keeps new entries in the group. Then add the host operator to the
   group and set `LOOM_CODE_REPOS_SHARED_GID=999` in `.env`, which the containers and
@@ -322,7 +327,22 @@ Then:
   searches then read `medium` or `high`, and the coding-agent plugins send no search
   pointers for them.
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks.
+  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  stops before a call that would take the run's spend past D dollars: it counts each
+  call in flight, and the next one, at the cost of the dearest description so far, and
+  runs one description at a time until one has reported a cost. A call that costs more
+  than every description before it can take the run past D, by that difference for each
+  such call in flight. It refuses a description model the server's price table does not
+  list, and an unlisted embedding model whose provider reports usage (OpenAI, Bedrock).
+  An embedding provider that reports no usage (Gemini, an OpenAI-compatible endpoint)
+  counts as 0 embedding tokens: the dollars are then a lower bound, and `--max-usd`
+  caps the description calls only. The last line counts the
+  chunks described, already described and remaining in the selected files, the tokens
+  the provider calls reported and their price from the price table (tokens only for a
+  model the table does not list):
+  `describe complete: 40 described, 310 current, 1150 remaining (stopped at --limit 40); 52114 input + 1876 output tokens, 9120 embedding tokens, $0.0127`.
+  A run that was bounded or interrupted is resumed by running the command again, which
+  skips the chunks already described.
 - `loom code stats` prints the watermarks (`git_head`, `scip_commit`, …) and live row
   counts; `POST /v1/code.index_status` answers the same from the API.
 

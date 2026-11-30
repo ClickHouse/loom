@@ -112,8 +112,8 @@ add the agent instructions linked below. The tools save and recall facts; captur
 the session transcript also needs the client's hook integration.
 
 On a Cursor Teams or Enterprise plan, a team admin can import the [Cursor
-plugin](../features/integrations/cursor.md#plugin) (untested in Cursor), which carries the
-MCP entry and Loom's skills.
+plugin](../features/integrations/cursor.md#plugin) for a Loom server with OAuth.
+The plugin carries the MCP entry and Loom's skills.
 
 For Cursor or VS Code against a single-user server on the same machine, no token is needed:
 use the [Cursor](../features/integrations/cursor.md#mcp-tools) or

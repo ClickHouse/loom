@@ -4839,6 +4839,11 @@
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
         },
+        "memory_extract_session_captures": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost)."
+        },
         "memory_extract_size_segment_chars": {
           "default": 60000,
           "type": "integer",
@@ -6462,7 +6467,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True: served to a principal whose token names the namespace AND who holds a live direct grant. False: every read is refused while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,

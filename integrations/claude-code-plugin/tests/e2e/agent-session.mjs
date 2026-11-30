@@ -3,10 +3,12 @@
 // it: the agent CLI installs the plugin from this checkout into a scratch
 // home, then runs one headless turn against a local fake that answers both
 // the model API and Loom. The model's turn runs one shell command, so the
-// session fires SessionStart, UserPromptSubmit, PreToolUse, PostToolUse and
-// Stop the way the agent runs hooks on this platform (Claude Code with no
-// shell, Codex through its shell), and the MCP entry's header helper runs the
-// way the agent runs it. No model provider is called.
+// session fires SessionStart, UserPromptSubmit, PostToolUse, Stop and
+// SessionEnd the way the agent runs hooks on this platform (Claude Code with
+// no shell, Codex through its shell), and the MCP entry's header helper runs
+// the way the agent runs it. Under Claude Code no hook is started before the
+// shell command, which runs no `gh`, and the session's close arrives after the
+// client has exited. No model provider is called.
 //
 //   node agent-session.mjs claude --bin <path to claude>
 //   node agent-session.mjs codex  --bin <path to the native codex binary>
@@ -28,7 +30,8 @@
 //
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
-// nothing on stderr; with --no-node, when every hook failed on the missing
+// nothing on stderr and none ran before the shell command; with --no-node,
+// when every hook failed on the missing
 // node, none with exit 2, and the turn's command ran. Otherwise exit 1
 // naming what is missing.
 import { execFileSync, spawn } from "node:child_process";
@@ -174,8 +177,10 @@ async function startFake(port) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end("{}");
       } else {
+        // A begun run has an id, so the session's end has a run to close.
+        const run = url.startsWith("/v1/run.begin") ? { run_id: body.run_id } : {};
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ rendered: "", results: [], repos: [] }));
+        res.end(JSON.stringify({ rendered: "", results: [], repos: [], ...run }));
       }
     });
   };
@@ -356,18 +361,19 @@ async function claudeSession(opts, box, url) {
   const events = jsonLines(r.stdout);
   const hooks = events.filter((e) => e.type === "system" && e.subtype === "hook_response");
   const fired = new Set(hooks.map((h) => h.hook_event));
-  // PreToolUse is wired for Read, Grep and Bash; without Git Bash the shell
-  // tool is PowerShell, which no PreToolUse hook matches.
+  // PreToolUse is wired for Read and Grep, and for a Bash command that runs
+  // `gh` (the handler's `if`): the turn's `echo` waits for no hook. Without
+  // Git Bash the shell tool is PowerShell, which no PreToolUse hook matches.
   const tool = events
     .flatMap((e) => (e.type === "assistant" ? e.message?.content || [] : []))
     .find((c) => c.type === "tool_use")?.name;
   const expected = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
-  if (tool === "Bash") expected.push("PreToolUse");
   if (opts.expectTool && tool !== opts.expectTool)
     problems.push(`the turn's shell tool was ${tool}, not ${opts.expectTool}`);
   for (const ev of expected) {
     if (!fired.has(ev)) problems.push(`no ${ev} hook ran`);
   }
+  if (fired.has("PreToolUse")) problems.push("a PreToolUse hook ran before a shell command that runs no gh");
   const ran = events.some(
     (e) =>
       e.type === "user" &&
@@ -455,8 +461,10 @@ async function codexSession(opts, box, url) {
 
 /** A Loom call only one event's hooks make, by that event: the primer's
  *  startup pack, the run the first prompt opens, the tool call's record, the
- *  turns the Stop reports. PreToolUse sends nothing outside an indexed
- *  checkout; Claude Code reports its hook results instead. */
+ *  turns the Stop reports and, under Claude Code, the run's close: its
+ *  SessionEnd hook hands the close to a detached process, so the call comes
+ *  from a process the client's exit did not end. PreToolUse sends nothing
+ *  outside an indexed checkout; Claude Code reports its hook results instead. */
 function expectedCalls(agent) {
   return {
     SessionStart: (s) => s.path === "/v1/context.pack" && s.mode === "startup",
@@ -465,6 +473,7 @@ function expectedCalls(agent) {
     // Claude Code also appends the conversation at SessionEnd; its usage
     // hook runs at Stop alone.
     Stop: (s) => s.path === (agent === "claude" ? "/v1/cost.record_turns" : "/v1/conversation.append"),
+    ...(agent === "claude" ? { SessionEnd: (s) => s.path === "/v1/run.complete" } : {}),
   };
 }
 
@@ -477,9 +486,10 @@ async function main() {
   let result;
   try {
     result = await (opts.agent === "claude" ? claudeSession : codexSession)(opts, box, url);
-    // Stop hands its posts to a detached flusher: give it time to land.
+    // Stop and SessionEnd hand their posts to detached processes: give them time to land.
     const deadline = opts.noNode ? 0 : Date.now() + 20000;
-    while (Date.now() < deadline && !fake.seen.some(EXPECTED_CALLS.Stop)) {
+    const landed = () => Object.values(EXPECTED_CALLS).every((call) => fake.seen.some(call));
+    while (Date.now() < deadline && !landed()) {
       await new Promise((r) => setTimeout(r, 250));
     }
     const used = path.join(box.home, "nvm-node-used");

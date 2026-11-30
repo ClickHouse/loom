@@ -2124,7 +2124,11 @@ Return exactly one JSON object with one key, "facts", a list of objects:
   "value": the fact as one complete sentence that stands alone.
   "tags": 0-4 lowercase tags. Preference rule: a user preference carries
     BOTH "preference" and "preference:ATTRIBUTE", ATTRIBUTE being the
-    singular lowercase noun it is about (underscore-joined).
+    singular lowercase noun it is about (underscore-joined). Change rule:
+    a claim about the code that this session's edits made untrue (a
+    defect the session removed, stated as the code was before them)
+    carries "session-change"; a claim that still holds with the edits
+    applied never does.
   "entities": 0-6 lowercase named things: definitions, files, tools, people.
   "topics": 0-3 lowercase concept phrases of 2-5 words, the idea the fact
     is about and not one of its entities; [] when there is none.

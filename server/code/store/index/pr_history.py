@@ -1,6 +1,10 @@
 """Reads over loom.code_pr_history, the merged-PR ledger: merge commits,
 history of a path, churn, co-change, the history leg of code.search, the
 backfill pages, and the facts the convention rules read.
+
+A read that ranks or links by history stays inside the namespace's indexed head
+(`_head_bound`). A read by PR number, a read inside a window its caller names, and a
+read whose purpose is the whole ledger (code.pr_check's `within_head=False`) do not.
 """
 
 from __future__ import annotations
@@ -10,7 +14,7 @@ from datetime import datetime
 from typing import Any, TypedDict, cast
 
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _branch_predicate, _hex
+from server.code.store.index.sql import _branch_predicate, _head_bound, _hex
 
 
 class PrFacts(TypedDict):
@@ -63,18 +67,36 @@ class PrHistoryMixin(CodeRepoBase):
             return ""
         return _hex(rows[0].get("merge_commit_sha")).strip()
 
+    async def newest_merge_among(self, org: str, ns: str, shas: list[str]) -> int:
+        """The merge time (unix seconds) of the newest live ledger row whose merge commit
+        is one of `shas`, 0 when the ledger names none of them: where a head whose
+        first-parent commits these are sits in the ledger's clock."""
+        if not shas:
+            return 0
+        row = await self._ch.query_one(
+            """
+            SELECT toUnixTimestamp(max(merged_at)) AS landed
+            FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL AND merge_commit_sha IN {shas:Array(String)}
+            """,
+            {"org": org, "ns": ns, "shas": shas},
+        )
+        return int((row or {}).get("landed") or 0)
+
     async def recent_prs(self, org: str, ns: str, *, days: int, limit: int) -> list[dict[str, Any]]:
         """Most recently merged PRs with their file lists — the input to a
         context-pack regeneration."""
         return await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, title, merge_commit_sha, files, merged_at
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL AND merge_commit_sha != ''
-              AND merged_at >= now() - INTERVAL {days:UInt32} DAY
+              AND merged_at >= now() - INTERVAL {{days:UInt32}} DAY
+              {_head_bound()}
             ORDER BY merged_at DESC
-            LIMIT {lim:UInt32}
+            LIMIT {{lim:UInt32}}
             """,
             {"org": org, "ns": ns, "days": days, "lim": limit},
         )
@@ -154,6 +176,7 @@ class PrHistoryMixin(CodeRepoBase):
         numbers: list[int],
         *,
         limit: int = 9,
+        within_head: bool = True,
     ) -> list[dict[str, Any]]:
         """Merged PRs whose description closes / fixes / resolves any of the
         issue numbers: `hasAny(linked_issues, N)` under the
@@ -164,18 +187,19 @@ class PrHistoryMixin(CodeRepoBase):
         if not nums:
             return []
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, title, author, merged_at, files, linked_issues,
-                   (match(title, {revert_re:String})
+                   (match(title, {{revert_re:String}})
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0
                    ) AS is_revert
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
               AND NOT endsWith(author, '[bot]') AND NOT startsWith(author, 'robot-')
-              AND hasAny(linked_issues, {nums:Array(UInt32)})
+              AND hasAny(linked_issues, {{nums:Array(UInt32)}})
+              {_head_bound(within_head)}
             ORDER BY merged_at DESC, pr_number DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
@@ -195,11 +219,12 @@ class PrHistoryMixin(CodeRepoBase):
         *,
         paths: list[str] | None = None,
         limit: int = 5,
+        within_head: bool = True,
     ) -> list[dict[str, Any]]:
         if not paths:
             return []
         return await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, title, author, labels, merged_at, files, assignees,
                    body_excerpt, linked_issues, additions, deletions,
                    -- mirrors code/domain/index/pr_signals.is_revert_pr
@@ -207,10 +232,11 @@ class PrHistoryMixin(CodeRepoBase):
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0
                    ) AS is_revert
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND hasAny(files, {paths:Array(String)}) AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND hasAny(files, {{paths:Array(String)}}) AND tombstoned_at IS NULL
+              {_head_bound(within_head)}
             ORDER BY merged_at DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "paths": paths[:50], "limit": limit},
         )
@@ -224,17 +250,18 @@ class PrHistoryMixin(CodeRepoBase):
         if not prefix:
             return []
         return await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, title, merged_at, files,
                    (match(title, '(?i)^\\s*revert\\b')
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0
                    ) AS is_revert
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND arrayExists(f -> startsWith(f, {prefix:String}), files)
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND arrayExists(f -> startsWith(f, {{prefix:String}}), files)
               AND tombstoned_at IS NULL
+              {_head_bound()}
             ORDER BY merged_at DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "prefix": prefix, "limit": int(limit)},
         )
@@ -253,15 +280,16 @@ class PrHistoryMixin(CodeRepoBase):
         if not defs or not near:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT def_path, count() AS prs
             FROM (
-                SELECT arrayJoin(arrayIntersect(files, {defs:Array(String)})) AS def_path
+                SELECT arrayJoin(arrayIntersect(files, {{defs:Array(String)}})) AS def_path
                 FROM loom.code_pr_history FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND tombstoned_at IS NULL AND length(files) <= 200
-                  AND hasAny(files, {near:Array(String)})
-                  AND hasAny(files, {defs:Array(String)})
+                  AND hasAny(files, {{near:Array(String)}})
+                  AND hasAny(files, {{defs:Array(String)}})
+                  {_head_bound()}
             )
             GROUP BY def_path
             """,
@@ -345,6 +373,7 @@ class PrHistoryMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL AND merged_at >= {{since:DateTime}}
               AND ({touch})
+              {_head_bound()}
             ORDER BY merged_at DESC
             LIMIT {{limit:UInt32}}
             """,
@@ -409,6 +438,7 @@ class PrHistoryMixin(CodeRepoBase):
         *,
         pool: int = 30,
         before: Any = None,
+        within_head: bool = True,
     ) -> list[dict[str, Any]]:
         """Top `pool` merged PRs by lexical score with the files they touched;
         among equal scores the newer merge, then the higher number.
@@ -433,6 +463,7 @@ class PrHistoryMixin(CodeRepoBase):
                       {hay}, arrayMap(t -> concat(' ', t, ' '), {{tokens:Array(String)}})
                   )
               {where_before}
+              {_head_bound(within_head)}
             ORDER BY pr_score DESC, merged_at DESC, pr_number DESC
             LIMIT {{pool:UInt32}}
             """,
@@ -453,6 +484,7 @@ class PrHistoryMixin(CodeRepoBase):
         tokens: list[str],
         *,
         before: Any = None,
+        within_head: bool = True,
     ) -> tuple[list[int], int]:
         """(df per token — positional, same order as `tokens` — and N voting
         PRs) over the PR corpus itself, not the chunk corpus: a word that is
@@ -473,6 +505,7 @@ class PrHistoryMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               {self._PR_VOTER_FILTER}
               {where_before}
+              {_head_bound(within_head)}
             """,
             {
                 "org": org,
@@ -517,14 +550,15 @@ class PrHistoryMixin(CodeRepoBase):
         if not paths:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT f AS path, uniqExact(pr_number) AS prs
             FROM loom.code_pr_history FINAL
             ARRAY JOIN files AS f
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND f IN {paths:Array(String)}
-              AND merged_at > now() - INTERVAL {days:UInt32} DAY
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND f IN {{paths:Array(String)}}
+              AND merged_at > now() - INTERVAL {{days:UInt32}} DAY
               AND tombstoned_at IS NULL
+              {_head_bound()}
             GROUP BY f
             """,
             {"org": org, "ns": ns, "paths": paths[:50], "days": days},
@@ -571,6 +605,7 @@ class PrHistoryMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND merged_at > now() - INTERVAL {{days:UInt32}} DAY
               AND tombstoned_at IS NULL
+              {_head_bound()}
               {prefix_clause}
               {exclude_clause}
             GROUP BY f
@@ -624,6 +659,7 @@ class PrHistoryMixin(CodeRepoBase):
               AND hasAny(files, {{paths:Array(String)}}) AND tombstoned_at IS NULL
               AND f IN {{paths:Array(String)}}
               {_branch_predicate(branch)}
+              {_head_bound()}
             GROUP BY f
             """,
             {"org": org, "ns": ns, "paths": wanted, "branch": branch},
@@ -657,6 +693,7 @@ class PrHistoryMixin(CodeRepoBase):
               AND startsWith(label, 'pr-')
               AND arrayExists(f -> startsWith(f, {{prefix:String}}), files)
               {_branch_predicate(branch)}
+              {_head_bound()}
             GROUP BY label
             ORDER BY prs DESC
             LIMIT 40
@@ -735,20 +772,21 @@ class PrHistoryMixin(CodeRepoBase):
         """(src_path, test_path, n) pairs of source+test files that changed
         together in >= min_cooccur merged PRs."""
         return await self._ch.query_all(
-            """
+            f"""
             SELECT src AS src_path, tst AS test_path, count() AS n
             FROM (
                 SELECT pr_number,
                        arrayJoin(arrayFilter(f -> NOT startsWith(f, 'tests/'), files)) AS src,
                        arrayJoin(arrayFilter(f -> startsWith(f, 'tests/'), files)) AS tst
                 FROM loom.code_pr_history FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND tombstoned_at IS NULL
+                  {_head_bound()}
             )
             GROUP BY src, tst
-            HAVING n >= {min_c:UInt32}
+            HAVING n >= {{min_c:UInt32}}
             ORDER BY n DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "min_c": min_cooccur, "limit": limit},
         )
@@ -759,13 +797,14 @@ class PrHistoryMixin(CodeRepoBase):
         """The merged PRs that touched any of `paths` (`pr_number`, `title`, `overlap` =
         how many of them), most overlapping first, `exclude_pr` left out."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, any(title) AS title,
-                   length(arrayIntersect(any(files), {paths:Array(String)})) AS overlap
+                   length(arrayIntersect(any(files), {{paths:Array(String)}})) AS overlap
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND hasAny(files, {paths:Array(String)})
-              AND pr_number != {pr:UInt32} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND hasAny(files, {{paths:Array(String)}})
+              AND pr_number != {{pr:UInt32}} AND tombstoned_at IS NULL
+              {_head_bound()}
             GROUP BY pr_number
             ORDER BY overlap DESC, pr_number DESC
             LIMIT 10
@@ -781,12 +820,13 @@ class PrHistoryMixin(CodeRepoBase):
         (`a`, `b`, `together`, `support_a`, `conf` = together / support of `a`), at least
         `min_together` PRs and `min_conf`, most frequent first."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
-            """
+            f"""
             WITH recent AS (
                 SELECT pr_number, files FROM loom.code_pr_history FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND tombstoned_at IS NULL AND length(files) BETWEEN 2 AND 30
-                ORDER BY merged_at DESC LIMIT {prs:UInt32}
+                  {_head_bound()}
+                ORDER BY merged_at DESC LIMIT {{prs:UInt32}}
             ),
             support AS (SELECT a, count() AS n FROM recent ARRAY JOIN files AS a GROUP BY a)
             SELECT a, b, count() AS together, any(sa.n) AS support_a,
@@ -795,9 +835,9 @@ class PrHistoryMixin(CodeRepoBase):
             JOIN support AS sa ON sa.a = a
             WHERE a != b
             GROUP BY a, b
-            HAVING together >= {k:UInt32} AND conf >= {conf:Float64}
+            HAVING together >= {{k:UInt32}} AND conf >= {{conf:Float64}}
             ORDER BY together DESC, a, b
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "prs": prs, "k": min_together, "conf": min_conf, "limit": limit},
         )

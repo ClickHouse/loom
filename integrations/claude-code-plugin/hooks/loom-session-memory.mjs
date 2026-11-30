@@ -18,7 +18,13 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
-import { changedFiles, sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import {
+  changeCommit,
+  changedFiles,
+  sessionMemoryBody,
+  sessionToolEchoes,
+  transcriptTurns,
+} from "../lib/session-memory.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
@@ -40,12 +46,12 @@ async function main() {
   const journal = readJournal(sid);
   removeFile(recalledStashPath(sid));
   if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
-    handOff(payload, journal, recalledKeys);
+    await handOff(payload, journal, recalledKeys);
   }
   scheduleExit(0);
 }
 
-function handOff(payload, journal, recalledKeys) {
+async function handOff(payload, journal, recalledKeys) {
   const transcript = payload.transcript_path || "";
   // The transcript's turns when the client names one this script can read;
   // the turn journal's otherwise.
@@ -62,8 +68,14 @@ function handOff(payload, journal, recalledKeys) {
   // transcript read from its tail shows neither when the session began nor
   // every edit-tool call, so its session's change is not known.
   const whole = fileSize(transcript) <= MAX_TRANSCRIPT_BYTES;
-  const changed = whole ? changedFiles(payload.cwd || process.cwd(), sessionStart(objs), editedFiles(objs)) : null;
+  const began = sessionStart(objs);
+  const edited = editedFiles(objs);
+  const changed = whole ? changedFiles(payload.cwd || process.cwd(), began, edited) : null;
   if (changed) body.changed_files = changed;
+  // The commit that holds those changes, when HEAD's history has one of the
+  // session's own that touches every file its edit tool wrote.
+  const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began, edited) : "";
+  if (commit) body.extra_tags.push(`change:${commit}`);
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });
 }

@@ -169,9 +169,13 @@ class _Repo:
     ) -> list[dict[str, Any]]:
         return []
 
-    async def pr_file_pairs(self, org: str, ns: str) -> list[dict[str, Any]]:
+    async def pr_file_pairs(self, org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         self._note("pr_pairs", ns)
         return []
+
+    async def live_test_pairs(self, org: str, ns: str, method: str) -> set[tuple[str, str]]:
+        self._note("test_pairs", ns)
+        return set()
 
     async def symbol_fan_in(self, org: str, ns: str) -> list[dict[str, Any]]:
         self._note("fan_in", ns)

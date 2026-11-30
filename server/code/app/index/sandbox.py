@@ -484,6 +484,8 @@ def _network_env(env: dict[str, str]) -> None:
 
     for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
         env[key] = RELAY_URL
+    # Modern Yarn reads its own proxy settings.
+    env["YARN_HTTP_PROXY"] = env["YARN_HTTPS_PROXY"] = RELAY_URL
     env["NO_PROXY"] = env["no_proxy"] = ""
     add_git_config(env, "http.proxy", RELAY_URL)
     proxy = f"{sys.executable} -I {_RELAY_INSIDE} connect %h %p {_EGRESS_INSIDE}/proxy.sock"

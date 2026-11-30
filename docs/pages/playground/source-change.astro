@@ -9,6 +9,7 @@ import SiteFrame from "../../components/SiteFrame.astro";
 import { repositoryUrl } from "../../lib/site-identity.mjs";
 
 const workflow = `${repositoryUrl}/actions/workflows/memory-evaluation.yml`;
+const savedStatus = 503;
 ---
 
 <SiteFrame
@@ -17,7 +18,7 @@ const workflow = `${repositoryUrl}/actions/workflows/memory-evaluation.yml`;
   path="/playground/source-change"
 >
   <Title type="h1" size="xl" family="brand">See when a memory goes stale</Title>
-  <Text className="lead" color="muted" size="lg">Change the retry rule on <code>main</code>, then switch to <code>release</code>. Loom checks the saved lesson against each branch.</Text>
+  <Text className="lead" color="muted" size="lg">Set the retry status to <code>429</code> on <code>main</code>, then switch to <code>release</code>. Loom checks the saved lesson against each branch.</Text>
 
   <section class="workbench" aria-label="Retry rule example">
     <Panel className="editor" role="region" aria-labelledby="editor-heading" padding="lg" hasBorder>
@@ -25,14 +26,14 @@ const workflow = `${repositoryUrl}/actions/workflows/memory-evaluation.yml`;
         <Title type="h2" size="md" id="editor-heading">Edit the source</Title>
         <span class="file"><code>retry.py</code></span>
       </div>
-      <pre><code><span class="keyword">def</span> should_retry(status: int) -&gt; bool:<br />    <span class="keyword">return</span> status == <span id="retry-code">503</span></code></pre>
+      <pre><code><span class="keyword">def</span> should_retry(status: int) -&gt; bool:<br />    <span class="keyword">return</span> status == <span id="retry-code">{savedStatus}</span></code></pre>
       <form id="edit-retry" hidden>
         <fieldset>
           <legend>Branch</legend>
           <label><input type="radio" name="branch" value="main" checked /> <code>main</code></label>
           <label><input type="radio" name="branch" value="release" /> <code>release</code></label>
         </fieldset>
-        <NumberField id="retry-status" name="status" label="Retry on HTTP status" min={100} max={599} step={1} defaultValue={429} required hideControls onChange={() => {}} />
+        <NumberField id="retry-status" name="status" label="Retry on HTTP status" min={100} max={599} step={1} defaultValue={savedStatus} required hideControls onChange={() => {}} />
         <div class="edit-actions">
           <Button type="primary" htmlType="submit" label="Apply edit and check" />
           <Button type="secondary" htmlType="reset" label="Reset example" />
@@ -47,7 +48,7 @@ const workflow = `${repositoryUrl}/actions/workflows/memory-evaluation.yml`;
         <Title type="h2" size="md" id="lesson-heading">Saved lesson</Title>
         <span class="state" id="check-state" hidden></span>
       </div>
-      <p class="saved-rule"><code>should_retry</code> retries on HTTP 503.</p>
+      <p class="saved-rule"><code>should_retry</code> retries on HTTP {savedStatus}.</p>
       <p>Loom compares the source with the code linked to this lesson. A source change flags the lesson for review.</p>
       <details id="check-receipt" hidden>
         <summary>View live response</summary>

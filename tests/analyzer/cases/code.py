@@ -133,7 +133,7 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.coverage_rows_for(ORG, NS, ["src/Core/Settings.cpp"])
     await repo.coverage_files_for(ORG, NS, ["src/Core/Settings.cpp"])
     # The coverage import's retirement reads
-    await repo.live_coverage_pairs(ORG, NS)
+    await repo.live_test_pairs(ORG, NS, "coverage")
     await repo.live_coverage_files(ORG, NS)
     await repo.paths_by_stem(ORG, NS, ["Settings", "MergeTreeData"], limit=40)
     await repo.max_stateless_test_number(ORG, NS)
@@ -206,6 +206,13 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.prs_by_number(ORG, NS, [1, 2])
     await repo.prs_linking_issue(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"] if c["before"] else None)
+    # code.pr_check reads the whole ledger: the same four reads without the head bound
+    await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, within_head=False)
+    await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], within_head=False)
+    await repo.prs_linking_issue(ORG, NS, [1, 2], within_head=False)
+    await repo.pr_history_for(ORG, NS, paths=["src/a.py"], within_head=False)
+    # Where the indexed head sits in the ledger's clock
+    await repo.newest_merge_among(ORG, NS, ["a" * 40])
     # Code.pr_check's closed-attempt leg and the merged-pool hydration
     await repo.gh_prs_matching(
         ORG, NS, state="open", tokens=["quota", "key"], paths=["src/a.py"], limit=400

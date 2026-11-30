@@ -34,6 +34,7 @@ import {
   gitBashPath,
   isCompoundCommand,
   parseBashBulkSegments,
+  readsOnly,
   splitOutsideQuotes,
 } from "../lib/shell-command.mjs";
 
@@ -1107,6 +1108,119 @@ test("local-first is off by default; the option or the env turns it on", () => {
   assert.equal(localFirstOn({ LOOM_CODE_LOCAL_FIRST: "off" }), false);
   assert.equal(localFirstOn({ LOOM_CODE_LOCAL_FIRST: "on" }), true);
   assert.equal(localFirstOn({ CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: "true" }), true);
+});
+
+test("readsOnly: a command that reads as having written no file, and nothing it cannot be sure of", () => {
+  // The shapes sessions read with: one program or several, piped or in a list.
+  for (const command of [
+    'grep -n "SerializedInstances" tests/db/test_writer.py',
+    "sed -n '120,160p' app/db/models/base.py",
+    'cd /work/app && grep -rn "foo" app | head -20',
+    "cat a.py; echo ---; sed -n 1,5p b.py",
+    "ls -la | wc -l",
+    'find . -name "*.py" | head',
+    "git diff --stat",
+    "git --no-pager log --oneline -5 2>&1 | tail -3",
+    "git -C /repo status --short",
+    "git -c core.pager=cat show HEAD --stat",
+    // Quoted text is the program's own: a comparison, a pattern with a bracket or an escape.
+    'grep -n "a > b" f.py 2>/dev/null',
+    'grep -c "f(x)" f.py >/dev/null 2>&1',
+    "grep -n 'a\\|b' f.py",
+    'grep -n "foo\\.bar" f.py',
+    `echo "it's" fine`,
+    // sed that prints by line number or pattern; sort and uniq to the terminal.
+    "sed -n '/def f/,/^$/p' a.py",
+    "sed -n -e 1p -e '5,$p' a.py",
+    "sed --quiet --expression 1p a.py",
+    "sed -n --expr 1p --expr 5p a.py",
+    "sed -En '/def f/p' a.py",
+    "sort -u names.txt | uniq -c",
+    "sort names.txt | uniq -",
+    "tree -L 2 src",
+    // A variable set for the program is not the program.
+    "LC_ALL=C grep -n x f.py",
+  ]) {
+    assert.equal(readsOnly(command), true, command);
+  }
+  for (const command of [
+    // An editor in place, a redirect to a file, a heredoc into one.
+    "sed -i s/a/b/ f.py",
+    "sed --in-place=.bak s/a/b/ f.py",
+    "sed -ni s/a/b/p f.py",
+    // The other spellings of in place: BSD's `-I`, and a long option cut short.
+    "sed -I.bak 1d f.py",
+    "sed -nI.bak 1p f.py",
+    "sed --in-pl=.bak 1d f.py",
+    "sed --in 1d f.py",
+    "sed --expr=s/a/b/w p",
+    "sed -n --expr 1p --expr 'w out.txt' f.py",
+    "echo x > f.py",
+    "echo x >> f.py",
+    "cat f.py 2>err.log",
+    "cat > f.py <<EOF\nx = 1\nEOF",
+    // An option, an operand or a script that names the file the result goes to, or runs a program.
+    "sort -o f.py f.py",
+    "sort -uo f.py f.py",
+    "sort --output=f.py f.py",
+    "sort --out=f.py f.py",
+    "uniq a.txt b.txt",
+    "sort a.txt | uniq - b.txt",
+    "tree -o out.txt",
+    "git diff --output=fix.patch",
+    "sed -n 'w out.txt' f.py",
+    "sed 's/a/b/w out.txt' f.py",
+    "sed -ne 'w out.txt' f.py",
+    // A script in the same word as its `-e`: the operand after it is a file, whatever its name.
+    "sed -n -e's/a/b/w out.txt' p",
+    "sed -es/a/b/w p",
+    "sed -ne'w out.txt' p",
+    "sed '1e touch g.py' f.py",
+    "sed -f edit.sed f.py",
+    "rg --pre ./run.sh x",
+    `awk '{print > "out.txt"}' f.py`,
+    `awk 'BEGIN{system("touch f.py")}'`,
+    "awk -i inplace '{print}' f.py",
+    "awk 'NR>=10 && NR<=20' f.py",
+    // Quoting this does not read: an escaped quote, an escape outside quotes, a quoted program, a quote left open.
+    'echo "5\\" pipe" > notes.md; cat "notes.md"',
+    'echo "a\\"" ; touch f.py ; echo "b\\""',
+    "sort \\-o out.txt f.py",
+    "'sort' -o out.txt f.py",
+    'sort -"o" out.txt f.py',
+    'grep "x f.py',
+    // A program that may write anything: an interpreter, a test run, one this list does not hold.
+    "python - <<EOF\nopen('f.py','w').write('x')\nEOF",
+    "python -m pytest tests -q",
+    "LC_ALL=C python fix.py",
+    "make format",
+    "grep -rl x . | xargs sed -i s/a/b/",
+    "grep x f.py | tee out.txt",
+    // git, unless the subcommand reads.
+    "git",
+    "git stash -q",
+    "git checkout -- f.py",
+    "git -C /repo apply fix.patch",
+    // find that removes or runs.
+    "find . -name '*.pyc' -delete",
+    "find . -name x -exec rm {} +",
+    // What the shell runs inside another command, beside it or after it.
+    "echo $(sed -i s/a/b/ f.py)",
+    'echo "$(touch f.py)"',
+    "echo `touch f.py`",
+    // An apostrophe inside double quotes closes nothing.
+    `echo "it's" \`touch f.py\` "it's"`,
+    `echo "it's $(touch f.py) it's"`,
+    "(cd src; touch f.py)",
+    "{ touch f.py; }",
+    "grep x f.py & touch g.py",
+    // Nothing to read at all.
+    "",
+    "   ",
+    undefined,
+  ]) {
+    assert.equal(readsOnly(command), false, String(command));
+  }
 });
 
 test("isCompoundCommand: a list or a pipeline outside quotes", () => {

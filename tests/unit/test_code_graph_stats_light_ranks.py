@@ -14,6 +14,8 @@ import pytest
 
 from server.code.workers import graph_stats as w
 
+_CFG = SimpleNamespace(org="o", namespace="n", git_dir="")
+
 
 class _Repo:
     def __init__(self) -> None:
@@ -53,6 +55,9 @@ class _Repo:
             for p in paths
         ]
 
+    async def live_test_pairs(self, org: str, ns: str, method: str) -> set[tuple[str, str]]:
+        return set()
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if table == "code_summaries":
             self.inserted.extend(rows)
@@ -79,7 +84,7 @@ def test_only_changed_cards_are_read_in_full_and_mirrored(monkeypatch: pytest.Mo
         "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="m")
     )
     result = w.CodeGraphStatsResult()
-    asyncio.run(w._run_repo("o", "n", result))
+    asyncio.run(w._run_repo(_CFG, result))
     assert repo.full_reads == [["src/b.cpp"]], "a.cpp is unchanged; c.cpp has no card to mirror"
     by_path = {r["scope_path"]: r for r in repo.inserted}
     assert set(by_path) == {"src/b.cpp", "src/c.cpp"}
@@ -151,7 +156,7 @@ def test_rank_write_does_not_restore_a_card_retired_after_the_read(
     monkeypatch.setattr(
         "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="m")
     )
-    asyncio.run(w._run_repo("o", "n", w.CodeGraphStatsResult()))
+    asyncio.run(w._run_repo(_CFG, w.CodeGraphStatsResult()))
     rank_row = next(
         r for r in store if r["scope_path"] == "src/b.cpp" and r["tombstoned_at"] is None
     )
