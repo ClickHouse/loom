@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { changeCommit } from "../lib/session-memory.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
@@ -96,8 +97,9 @@ test("a record of code before a commit in the checkout's history is not recalled
           "- [memory:n/cause source=fact changed_in=aaaa] `load` in src/a.py drops the last row.",
           "- [memory:n/fix source=fact changed_in=aaaa] `load` dropped a row. Fixed in `load` in src/a.py.",
           "- [memory:n/unknown source=fact changed_in=bbbb] `save` in src/b.py never flushes.",
+          "- [memory:n/pair source=fact] `load` in src/a.py and `Row.parse` in src/row.py change together.",
         ].join("\n"),
-        citations: ["memory:n/cause", "memory:n/fix", "memory:n/unknown"],
+        citations: ["memory:n/cause", "memory:n/fix", "memory:n/unknown", "memory:n/pair"],
       },
     ],
   };
@@ -105,8 +107,11 @@ test("a record of code before a commit in the checkout's history is not recalled
   const git = (...args) =>
     execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmp, encoding: "utf8" }).trim();
   git("init", "-q");
+  const began = Date.now() - 60_000;
   git("commit", "-q", "--allow-empty", "-m", "the fix");
-  const fix = git("rev-parse", "HEAD");
+  // The commit as the SessionEnd capture of the fixing session names it.
+  const fix = await changeCommit(tmp, began);
+  assert.equal(fix, git("rev-parse", "HEAD"));
   git("commit", "-q", "--allow-empty", "-m", "later work");
   response.section_meta.memories.session_changes = {
     "memory:n/cause": { commit: fix, fixed: "" },
@@ -124,6 +129,9 @@ test("a record of code before a commit in the checkout's history is not recalled
     ),
   );
   assert.match(text, /never flushes/);
+  // What the same session wrote about the file that holds after its change is
+  // not listed by the pack, and is delivered.
+  assert.match(text, /change together/);
 });
 
 test("unqualified prompts leave the first recall available", async (t) => {

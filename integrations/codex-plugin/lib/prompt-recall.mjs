@@ -9,11 +9,13 @@
 // never the same citation twice in a session. Per prompt, never per tool turn.
 //
 // The hook is the reader that holds the checkout, so it is where a record is
-// compared with it: the pack lists, for each record whose session changed the
-// code it names, the commit that holds that change (section_meta.memories.
-// session_changes). A record whose commit the checkout holds describes code
-// that is no longer there: it is left out, and a fix record is stated as the
-// past fix it is, in one line (`fixed_in=<commit>, which this checkout holds`).
+// compared with it: the pack lists each record that states code as it was
+// before a change its own session made, with the commit that holds that
+// change (section_meta.memories.session_changes). A record whose commit the
+// checkout holds describes code that is no longer there: it is left out, and
+// a fix record is stated as the past fix it is, in one line (`fixed_in=
+// <commit>, which this checkout holds`). A record the pack does not list is
+// delivered as written, whatever its session changed.
 //
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt, tagged by plane, without having to ask. Pull (the agent calling
@@ -282,8 +284,6 @@ export function acceptPack(res, minConfidence = 0.5) {
 }
 
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-// A passage of a stored session transcript or document, not a record: memory:<ns>/chunk:…
-const PASSAGE = /^memory:[^/]*\/chunk:/;
 
 /** A block's text as the lines before its first item and its items. An item
  *  opens with "- " and holds the lines that follow it (the server indents a
@@ -306,15 +306,14 @@ export function blockItems(b) {
   return { lead, cites, items: items.map((text, i) => ({ text, cite: lined ? cites[i] : "" })) };
 }
 
-/** One item as the prompt gets it, or null for one it does not get: a passage,
- *  and a record that states code as it was before a change the checkout holds
- *  (`change` is the pack's entry for the record, `holds` asks the checkout for
- *  a commit). A fix record whose commit the checkout holds is its "Fixed in"
- *  clause in one line, under the line's own labels. `later`: the record's
- *  session changed the code it names and the checkout is not known to hold
- *  that change, so it follows the rest. */
+/** One item as the prompt gets it, or null for one it does not get: a record
+ *  that states code as it was before a change the checkout holds (`change` is
+ *  the pack's entry for the record, absent for a record that holds after its
+ *  session's change too; `holds` asks the checkout for a commit). A fix record
+ *  whose commit the checkout holds is the pack's `fixed` text for it in one
+ *  line, under the line's own labels. `later`: the record states code before
+ *  a change the checkout is not known to hold, so it follows the rest. */
 function promptRecord(item, change, holds) {
-  if (PASSAGE.test(item.cite)) return null;
   const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
   if (!commit || !holds(commit)) return { ...item, later: Boolean(change) };
   const fixed = String(change.fixed || "")
@@ -354,7 +353,8 @@ const partText = (parts) =>
  * plane label, inside the recalled-data block: at most `cap` blocks, and whole
  * records only, each added while the text stays within `maxChars` (a record
  * that does not fit is left out, never cut). `holds(commit)` says whether the
- * checkout holds a commit; see promptRecord for what that leaves out.
+ * checkout holds a commit, and is asked once for each commit; see promptRecord
+ * for what that leaves out.
  * Returns {text, seen}; "" when no record is new or none fits.
  */
 export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false } = {}) {
@@ -366,6 +366,8 @@ export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS,
     `citations are memory keys — search memory yourself for anything deeper):`;
   const room = maxChars - header.length - 1 - recalledDataBlock("").length;
   const changes = res.section_meta?.memories?.session_changes || {};
+  const held = new Map();
+  const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
   const parts = [];
   for (const b of res.blocks || []) {
     if (!RECALL_SECTIONS.includes(b.section)) continue;
@@ -373,7 +375,7 @@ export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS,
     const shown = cites.length && cites.every((c) => seenSet.has(c));
     const records = items
       .filter((item) => (item.cite ? !seenSet.has(item.cite) : !shown))
-      .map((item) => promptRecord(item, b.section === "memories" ? changes[item.cite] : null, holds))
+      .map((item) => promptRecord(item, b.section === "memories" ? changes[item.cite] : null, holdsOnce))
       .filter(Boolean);
     const part = { tag: b.label || b.section, lead, lines: [] };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {

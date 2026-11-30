@@ -712,11 +712,12 @@ The links are read where the code is:
   `memory.for_file` line. A block takes the sentence's room from the budget of the row
   that prints with it, so a row left out takes its part of the sentence with it.
 - A link compares a memory with the repository as indexed. What a coding session wrote
-  about a file it then changed is marked for a second comparison, which only the caller
-  can make: a `context.pack` memory line carries `changed_in=<commit>`, the commit that
-  holds the session's change, and the Claude Code and Codex plugins leave such a memory
-  out of a prompt in a checkout that has the commit
-  ([facts about code the session changed](../features/memory/extraction.md#facts-about-code-the-session-changed)).
+  of code as it was before a change the session then made (the cause of a bug it fixed,
+  its fix record) is marked for a second comparison, which only the caller can make: a
+  `context.pack` memory line carries `changed_in=<commit>`, the commit that holds the
+  session's change, and the Claude Code and Codex plugins leave such a memory out of a
+  prompt in a checkout that has the commit
+  ([facts the session's change ended](../features/memory/extraction.md#facts-the-sessions-change-ended)).
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.

@@ -1,18 +1,26 @@
 """The code state a session capture's memory holds for.
 
-A coding session's capture states the code as the session found it: the cause of a bug
-"as it was BEFORE this session's edits", in the present tense, and in its fix record what
-the session changed. Once that change is in a checkout, a fact about a file the session
-changed describes code that is no longer there, and served as it was written it reads as
-a defect the checkout still has.
+Most of what a coding session's capture keeps stays true once the session's own change
+lands: how a behaviour is reached, what has to change together, an invariant and its
+reason. Two kinds of fact do not. The cause of a bug the session then fixed is stated
+"as it was BEFORE this session's edits", in the present tense, and the fix record says
+what the session changed. Once that change is in a checkout such a fact describes code
+that is no longer there, and served as it was written it reads as a defect the checkout
+still has.
 
-So a capture's fact that names a file its session changed carries the `session-change`
-tag (`mark`), and beside it `change:<commit>` when the capture's client said which
-commit holds the session's change. No read drops the row: a checkout is the caller's,
+Which kind a fact is lies in what it claims, and the extractor is the one step that reads
+the claim beside the session's change: it tags a claim the session's edits made untrue
+`session-change` (the change rule of the coding-session prompt), and the cause of a fix
+record that is not written keeps the tag (`fix_record.settle`). `mark` leaves the tag
+where the session's tool calls bear it out, on a fact that names a file the session
+changed, puts it on the fix record, and adds `change:<commit>` when the capture's client
+said which commit holds the session's change. A fact about a changed file that the
+extractor did not tag is not marked. No read drops the row: a checkout is the caller's,
 and only the caller can tell whether it holds a commit. `context.pack` labels the line
 (`label`), says once what the label means (`NOTE`) and lists each such record's commit
-and, for a fix record, its "Fixed in" clause (`served`), which is what a client that
-holds the checkout needs to leave the record out or to state it as a past fix.
+and, for a fix record, what to state of it once the checkout holds the commit (`served`),
+which is what a client that holds the checkout needs to leave the record out or to state
+it as a past fix.
 """
 
 from __future__ import annotations
@@ -22,9 +30,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from server.memory.domain import fix_record
+from server.memory.domain.context_layout import escape_data
 
-# On a fact that names a file its own session changed.
-TAG = "session-change"
+# On a fact that states code as it was before a change its own session made to it.
+TAG = fix_record.SESSION_CHANGE_TAG
 # Beside it, when the capture's client named the commit that holds its session's change.
 COMMIT_PREFIX = "change:"
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -67,26 +76,39 @@ def label(state: str) -> str:
 def mark(
     facts: Sequence[Mapping[str, Any]], changed: Sequence[str], commit: str = ""
 ) -> list[dict[str, Any]]:
-    """`facts` with the `session-change` tag on each that names one of the files its
-    session `changed` (as `fix_record.session_changes` lists them), and `change:<commit>`
-    beside it when the capture named the `commit` that holds the change."""
+    """`facts` with the `session-change` tag where it holds: on a fact the extractor
+    tagged so, and on the fix record, when it names one of the files its session `changed`
+    (as `fix_record.session_changes` lists them), with `change:<commit>` beside it when
+    the capture named the `commit` that holds the change. The tag is taken off a fact
+    that names no such file: no tool call shows the change it claims. A fact about a
+    changed file that the extractor did not tag stays as it is, since it holds after the
+    change too."""
     out: list[dict[str, Any]] = []
     for fact in facts:
         files = [str(f) for f in fact.get("files") or []]
-        tags = list(fact.get("tags") or [])
-        if changed and TAG not in tags and fix_record.names_edit(files, changed):
+        given = [str(t) for t in fact.get("tags") or []]
+        tags = [t for t in given if t != TAG and not commit_of([t])]
+        claimed = TAG in given or fix_record.is_fix_record(fact)
+        if claimed and fix_record.names_edit(files, changed):
             tags += [TAG, f"{COMMIT_PREFIX}{commit}"] if commit else [TAG]
         out.append({**fact, "tags": tags})
     return out
 
 
-def served(tags: Iterable[Any] | None, text: str) -> dict[str, str] | None:
+def served(
+    tags: Iterable[Any] | None, value: str | None, excerpt: str = ""
+) -> dict[str, str] | None:
     """What a reply lists for a marked row it serves: `commit`, the commit that holds its
-    session's change ('' when the row names none), and `fixed`, the "Fixed in" clause of a
-    fix record's `text` with the test commands that follow it ('' for any other row).
-    None for a row that is not marked."""
+    session's change ('' when the row names none), and `fixed`, what a client states of a
+    fix record once its checkout holds that commit, escaped as the row's line is: the
+    "Fixed in" clause of the stored `value` with the test commands that follow it, or the
+    `excerpt` the line shows when that does not hold the whole value (`value` is None) or
+    the value has no such clause, so a record always has something to state. '' for a
+    row that is no fix record. None for a row that is not marked."""
     held = _tags(tags)
     if TAG not in held:
         return None
-    is_record = fix_record.FIX_RECORD_TAG in [t.lower() for t in held]
-    return {"commit": commit_of(held), "fixed": fix_record.fixed_clause(text) if is_record else ""}
+    fixed = ""
+    if fix_record.FIX_RECORD_TAG in [t.lower() for t in held]:
+        fixed = escape_data(fix_record.fixed_clause(value or "") or excerpt)
+    return {"commit": commit_of(held), "fixed": fixed}

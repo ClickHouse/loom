@@ -93,10 +93,11 @@ def settle(
     other session's record has its key, so no conflict policy reads the two as one
     attribute; a later capture of the same session is written like any row of a key
     its writer holds: the same bytes reinforce the stored row, and another value
-    revises it. Each fact kept that names a file the session changed is marked as
-    holding for the code before that change (`session_change.mark`), with the commit
-    the capture's `change:<commit>` tag names: the tag is taken off the capture's tags,
-    so that only those facts carry it."""
+    revises it. The record, and each fact kept that the extractor tagged as untrue once
+    the session's edits are applied, is marked as holding for the code before that
+    change when it names a file the session changed (`session_change.mark`), with the
+    commit the capture's `change:<commit>` tag names: the tag is taken off the capture's
+    tags, so that only those facts carry it."""
     kept, dropped = fix_record.settle(
         state.extracted_facts or [], activity, repository, str(state.session_id)
     )

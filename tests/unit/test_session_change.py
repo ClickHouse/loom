@@ -1,5 +1,5 @@
-"""A session capture's fact about a file its session changed says so, and names the
-commit that holds the change when the capture's client did."""
+"""A session capture's fact that states code as it was before a change its session made
+says so, and names the commit that holds the change when the capture's client did."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from typing import Any
 import pytest
 
 from server.memory.app import context_pack, fix_records, pipeline_state
-from server.memory.domain import fix_record, session_change
+from server.memory.domain import excerpt, fix_record, session_change
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
+from server.memory.domain.extraction_prompts import _CODING_SESSION_SYSTEM_PROMPT
 
 _COMMIT = "0123456789abcdef0123456789abcdef01234567"
 _CAUSE = "`Index.rename_back` in src/schema/operations.py is a no-op for an unnamed index."
@@ -51,28 +52,50 @@ def test_a_sessions_changes_are_its_edited_files_that_are_no_test_passing_run_or
     assert fix_record.session_changes([], []) == ()
 
 
-def test_a_fact_that_names_a_file_its_session_changed_is_marked() -> None:
+def test_a_fact_is_marked_by_what_it_claims_where_its_session_changed_the_file() -> None:
     changed = ("/work/repo/src/schema/operations.py",)
+    files = ["src/schema/operations.py", "notes.yaml"]
     facts = [
-        {
-            "key": "cause",
-            "tags": ["code", "bug"],
-            "files": ["src/schema/operations.py", "notes.yaml"],
-        },
-        {"key": "tests", "tags": ["code"], "files": ["tests/schema/test_operations.py"]},
+        # The extractor tagged the cause: the session's edits made it untrue.
+        {"key": "cause", "tags": ["code", session_change.TAG, "bug"], "files": files},
+        # What has to change together holds after the change too, in the same file.
+        {"key": "relation", "tags": ["code"], "files": files},
+        {"key": "fix", "tags": ["fix-record", "code"], "files": files},
+        # Tagged, and no tool call shows a change to the file it names.
+        {"key": "elsewhere", "tags": [session_change.TAG], "files": ["src/other.py"]},
         {"key": "rule", "tags": ["preference"], "files": []},
     ]
     marked = session_change.mark(facts, changed)
-    assert [session_change.TAG in f["tags"] for f in marked] == [True, False, False]
-    assert marked[0]["tags"] == ["code", "bug", session_change.TAG]
-    # The commit the capture named rides beside the mark, on the marked fact alone.
+    assert [f["tags"] for f in marked] == [
+        ["code", "bug", session_change.TAG],
+        ["code"],
+        ["fix-record", "code", session_change.TAG],
+        [],
+        ["preference"],
+    ]
+    # The commit the capture named rides beside the mark, on the marked facts alone.
     named = session_change.mark(facts, changed, _COMMIT)
     assert named[0]["tags"] == ["code", "bug", session_change.TAG, f"change:{_COMMIT}"]
-    assert named[1]["tags"] == ["code"] and named[2]["tags"] == ["preference"]
-    # A second capture of the same session marks nothing twice, and no change marks nothing.
-    assert session_change.mark(marked, changed) == marked
-    assert session_change.mark(facts, ()) == [dict(f) for f in facts]
-    assert facts[0]["tags"] == ["code", "bug"], "the facts it was given are left as they were"
+    assert [f["tags"] for f in named[1::2]] == [["code"], []]
+    # Marking what is marked changes nothing, and a session that changed no file marks none.
+    assert session_change.mark(named, changed, _COMMIT) == named
+    assert [f["tags"] for f in session_change.mark(facts, ())][::2] == [
+        ["code", "bug"],
+        ["fix-record", "code"],
+        ["preference"],
+    ]
+    assert facts[0]["tags"] == ["code", session_change.TAG, "bug"], "its input is left as it was"
+
+
+def test_the_extractor_is_asked_for_the_tag_and_a_refused_records_cause_keeps_it() -> None:
+    assert f'carries "{session_change.TAG}"' in _CODING_SESSION_SYSTEM_PROMPT
+    # The example's fact holds after its session's edit, and carries no such tag.
+    example = _CODING_SESSION_SYSTEM_PROMPT.partition("The example's fact in this schema:")[2]
+    assert session_change.TAG not in example
+    # No passing run bears the record out: it is not written, and its cause stays.
+    (cause,), _ = fix_record.settle([{"key": "k", "value": _RECORD, "tags": ["fix-record"]}], None)
+    assert cause["value"] == "`load` in src/reader.py dropped the last row."
+    assert cause["tags"] == [session_change.TAG]
 
 
 def test_a_read_names_the_commit_that_holds_the_change_or_says_it_is_unknown() -> None:
@@ -92,10 +115,21 @@ def test_a_reply_lists_a_marked_records_commit_and_a_fix_records_fixed_in_clause
     tags = ["code", session_change.TAG, f"change:{_COMMIT}"]
     assert session_change.served(["code"], _CAUSE) is None
     assert session_change.served(tags, _CAUSE) == {"commit": _COMMIT, "fixed": ""}
-    assert session_change.served(["fix-record", session_change.TAG], _RECORD) == {
+    record = ["fix-record", session_change.TAG]
+    assert session_change.served(record, _RECORD) == {
         "commit": "",
         "fixed": "Fixed in `load` in src/reader.py. Tests passed after the change: `pytest -q`.",
     }
+    # Stored text goes into a prompt: it is escaped as the record's line is.
+    angled = "`load` read <eof>. Fixed in `load<T>` in src/reader.py."
+    assert session_change.served(record, angled) == {
+        "commit": "",
+        "fixed": "Fixed in `load&lt;T&gt;` in src/reader.py.",
+    }
+    # An excerpt that does not hold the whole value, or a value without the clause: the
+    # record is stated as its line shows it, never left with nothing to state.
+    for value in (None, "`load` dropped the last row."):
+        assert session_change.served(record, value, '"`load` <cut')["fixed"] == '"`load` &lt;cut'
     # The clause starts at the last "Fixed in": a cause may hold the phrase too.
     again = "A regression of the bug fixed in `a`. Fixed in `b` in src/b.py."
     assert fix_record.fixed_clause(again) == "Fixed in `b` in src/b.py."
@@ -138,9 +172,11 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
 
     monkeypatch.setattr(fix_records, "session_steps", _steps)
     state = _capture()
+    tagged = ["code", session_change.TAG]
     state.extracted_facts = [
-        {"key": "cause", "value": "x", "tags": ["code"], "files": ["src/reader.py"]},
-        {"key": "other", "value": "y", "tags": ["code"], "files": ["src/writer.py"]},
+        {"key": "cause", "value": "x", "tags": tagged, "files": ["src/reader.py"]},
+        {"key": "invariant", "value": "z", "tags": ["code"], "files": ["src/reader.py"]},
+        {"key": "other", "value": "y", "tags": tagged, "files": ["src/writer.py"]},
     ]
     # No run passed: no fix record is asked for, and the changed file is still known.
     assert await fix_records.activity_of(state) is None
@@ -150,6 +186,9 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
     fix_records.settle(state, None, [])
     assert [f["tags"] for f in state.extracted_facts] == [
         ["code", session_change.TAG, f"change:{_COMMIT}"],
+        # A fact about the changed file that still holds, and one about a file the
+        # session did not change: neither is marked.
+        ["code"],
         ["code"],
     ]
     # Only the marked fact carries the commit: it is no longer a tag of every fact.
@@ -161,7 +200,9 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
 
 def test_the_memories_section_lists_the_session_changes_of_the_records_it_serves() -> None:
     def hit(key: str, text: str) -> SimpleNamespace:
-        return SimpleNamespace(memory_key=key, content_excerpt=f"{json.dumps(text)} (#{key})")
+        # The excerpt as a write stores it.
+        stored = excerpt.build_excerpt(json.dumps(text), memory_key=key)
+        return SimpleNamespace(memory_key=key, content_excerpt=stored)
 
     marked = ("code", session_change.TAG, f"change:{_COMMIT}")
     served = [
@@ -181,6 +222,12 @@ def test_the_memories_section_lists_the_session_changes_of_the_records_it_serves
     }
     # Nothing to list: the key is absent, and the section's meta is as it was.
     assert context_pack._session_changes(served[2:]) == {}
-    # An excerpt cut short of its value is read as it is.
-    cut = SimpleNamespace(memory_key="k", content_excerpt='"`load` dropped a row. Fixed in `lo')
-    assert context_pack._stored_text(cut) == '"`load` dropped a row. Fixed in `lo'
+    # A record longer than an excerpt: the excerpt is cut inside the clause or before
+    # it, and the record is stated as its line shows it, not as a cut or missing clause.
+    for long in (_RECORD + " `pytest <a>`" * 200, "x" * excerpt.EXCERPT_LIMIT + _RECORD):
+        cut = hit("fix", long)
+        assert len(cut.content_excerpt) == excerpt.EXCERPT_LIMIT
+        assert context_pack._stored_text(cut) is None
+        listed = context_pack._session_changes([("memory:n/fix", cut, ("fix-record", *marked))])
+        fixed = listed["session_changes"]["memory:n/fix"]["fixed"]
+        assert fixed == cut.content_excerpt.replace("<", "&lt;").replace(">", "&gt;")

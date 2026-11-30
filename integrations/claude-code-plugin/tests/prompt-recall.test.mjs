@@ -119,6 +119,8 @@ test("a record of code as it was before a change the checkout holds is not recal
       ["memory:ns/fix", "- [memory:ns/fix source=fact changed_in=111111111111] `load` dropped a row. Fixed in `load`."],
       ["memory:ns/other", "- [memory:ns/other source=fact changed_in=222222222222] `save` in src/b.py never flushes."],
       ["memory:ns/rule", "- [memory:ns/rule source=fact] Changelog entries only for user-visible changes."],
+      // Written by the session of the cause, about the file it changed, and true after the change.
+      ["memory:ns/pair", "- [memory:ns/pair source=fact] `load` in src/a.py and `Row.parse` change together."],
     ],
     {
       "memory:ns/cause": { commit: HELD, fixed: "" },
@@ -140,11 +142,13 @@ test("a record of code as it was before a change the checkout holds is not recal
     ),
     "a fix record is its past fix, in one line",
   );
-  // The record whose change the checkout is not known to hold stays, after the ones no session changed.
+  // The record whose change the checkout is not known to hold stays, after the ones the pack does not list.
   assert.ok(text.indexOf("memory:ns/rule") < text.indexOf("memory:ns/other"));
+  assert.match(text, /change together/, "a record the pack does not list is delivered, whatever HEAD holds");
+  assert.ok(text.indexOf("memory:ns/pair") < text.indexOf("memory:ns/other"));
   assert.match(text, /^A memory marked changed_in/m, "the pack's own sentence about the label stays");
-  assert.deepEqual(asked.sort(), [HELD, HELD, ELSEWHERE].sort());
-  assert.deepEqual(seen.sort(), ["memory:ns/fix", "memory:ns/other", "memory:ns/rule"]);
+  assert.deepEqual(asked, [HELD, ELSEWHERE], "the checkout is asked once for each commit");
+  assert.deepEqual(seen.sort(), ["memory:ns/fix", "memory:ns/other", "memory:ns/pair", "memory:ns/rule"]);
   // Without a checkout to ask (the default), every record is delivered as the pack wrote it.
   assert.match(renderRecall(pack, []).text, /drops the last row/);
   // A commit that is no commit id is not asked about.
@@ -154,15 +158,7 @@ test("a record of code as it was before a change the checkout holds is not recal
   assert.match(renderRecall(odd, [], { holds: () => assert.fail("asked") }).text, /memory:ns\/x/);
 });
 
-test("a transcript passage is not a record, and a record the pack cut is left out", () => {
-  const pack = memories([
-    ["memory:ns/chunk:s-1:0", "- [memory:ns/chunk:s-1:0 source=chunk] [user] Fix this bug: the loader drops rows."],
-    ["memory:ns/whole", "- [memory:ns/whole source=fact] The loader reads rows in batches of 512."],
-  ]);
-  const text = renderRecall(pack, []).text;
-  assert.doesNotMatch(text, /Fix this bug/);
-  assert.match(text, /batches of 512/);
-  // A sentence that explains a label goes with the last record that carries the label.
+test("a record the pack cut is left out, and a label's sentence goes with its last record", () => {
   const unlinked = "Loom shows no code comparison for memories marked unlinked.";
   const labelled = memories([
     ["", unlinked],

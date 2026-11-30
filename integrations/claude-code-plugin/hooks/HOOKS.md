@@ -295,12 +295,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   whose shell carries none of them.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
-  `LOOM_CONTEXT_RUNS=true`). It asks for every section but `memories` and
-  `decisions` (`only_sections`): no task is known at session start, so a
-  search for the primer's own words returns records about other work.
-  Pinned memories come in the memory stack, standing instructions in the
-  profile, and a task's records with its prompt (**loom-prompt-recall**).
-  When a new or cleared conversation (`source`
+  `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
   the pack again without the note (`session_block: "-"`); the first answer
@@ -501,20 +496,20 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
-  is left out, never cut, and so is a passage of a stored transcript
-  (`memory:<namespace>/chunk:…`), which is no record. When none fits, the
-  hook adds nothing. The pack lists the records whose own session changed
-  the code they name, each with the commit that holds that change when its
-  capture sent one (`section_meta.memories.session_changes`). For each such
-  record the hook asks the checkout whether `HEAD` has the commit in its
-  history (`git merge-base --is-ancestor`, at most a second): a record of
-  code as it was before a commit `HEAD` has is left out, a fix record whose
-  commit `HEAD` has is
-  added as one line (`fixed_in=<commit>, which this checkout holds`, then
-  what was fixed and the test commands), and a record whose commit is not
-  known, or not in this clone, follows the records no session changed, with
-  its `changed_in` label. A sentence that explains a label stays only while
-  a record that carries the label does.
+  is left out, never cut. When none fits, the hook adds nothing. The pack
+  lists the records that state code as it was before a change their own
+  session made (the cause of a bug it fixed, its fix record), each with the
+  commit that holds that change when its capture sent one
+  (`section_meta.memories.session_changes`). For each commit listed the hook
+  asks the checkout once whether `HEAD` has it in its history
+  (`git merge-base --is-ancestor`, at most a second): a record of code as
+  it was before a commit `HEAD` has is left out, a fix record whose commit
+  `HEAD` has is added as one line (`fixed_in=<commit>, which this checkout
+holds`, then what was fixed and the test commands), and a record whose
+  commit is not known, or not in this clone, follows the records the pack
+  does not list, with its `changed_in` label. A record the pack does not
+  list is added as written, whatever its session changed. A sentence that
+  explains a label stays only while a record that carries the label does.
 - **loom-prompt-pack.** Off by default: `LOOM_PROMPT_PACK=on` or the install
   option `prompt_pack` turns it on, and `LOOM_PROMPT_CONTEXT=off` (the option
   `prompt_context`) keeps it off (**What a prompt gets**, above). Off, it

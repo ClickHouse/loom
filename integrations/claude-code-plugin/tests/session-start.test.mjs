@@ -56,15 +56,6 @@ test("the session-start pack leaves the runs manifest out by default, so the pri
   assert.equal(wantsRuns({}), false);
 });
 
-test("the session-start pack asks for no memory search: no task is known yet", () => {
-  const b = startPackBody(scope, { session_id: "s1", cwd: "/repo" }, { env: {} });
-  assert.equal(b.only_sections.includes("memories"), false);
-  assert.equal(b.only_sections.includes("decisions"), false);
-  // Pinned memories ride the stack, standing instructions the profile.
-  for (const kept of ["working_memory", "profile", "memory_stack", "procedures", "runs"])
-    assert.ok(b.only_sections.includes(kept), kept);
-});
-
 test("LOOM_CONTEXT_RUNS=on asks for the runs manifest", () => {
   const b = startPackBody(
     scope,

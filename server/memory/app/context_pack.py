@@ -559,28 +559,29 @@ def _code_now(hit: Any) -> str:
     return f"{moved.lstrip()} " if moved else ""
 
 
-def _stored_text(hit: Any) -> str:
-    """The text of a hit's stored value, read back from its excerpt (`build_excerpt`):
-    without the key the excerpt ends with, and a string value without its JSON quoting
-    when the excerpt holds all of it."""
+def _stored_text(hit: Any) -> str | None:
+    """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
+    it: the excerpt without the key it ends with, read as the JSON string it is. None for
+    an excerpt cut short of its value, and for a value that is no string."""
     text = str(hit.content_excerpt or "").removesuffix(f" (#{hit.memory_key})")
     try:
         decoded = json.loads(text)
     except ValueError:
-        return text
-    return decoded if isinstance(decoded, str) else text
+        return None
+    return decoded if isinstance(decoded, str) else None
 
 
 def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str, Any]:
     """`session_changes` for the memories section's meta, absent when it lists nothing:
-    by citation, the commit and "Fixed in" clause of each record served whose session
-    changed the code it names (`session_change.served`). A client that holds the
-    checkout reads from it which records its checkout already holds the change of.
-    `served` is (citation, hit, the hit's tags) in line order."""
+    by citation, the commit of each record served that states code as it was before a
+    change its session made, and what to state of a fix record whose commit a checkout
+    holds (`session_change.served`). A client that holds the checkout reads from it
+    which records its checkout already holds the change of. `served` is (citation, hit,
+    the hit's tags) in line order."""
     changes = {
         cite: note
         for cite, hit, tags in served
-        if (note := session_change.served(tags, _stored_text(hit)))
+        if (note := session_change.served(tags, _stored_text(hit), str(hit.content_excerpt or "")))
     }
     return {"session_changes": changes} if changes else {}
 

@@ -99,7 +99,8 @@ async function main() {
 
   const sp = sessionStatePath("prompt-recall", payload.session_id);
   // Exit 0 with no output: the commit is in HEAD's history. A commit this clone
-  // does not have, and a directory that is no checkout, are not held.
+  // does not have, and a directory that is no checkout, are not held. Asked at
+  // most once for each commit the pack lists (renderRecall).
   const checkout = payload.cwd || process.cwd();
   const holds = (commit) =>
     git(["merge-base", "--is-ancestor", commit, "HEAD"], checkout, { timeoutMs: 1000, fallback: null }) === "";

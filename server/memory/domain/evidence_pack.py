@@ -39,8 +39,9 @@ class EvidenceItem:
     # When a memory that names code was first written, for an item read from its row
     # (` first_written=<day>` on the line).
     code_first_written: str = ""
-    # For a memory that names a file its own session changed: the commit that holds that
-    # change, or `unknown` (` changed_in=…` on the line, `session_change.changed_in`).
+    # For a memory that states code as it was before a change its own session made: the
+    # commit that holds that change, or `unknown` (` changed_in=…` on the line,
+    # `session_change.changed_in`).
     changed_in: str = ""
 
 
@@ -94,9 +95,9 @@ def pack_evidence(
     one verbose transcript or document from crowding out other evidence planes.
     Order stays relevance-descending; the event date rides each line as a label.
     When a line it renders is of a memory that names code the list opens with what
-    was compared (`code_change.compared`), and when one is of a memory whose session
-    changed the code it names, with what that label means (`session_change.NOTE`), both
-    inside the budget.
+    was compared (`code_change.compared`), and when one is of a memory that states code
+    as it was before its session's change, with what that label means
+    (`session_change.NOTE`), both inside the budget.
     """
 
     if char_budget <= 0 or not items:
@@ -130,7 +131,7 @@ def pack_evidence(
     groups: list[str] = []
     truncated = False
     served: list[str] = []
-    changed = False  # a line served is of a memory whose session changed its code
+    changed = False  # a line served is of a memory of code before its session's change
     for item in ordered:
         group = item.group or item.source or "fact"
         marker = " conflict=true" if item.conflict else ""

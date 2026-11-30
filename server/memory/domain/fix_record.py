@@ -18,7 +18,8 @@ states the cause and names the changed definitions beside their files, which is 
 code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
 keys it by its session and the definitions it names and ends it with the commands that
 passed (nothing checks that those tests exercise the changed definitions). A record it
-leaves out stays as its cause, an ordinary fact. A run whose result the observation does
+leaves out stays as its cause, a fact tagged as true of the code before the session's
+change (`_cause_fact`). A run whose result the observation does
 not show (its summary lies in the part of the output that was not stored, or the
 command ran the tests more than once and only the end of its output was stored) counts as
 no pass: a record that claims a pass nobody saw costs the next session more than a
@@ -41,6 +42,8 @@ from server.code.domain.index.test_gate import is_test_path
 from server.memory.domain.files import detect_value_files
 
 FIX_RECORD_TAG = "fix-record"
+# On a claim its session's edits made untrue (`session_change`): the cause of a record.
+SESSION_CHANGE_TAG = "session-change"
 KEY_PREFIX = "fix_record_"
 # a key is at most 64 characters: the prefix, the names, an underscore and eight of hash
 _SLUG_CHARS = 44
@@ -467,13 +470,16 @@ def _refused(value: str, files: Sequence[str], activity: Activity | None) -> str
 
 
 def _cause_fact(fact: Mapping[str, Any]) -> dict[str, Any] | None:
-    """A record that is not written, as the ordinary fact its cause is: the text before
-    "Fixed in", without the record's tag. None when it states no cause, or states it
-    with patch text: what a record may not hold is not stored under another tag."""
+    """A record that is not written, as the fact its cause is: the text before "Fixed
+    in", under the tag of a claim its session's edits made untrue in place of the
+    record's (the extractor wrote it as the code was before them). None when it states
+    no cause, or states it with patch text: what a record may not hold is not stored
+    under another tag."""
     cause = _parts(str(fact.get("value") or ""))[0].strip().rstrip(",;:")
-    tags = [t for t in fact.get("tags") or [] if str(t).lower() != FIX_RECORD_TAG]
+    own = (FIX_RECORD_TAG, SESSION_CHANGE_TAG)
+    tags = [t for t in fact.get("tags") or [] if str(t).lower() not in own]
     kept = bool(cause) and not _PATCH_TEXT.search(cause)
-    return {**fact, "value": cause, "tags": tags} if kept else None
+    return {**fact, "value": cause, "tags": [*tags, SESSION_CHANGE_TAG]} if kept else None
 
 
 def settle(

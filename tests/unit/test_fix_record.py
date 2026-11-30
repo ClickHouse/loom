@@ -492,7 +492,7 @@ def test_a_record_names_no_file_created_after_the_last_test_run() -> None:
     both = f"{_WRONG} Fixed in `parse_header` in http/parse.py and `fold` in http/fold.py."
     kept, dropped = fix_record.settle([_record(both)], activity)
     assert [f["_fix_record"] for f in dropped] == ["names a file created after the last test run"]
-    assert kept == [{"key": "fix_record", "value": _WRONG, "tags": ["code"]}]
+    assert kept == [{"key": "fix_record", "value": _WRONG, "tags": ["code", "session-change"]}]
     # The record of the files the run passed on is written.
     kept, dropped = fix_record.settle([_record()], activity)
     assert dropped == [] and kept[0]["files"] == ["http/request.py", "http/parse.py"]
@@ -559,8 +559,10 @@ def test_a_record_the_session_does_not_bear_out_is_left_out_and_its_cause_kept(
 ) -> None:
     kept, dropped = fix_record.settle([_record(value, key="request_init_none_header")], activity)
     assert [f["_fix_record"] for f in dropped] == [why]
-    # The cause is an ordinary fact under the extractor's key, for the verifier to judge.
-    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": ["code"]}]
+    # The cause is a fact under the extractor's key, for the verifier to judge, tagged
+    # as true of the code before the session's change.
+    marked = ["code", "session-change"]
+    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": marked}]
 
 
 def test_a_record_that_states_no_cause_leaves_nothing() -> None:
@@ -628,7 +630,7 @@ def test_one_record_per_session_and_it_is_the_last() -> None:
     kept, dropped = fix_record.settle([first, _record()], _ACTIVITY, ["repo:r1"], "s-1")
     # The earlier one stays as its cause, in its place.
     assert [(f["key"], f["tags"]) for f in kept] == [
-        ("fix_record", ["code"]),
+        ("fix_record", ["code", "session-change"]),
         (fix_record.record_key(_CAUSE, ["repo:r1"], "s-1"), ["fix-record", "code"]),
     ]
     assert kept[0]["value"] == "`parse_header` in http/parse.py returned None."
