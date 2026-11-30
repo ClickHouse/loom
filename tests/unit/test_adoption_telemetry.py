@@ -121,6 +121,10 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
     assert totals["current"]["memory_requests"] == 18
     assert totals["current"]["last_reported"] == "2026-11-27"
     assert totals["current_complete"]["memory_requests"] == 13
+    assert totals["current_complete"]["operations"] == 13
+    assert totals["current_complete"]["attributed_operations"] == 12
+    assert totals["current"]["attributed_operations"] == 17
+    assert totals["previous_complete"]["attributed_operations"] == 12
     assert totals["current_complete"]["last_reported"] == "2026-11-26"
     assert totals["current"]["days_reported"] == totals["current_complete"]["days_reported"] == 4
     assert totals["previous_complete"]["memory_requests"] == 12
@@ -166,6 +170,39 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
     observed = {(row["grain"], row["period"]) for row in growth}
     assert reported <= observed
     assert any(row["grain"] == "week" and row["first_active"] == 0 for row in growth)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_adoption_request_attribution_uses_one_complete_report_per_installation_day() -> None:
+    warehouse = (
+        (ROOT / "deploy" / "telemetry" / "warehouse.sql").read_text().strip().removesuffix(";")
+    )
+    clock = "toDateTime('2026-11-27 18:00:00', 'UTC')"
+    [total] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            """
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version, loom_version,
+                 clickhouse_version, requests, successful_requests, daily_successful_requests, user_domains)
+            VALUES
+                ('reported', '2026-11-26 00:00:00', '2026-11-26 12:00:00', '2026-11-26',
+                 2, '1.0.0', '26.0.0', 10, 10, NULL, [('old.example', 1, 10)]),
+                ('reported', '2026-11-26 12:00:00', '2026-11-27 00:00:00', '2026-11-26',
+                 3, '1.0.0', '26.0.0', 5, 5, 15, [('new.example', 1, 15)]),
+                ('other', '2026-11-26 00:00:00', '2026-11-26 12:00:00', '2026-11-26',
+                 2, '1.0.0', '26.0.0', 10, 10, NULL, [('old.example', 1, 10)]),
+                ('other', '2026-11-26 12:00:00', '2026-11-27 00:00:00', '2026-11-26',
+                 3, '1.0.0', '26.0.0', 0, 0, 10, [])
+            """,
+        ],
+        """
+        SELECT operations, attributed_operations
+        FROM loom_product_analytics.public_adoption_totals
+        WHERE range_days = 30 AND comparison = 'current_complete'
+        """,
+    )
+    assert total == {"operations": 25, "attributed_operations": 15}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

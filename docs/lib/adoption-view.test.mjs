@@ -9,6 +9,7 @@ import {
   adoptionFilters,
   adoptionGrowthForRange,
   adoptionPaths,
+  completedRequestAttribution,
   csvBody,
   dailyActivityForRange,
   relativeChange,
@@ -139,6 +140,22 @@ test("distinguishes zero activity from missing daily reporting counts in the ove
   assert.equal(overview.stats[2].note, "Process data unavailable");
   assert.equal(overview.coverage, "Nov 29, 2026 UTC · 0 of 1 reporting installations had successful requests");
   assert.equal(selfHostedOverview([], undefined, "2026-10-31", "2026-11-30").coverage, null);
+});
+
+test("reconciles domain attribution within the selected complete UTC window", () => {
+  const totals = [
+    { range_days: 30, comparison: "current", operations: 1000, attributed_operations: 800 },
+    { range_days: 30, comparison: "current_complete", operations: 900, attributed_operations: 640 },
+    { range_days: 90, comparison: "current_complete", operations: 1200, attributed_operations: 0 },
+    { range_days: 365, comparison: "current_complete", operations: 10, attributed_operations: 15 },
+  ];
+  assert.deepEqual(completedRequestAttribution(totals, 30), { attributed: 640, unattributed: 260 });
+  assert.deepEqual(completedRequestAttribution(totals, 90), { attributed: 0, unattributed: 1200 });
+  assert.equal(completedRequestAttribution(totals, 365), null);
+  assert.equal(
+    completedRequestAttribution([{ range_days: 30, comparison: "current_complete", operations: 1 }], 30),
+    null,
+  );
 });
 
 test("projects only an in-progress period with every completed day represented", () => {
