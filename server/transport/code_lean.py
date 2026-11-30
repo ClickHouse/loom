@@ -640,6 +640,11 @@ PLACES_TOKEN_BUDGET = 600
 TOP_SOURCE_LEAD = 2.0
 TOP_SOURCE_MAX_LINES = 30
 _QUERY_WORD = re.compile(r"\w{3,}")
+# A three-letter word is common inside longer ones (`set` in `offset`, `for` in
+# `format`): it matches a whole word or one part of an identifier (`set_quota`,
+# `setQuota`). A longer word matches anywhere, so `symbol` finds `free_symbols`.
+_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_IDENTIFIER_PART = re.compile(r"[^\W_]+")
 # A pasted issue has thousands of words: the longest are the identifiers.
 _QUERY_WORDS_MAX = 32
 # A leg that proposes a unit neither content leg ranked.
@@ -674,7 +679,8 @@ def _matching_lines(row: dict[str, Any], words: list[str]) -> list[str]:
         if text.startswith("# …"):  # an elision marker, not source
             continue
         low = text.lower()
-        weight = sum(len(word) for word in words if word in low)
+        parts = set(_IDENTIFIER_PART.findall(_CAMEL_HUMP.sub(" ", text).lower()))
+        weight = sum(len(word) for word in words if word in (low if len(word) > 3 else parts))
         if weight:
             hits.append((-weight, offset, text[:PLACE_LINE_CHARS]))
     shown = sorted(sorted(hits)[:PLACE_MATCHING_LINES], key=lambda hit: hit[1])
@@ -709,6 +715,11 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
     )
 
 
+def search_as_places(arguments: dict[str, Any] | None) -> bool:
+    """A search reply lists places unless the call asks for source."""
+    return (arguments or {}).get("bodies") != "auto"
+
+
 def _places_budget(arguments: dict[str, Any]) -> int:
     try:
         return max(int(arguments["token_budget"]), 0)
@@ -718,10 +729,12 @@ def _places_budget(arguments: dict[str, Any]) -> int:
 
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
     """The reply as places within the budget. Matching lines leave the last places
-    first, then the last places do and `has_more` says so. The cursor stays on a
-    call that pages, and a fresh index is named by its commit alone."""
+    first, then the last places do and `has_more` says so. A call that pages keeps
+    its cursor and every place, because the cursor continues after the op's page.
+    A fresh index is named by its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
-    if rows and len(rows) == len(out.get("results") or []):
+    paging = bool(arguments.get("cursor"))
+    if rows:
         words = _query_words(arguments.get("query"))
         places = []
         for rank, (row, lean_row) in enumerate(zip(rows, out["results"], strict=True)):
@@ -738,11 +751,11 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             if not budget or estimate_json_tokens(places) <= budget:
                 break
             place.pop("lines", None)
-        while budget and len(places) > 1 and estimate_json_tokens(places) > budget:
+        while not paging and budget and len(places) > 1 and estimate_json_tokens(places) > budget:
             places.pop()
             out["has_more"] = True
         out["results"] = places
-    if not arguments.get("cursor"):
+    if not paging:
         out.pop("next_cursor", None)
     as_of = out.get("as_of")
     if isinstance(as_of, dict) and as_of.get("commit") and as_of.keys() <= _FRESH_AS_OF:
@@ -943,7 +956,7 @@ def lean_code(
     fn = _PER_OP.get(op_name)
     if fn is not None:
         fn(out)
-    if op_name == "code.search" and (arguments or {}).get("bodies") != "auto":
+    if op_name == "code.search" and search_as_places(arguments):
         _search_places(out, payload.get("results"), arguments or {})
         return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):

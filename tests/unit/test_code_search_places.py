@@ -5,10 +5,16 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 import server.transport.lean_results as lr
-from server.code.domain.units import estimate_json_tokens
+from server.code.app.search.shared import page_plan
+from server.code.domain.units import CodeUnit, budget_units, estimate_json_tokens
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import code_lean
 from server.transport.code_lean import lean_code
+from server.transport.mcp_call import _validated_input
 
 FRESH = {
     "branch": "main",
@@ -165,6 +171,56 @@ def test_places_fit_the_budget_and_a_call_can_set_its_own() -> None:
     assert estimate_json_tokens(asked) <= 300 < estimate_json_tokens(places)
 
 
+def _served(arguments: dict[str, Any], rows: list[dict[str, Any]]) -> Any:
+    """The MCP reply to `arguments` when the index holds `rows`: the op's own budgeting
+    of the validated call, then the reply shaping."""
+    call = _validated_input(1, OPERATIONS_BY_NAME["code.search"], arguments, "r")
+    plan = page_plan(call)
+    units, _ = budget_units(
+        [CodeUnit.model_validate(row) for row in rows], plan.token_budget, bodies=plan.bodies
+    )
+    served = [unit.model_dump(mode="json") for unit in units]
+    return lr.mcp_op_result("code.search", _reply(served), arguments, None)
+
+
+def test_a_finite_budget_bounds_the_places_and_keeps_their_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    line = "    quota_usage = quota_usage_limit(account, period)  # the quota a period allows\n"
+    rows = [_unit(f"dir/module_{i}.py", "def quota_usage():\n" + line * 40) for i in range(15)]
+    query = {"query": "quota usage limit of an account"}
+    default = _served(query, rows[:5])["results"]
+    assert all(len(place["lines"]) == 2 for place in default)
+    # a body is about 900 tokens: the op's own budgeting of 800 would serve cards
+    assert _served({**query, "token_budget": 800}, rows[:5])["results"] == default
+    larger = _served({**query, "top_k": 15, "token_budget": 1500}, rows)["results"]
+    assert len(larger) == 15 and all("lines" in place for place in larger)
+    assert estimate_json_tokens(larger) <= 1500
+    # a reply with source is the op's page, within the op's budget
+    source = {**query, "bodies": "auto"}
+    assert all(row["body"] for row in _served(source, rows[:5])["results"])
+    for asked in ({**source, "token_budget": 800}, {**query, "explain": True, "token_budget": 800}):
+        assert not any(row.get("body") for row in _served(asked, rows[:5])["results"])
+    monkeypatch.setattr(settings, "code_search_token_budget", 800)
+    assert _served(query, rows[:5])["results"] == default
+    assert not any(row.get("body") for row in _served(source, rows[:5])["results"])
+
+
+def test_a_short_word_matches_a_whole_word_or_identifier_part_not_inside_a_word() -> None:
+    body = (
+        "def store(other):\n"
+        "    offset = format(other)\n"
+        "    cache.set(offset)\n"
+        "    setQuota(for_user)\n"
+        "    free_symbols = offset\n"
+    )
+    rows = [_unit("store.py", body), _unit("b.py", "x = 1\n")]
+    out = lean_code("code.search", _reply(rows), {"query": "the set for"})
+    assert out["results"][0]["lines"] == ["12: cache.set(offset)", "13: setQuota(for_user)"]
+    longer = lean_code("code.search", _reply(rows), {"query": "symbol"})
+    assert longer["results"][0]["lines"] == ["14: free_symbols = offset"]
+
+
 def test_the_first_place_carries_short_source_only_when_nothing_competes() -> None:
     query = {"query": "save"}
     alone = lean_code("code.search", _reply([_unit("a.py", SAVE, via="symbol")]), query)
@@ -210,3 +266,17 @@ def test_a_paging_call_keeps_its_cursor_and_a_stale_index_every_staleness_field(
     assert out["as_of"]["stale"] is True and out["as_of"]["lag_commits"] == 23
     assert out["as_of"]["branch"] == "main"
     assert out["abstain"] is True and out["matched_files"] == 3
+
+
+def test_a_paging_call_keeps_every_place_of_the_page_its_cursor_continues_after() -> None:
+    line = "    quota_usage = quota_usage_limit(account, period)  # the quota a period allows\n"
+    rows = [_unit(f"dir/module_{i}.py", "def quota_usage():\n" + line * 3) for i in range(25)]
+    query = {"query": "quota usage limit of an account", "top_k": 25}
+    first = lean_code("code.search", {**_reply(rows), "has_more": False}, query)
+    assert len(first["results"]) < 25 and first["has_more"] is True
+    paged = lean_code(
+        "code.search", {**_reply(rows), "has_more": False}, {**query, "cursor": "c" * 274}
+    )
+    assert [place["path"] for place in paged["results"]] == [row["path"] for row in rows]
+    assert not any("lines" in place for place in paged["results"]), "lines still leave"
+    assert "has_more" not in paged and paged["next_cursor"] == "c" * 274

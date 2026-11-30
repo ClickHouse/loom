@@ -133,6 +133,14 @@ def _explained(arguments: dict[str, Any] | None) -> bool:
     return assistant_call() or bool(arguments and arguments.get("explain"))
 
 
+def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
+    """Whether a `code.search` call is answered with places: it asked for neither the
+    full output nor source."""
+    from server.transport.code_lean import search_as_places
+
+    return not _explained(arguments) and search_as_places(arguments)
+
+
 # What an MCP client reads of a context.pack. The op's
 # output carries the same text three times — `rendered`, `sections{}` and
 # `blocks[].rendered` — plus per-section accounting (`section_meta`, the
