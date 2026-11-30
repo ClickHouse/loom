@@ -553,10 +553,11 @@ class _OwnCH(_NsCH):
     `nss` that one of `actors` wrote (every row when it names none), each with its
     namespace; with `linked`, those ids alone."""
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any):
         p = dict(params or {})
         if "nss" not in p:
             return await super().query_all(sql, p)
+        self.settings = kw.get("settings")
         self.calls.append(p)
         rows = [
             dict(r) | {"row_namespace": ns}
@@ -627,6 +628,7 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
     # one statement for the caller's other namespaces, whatever their number: by the
     # request's `repo:` tags alone, and without a namespace the request named
     own = [c for c in ch.calls if "nss" in c]
+    assert ch.settings == {"max_execution_time": mff._OWN_ROWS_SECONDS}  # bounded on the server too
     assert [(c["nss"], c["actors"], c["tags"]) for c in own] == [
         (["records"], [_ME, _ME_BEFORE], ["repo:x"])
     ]

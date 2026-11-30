@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from server.code.app.common import repo_relative
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.ch_params import chunks
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
@@ -42,8 +43,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _VALUE_BYTES = 600
-# How long the read of the caller's other namespaces may take; the coding plugins give the
-# whole lookup one second. Not a setting: a bound on an additive read.
+# How long the read of the caller's other namespaces may take, here and on ClickHouse; the
+# coding plugins give the whole lookup one second.
+# not a setting: the bound of an additive read, under the plugins' own
 _OWN_ROWS_SECONDS = 0.5
 _LINE_CHARS = 220
 # The length of a `\uXXXX` escape in the stored JSON: a cut leaves at most five of one.
@@ -72,7 +74,7 @@ _WHOLE_ROW = (
 _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 
-def _select(scope: str) -> str:
+def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names."""
     return f"""
 SELECT
@@ -87,8 +89,7 @@ SELECT
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
     if({{include_source_links:UInt8}}, toString(content_sha256), '') AS source_sha,
     ({{full_values:UInt8}} = 0 AND value_len > {_READ_BYTES}) AS value_truncated,
-    arrayFilter(f -> {_FILE_MATCH}, files) AS matched_files,
-    CAST(namespace AS String) AS row_namespace
+    arrayFilter(f -> {_FILE_MATCH}, files) AS matched_files{columns}
 FROM loom.memory FINAL
 WHERE org = {{org:String}} AND {scope}
   AND ({FILE_LISTING_VISIBLE})
@@ -103,7 +104,8 @@ _SELECT = _select("namespace = {ns:String}")
 # any spelling of their principal; every row where there is no principal (auth off).
 _OWN_SELECT = _select(
     "namespace IN {nss:Array(String)} "
-    "AND (length({actors:Array(String)}) = 0 OR actor IN {actors:Array(String)})"
+    "AND (length({actors:Array(String)}) = 0 OR actor IN {actors:Array(String)})",
+    ", CAST(namespace AS String) AS row_namespace",
 )
 _ORDER = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
@@ -827,14 +829,16 @@ async def _read_own(
         "include_source_links": 0,
     }
     ch = get_client()
+    # The statements end on ClickHouse at the bound the wait for them has.
+    bound = {"max_execution_time": _OWN_ROWS_SECONDS}
     found, links = await asyncio.gather(
-        ch.query_all(_OWN_FILES_SQL, params), _linked(input, path, mine)
+        ch.query_all(_OWN_FILES_SQL, params, settings=bound), _linked(input, path, mine)
     )
     links_of = links or {}
     ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
-    if ids:
-        found = found + await query_all_sliced(
-            ch, _OWN_LINKED_SQL, params | {"linked": ids}, "linked"
+    for part in chunks(ids):  # a hot file's links are bound a slice at a time
+        found = found + await ch.query_all(
+            _OWN_LINKED_SQL, params | {"linked": part}, settings=bound
         )
     rows = []
     # A copy restored into another namespace keeps its id: a row is one of a namespace,
