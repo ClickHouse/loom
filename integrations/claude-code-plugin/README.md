@@ -150,7 +150,7 @@ Loom's MCP requests) run `node`, `git` and `grep` on your machine: `git` reads
 the checkout's remotes, branch, `HEAD` commit, status and diffs, and `grep`
 searches uncommitted files for the pattern of a grep the plugin redirects to the
 code index. The `loom-session` skill's brief script also runs `git log` for the
-commits since the last brief. The test gate (the hook that names the tests of a
+commits since the last brief. The test gate (the hook that names the test of a
 file you change) runs no Python: for a pytest test it picks the
 interpreter of the checkout's virtualenv, the active one (`VIRTUAL_ENV`) or a
 `python3` or `python` on `PATH`, checking that the interpreter's file exists
@@ -319,8 +319,8 @@ Optional: `--config prompt_pack=true` adds the code index's pointers to each pro
 Optional: `--config stop_test_gate=true` holds the end of a session that changed
 code and ran no test since, once, with the tests the index links to the change
 (**Stops that pass**, above; `LOOM_TEST_GATE=stop` does the same). Off by
-default: a held stop costs the session at least one more model request, and the
-tests of an edited file are named on the edit either way.
+default: a held stop costs the session at least one more model request, and an
+edited file's own test is named on the edit either way.
 
 Both options are optional: without `--config`, Claude Code
 prompts for them, and an empty answer leaves them unset — the server

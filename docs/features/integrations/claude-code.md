@@ -329,8 +329,8 @@ prompt hook searches the code index before Claude chooses a tool and supplies ma
 symbols and line ranges, and Claude can use those pointers through a targeted `Read`
 with no explicit Loom tool call.
 The test gate also calls `code.test_gate` itself, after an edit or a shell command that
-may have written a file; it names the tests linked to a changed
-file and does not execute them. Zero explicit calls alone does not establish that Loom was unused.
+may have written a file; it names a changed file's own test, where the file has one,
+and does not execute it. Zero explicit calls alone does not establish that Loom was unused.
 
 Check the setup in this order:
 
@@ -740,7 +740,7 @@ requests) run `node`, `git` and `grep` on your machine: `git` reads the checkout
 remotes, branch, `HEAD` commit, status and diffs, and `grep` searches uncommitted files
 for the pattern of a grep the plugin redirects to the code index. The `loom-session`
 skill's brief script also runs `git log` for the commits since the last brief. The test
-gate (the hook that names the tests of a file you change) runs no Python:
+gate (the hook that names the test of a file you change) runs no Python:
 for a pytest test it picks the interpreter of the checkout's virtualenv, the active one
 (`VIRTUAL_ENV`) or a `python3` or `python` on `PATH`, checking that the interpreter's file
 exists without running it.
