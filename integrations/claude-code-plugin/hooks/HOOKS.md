@@ -62,11 +62,11 @@ is JSON on stdin.
   line, each for the tools its row names, and at Stop the gates. It
   prints what they answered as one answer, each script's text unchanged on a
   line of its own, in the order of the events table: the code pointers, then
-  the recall; a file's memory, then its tests line; the reasons of the gates
+  the recall; a file's memory, then its test line; the reasons of the gates
   that hold a stop as one block. Of those it loads only the scripts for the
   call's tool whose plane the install's mode runs (**Modes**, below), of a
   prompt's two lookups and the test gate at Stop only the ones the options
-  turn on, after a shell command the tests line only when the command may
+  turn on, after a shell command the test line only when the command may
   have written a file (**loom-test-gate**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
@@ -126,7 +126,7 @@ receives on stdout.
 | ------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | SessionStart                                                  | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                    | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                        | each script's own                  |
-| UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request unless the pointers are on                                                                                                                   | off unless `LOOM_PROMPT_PACK=on`   |
+| UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request unless the pointers are on; for a test line one `git ls-files`, and the test is noted in the test gate's session state                       | off unless `LOOM_PROMPT_PACK=on`   |
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                             | `LOOM_PROMPT_RECALL=off`           |
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                 | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                  | `LOOM_RUN_LEDGER=off`              |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                    | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                          | `LOOM_NAMESPACE_HEALTH=off`        |
@@ -134,8 +134,8 @@ receives on stdout.
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id   | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                         | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse Read\|Grep\|Bash, in loom-record                  | loom-file-context     | tool_*, cwd, session_id, agent_id  | JSON additionalContext                              | memory.for_file for each file of the checkout the call read that this agent context has not been shown: at most three per call, 40 per session                                                                                           | `LOOM_FILE_CONTEXT=off`            |
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response           | JSON additionalContext                              | none                                                                                                                                                                                                                                     | `LOOM_MENTOR_HINTS=off`            |
-| PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript head   | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                     | `LOOM_BLAST_RADIUS=off`            |
-| PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript head   | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                          | `LOOM_TEST_GATE=off` or `block`    |
+| PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript        | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                     | `LOOM_BLAST_RADIUS=off`            |
+| PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript        | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                          | `LOOM_TEST_GATE=off` or `block`    |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | after a tool call, at Stop and at SessionEnd, starts one detached process, which runs the event's `detached` rows, and runs the event's `in loom-record` rows itself; before a compaction, runs the event's `in loom-record` rows itself | each script's own                  |
 | PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash                                                                                                                                                                                    | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                      | no token                           |
@@ -193,7 +193,7 @@ record: the run and its usage counters.
   runs their plane and, for a prompt's two lookups and the test gate at
   Stop, the options turn them on. In code mode a shell command starts no
   process before it, unless it runs `gh`, and `loom-record` after it, which
-  runs the tests line alone and only for a command that may have written a
+  runs the test line alone and only for a command that may have written a
   file; a Stop runs the test gate alone, where the install asks for it; a
   compaction has nothing to record.
 - **The ledger runs in every mode.** `run.begin` carries the first prompt
@@ -520,7 +520,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   reported once per session. It is the one script run after an edit tool, so
   it also carries the test gate's line for the file's first edit (see
   loom-test-gate), which replaces its own count of tests where it names
-  the file's tests: one line per edit. LOOM_BLAST_RADIUS=off disables the radius, not that line.
+  the file's test: one line per edit. LOOM_BLAST_RADIUS=off disables the radius, not that line.
 - **loom-capture.** PostToolUse and PostToolUseFailure record one episodic
   `observe.record` per tool call (zero-token heuristic typing, inputs and
   outputs truncated to 800 characters, the session's run id attached). Of
@@ -629,6 +629,24 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms): when the lookup uses it
   up, no search is sent.
+  **The test line.** Below the pointers of a search answer the hook adds
+  the test gate's two lines (**loom-test-gate**, below) when all of these
+  hold, and says nothing about tests otherwise. One of the pointers sent
+  carries a definition the prompt names: the last segment of its name, four
+  characters or more, is a whole word of the prompt (`checkPointer`); the
+  first such pointer decides, and a pointer with no definition, or one the
+  prompt does not name, is passed over. Its file is Python source outside
+  the tests and in the checkout. Exactly one tracked file is named
+  `test_<stem>.py` or `<stem>_test.py` for it. The checkout configures
+  pytest for that test, an interpreter was found, the command is at most
+  200 characters, and the prompt does not end by saying not to run tests
+  (`promptCheck` in lib/test-gate.mjs). It adds no request: one
+  `git ls-files` and the reads of pytest's settings files, inside the
+  prompt's bound. The same prompt at the same commit gets the same bytes.
+  A session is given a test once: the hook notes it in the test gate's
+  session state, so neither a later prompt nor the edit of the file names
+  it again. The line is the test gate's: LOOM_TEST_GATE=off or block sends
+  none.
   **The listwise pick** is off by default; with the pointers on,
   `LOOM_PROMPT_PACK_PICK=on` or the install option `prompt_pack_pick` turns
   it on. For a request that reads as
@@ -693,34 +711,58 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   prompt. A wiring that starts the script at Stop only (Codex, a hand-wired
   client) asks on the first Stop and waits for the answer. Later stops make
   no call.
-- **loom-test-gate.** Names the tests of a changed file, and, where the
-  install asks for it, holds the stop of a session that ran no test since
-  its last code change. It names
-  them when the file changes: after a Bash or
+- **loom-test-gate.** Names the test of a changed file where the file has
+  one of its own, and, where the install asks for it, holds the stop of a
+  session that ran no test since its last code change. It names the test
+  when the file changes: after a Bash or
   PowerShell command (and, through loom-blast-radius, after an edit tool)
   it takes the dirty paths the call named or targeted that were written
-  since the session's first row, asks code.test_gate about each one not
+  since the session's first row and asks code.test_gate about each one not
   asked about yet this session (`adviceFiles`, `adviceLines` in
   lib/test-gate.mjs; at most four per call; a comment-only change is not
-  asked about) and prints one line per file as additionalContext on that
-  tool result: the commands of the tests the index links to the file
-  (failing those, up to four tests that call other definitions of the
-  file) that the checkout has, or the file's own command when it is a
-  test. A file with no such test gets the changed definitions the index
-  links no test to. A file is asked about at its first change only, so a function
+  asked about). For a file whose answer holds a test that passes every
+  check below it prints two lines as additionalContext on that tool
+  result: `Loom test for <file>: <command>`, then what the index knows of
+  the test and, for a pytest command, what its output ends with. A file
+  with no such test gets nothing: no list of other tests the index
+  reaches, no test named by path without a command, and no changed
+  definition named as having no linked test. The checks:
+  - **The test is the file's own.** It is the one tracked file named after
+    the edited file (`sameStemTest`: `test_<stem>.py` or `<stem>_test.py`
+    for Python, `<stem>_test.go`, `<stem>_test.rs`, and
+    `<stem>.test.<ext>` or `<stem>.spec.<ext>` for TypeScript and
+    JavaScript; a stem of three characters or more, not `__init__`; two
+    such files name none), a test a coverage run measured executing the
+    change, or the edited file itself when it is a test. A test the index
+    reaches through a call chain, the test map or another definition of
+    the file is not named: on recorded sessions those were other modules'
+    tests more often than the file's.
+  - **The checkout proves the runner** (`provenRuns`): the index derives
+    `pytest <path>` from a test file's name, and a repository with its own
+    runner fails that command at set-up, so a pytest command needs
+    pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, a conftest.py,
+    a `[tool.pytest…]` table in pyproject.toml, `[pytest]` in tox.ini or
+    `[tool:pytest]` in setup.cfg in the test's
+    folder or one above it, up to the checkout's root.
+  - **The command can be copied.** An interpreter was found for a pytest
+    command (`checkoutPython`), and the command is at most 200 characters.
+    `pytest <path>` is printed as `<python> -m pytest -q -rf <path>`: with
+    those flags the output ends with one `FAILED <file>::<test>` line per
+    failing test and the totals, which the line says.
+  - **The person did not rule the run out.** The latest prompt does not end
+    by saying not to run tests (`declinesTests`); the transcript is read
+    for that only when there is a line to send. The file then stays
+    unasked, so its next change after a prompt that takes that back gets
+    the line.
+
+  A file is asked about at its first change only, so a function
   changed later in it is not named; one the server gave no answer for is
-  asked about once more. A test is named once per session, and not when
-  the call's own command runs it in this checkout as a whole command
-  (`runsHere`). The line costs no model request. A command is named only
-  for a runner the checkout proves it uses (`provenRuns`): the index derives
-  `pytest <path>` from a test file's name, and a repository with its own
-  runner fails that command at set-up, so a pytest command is printed only
-  where pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, a conftest.py,
-  a `[tool.pytest…]` table in pyproject.toml, `[pytest]` in tox.ini or
-  `[tool:pytest]` in setup.cfg is in the test's
-  folder or one above it, up to the checkout's root. Elsewhere the test is
-  named by its path ("no known runner"), and a changed test file with
-  nothing else to name gets no line.
+  asked about once more. A test is named once per session, at edit time or
+  with a prompt (**loom-prompt-pack**, above), and not when
+  the call's own command runs it in this checkout as a whole command,
+  with or without options before the path (`runsHere`: `pytest -q -rf
+<path>` runs `pytest <path>`; `pytest -k name <path>` runs a part of
+  it). The line costs no model request.
   A shell command that only reads wrote no file, so it starts no git
   process and asks nothing (`readsOnly` in lib/shell-command.mjs: every
   part of it, across `;`, `&&`, `||`, `|` and line ends, starts a program
@@ -753,8 +795,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   naming them: the tests and the definitions a coverage run measured
   unexecuted. A definition the index links no test to is named beside the
   tests ("the index links no test to") and holds no stop by itself. The
-  reason names a command as the edit-time line does, only for a runner the
-  checkout proves it uses; with LOOM_TEST_GATE=block it names the command
+  reason names every test of the answer, with a command only for a runner
+  the checkout proves it uses and by its path otherwise ("no known
+  runner"); with LOOM_TEST_GATE=block it names the command
   the index gives, since only a run of it passes that stop. With LOOM_TEST_GATE=stop a stop passes, and asks the server nothing, when
   the transcript holds a shell command that starts a test runner and
   finished no earlier than the newest write among the changed code files,
@@ -777,6 +820,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   LOOM_TEST_GATE=off disables both; `advise` is the default spelled out,
   for a session of an install that holds stops; LOOM_TEST_GATE_DEPTH sets
   hops (1-3).
+
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns; the server prices them. Not wired for Codex, whose

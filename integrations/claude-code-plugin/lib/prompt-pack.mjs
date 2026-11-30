@@ -416,6 +416,36 @@ export function renderPack(res, { cap = 3, header } = {}) {
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
+/**
+ * The file a prompt's test line is about, or "": the path of the first
+ * pointer `renderPack` sends whose definition the prompt names, when that
+ * path is Python source outside the tests. A definition is named when the
+ * last segment of its name, four characters or more, is a whole word of the
+ * prompt. A pointer with no definition, or one the prompt does not name, is a
+ * candidate the index ranked and says nothing about which file the prompt is
+ * about; the first named one decides, so a later pointer is not tried.
+ */
+export function checkPointer(res, prompt, { cap = 3 } = {}) {
+  const text = String(prompt || "");
+  const seen = new Set();
+  for (const u of res?.results || []) {
+    const ptr = pointerOf(u);
+    if (!u.path || seen.has(ptr)) continue;
+    seen.add(ptr);
+    const name = String(u.symbol || "")
+      .split(/::|\./)
+      .pop();
+    const word =
+      name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`);
+    if (word && word.test(text)) {
+      const path = String(u.path);
+      return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+    }
+    if (seen.size >= cap) break;
+  }
+  return "";
+}
+
 export function packPayload(text) {
   return {
     hookSpecificOutput: {

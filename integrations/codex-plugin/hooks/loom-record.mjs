@@ -6,7 +6,7 @@
 // reads, so one process runs an event's recording scripts, and the host
 // waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups,
-// the context and the tests line after a tool call, the gates at Stop) run
+// the context and the test line after a tool call, the gates at Stop) run
 // in the hook itself, side by side, and what they answer goes to the host as
 // one answer: what has come when the wait for each is over, so one that is
 // still running then has no answer and the others keep theirs. Of those it
@@ -116,7 +116,7 @@ export const WAITED = {
     { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
     { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
-    // The tests line rides a command that may have written a file. One that only
+    // The test line rides a command that may have written a file. One that only
     // reads wrote none: a file changed out of the hooks' sight waits for the next
     // command that names it and may have written.
     {

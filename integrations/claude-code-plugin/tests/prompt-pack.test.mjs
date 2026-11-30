@@ -11,6 +11,7 @@ import {
   TEST_WORDS,
   accept,
   asksForTests,
+  checkPointer,
   codeLookup,
   issueShaped,
   lookupBody,
@@ -184,6 +185,43 @@ test("renderPack caps and deduplicates one answer without hiding later evidence"
   const changed = structuredClone(reply);
   changed.results[0].signature = "void run(bool strict)";
   assert.match(renderPack(changed).text, /void run\(bool strict\)/);
+});
+
+test("the test line is about the file of the first pointer whose definition the prompt names", () => {
+  const unit = (path, symbol, start_line = 10) => ({ path, start_line, end_line: start_line + 9, symbol });
+  const solver = unit("pkg/solvers/solver.py", "pkg.solvers.solver::solve_all");
+  const file = (results, prompt, options) => checkPointer({ results }, prompt, options);
+  assert.equal(file([solver], "solve_all(x, permute=True) drops a solution"), "pkg/solvers/solver.py");
+  // A method is named by its own name, and a dotted name by its last part.
+  assert.equal(
+    file([unit("pkg/ops.py", "pkg.ops::RenameIndex::describe")], "describe() returns the old name"),
+    "pkg/ops.py",
+  );
+  assert.equal(file([unit("src/parser.py", "Parser.parse_record")], "parse_record loses a prefix"), "src/parser.py");
+  // A pointer with no definition, and a definition the prompt does not name, say nothing.
+  assert.equal(file([unit("pkg/solvers/solver.py", "")], "solve_all drops a solution"), "");
+  assert.equal(file([solver], "the solver drops a solution"), "");
+  // A whole word: not a part of a longer name, and as the definition spells it.
+  assert.equal(file([solver], "resolve_all_pending drops a solution"), "");
+  assert.equal(file([solver], "solve_all_twice drops a solution"), "");
+  assert.equal(file([solver], "Solve_All drops a solution"), "");
+  // A name under four characters is a word of too many prompts.
+  assert.equal(file([unit("pkg/core/add.py", "pkg.core.add::Add")], "Add drops a term"), "");
+  // A test file and a file of another language have no pytest test named after them.
+  assert.equal(file([unit("tests/test_solver.py", "tests.test_solver::test_solve_all")], "test_solve_all fails"), "");
+  assert.equal(file([unit("pkg/solver_test.py", "solve_all")], "solve_all fails"), "");
+  assert.equal(file([unit("src/Solver.cpp", "DB::Solver::solve_all")], "solve_all fails"), "");
+  // The first named pointer decides: an unnamed one before it is passed over, a later one is not tried.
+  const unnamed = unit("pkg/base.py", "pkg.base::Basic", 30);
+  assert.equal(file([unnamed, solver], "solve_all drops a solution"), "pkg/solvers/solver.py");
+  const other = unit("src/fields/Fields.cpp", "DB::CharField");
+  assert.equal(file([other, solver], "CharField and solve_all"), "");
+  // Only the pointers that were sent are read: the cap, with a repeated pointer counted once.
+  assert.equal(file([unnamed, unnamed, solver], "solve_all drops a solution", { cap: 2 }), "pkg/solvers/solver.py");
+  assert.equal(file([unnamed, unit("pkg/b.py", "pkg.b::Other"), solver], "solve_all", { cap: 2 }), "");
+  // A name with characters a pattern reads is matched as text.
+  assert.equal(file([unit("pkg/ops.py", "pkg.ops::a+b$")], "why does a+b$ fail"), "pkg/ops.py");
+  for (const none of [null, {}, { results: [] }]) assert.equal(checkPointer(none, "solve_all"), "");
 });
 
 test("shared qualification skips self-contained tasks while keeping memory and mixed questions", () => {
