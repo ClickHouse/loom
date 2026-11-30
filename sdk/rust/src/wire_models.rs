@@ -1967,6 +1967,14 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("ui.vitals", true, false, &["namespace", "org"], &[]),
 ];
+
+pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
+    "code.repos",
+    "extraction_policy.clear",
+    "extraction_policy.get",
+    "extraction_policy.set",
+    "memory.verify",
+];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ContextBlock {

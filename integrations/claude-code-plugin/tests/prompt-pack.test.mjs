@@ -14,11 +14,13 @@ import {
   codeLookup,
   issueShaped,
   lookupBody,
+  memoryRequested,
   pickHolds,
   renderPack,
   searchBody,
   searchQuery,
   shouldAsk,
+  shouldRecall,
   worthSending,
 } from "../lib/prompt-pack.mjs";
 
@@ -247,6 +249,125 @@ test("the index is asked about the request, not about how to answer it", () => {
     `x <task>${task}`,
     "the first open tag pairs with the nearest close",
   );
+});
+
+test("a prompt that opens as a card of labelled lines is searched by its request field", () => {
+  const report = "Float value formatting in FITS header\n\nA float is written with more digits than it was read with.";
+  const card =
+    "Fix this bug to solve the issue based on ../manual.yaml:\n" +
+    "  instance_id: project__project-1\n" +
+    "  repo: project/project\n" +
+    "  base_commit: a3f4ae6cd24d5ecdf49f213d77b3513dd509a06c\n" +
+    `  problem_statement: ${report}`;
+  const query = "Float value formatting in FITS header A float is written with more digits than it was read with.";
+  assert.equal(searchQuery(report), query);
+  assert.equal(searchQuery(card), query);
+  assert.equal(searchBody({ org: "o", namespace: "n" }, card).query, query, "the request the hook sends");
+  assert.equal(searchQuery(`\n\nrepo: project/project\nIssue: ${report}`), query, "no lead-in line");
+  assert.equal(
+    searchQuery(`repo: project/project\ntask description:\n${report}`),
+    query,
+    "the value starts on the next line",
+  );
+  assert.equal(
+    searchQuery(`repo: project/project\ntask: T-123\nproblem_statement: ${report}`),
+    query,
+    "a request label with a one-word value is a field",
+  );
+  assert.equal(searchQuery(card.replace(/\n/g, "\r\n")), query, "CRLF line ends");
+  // A YAML block marker after the label, and quotes around the whole value, are not request text.
+  for (const [open, close] of [
+    ["|\n    ", ""],
+    [">-\n    ", ""],
+    ['"', '"'],
+    ["'", "'"],
+  ])
+    assert.equal(searchQuery(`repo: project/project\nproblem_statement: ${open}${report}${close}`), query, open);
+  // Quotes that do not enclose the whole value stay: an opening quote that closes early,
+  // and a first and a last word each in quotes of their own.
+  for (const asWritten of [
+    '"No such part" is raised when the merge selector runs',
+    '"No such part" is raised when the selector reads "small"',
+    "'MergeSelector::select' is not called by 'MergeTask::run'",
+  ])
+    assert.equal(searchQuery(`repo: project/project\nissue: ${asWritten}`), asWritten, asWritten);
+  // Inside a quoted value a double quote is escaped and a single quote is doubled.
+  for (const [quoted, inside] of [
+    [
+      '"The selector raises \\"No such part\\" after a restart"',
+      'The selector raises \\"No such part\\" after a restart',
+    ],
+    ["'The selector''s merge skips small parts'", "The selector''s merge skips small parts"],
+  ])
+    assert.equal(searchQuery(`repo: project/project\nissue: ${quoted}`), inside, quoted);
+  // A wrapper block too short to search with leaves the card's request as the search text.
+  const tagged = "The <task>build</task> element of a pipeline file is dropped when it is read back.";
+  assert.equal(searchQuery(`repo: project/project\nissue: ${tagged}`), tagged);
+  // Not a card: one labelled line, a labelled line of prose above the request, a first
+  // line that is no lead-in (a question that ends in a colon or in a dotted name that is
+  // no path, a labelled line, with or without a file name), labelled lines below a
+  // question, no request field, and a request too short to search with.
+  for (const prose of [
+    "Task: why does the merge selector skip small parts?",
+    "Context: the merge selector skips small parts.\nTask: find where it decides and say why.",
+    "Why does this pipeline step not run when I push:\nname: build\nimage: node:20\ntask: compile the frontend and upload artifacts",
+    "Why does this workflow not trigger on Node.js:\nname: build\non: push\ntask: compile the frontend and upload artifacts",
+    "Why does this step not run in ci.yml:\nname: build\non: push\ntask: compile the frontend and upload artifacts",
+    "Context: the selector skips small parts, see config:\nrepo: a/b\nTask: find where it decides",
+    "Context: the selector skips small parts, see config.yaml:\nrepo: a/b\nTask: find where it decides",
+    "why does this job fail on the merge selector?\n\nname: build\ntask: compile the merge selector",
+    "repo: project/project\nbranch: main\nwhere is the merge selector decided?",
+    "repo: project/project\nissue: fix it",
+  ])
+    assert.equal(searchQuery(prose), prose.replace(/\s+/g, " "), prose);
+  // `never run` makes the one sentence of this prompt an instruction, so it comes back as
+  // written; read as a card it would come back as the `task:` value.
+  const neverRun =
+    "Why does this pipeline step never run when I push:\nname: build\nimage: node:20\ntask: compile the frontend and upload artifacts";
+  assert.equal(searchQuery(neverRun), neverRun);
+});
+
+test("a card is asked about, recalled for and looked up as its request field reads", () => {
+  const card = (request) => `Solve the task in ../task.yaml:\n  repo: project/project\n  task: ${request}`;
+  const supplied = card("Use only the provided source. What does the merge selector return?");
+  assert.equal(shouldAsk(supplied), false);
+  assert.equal(codeLookup(supplied), null);
+  for (const asksMemory of [false, true]) assert.equal(shouldRecall(supplied, asksMemory), false);
+  for (const marked of ["|\n    Use only the provided source.", '"Use only the provided source."'])
+    assert.equal(shouldAsk(card(marked)), false, marked);
+  const saved = card("Remember how we name the merge selector settings.");
+  assert.equal(memoryRequested(saved), true);
+  assert.equal(codeLookup(saved), null, "a memory request gets no code pointers");
+  assert.equal(shouldRecall(saved, true), true);
+  assert.deepEqual(codeLookup(card("Where is MergeSelector::select defined?")), {
+    op: "code.symbol",
+    name: "MergeSelector::select",
+    includeBody: false,
+  });
+  const report = card("the merge selector skips small parts after a restart");
+  assert.equal(memoryRequested(report), false);
+  assert.equal(codeLookup(report).op, "code.search");
+  assert.equal(shouldRecall(report, false), true);
+});
+
+test("a long run of labelled lines, colons, dotted words, slashes, quotes or whitespace is matched in linear time", () => {
+  const prompts = [
+    "k: v\n".repeat(20000) + "issue: why does the merge selector skip parts?",
+    "a: ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    " ".repeat(20000) + "repo: project/project\n" + "issue:" + " ".repeat(20000),
+    "repo: " + "x".repeat(20000) + " y\nissue: why does the merge selector skip parts?",
+    "a.b ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "/a.".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "/" + "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "repo: project/project\nissue: |\n" + " ".repeat(20000),
+    'repo: project/project\nissue: "' + '" '.repeat(20000) + "x",
+    'repo: project/project\nissue: "' + "\\".repeat(20001),
+    "repo: project/project\nissue: '" + "''".repeat(20000) + "x",
+  ];
+  const start = performance.now();
+  for (const prompt of prompts) searchQuery(prompt);
+  assert.ok(performance.now() - start < 500, "the card match backtracks over the run");
 });
 
 test("a wrapper tag followed by a long whitespace run and no close tag is matched in linear time", () => {
