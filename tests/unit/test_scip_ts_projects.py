@@ -146,3 +146,26 @@ def test_delta_falls_back_when_any_typescript_path_is_unowned() -> None:
         ["packages/app/tsconfig.build.json", "packages/lib"],
         ["packages/app/src/a.ts"],
     ) == ["packages/app/tsconfig.build.json"]
+
+
+def test_posix_path_keeps_a_hidden_member_directory() -> None:
+    posix_path = _MOD.posix_path
+    assert posix_path(".storybook") == ".storybook"
+    assert posix_path("./.storybook/main.ts") == ".storybook/main.ts"
+    assert posix_path("./packages/app") == "packages/app"
+    assert posix_path("packages\\app\\src\\a.ts") == "packages/app/src/a.ts"
+
+
+def test_hidden_member_is_not_confused_with_an_unhidden_sibling() -> None:
+    project_owns = _MOD.project_owns
+    assert project_owns(".storybook", ".storybook/main.ts")
+    assert not project_owns("storybook", ".storybook/main.ts")
+    assert not project_owns(".storybook", "storybook/main.ts")
+    assert select_projects_for_delta(
+        [".storybook", "storybook"],
+        [".storybook/main.ts"],
+    ) == [".storybook"]
+    assert select_projects_for_delta(
+        [".storybook", "storybook"],
+        ["storybook/src/a.ts"],
+    ) == ["storybook"]

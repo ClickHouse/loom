@@ -1,22 +1,45 @@
 #!/usr/bin/env python3
 """Merge SCIP Index files into one index.
 
-Each input is a complete Index (scip-typescript --output). Documents and
-external symbols are concatenated; metadata is taken from the first non-empty
-input. An all-empty input list, or only empty files, writes a zero-byte
-output so the converter treats it as an empty index.
+Each input is a complete Index (scip-typescript --output). Documents are
+keyed by relative_path so a file emitted by more than one isolated run
+appears once. When --project is given for each input, a document is taken
+from the member that owns it (the longest matching project scope); that
+drops copies a dependent emitted by following TypeScript project
+references. Metadata is taken from the first non-empty input. External
+symbols are concatenated. An all-empty input list, or only empty files,
+writes a zero-byte output so the converter treats it as an empty index.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import sys
 from pathlib import Path
+from typing import Any
 
-_VENDOR = Path(__file__).resolve().parent / "vendor"
+_HARNESS = Path(__file__).resolve().parent
+_VENDOR = _HARNESS / "vendor"
 
 
-def _ensure_scip_pb2():
+def _load_ts_projects() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "scip_ts_projects", _HARNESS / "scip_ts_projects.py"
+    )
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load {_HARNESS / 'scip_ts_projects.py'}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_ts_projects = _load_ts_projects()
+project_owns = _ts_projects.project_owns
+project_scope = _ts_projects.project_scope
+
+
+def _ensure_scip_pb2() -> Any:
     if str(_VENDOR) not in sys.path:
         sys.path.insert(0, str(_VENDOR))
     try:
@@ -28,11 +51,21 @@ def _ensure_scip_pb2():
     return scip_pb2
 
 
-def merge_indexes(paths: list[Path], output: Path) -> None:
+def _preferred_owner(projects: list[str], relpath: str) -> str | None:
+    owners = [project for project in projects if project_owns(project, relpath)]
+    if not owners:
+        return None
+    return max(owners, key=lambda project: (len(project_scope(project)), len(project)))
+
+
+def merge_indexes(paths: list[Path], output: Path, projects: list[str] | None = None) -> None:
+    if projects is not None and len(projects) != len(paths):
+        raise SystemExit("--project count must match the number of indexes")
     scip_pb2 = _ensure_scip_pb2()
     merged = scip_pb2.Index()
+    documents: dict[str, object] = {}
     has_payload = False
-    for path in paths:
+    for i, path in enumerate(paths):
         data = path.read_bytes() if path.is_file() else b""
         if not data:
             continue
@@ -40,21 +73,40 @@ def merge_indexes(paths: list[Path], output: Path) -> None:
         idx.ParseFromString(data)
         if not has_payload and idx.HasField("metadata"):
             merged.metadata.CopyFrom(idx.metadata)
-        merged.documents.extend(idx.documents)
+        project = projects[i] if projects is not None else None
+        for doc in idx.documents:
+            rel = doc.relative_path
+            if projects is not None and project is not None:
+                owner = _preferred_owner(projects, rel)
+                if owner is not None and owner != project:
+                    continue
+            copied = scip_pb2.Document()
+            copied.CopyFrom(doc)
+            documents[rel] = copied
         merged.external_symbols.extend(idx.external_symbols)
         has_payload = True
     if not has_payload:
         output.write_bytes(b"")
         return
+    for doc in documents.values():
+        merged.documents.append(doc)
     output.write_bytes(merged.SerializeToString())
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        help="member path for the corresponding index (same order); "
+        "documents are kept from the owning member",
+    )
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
-    merge_indexes(args.indexes, args.output)
+    projects = args.project or None
+    merge_indexes(args.indexes, args.output, projects)
     return 0
 
 

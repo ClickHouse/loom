@@ -11,13 +11,15 @@ _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 
 
-def _index_with_docs(relative_paths: list[str]) -> bytes:
+def _index_with_docs(relative_paths: list[str], texts: list[str] | None = None) -> bytes:
     scip_pb2 = _MOD._ensure_scip_pb2()
     idx = scip_pb2.Index()
     idx.metadata.project_root = "file:///repo"
-    for path in relative_paths:
+    for i, path in enumerate(relative_paths):
         doc = idx.documents.add()
         doc.relative_path = path
+        if texts is not None:
+            doc.text = texts[i]
     return idx.SerializeToString()
 
 
@@ -46,3 +48,70 @@ def test_merge_of_only_empty_files_is_zero_bytes(tmp_path: Path) -> None:
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([empty], out)
     assert out.read_bytes() == b""
+
+
+def test_merge_drops_referenced_documents_in_favor_of_the_owner(tmp_path: Path) -> None:
+    dependent = tmp_path / "app.scip"
+    owner = tmp_path / "lib.scip"
+    # An isolated run on app still follows the reference into lib.
+    dependent.write_bytes(
+        _index_with_docs(
+            ["packages/app/src/a.ts", "packages/lib/src/b.ts"],
+            ["from-app", "from-app-ref"],
+        )
+    )
+    owner.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["from-lib"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [dependent, owner],
+        out,
+        projects=["packages/app", "packages/lib"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {
+        "packages/app/src/a.ts": "from-app",
+        "packages/lib/src/b.ts": "from-lib",
+    }
+
+
+def test_merge_without_projects_keeps_the_last_copy_of_a_path(tmp_path: Path) -> None:
+    first = tmp_path / "first.scip"
+    second = tmp_path / "second.scip"
+    first.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["first"]))
+    second.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["second"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([first, second], out)
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == ["packages/lib/src/b.ts"]
+    assert merged.documents[0].text == "second"
+
+
+def test_merge_prefers_the_longest_project_scope(tmp_path: Path) -> None:
+    app = tmp_path / "app.scip"
+    widget = tmp_path / "widget.scip"
+    app.write_bytes(
+        _index_with_docs(
+            ["packages/app/src/a.ts", "packages/app/widget/src/w.ts"],
+            ["app", "from-app"],
+        )
+    )
+    widget.write_bytes(_index_with_docs(["packages/app/widget/src/w.ts"], ["from-widget"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [app, widget],
+        out,
+        projects=["packages/app", "packages/app/widget"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {
+        "packages/app/src/a.ts": "app",
+        "packages/app/widget/src/w.ts": "from-widget",
+    }

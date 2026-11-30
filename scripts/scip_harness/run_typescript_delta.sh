@@ -164,11 +164,14 @@ JSONEOF
     parts+=("$part")
     i=$((i + 1))
   done
-  if [[ ${#parts[@]} -eq 1 ]]; then
-    mv "${parts[0]}" "$WORK/index.scip"
-  else
-    "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" "${parts[@]}"
-  fi
+  # Always merge so a single member that followed project references
+  # also drops documents it does not own.
+  local merge_args=() t
+  for t in "${targets[@]}"; do
+    merge_args+=(--project "$t")
+  done
+  "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+    "${merge_args[@]}" "${parts[@]}"
 }
 
 cd "$CHECKOUT"

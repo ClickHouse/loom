@@ -185,7 +185,11 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
 
 
 def posix_path(path: str) -> str:
-    return path.replace("\\", "/").lstrip("./")
+    """Normalize slashes and a `./` prefix; keep a leading hidden-directory dot."""
+    path = path.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 def project_scope(project: str) -> str:
