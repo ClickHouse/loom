@@ -18,15 +18,9 @@ crates.io installation. The SDK source supports Rust 1.85+, but resolved
 dependencies can require a newer toolchain. The library leaves dependency locking
 to the application; commit your application's `Cargo.lock`.
 
-The published `0.1.1` crate does not enable HTTP/2 by default. Its async and
-blocking clients do not have `request` or `request_json`. For `0.1.1`, see the
-[async API reference](https://docs.rs/clickhouse-loom/0.1.1/clickhouse_loom/) or the
-[source for the optional blocking client](https://docs.rs/crate/clickhouse-loom/0.1.1/source/src/blocking.rs).
-
-The SDK in this repository offers both direct route methods and negotiates
-HTTP/2 over ALPN for HTTPS connections, with a fallback to HTTP/1.1. Plain HTTP
-uses HTTP/1.1. To use these features, follow the
-[source installation instructions](https://github.com/ClickHouse/loom/tree/main/sdk/rust#install).
+The `0.1.2` crate provides `request` and `request_json` in both clients.
+HTTPS connections negotiate HTTP/2 over ALPN, with a fallback to HTTP/1.1.
+Plain HTTP uses HTTP/1.1.
 The SDK has its own version in the
 [crate manifest](https://github.com/ClickHouse/loom/blob/main/sdk/rust/Cargo.toml).
 See the [operation reference](operations.md) for the server's current contracts.

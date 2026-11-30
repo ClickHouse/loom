@@ -48,7 +48,7 @@ Readers are maintainers who skim dozens of PRs, issues and comments a day. A tex
 - Keep the subscriber announcement short: version and benefit, selected outcomes, required actions and known limits, then links to the full release, relevant docs and roadmap. Link a demo when one exists.
 - Separate shipped capabilities from planned roadmap work. Support availability and verification claims with this version's publication and check results; an earlier successful release proves nothing about the next one.
 
-Use [loom-release](../loom-release/SKILL.md#5a-publish-the-reviewed-summary-and-announcement) for carrying approved notes into the release page and publishing to the ongoing announcement discussion. Writing or reviewing text grants no permission to post it.
+Use [loom-release](../loom-release/SKILL.md#verify-the-release) for carrying approved notes into the release page and publishing to the ongoing announcement discussion. Writing or reviewing text grants no permission to post it.
 
 ## Examples
 

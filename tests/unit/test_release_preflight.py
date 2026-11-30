@@ -420,14 +420,14 @@ def test_a_run_on_a_published_tag_builds_and_tags_no_image() -> None:
     assert "needs.preflight.outputs.images_published != 'true'" in jobs["docker-tag"]["if"]
 
 
-@pytest.mark.parametrize("name", ["pypi", "npm", "mcp-registry"])
+@pytest.mark.parametrize("name", ["pypi", "npm", "mcp-registry", "crates-io"])
 def test_the_registries_publish_after_a_release_that_skipped_its_image_jobs(name: str) -> None:
     """An implicit success() reads every job upstream: on a dispatch on a
     published tag the skipped docker jobs would skip every registry publish."""
     job = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"][name]
     condition = job["if"]
-    assert condition.startswith("${{ !cancelled() && needs.github-release.result == 'success' && ")
-    assert "github.event_name == 'workflow_dispatch'" in condition
+    assert condition.startswith("${{ !cancelled() && needs.release-check.result == 'success'")
+    assert "github.event_name" not in condition
 
 
 def test_the_workflow_images_are_the_docker_matrix_images() -> None:
@@ -441,7 +441,7 @@ def test_only_the_signing_jobs_and_the_registries_get_an_oidc_token() -> None:
     assert "id-token" not in workflow["permissions"]
     jobs = workflow["jobs"]
     oidc = [name for name, job in jobs.items() if "id-token" in job.get("permissions", {})]
-    assert set(oidc) == {"sign", "sign-files", "pypi", "npm", "mcp-registry"}
+    assert set(oidc) == {"sign", "sign-files", "pypi", "npm", "mcp-registry", "crates-io"}
 
 
 def test_npm_publishes_only_through_its_trusted_publisher() -> None:

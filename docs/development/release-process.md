@@ -31,8 +31,8 @@ Two plugin pull requests that bump to the same number merge without a conflict, 
 
 ## Branches and tags
 
-Every release uses `prep/release-X.Y.Z` for its preparation pull request. Keep all three version
-components in the branch name. The pull request's base depends on the release:
+Use `prep/release-X.Y.Z` for the preparation pull request unless the release owner specifies a
+branch name. Keep all three version components in the branch name. The pull request's base depends on the release:
 
 | Purpose                            | Branch or tag           | Starts from                                                        | Pull request base                                     |
 | ---------------------------------- | ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
@@ -55,7 +55,7 @@ published tags fixed. Select backports according to the [supported release lines
 
 The run that creates the GitHub Release generates its notes from the commits since the previous final
 release's tag (`prepare.py previous`), so a final on its candidate's commit lists them too;
-a re-run or the later registry dispatch keeps them as they are. What commits cannot say goes in a
+a re-run keeps the published notes. What commits cannot say goes in a
 "Release notes" section of the release pull request's description, so it is reviewed before the tag:
 the pull requests' changelog entries, grouped by their changelog category (pull requests in a
 category that needs no entry are left out), then operator steps (new settings, backfills, table
@@ -107,32 +107,21 @@ pull request the tag ships.
    pull request raises `MIN_SERVER_VERSION` in
    `integrations/claude-code-plugin/lib/server-version.mjs` to this version, syncs it into the
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
-3. After the release pull request merges, tag its merge commit and push the tag. To soak a
-   release candidate first, tag `vX.Y.Z-rc.1` there instead, and the final later on the
-   highest-numbered candidate's commit (below):
+3. After the release pull request merges, push one tag. For an urgent release, push the final tag
+   directly once the checks pass. For a candidate soak, push `vX.Y.Z-rc.1` first and publish the
+   final on the highest candidate's commit after the soak.
 
    ```bash
    git tag vX.Y.Z <merge commit>
    git push origin vX.Y.Z
    ```
 
-4. The tag push runs `.github/workflows/release.yml` (below), publishes the server and
-   extractor images, and only then creates the GitHub Release, then checks the published installer
-   from outside (`release-check`). Read that run before step 5.
-5. To publish the SDKs and the MCP Registry listing, run the same workflow manually on the tag:
-
-   ```bash
-   gh workflow run release.yml --ref vX.Y.Z
-   ```
-
-   Once that run's `pypi` and `npm` jobs pass, check the SDKs as a user installs them, with the
-   upgrade from the previous release:
-   `gh workflow run release-check.yml -f version=X.Y.Z -f previous_version=<previous X.Y.Z>`.
-   `previous_version` must be a published release earlier than `version` that carries
-   `install.sh` and `loom-stack.tar.gz`; leave it out when there is none.
-
-6. Paste the release notes made at the final tag's commit ([release notes](#release-notes)) into
-   the GitHub Release, above the generated notes.
+4. Follow the tag run. It publishes both images and the signed GitHub Release with the notes
+   from the merged release pull request. After the outside installer and signature checks
+   pass, the same run publishes PyPI, npm, crates.io and the MCP Registry. Approve pending
+   deployments under the configured environments and watch the SDK install checks finish.
+   The crate uses the independent version in `sdk/rust/Cargo.toml`. Change that version in
+   the release pull request when the source has changed since the last published crate.
 
 A release candidate is a `vX.Y.Z-rc.N` tag, and makes a GitHub pre-release; the release refuses any
 other prerelease tag. The first candidate goes on the release pull request's merge commit, whose
@@ -142,8 +131,8 @@ commit after the soak. The final's bundle keeps the ClickHouse release of the hi
 candidate on that commit with a published bundle; its images are built again from the same
 commit, uncached, so an OS package may be newer than in the soaked image. A run of a
 candidate tag after its final is refused. One on the final's commit is told to run the final. One
-numbered below the highest-numbered candidate on the final's commit, such as an older candidate
-dispatched to publish its SDKs, has nothing to run, and its tag stays. Any other is a stray: it
+numbered below the highest-numbered candidate on the final's commit has nothing to run, and its
+tag stays. Any other is a stray: it
 also fails the final's later runs until it is deleted. The chart's `appVersion` names `X.Y.Z` too,
 so a soak on Kubernetes sets `image.tag` and `extractor.image.tag` to `X.Y.Z-rc.N`.
 
@@ -178,16 +167,17 @@ A release publishes public packages, and a registry version can never be reused,
 refuses a release from a private repository. The `preflight` job checks what only an owner can grant,
 in seconds, before any build, and names the fix for each one it finds missing:
 
-| Prerequisite                                                                     | Checked by                                           |
-| -------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| The repository is public                                                         | `preflight`                                          |
-| `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access | `preflight` (an upload session it opens and cancels) |
-| Both packages are public, since an install pulls without signing in              | `preflight` (an anonymous pull token)                |
-| A `pypi` environment and a PyPI trusted publisher for `release.yml`              | the `pypi` job                                       |
-| An `npm` environment and an npm trusted publisher for `release.yml`              | the `npm` job                                        |
-| An `mcp-registry` environment with the same protection rules as `pypi` and `npm` | the `mcp-registry` job                               |
-| The repository's artifact retention is at least 30 days (Settings > Actions)     | nothing                                              |
-| `release/**` branches protected like `main` (required checks, no direct pushes)  | nothing                                              |
+| Prerequisite                                                                                                                                                                                                      | Checked by                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| The repository is public                                                                                                                                                                                          | `preflight`                                          |
+| `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access                                                                                                                                  | `preflight` (an upload session it opens and cancels) |
+| Both packages are public, since an install pulls without signing in                                                                                                                                               | `preflight` (an anonymous pull token)                |
+| A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                                                                               | the `pypi` job                                       |
+| An `npm` environment and an npm trusted publisher for `release.yml`                                                                                                                                               | the `npm` job                                        |
+| A `crates-io` environment with the same protection rules as `pypi` and `npm`, and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
+| An `mcp-registry` environment with the same protection rules as `pypi` and `npm`                                                                                                                                  | the `mcp-registry` job                               |
+| The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                                                                      | nothing                                              |
+| `release/**` branches protected like `main` (required checks, no direct pushes)                                                                                                                                   | nothing                                              |
 
 Only a push creates a ghcr.io package, and it creates it private. For an image no release has pushed
 yet, `preflight` warns instead of failing, and that run's `docker-smoke` jobs fail to pull it: set
@@ -294,7 +284,7 @@ there costs a candidate number, not a final version.
    (a kept one stays as it is, since replacing an asset deletes it first). A dispatch builds the
    files again, and `github-release` replaces them, so until its own `sign-files` and
    `attach-signatures` finish, the tag run's Sigstore bundles do not verify the replaced files;
-10. `release-check` (on a tag push) runs `.github/workflows/release-check.yml` against what
+10. `release-check` runs `.github/workflows/release-check.yml` against what
     was just published, signed in to nothing: the one-liner from github.com in the same clean
     containers, pulling both images anonymously, and verifies the signatures of both images and
     of every release file, which must come from `release.yml` on that tag, as a user does
@@ -306,17 +296,18 @@ there costs a candidate number, not a final version.
 The server and extractor images are published before the GitHub Release, so an installer
 shown on the release page never points at a missing image.
 
-**On manual dispatch** (`workflow_dispatch` on a tag ref), the same jobs run except
-`release-check`, building no image when the images are already published (below). `build` also
-runs the TypeScript SDK's `npm run check` (lint, types, version, README examples, tests).
-The three workflow publish jobs and the separate Rust SDK publication are:
+After `release-check` verifies the signed files and rehearses a clean install and upgrade,
+the same tag run publishes:
 
-| Publisher      | Publishes                                                        | How                                                                                                                                                                                                                                   |
-| -------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` (the Python SDK only) to PyPI                  | the verified wheel and sdist; trusted publishing (OIDC); files PyPI already has are skipped                                                                                                                                           |
-| `npm`          | `@clickhouse/loom` to npm with provenance                        | the verified tarball; a published version is skipped; `latest` only for the highest final, a prerelease to `next`, a patch to an older line to `release-X.Y`; trusted publishing (OIDC)                                               |
-| `mcp-registry` | `server.json` to the MCP Registry as `io.github.ClickHouse/loom` | the committed file, whose version the `version` job checks against the tag; GitHub OIDC login with a pinned `mcp-publisher`; a listed version and a prerelease are skipped; `preflight` refuses a private repository before any build |
-| Crate owner    | `clickhouse-loom` (Rust SDK) to crates.io                        | independent version in `sdk/rust/Cargo.toml`; CI verifies the crate; the owner publishes with Cargo after a successful dry run, separately from `release.yml`                                                                         |
+| Publisher      | Publishes                         | How                                                                                                                                                               |
+| -------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pypi`         | `clickhouse-loom` to PyPI         | Publishes the verified wheel and sdist with OIDC. Skips files already accepted.                                                                                   |
+| `npm`          | `@clickhouse/loom` to npm         | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch. |
+| `crates-io`    | `clickhouse-loom` to crates.io    | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.  |
+| `mcp-registry` | `server.json` to the MCP Registry | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                           |
+
+The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
+runs the same workflow for recovery.
 
 The images are already published by the tag run: a dispatch on a tag whose images carry the
 version builds and tags none (`scripts/release/published_images.sh`), smoke-tests the published
@@ -333,11 +324,6 @@ signature](#a-failed-tag-or-signature) recovers.
 **Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes.
 
 **Why the server is not on PyPI.** The server is deployed against ClickHouse, not imported as a library; it ships as the image. The root `pyproject.toml` is marked `Private :: Do Not Upload`, and PyPI carries only the SDK. The `pypi` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
-
-**Why SDK publishing is manual.** A registry publish cannot be undone: PyPI never accepts
-a version twice. Publishing SDKs only on dispatch lets the release files be checked first.
-The server image is automatic because it is a prerequisite of the GitHub Release's
-installer, and creating the signed release tag is its review gate.
 
 ### A failed tag or signature
 
@@ -424,9 +410,8 @@ A run that stopped in `clickhouse` published nothing.
   - or dispatch the final with `-f allow_clickhouse_downgrade=true` and accept the downgrade for
     that patch's installs.
 
-Each dispatch above also runs the `pypi` and `npm` jobs, so a dispatched candidate publishes its
-SDKs once their environments are approved; decline those approvals to publish only the images and
-the GitHub Release.
+A recovery dispatch reaches the same registry jobs after the outside checks pass. GitHub
+environment approvals govern each registry upload.
 
 ## Installing from a GitHub Release
 
@@ -450,9 +435,9 @@ Agents and people find Loom through these listings. Each reads files in this rep
 
 | Listing                                        | Reads                                                                                                                                                                                | How it updates                                                                                                                                                                                                                               |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP Registry, and the directories that copy it | `server.json`: its metadata and a remote at `https://{loom_host}/mcp` with an optional secret `Authorization` header                                                                 | the `mcp-registry` job on each dispatched final release                                                                                                                                                                                      |
-| PyPI page of `clickhouse-loom`                 | the `[project]` metadata of `sdk/python/pyproject.toml`, and `sdk/python/README.md` as the page body                                                                                 | the `pypi` job on each dispatched release; the page shows the highest final version, or the highest candidate before the first final                                                                                                         |
-| npm page of `@clickhouse/loom`                 | the metadata of `sdk/typescript/package.json`, and `sdk/typescript/README.md` as the page body                                                                                       | the `npm` job on each dispatched release; the page shows the version tagged `latest`, which the job sets only for the highest final                                                                                                          |
+| MCP Registry, and the directories that copy it | `server.json`: its metadata and a remote at `https://{loom_host}/mcp` with an optional secret `Authorization` header                                                                 | the `mcp-registry` job on each final release                                                                                                                                                                                                 |
+| PyPI page of `clickhouse-loom`                 | the `[project]` metadata of `sdk/python/pyproject.toml`, and `sdk/python/README.md` as the page body                                                                                 | the `pypi` job on each release; the page shows the highest final version, or the highest candidate before the first final                                                                                                                    |
+| npm page of `@clickhouse/loom`                 | the metadata of `sdk/typescript/package.json`, and `sdk/typescript/README.md` as the page body                                                                                       | the `npm` job on each release; the page shows the version tagged `latest`, which the job sets only for the highest final                                                                                                                     |
 | Claude plugin directory                        | `integrations/claude-code-plugin/.claude-plugin/plugin.json` (`displayName`, `description`, `keywords`, `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl`) and the README | submitted once in the developer portal; later versions are picked up from the tracked branch. The icon is read only on the first submission                                                                                                  |
 | Claude Code plugin suggestions                 | the `relevance` block of the `loom` entry in `.claude-plugin/marketplace.json`: the `loom` command, Loom's config files, an SDK dependency in a manifest                             | read from the marketplace on the default branch; shown only where an administrator allowlists the marketplace (`pluginSuggestionMarketplaces`)                                                                                               |
 | Cursor Marketplace                             | `.cursor-plugin/plugin.json` (`displayName`, `description`, `keywords`, `logo`, `variables`), `.cursor-plugin/marketplace.json`                                                      | not submitted; a submission at cursor.com/marketplace/publish is reviewed by hand, and so is each update                                                                                                                                     |
@@ -461,7 +446,7 @@ Agents and people find Loom through these listings. Each reads files in this rep
 | Docs index for coding agents                   | `context7.json`                                                                                                                                                                      | refreshed from the default branch after the repository is added once                                                                                                                                                                         |
 | Agent Skills index                             | the root `skills/` and the Claude Code plugin's skills; the contributor skills are marked internal in their frontmatter and are not offered                                          | ranked by `npx skills add ClickHouse/loom` installs; nothing to submit                                                                                                                                                                       |
 
-The `mcp-registry` job runs in the `mcp-registry` environment. Give it the same protection rules as `pypi` and `npm` before the first dispatch: GitHub creates a missing environment with none. Its login needs no secret.
+The `mcp-registry` job runs in the `mcp-registry` environment. Give it the same protection rules as `pypi` and `npm` before the first release. Set the same protections on `crates-io` before registering its trusted publisher. GitHub creates a missing environment without protection rules.
 
 After changing the Claude manifest or the marketplace entry, and before pushing, run `claude plugin validate integrations/claude-code-plugin --profile directory --strict` for the plugin and `claude plugin validate .` for the marketplace: they run the directory's structural checks, and the plugin's must pass with no warning.
 

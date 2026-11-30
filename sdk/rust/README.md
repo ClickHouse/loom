@@ -46,7 +46,7 @@ toolchain.
 application's dependencies. The crate name is `clickhouse-loom`; Rust imports it
 as `clickhouse_loom`.
 
-The repository build uses reqwest with Rustls and HTTP/2. It also depends on
+The crate uses reqwest with Rustls and HTTP/2. It also depends on
 serde, serde_json, Tokio, rand, uuid, httpdate, log and derive_more.
 
 ## Use
@@ -266,9 +266,7 @@ when recall credit was not disclosed. An omitted risk label is empty in
 `SearchHit.governed` and `SearchResponse.term_leg`; `retrieval_risk` describes the
 other hits.
 
-The typed error methods and the retry behavior below apply to the SDK installed
-from this checkout. The published `0.1.1` crate exposes the raw `ApiError`
-fields, including `category` and `retryable`.
+The typed error methods and retry behavior below are available in `0.1.2`.
 
 ```rust
 use clickhouse_loom::Error;

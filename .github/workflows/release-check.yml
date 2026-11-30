@@ -4,10 +4,9 @@ name: release-check
 # nothing: the one-line installer from github.com in clean Debian, Ubuntu and
 # Alpine containers on amd64 and arm64 (install, round trip, re-run, a refused
 # downgrade, an upgrade from the previous release), the signatures of both
-# images and of every release file, and the SDKs from PyPI and npm. The release
-# workflow calls it after publishing, with neither the upgrade nor the SDKs
-# (they publish later, from the registry dispatch); a maintainer dispatches it
-# for any release, with `previous_version` and `sdks`
+# images and of every release file, and the SDKs from PyPI, npm and crates.io.
+# The release workflow calls it before and after SDK publication.
+# A maintainer can dispatch it to recheck a published release
 # (docs/development/release-process.md).
 
 on:
@@ -19,9 +18,15 @@ on:
       previous_version:
         type: string
         default: ""
+      installer:
+        type: boolean
+        default: true
       sdks:
         type: boolean
         default: false
+      rust_sdk_version:
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       version:
@@ -31,22 +36,31 @@ on:
         description: A published release earlier than version, with install.sh and loom-stack.tar.gz, to upgrade from (X.Y.Z or X.Y.Z-rc.N), or empty for none
         required: false
         default: ""
+      installer:
+        description: Check the installer and release signatures
+        type: boolean
+        default: true
       sdks:
-        description: Also install the SDKs from PyPI and npm (after the registry dispatch)
+        description: Also install the SDKs from PyPI and npm after publication
         type: boolean
         required: false
         default: true
+      rust_sdk_version:
+        description: The published Rust SDK version to install, or empty to skip
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.version }}-${{ inputs.previous_version }}-${{ inputs.sdks }}
+  group: ${{ github.workflow }}-${{ inputs.version }}-${{ inputs.previous_version }}-${{ inputs.installer }}-${{ inputs.sdks }}-${{ inputs.rust_sdk_version }}
   cancel-in-progress: false
 
 jobs:
   installer:
     name: One-line installer (${{ matrix.arch }})
+    if: inputs.installer
     strategy:
       fail-fast: false
       matrix:
@@ -85,6 +99,7 @@ jobs:
 
   signatures:
     name: Image and release file signatures
+    if: inputs.installer
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -106,6 +121,22 @@ jobs:
         run: |
           bash scripts/release/download_release_files.sh "$VERSION" "$RUNNER_TEMP/files"
           bash scripts/release/verify_release_files.sh "$VERSION" "$RUNNER_TEMP/files"
+
+  sdk-rust:
+    name: Rust SDK from crates.io
+    if: inputs.rust_sdk_version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install the Rust SDK in a clean project
+        env:
+          CRATE_VERSION: ${{ inputs.rust_sdk_version }}
+        run: |
+          project=$(mktemp -d)
+          cargo init --vcs none --name sdk_smoke "$project"
+          cd "$project"
+          cargo add --registry crates-io --features blocking "clickhouse-loom@=$CRATE_VERSION"
+          cargo check --locked
 
   sdks:
     name: SDKs from PyPI and npm

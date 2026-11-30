@@ -3,12 +3,12 @@ name: loom-memory
 description: "Loom memory, not code. Use before writing to Loom, when the user states, decides or corrects a fact to keep, and to review what to save when a task ends. NOT for duplicate or bisect checks."
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # loom-memory — write facts a future session can trust
 
-Loom version of this copy: 1.3.0
+Loom version of this copy: 1.4.0
 
 When a call this file names is refused as unknown or answers `ignored_args`,
 or the user asks whether this skill is current, read the server's `version`

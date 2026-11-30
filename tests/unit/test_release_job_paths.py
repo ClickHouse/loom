@@ -3,7 +3,7 @@
 A small evaluator for the expressions the release workflow uses, with GitHub's
 rule that an `if` naming no status function also needs every job upstream to
 have succeeded (an implicit `success()`), run over the paths a release takes:
-the tag push, the registry dispatch on the published tag, a dry run, and a
+the tag push, recovery on the published tag, a dry run, and a
 failed build. Only a published release runs the tag paths for real, so this is
 where they are checked before one."""
 
@@ -89,33 +89,36 @@ def run(
     return {name for name, state in result.items() if state != "skipped"}
 
 
-BUILD = {"version", "preflight", "clickhouse", "build", "verify"}
-REGISTRIES = {"pypi", "npm", "mcp-registry"}
+BUILD = {"version", "preflight", "clickhouse", "build", "verify", "rust-package"}
+REGISTRIES = {"pypi", "npm", "mcp-registry", "crates-io"}
 RELEASE = {"github-release", "sign-files", "attach-signatures"}
+OUTSIDE = {"release-check", "sdk-check"}
+PUBLISH = RELEASE | REGISTRIES | OUTSIDE
 
 
-def test_a_tag_push_builds_tags_smokes_and_releases() -> None:
+def test_a_tag_push_builds_tags_and_publishes_to_every_registry() -> None:
     ran = run(event="push", dry_run=None, published=False)
-    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | RELEASE | {
-        "release-check"
-    }
+    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH
 
 
-def test_the_registry_dispatch_on_the_published_tag_reaches_every_registry() -> None:
+def test_recovery_on_the_published_tag_reaches_every_registry() -> None:
     """No image is built, tagged or signed again: their signatures are verified,
     and the registries still publish."""
     ran = run(event="workflow_dispatch", dry_run=False, published=True)
-    assert ran == BUILD | {"sign", "docker-smoke"} | RELEASE | REGISTRIES
+    assert ran == BUILD | {"sign", "docker-smoke"} | PUBLISH
 
 
 def test_a_dispatch_on_a_tag_whose_images_are_not_out_builds_them_and_publishes() -> None:
     ran = run(event="workflow_dispatch", dry_run=False, published=False)
-    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | RELEASE | REGISTRIES
+    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH
 
 
-def test_a_prerelease_dispatch_skips_only_the_mcp_registry_listing() -> None:
-    ran = run(event="workflow_dispatch", dry_run=False, published=True, prerelease=True)
-    assert ran == BUILD | {"sign", "docker-smoke"} | RELEASE | {"pypi", "npm"}
+def test_a_prerelease_tag_skips_the_mcp_listing_and_the_stable_crate() -> None:
+    ran = run(event="push", dry_run=None, published=False, prerelease=True)
+    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | RELEASE | OUTSIDE | {
+        "pypi",
+        "npm",
+    }
 
 
 def test_a_dry_run_builds_and_smokes_and_publishes_nothing() -> None:
@@ -125,26 +128,27 @@ def test_a_dry_run_builds_and_smokes_and_publishes_nothing() -> None:
 
 @pytest.mark.parametrize(("event", "dry_run"), [("push", None), ("workflow_dispatch", False)])
 @pytest.mark.parametrize(
-    "failed", ["docker", "docker-tag", "sign", "docker-smoke", "verify", "preflight"]
+    "failed",
+    ["docker", "docker-tag", "sign", "docker-smoke", "verify", "rust-package", "preflight"],
 )
 def test_a_failure_before_the_release_publishes_nothing(
     failed: str, event: str, dry_run: bool | None
 ) -> None:
     ran = run(event=event, dry_run=dry_run, published=False, fail=frozenset({failed}))
-    assert not ran & (RELEASE | {"release-check"} | REGISTRIES)
+    assert not ran & PUBLISH
 
 
 @pytest.mark.parametrize("failed", ["verify", "clickhouse", "preflight"])
 def test_a_failure_on_the_published_tag_smokes_and_publishes_nothing(failed: str) -> None:
     ran = run(event="workflow_dispatch", dry_run=False, published=True, fail=frozenset({failed}))
-    assert not ran & ({"docker-smoke"} | RELEASE | {"release-check"} | REGISTRIES)
+    assert not ran & ({"docker-smoke"} | PUBLISH)
 
 
 def test_a_tag_push_whose_images_are_published_builds_and_tags_none() -> None:
     """A re-run of every job, or the tag pushed again at the same commit: what is
     out is verified, not signed."""
     ran = run(event="push", dry_run=None, published=True)
-    assert ran == BUILD | {"sign", "docker-smoke"} | RELEASE | {"release-check"}
+    assert ran == BUILD | {"sign", "docker-smoke"} | PUBLISH
 
 
 @pytest.mark.parametrize(("event", "dry_run"), [("push", None), ("workflow_dispatch", False)])
@@ -153,7 +157,7 @@ def test_a_failed_smoke_or_signature_on_the_published_tag_publishes_nothing(
     failed: str, event: str, dry_run: bool | None
 ) -> None:
     ran = run(event=event, dry_run=dry_run, published=True, fail=frozenset({failed}))
-    assert not ran & (RELEASE | {"release-check"} | REGISTRIES)
+    assert not ran & PUBLISH
 
 
 def test_a_dry_run_whose_build_fails_smokes_nothing() -> None:
@@ -165,10 +169,21 @@ def test_a_failed_release_step_signs_and_publishes_nothing() -> None:
     ran = run(
         event="workflow_dispatch", dry_run=False, published=True, fail=frozenset({"github-release"})
     )
-    assert not ran & ((RELEASE - {"github-release"}) | {"release-check"} | REGISTRIES)
+    assert not ran & (PUBLISH - {"github-release"})
 
 
 @pytest.mark.parametrize("failed", ["sign-files", "attach-signatures"])
 def test_a_failed_file_signature_attaches_nothing_and_skips_the_release_check(failed: str) -> None:
     ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
-    assert not ran & ({"attach-signatures", "release-check"} - {failed})
+    assert not ran & (({"attach-signatures"} | OUTSIDE | REGISTRIES) - {failed})
+
+
+def test_a_failed_outside_check_blocks_registry_publication() -> None:
+    ran = run(event="push", dry_run=None, published=False, fail=frozenset({"release-check"}))
+    assert not ran & (REGISTRIES | {"sdk-check"})
+
+
+@pytest.mark.parametrize("failed", ["pypi", "npm", "crates-io"])
+def test_a_failed_sdk_publish_blocks_the_outside_sdk_check(failed: str) -> None:
+    ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
+    assert "sdk-check" not in ran
