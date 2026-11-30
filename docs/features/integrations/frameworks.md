@@ -564,8 +564,9 @@ and acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memori
 the latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2
 tools, the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the
 model writes memories with `loom_remember`. Install with
-`pip install 'clickhouse-loom[ag2]==1.3.0'` (`ag2` 1.3.x). This uses the `ag2` API;
-for an existing `autogen` agent, use the [AutoGen](#autogen) integration.
+`pip install 'clickhouse-loom[ag2]==1.3.0'` (`ag2` 1.3.x). This uses the `ag2` API.
+Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither
+adapter supports the legacy `autogen` API.
 
 In this example, `config` is the application's AG2 model configuration and
 `protection` is its `SessionProtection` instance for this conversation.
