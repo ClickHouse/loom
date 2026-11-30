@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   rust-api:
+    name: Check Rust SDK API compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:

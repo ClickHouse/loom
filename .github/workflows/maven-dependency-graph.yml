@@ -15,10 +15,11 @@ on:
     - cron: "36 5 * * 2"
 
 permissions:
-  contents: read
+  contents: read # Verification checks out the repository.
 
 jobs:
   verify:
+    name: Verify Maven dependency graphs
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -39,11 +40,12 @@ jobs:
           done
 
   submit:
+    name: Submit Maven dependency graphs
     if: github.repository == 'ClickHouse/loom' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
-      contents: write
+      contents: write # The dependency submission API requires write access to publish snapshots.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
