@@ -790,6 +790,13 @@ until the next pass covers it. The checkpoint and the links are read together un
 `sequential_reads()`, so a lagging replica cannot show an old link against a newer
 checkpoint.
 
+A covered link at an older commit needs one `git merge-base --is-ancestor` to prove that
+commit is on the checkpoint's history. A read runs those checks only for links that could
+still serve positive guidance: a fresh or moved state, a checkpoint, and no path owed a
+recheck. One request checks at most 8 distinct (repository, commit) pairs, four at a time,
+under one 0.2 second deadline. A pair over the cap, or still running at the deadline, is
+cancelled and reads as unknown, so a slow mirror never turns a link positive.
+
 ## Invariants
 
 - A code namespace is one branch; every `code_*` row is keyed by `(org, namespace)`.

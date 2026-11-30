@@ -180,43 +180,51 @@ def _current(a: LinkRow, proof: tuple[str, set[str]], kept: Mapping[tuple[str, s
     head, owed = proof
     return a["path"] not in owed and (
         a["checked_commit"] == head
-        or bool(a["covered"] and kept[a["code_namespace"], a["checked_commit"]])
+        or bool(a["covered"] and kept.get((a["code_namespace"], a["checked_commit"]), False))
     )
 
 
-# git ancestry reads one guidance call runs at once
+# not a setting: git processes at once; the pair cap and deadline bound the rest
 _HISTORY_READS = 4
+# not a setting: distinct (repository, commit) pairs one request checks; the rest read unknown
+_HISTORY_PAIRS = 8
+# not a setting: seconds the whole ancestry phase may take; a late answer reads as unknown
+_HISTORY_DEADLINE = 0.2
 
 
 async def _on_history(
     org: str, coverage: Mapping[str, Any], links: Sequence[LinkRow]
 ) -> dict[tuple[str, str], bool]:
     """(repository, commit) -> whether a covered link's commit is in the checkpoint's
-    history; False when git cannot tell."""
-    pairs = {
-        (a["code_namespace"], a["checked_commit"])
-        for a in links
-        if a["covered"]
-        and isinstance(proof := coverage.get(a["code_namespace"]), tuple)
-        and a["checked_commit"] != proof[0]
-    }
-
-    async def one(cns: str, commit: str) -> bool:
-        try:
-            return await code.descends(org, cns, commit, coverage[cns][0])
-        except Exception as e:  # noqa: BLE001 — a failed git read must not fail the search
-            log.debug("Guidance link history unavailable: %s", type(e).__name__)
-            return False
-
-    # a few git processes at once: a rewind leaves few such commits, but nothing bounds them
+    history. At most `_HISTORY_PAIRS` pairs are checked, all under one `_HISTORY_DEADLINE`;
+    a pair left out, late or git cannot tell reads False, so it never earns positive
+    guidance."""
+    pairs = sorted(
+        {
+            (a["code_namespace"], a["checked_commit"])
+            for a in links
+            if a["covered"]
+            and isinstance(proof := coverage.get(a["code_namespace"]), tuple)
+            and a["checked_commit"] != proof[0]
+        }
+    )
+    kept = dict.fromkeys(pairs, False)
     gate = asyncio.Semaphore(_HISTORY_READS)
 
-    async def bounded(pair: tuple[str, str]) -> bool:
+    async def one(cns: str, commit: str) -> None:
         async with gate:
-            return await one(*pair)
+            try:
+                kept[cns, commit] = await code.descends(org, cns, commit, coverage[cns][0])
+            except Exception as e:  # noqa: BLE001 — a failed git read must not fail the search
+                log.debug("Guidance link history unavailable: %s", type(e).__name__)
 
-    ordered = sorted(pairs)
-    return dict(zip(ordered, await asyncio.gather(*map(bounded, ordered)), strict=True))
+    try:
+        async with asyncio.timeout(_HISTORY_DEADLINE), asyncio.TaskGroup() as group:
+            for pair in pairs[:_HISTORY_PAIRS]:
+                group.create_task(one(*pair))
+    except TimeoutError:
+        log.debug("Guidance link history past its deadline")
+    return kept
 
 
 async def _confirm(
@@ -278,10 +286,24 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         key = (link["memory_id"], link["namespace"], link["code_namespace"], link["inputs_hash"])
         by_revision[key].append(link)
     positive: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
-    kept = await _on_history(org, coverage, links)
+    states_by_index = {
+        index: guidance_link_state(by_revision.get(key, []), readable)
+        for index, key in candidates.items()
+    }
+    # git ancestry only for links that could still earn positive guidance
+    eligible = [
+        a
+        for index, key in candidates.items()
+        if states_by_index[index] in {"fresh", "moved"}
+        and isinstance(proof := coverage.get(key[2]), tuple)
+        and proof[0]
+        for a in by_revision.get(key, [])
+        if a["path"] not in proof[1]
+    ]
+    kept = await _on_history(org, coverage, eligible)
     for index, key in candidates.items():
         rows_for_hit = by_revision.get(key, [])
-        state = guidance_link_state(rows_for_hit, readable)
+        state = states_by_index[index]
         if state in {"fresh", "moved"}:
             proof = coverage.get(key[2])
             if not isinstance(proof, tuple):

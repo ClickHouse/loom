@@ -336,6 +336,7 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     at_head = False
     on_history = True
     complete_during_read = False
+    asked = 0
 
     async def readable(org, namespaces):
         assert namespaces == {"code-a"}
@@ -363,6 +364,8 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
         return unparsed
 
     async def descends(org, ns, ancestor, descendant):
+        nonlocal asked
+        asked += 1
         return on_history
 
     monkeypatch.setattr(code_link_reads.code, "descends", descends)
@@ -405,6 +408,12 @@ async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, st
     # a link the writer parked behind a running pass is unknown even at the checked head
     expected = "unknown" if state == "pending" else state
     assert await code_link_reads.guidance_code_states("o", [row]) == [expected]
+    # a link that cannot earn positive guidance costs no git read: a pending state, or a
+    # path still owed a recheck
+    asked = 0
+    unparsed = '["src/a.py"]'
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    assert asked == 0
 
 
 async def test_guidance_judges_a_late_link_by_the_row_it_classified(monkeypatch) -> None:
@@ -924,7 +933,52 @@ async def test_history_reads_run_a_few_at_a_time(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(code_link_reads.code, "descends", descends)
-    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(12)]
+    n = code_link_reads._HISTORY_PAIRS
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(n)]
     out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
-    assert len(out) == 12 and all(out.values())
+    assert len(out) == n and all(out.values())
     assert peak <= code_link_reads._HISTORY_READS
+
+
+async def test_history_reads_stop_at_the_pair_cap(monkeypatch) -> None:
+    from server.memory.app import code_link_reads
+
+    asked: list[str] = []
+
+    async def descends(org, ns, ancestor, descendant):
+        asked.append(ancestor)
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    n = code_link_reads._HISTORY_PAIRS + 5
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(n)]
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert len(asked) == code_link_reads._HISTORY_PAIRS
+    assert len(out) == n and sum(out.values()) == code_link_reads._HISTORY_PAIRS
+
+
+async def test_history_reads_past_the_deadline_read_unknown(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    from server.memory.app import code_link_reads
+
+    cancelled = 0
+
+    async def descends(org, ns, ancestor, descendant):
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    monkeypatch.setattr(code_link_reads, "_HISTORY_DEADLINE", 0.05)
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(3)]
+    started = time.monotonic()
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert time.monotonic() - started < 1
+    assert len(out) == 3 and not any(out.values())
+    assert cancelled == 3
