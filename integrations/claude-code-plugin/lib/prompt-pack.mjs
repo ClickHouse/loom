@@ -143,11 +143,13 @@ const INSTRUCTION_RE =
 
 // A prompt that opens as a card of `label: value` lines, up to the value of the field
 // that holds the request: an optional lead-in line that ends in a colon, one to twelve
-// other fields (a task id, a repository, a commit), then `issue:`, `task:`,
-// `problem_statement:` and the like. It matches at the start only, so labelled lines
-// pasted below a question (a configuration file with a `task:` key) are not a card.
+// fields whose value is one word (a task id, a repository, a commit), then `issue:`,
+// `task:`, `problem_statement:` and the like. A labelled line of prose (`Context: we
+// are moving ...`) is part of the request, so it makes no card. The match is at the
+// start only: labelled lines pasted below a question (a configuration file with a
+// `task:` key) are not a card either.
 const CARD_REQUEST_RE =
-  /^(?:[^\n]*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S[^\n]*\n){1,12}?[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?=\S)/i;
+  /^(?:[^\n]*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}?[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?=\S)/i;
 
 /** The text to search the index with: the request inside a wrapper block, or
  *  the value of the request field of a card of labelled lines, when there is

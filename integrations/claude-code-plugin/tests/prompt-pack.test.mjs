@@ -267,10 +267,11 @@ test("a prompt that opens as a card of labelled lines is searched by its request
     query,
     "the value starts on the next line",
   );
-  // Not a card: one labelled line, labelled lines below a question, no request field,
-  // and a request too short to search with.
+  // Not a card: one labelled line, a labelled line of prose above the request, labelled
+  // lines below a question, no request field, and a request too short to search with.
   for (const prose of [
     "Task: why does the merge selector skip small parts?",
+    "Context: the merge selector skips small parts.\nTask: find where it decides and say why.",
     "why does this job fail on the merge selector?\n\nname: build\ntask: compile the merge selector",
     "repo: project/project\nbranch: main\nwhere is the merge selector decided?",
     "repo: project/project\nissue: fix it",
@@ -283,6 +284,7 @@ test("a long run of labelled lines, colons or leading whitespace is matched in l
     "k: v\n".repeat(20000) + "issue: why does the merge selector skip parts?",
     "a: ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
     " ".repeat(20000) + "repo: project/project\n" + "issue:" + " ".repeat(20000),
+    "repo: " + "x".repeat(20000) + " y\nissue: why does the merge selector skip parts?",
   ];
   const start = performance.now();
   for (const prompt of prompts) searchQuery(prompt);

@@ -472,8 +472,9 @@ the existing query helper extracts that block. It also reads a prompt that opens
 lines (`repo: ...`, `base_commit: ...`, `problem_statement: ...`), with or without a lead-in line
 that ends in a colon: the search text is the value of the first line labelled `issue`, `task`,
 `problem`, `question`, `request` or `query` (or one of these with `statement`, `description`,
-`text` or `body`) that follows another labelled line, to the end of the prompt. Labelled lines
-further down a prompt are searched as written.
+`text` or `body`) that follows one to twelve labelled lines whose value is one word, to the end
+of the prompt. Labelled lines of prose, and labelled lines further down a prompt, are searched
+as written.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
 even if the answer is empty or abstains. A clear named definition, caller or impact
