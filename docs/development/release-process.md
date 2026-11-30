@@ -34,14 +34,14 @@ Two plugin pull requests that bump to the same number merge without a conflict, 
 Use `prep/release-X.Y.Z` for the preparation pull request unless the release owner specifies a
 branch name. Keep all three version components in the branch name. The pull request's base depends on the release:
 
-| Purpose                            | Branch or tag           | Starts from                                                        | Pull request base                                     |
-| ---------------------------------- | ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
-| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                      | `main`                                                |
-| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                               | `release/X.Y`                                         |
-| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                               | `release/X.Y`                                         |
-| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                              | Receives backport and patch preparation pull requests |
-| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix | —                                                     |
-| Final release tag                  | `vX.Y.Z`                | Highest-numbered candidate's commit after its soak                 | —                                                     |
+| Purpose                            | Branch or tag           | Starts from                                                                   | Pull request base                                     |
+| ---------------------------------- | ----------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                                 | `main`                                                |
+| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                                          | `release/X.Y`                                         |
+| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                                          | `release/X.Y`                                         |
+| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                                         | Receives backport and patch preparation pull requests |
+| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix            | —                                                     |
+| Final release tag                  | `vX.Y.Z`                | Release pull request's merge commit, or the highest candidate's soaked commit | —                                                     |
 
 Reserve `release/` for maintained `release/X.Y` lines. Check the repository's branch rules before
 creating a preparation branch. A refused update requires resolution under those rules; renaming a
@@ -80,8 +80,7 @@ It fetches the upstream repository's tags itself, reads the pull requests with `
 diff through the server's registry, so it needs a signed-in `gh` and the project's environment
 (`uv sync`). `.venv/bin/python scripts/release/prepare.py notes X.Y.Z` prints the section again
 without bumping anything: run it after rebasing the release pull request just before it merges,
-and again at the highest-numbered candidate's commit before the final tag, so the notes name every
-pull request the tag ships.
+and again at the commit the final tag will name if more changes have landed.
 
 ## Cutting the release
 
