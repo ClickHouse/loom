@@ -1704,7 +1704,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": "builtins:int",
+           "type": "server.cli.code:_count",
            "required": false,
            "help": "most chunks this run describes (0 = all in pct); a rerun skips described chunks",
            "metavar": null
@@ -1719,9 +1719,9 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": "builtins:float",
+           "type": "server.cli.code:_dollars",
            "required": false,
-           "help": "stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a description model the price table lists",
+           "help": "stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a price for the description model and for an embedding model that reports usage",
            "metavar": null
           },
           {

@@ -56,7 +56,7 @@
  ],
  "loom code describe": [
   "usage: loom code describe [-h] [--org ORG] [--namespace NAMESPACE] [--top-pct TOP_PCT] [--limit LIMIT] [--max-usd MAX_USD] [--suffix SUFFIX] [--concurrency CONCURRENCY]",
-  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --top-pct TOP_PCT --limit LIMIT most chunks this run describes (0 = all in pct); a rerun skips described chunks --max-usd MAX_USD stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a description model the price table lists --suffix SUFFIX only files with this suffix (e.g. .cpp — implementation files move conceptual retrieval; headers dominate PageRank) --concurrency CONCURRENCY"
+  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --top-pct TOP_PCT --limit LIMIT most chunks this run describes (0 = all in pct); a rerun skips described chunks --max-usd MAX_USD stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a price for the description model and for an embedding model that reports usage --suffix SUFFIX only files with this suffix (e.g. .cpp — implementation files move conceptual retrieval; headers dominate PageRank) --concurrency CONCURRENCY"
  ],
  "loom code answers-purge": [
   "usage: loom code answers-purge [-h] [--llm-model LLM_MODEL] [--all] [--apply | --dry-run] [--org ORG] [--namespace NAMESPACE]",

@@ -12,10 +12,13 @@ import pathlib
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
 from server.cli.code_run import _identity, _note, _repo_cfg
+
+if TYPE_CHECKING:
+    from server.observability.cost_accumulator import _Accumulator
 
 log = logging.getLogger("loom.cli.code")
 
@@ -456,6 +459,11 @@ class _DescribeRun:
     unpriced: set[str] = field(default_factory=set)
     stopped: str = ""  # the bound that refused a description
 
+    def unpriced_in_flight(self) -> bool:
+        """A capped run has a call in flight and no description has reported a cost yet:
+        the next call would reserve nothing."""
+        return bool(self.max_usd) and not self.dearest and self.started > self.finished
+
     def admit(self) -> bool:
         """Count one more description as started, or name the bound that refuses it. No
         await separates the check from the count, so concurrent calls cannot pass a bound
@@ -474,7 +482,7 @@ class _DescribeRun:
             return True
         return False
 
-    def settle(self, spent: Any, described: bool) -> None:
+    def settle(self, spent: _Accumulator, described: bool) -> None:
         """Count one finished description and the usage its provider calls reported."""
         from server.observability.cost_accumulator import is_priced
 
@@ -503,6 +511,22 @@ class _DescribeRun:
         )
 
 
+# The embedding providers whose clients report the tokens they billed. An unpriced model
+# of any other provider stops a capped run when its first call reports usage.
+_USAGE_REPORTING_EMBEDDERS = ("openai", "bedrock")
+
+
+def _unpriced_under_cap(llm_model: str, embed_model: str) -> list[str]:
+    """The models a `--max-usd` run would pay for that the price table does not list."""
+    from server.embedding.embedder import provider_for
+    from server.observability.cost_accumulator import is_priced
+
+    capped = [llm_model]
+    if provider_for(embed_model) in _USAGE_REPORTING_EMBEDDERS:
+        capped.append(embed_model)
+    return [model for model in capped if not is_priced(model)]
+
+
 async def _describe(args: argparse.Namespace) -> int:
     """Generate contextual one-liners for chunks in the top PageRank files
     and re-embed them (context_text changes with the description).
@@ -523,10 +547,11 @@ async def _describe(args: argparse.Namespace) -> int:
     repo = CodeRepo()
     embedder = get_embedder()
     llm = get_llm_client()
-    if args.max_usd and not cost_accumulator.is_priced(llm.model):
+    unpriced = _unpriced_under_cap(llm.model, embedder.model_name) if args.max_usd else []
+    if unpriced:
         print(
-            f"--max-usd needs a price for the description model, and the price table "
-            f"has none for {llm.model!r}",
+            f"--max-usd needs a price for each model it caps, and the price table has "
+            f"none for {', '.join(unpriced)}",
             file=sys.stderr,
         )
         return 2
@@ -550,7 +575,7 @@ async def _describe(args: argparse.Namespace) -> int:
 
     sem = asyncio.Semaphore(max(1, args.concurrency))
     run = _DescribeRun(args.limit, args.max_usd, embedder.model_name)
-    first_settled = asyncio.Event()
+    settled = asyncio.Event()
 
     async def _write(path: str, live: dict[str, Any], card: str) -> bool:
         chunk = Chunk(
@@ -593,9 +618,10 @@ async def _describe(args: argparse.Namespace) -> int:
 
     async def _one(path: str, live: dict[str, Any], card: str) -> None:
         async with sem:
-            if run.max_usd and run.started and not run.finished:
-                # the first description runs alone: its cost is what each later call reserves
-                await first_settled.wait()
+            while run.unpriced_in_flight():
+                # one description at a time until one has a cost for the later calls to reserve
+                settled.clear()
+                await settled.wait()
             if not run.admit():
                 return
             described = False
@@ -605,7 +631,7 @@ async def _describe(args: argparse.Namespace) -> int:
                     described = await _write(path, live, card)
                 finally:
                     run.settle(spent, described)
-                    first_settled.set()
+                    settled.set()
             if described and run.described % 200 == 0:
                 print(f"  {run.described} chunks described", flush=True)
 

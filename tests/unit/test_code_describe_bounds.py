@@ -10,7 +10,7 @@ from io import StringIO
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
-from server.cli import code_maintenance
+from server.cli import code, code_maintenance
 from server.code.app.index import describe
 from server.llm.client import LLMResult
 from server.observability import cost_accumulator
@@ -67,18 +67,26 @@ class _Provider:
 
     provider = "primary"
 
-    def __init__(self, model: str = _LLM, served: str = "primary") -> None:
+    def __init__(
+        self, model: str = _LLM, served: str = "primary", *, fails: int = 0, later_in: int = _IN
+    ) -> None:
         self.model, self.served = model, served
+        self.fails = fails  # the first calls that raise and report nothing
+        self.later_in = later_in  # the input tokens of every call after the first
         self.calls = self.in_flight = self.most_in_flight = 0
 
     async def complete(self, _system: str, _user: str, max_tokens: int = 1024) -> LLMResult:
         self.calls += 1
+        nth = self.calls
         self.in_flight += 1
         self.most_in_flight = max(self.most_in_flight, self.in_flight)
         await asyncio.sleep(0)  # let the other definitions in flight reach their own call
         self.in_flight -= 1
-        cost_accumulator.report_llm(self.model, _IN, _OUT)
-        return LLMResult("Returns a number.", _IN, _OUT, self.served, self.model)
+        if nth <= self.fails:
+            raise RuntimeError("provider unavailable")
+        tokens_in = _IN if nth == 1 else self.later_in
+        cost_accumulator.report_llm(self.model, tokens_in, _OUT)
+        return LLMResult("Returns a number.", tokens_in, _OUT, self.served, self.model)
 
 
 class _Embedder:
@@ -101,6 +109,7 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
         limit: int = 0,
         max_usd: float = 0.0,
         embedder: str = _EMBEDDER,
+        embed_provider: str = "openai",
     ) -> tuple[int, str, str]:
         args = argparse.Namespace(
             top_pct=100.0, suffix="", concurrency=8, limit=limit, max_usd=max_usd
@@ -118,6 +127,7 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
             ),
             patch("server.core.ch.get_client", return_value=object()),
             patch("server.embedding.embedder.get_embedder", return_value=_Embedder(embedder)),
+            patch("server.embedding.embedder.provider_for", return_value=embed_provider),
             patch("server.llm.client.get_llm_client", return_value=provider),
             patch.object(describe, "_card_for", new_callable=AsyncMock, return_value=""),
             redirect_stdout(out),
@@ -178,16 +188,49 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(summary.endswith(f"${4 * _EACH_USD:.4f}"))
 
+    async def test_max_usd_stays_serial_until_a_description_has_a_cost(self) -> None:
+        # the first call fails and reports nothing, so the calls after it have no cost to reserve
+        provider = _Provider(fails=1)
+        _, summary, _ = await self._run(provider, max_usd=2.5 * _EACH_USD)
+        self.assertEqual((provider.calls, provider.most_in_flight), (3, 1))
+        self.assertEqual(self._described(), 2)
+        self.assertTrue(summary.endswith(f"${2 * _EACH_USD:.4f}"))
+
+    async def test_max_usd_overshoot_is_one_difference_for_each_call_in_flight(self) -> None:
+        # 3 calls fit under the cap at the first description's cost, and each then costs more
+        dear_in = 3 * _IN
+        dear_usd = _EACH_USD + (dear_in - _IN) / 1000 * _PRICES[_LLM][0]
+        provider = _Provider(later_in=dear_in)
+        cap = 4.5 * _EACH_USD
+        _, summary, _ = await self._run(provider, max_usd=cap)
+        self.assertEqual((provider.calls, provider.most_in_flight), (4, 3))
+        spent = _EACH_USD + 3 * dear_usd
+        self.assertTrue(summary.endswith(f"${spent:.4f}"))
+        self.assertGreater(spent, cap)
+        self.assertLessEqual(spent - cap, 3 * (dear_usd - _EACH_USD))
+
     async def test_max_usd_refuses_a_model_without_a_price(self) -> None:
-        provider = _Provider(model="unlisted-llm")
-        code, summary, err = await self._run(provider, max_usd=1.0)
-        self.assertEqual(code, 2)
-        self.assertEqual((provider.calls, summary), (0, ""))
-        self.assertIn("--max-usd needs a price for the description model", err)
+        for llm, embedder, named in (
+            ("unlisted-llm", _EMBEDDER, "unlisted-llm"),
+            (_LLM, "unlisted-embedder", "unlisted-embedder"),
+        ):
+            with self.subTest(named):
+                provider = _Provider(model=llm)
+                code, summary, err = await self._run(provider, max_usd=1.0, embedder=embedder)
+                self.assertEqual(code, 2)
+                self.assertEqual((provider.calls, summary), (0, ""))
+                self.assertIn(
+                    "--max-usd needs a price for each model it caps, and the price table "
+                    f"has none for {named}\n",
+                    err,
+                )
 
     async def test_max_usd_stops_once_a_call_reports_a_model_without_a_price(self) -> None:
+        # an embedding provider not known to report usage, whose call reports it all the same
         provider = _Provider()
-        _, summary, _ = await self._run(provider, max_usd=1.0, embedder="unlisted-embedder")
+        _, summary, _ = await self._run(
+            provider, max_usd=1.0, embedder="unlisted-embedder", embed_provider="compatible"
+        )
         self.assertEqual(provider.calls, 1)
         self.assertIn("(stopped at --max-usd, no price for unlisted-embedder)", summary)
         self.assertTrue(summary.endswith("embedding tokens, no price for unlisted-embedder"))
@@ -219,3 +262,16 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
         _, summary, _ = await self._run(provider)
         self.assertEqual(provider.calls, 18)
         self.assertIn("18 described, 12 current, 0 remaining;", summary)
+
+
+class DescribeFlagsTest(unittest.TestCase):
+    def test_a_bound_below_zero_is_refused(self) -> None:
+        parser = argparse.ArgumentParser()
+        code._add_describe_parser(parser.add_subparsers())
+        for flag in ("--limit", "--max-usd"):
+            err = StringIO()
+            with self.subTest(flag), self.assertRaises(SystemExit), redirect_stderr(err):
+                parser.parse_args(["describe", flag, "-1"])
+            self.assertIn(f"argument {flag}: must be 0 or more", err.getvalue())
+        args = parser.parse_args(["describe", "--limit", "3", "--max-usd", "0.5"])
+        self.assertEqual((args.limit, args.max_usd), (3, 0.5))

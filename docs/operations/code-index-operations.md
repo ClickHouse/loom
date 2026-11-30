@@ -330,9 +330,13 @@ Then:
   the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
   call in flight, and the next one, at the cost of the dearest description so far, and
-  runs the first description alone to learn that cost. Only a description that costs
-  more than every earlier one can take the run past D, by that difference. It refuses a
-  description model the server's price table does not list. The last line counts the
+  runs one description at a time until one has reported a cost. A call that costs more
+  than every description before it can take the run past D, by that difference for each
+  such call in flight. It refuses a description model the server's price table does not
+  list, and an unlisted embedding model whose provider reports usage (OpenAI, Bedrock).
+  An embedding provider that reports no usage (Gemini, an OpenAI-compatible endpoint)
+  counts as 0 embedding tokens: the dollars are then a lower bound, and `--max-usd`
+  caps the description calls only. The last line counts the
   chunks described, already described and remaining in the selected files, the tokens
   the provider calls reported and their price from the price table (tokens only for a
   model the table does not list):
