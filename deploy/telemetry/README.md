@@ -111,13 +111,12 @@ uses the version pair from each installation's latest active day in the past
 Public metrics exclude internal installations and reports with the smoke test
 version in either software field.
 
-The directory groups installations with successful requests by their single
-reported company domain in the selected window. A fixed list of common personal
-email providers is ignored when choosing a domain. Installations with
-authentication off, no reported company domain, or multiple candidates
-contribute to `—`. The overview adds the directory's request, installation, and
+The directory groups installations with successful requests by their sole
+reported email domain, including personal providers. When several domains are
+reported, it uses the sole company domain if present. Installations with
+authentication off or without an unambiguous domain contribute to `—`. The overview adds the directory's request, installation, and
 user counts and counts only named domains. The one-year view uses the 90-day
-directory. Older reports contribute to usage totals without gaining a company
+directory. Older reports contribute to usage totals without gaining a domain
 label. An installation stays unassigned while its window contains older activity.
 
 The warehouse counts each installation once per period. It prefers completed
@@ -135,7 +134,8 @@ Rollout order. Deploy the site reader so it can display the `—` row. Apply the
 warehouse SQL to add the nullable columns and install the directory views, then
 deploy the collector. Upgrade reporting workers after the collector accepts the
 new fields. The saved Query API query reads the revised directory rows through its
-existing projection. Before rolling the collector back, downgrade reporting
+existing projection, including the period counts for the **Active domains**
+growth chart. Before rolling the collector back, downgrade reporting
 workers so they stop sending the new fields.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
@@ -17,6 +18,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.naming import SENTINEL as _WM_SENTINEL
@@ -29,7 +31,7 @@ from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
-from server.memory.domain import code_change
+from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_ORDER,
@@ -217,6 +219,8 @@ class _PackState:
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
     item_rows: dict[str, list[tuple[str, str] | None]] = field(default_factory=dict)
+    # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
+    cut: list[str] = field(default_factory=list)
 
     def put(
         self,
@@ -457,6 +461,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             # the row's first write: a pin, a lock or a write of the text moves
             # `updated_at`, never this
             code_first_written=r.created_at.isoformat() if r.created_at else "",
+            changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
         for h in hits
         for r in [h.row]
@@ -555,6 +560,33 @@ def _code_now(hit: Any) -> str:
     carries the state."""
     moved = code_change.note("", moved=getattr(hit, "code_moved", None) or [])
     return f"{moved.lstrip()} " if moved else ""
+
+
+def _stored_text(hit: Any) -> str | None:
+    """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
+    it: the excerpt without the key it ends with, read as the JSON string it is. None for
+    an excerpt cut short of its value, and for a value that is no string."""
+    text = str(hit.content_excerpt or "").removesuffix(f" (#{hit.memory_key})")
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return None
+    return decoded if isinstance(decoded, str) else None
+
+
+def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str, Any]:
+    """`session_changes` for the memories section's meta, absent when it lists nothing:
+    by citation, the commit of each record served that states code as it was before a
+    change its session made, and what to state of a fix record whose commit a checkout
+    holds (`session_change.served`). A client that holds the checkout reads from it
+    which records its checkout already holds the change of. `served` is (citation, hit,
+    the hit's tags) in line order."""
+    changes = {
+        cite: note
+        for cite, hit, tags in served
+        if (note := session_change.served(tags, _stored_text(hit), str(hit.content_excerpt or "")))
+    }
+    return {"session_changes": changes} if changes else {}
 
 
 async def _pack_decisions_from_hits(
@@ -674,7 +706,10 @@ async def _pack_memories(st: _PackState) -> None:
     # that wants the recipe's LLM legs calls memory.search.
     search_input._llm_free = True
     out = await handle_memory_search(search_input)
-    hits = _without_transcript_rows(list(out.results or []))
+    found = list(out.results or [])
+    # read before the filter below takes the tags off the hits
+    tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
+    hits = _without_transcript_rows(found)
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
@@ -685,6 +720,7 @@ async def _pack_memories(st: _PackState) -> None:
     if hits:
         evidence: list[EvidenceItem] = []
         row_of: dict[str, tuple[str, str]] = {}
+        hit_of: dict[str, Any] = {}
         for h in hits:
             ns = h.namespace or input.namespace
             source = getattr(h, "source", "fact") or "fact"
@@ -693,6 +729,7 @@ async def _pack_memories(st: _PackState) -> None:
             if resource:
                 cite = f"{cite}#{resource}"
             row_of[cite] = hit_row(h, input.namespace)  # a chunk's parent
+            hit_of.setdefault(cite, h)
             # A governed definition is its own group, so the per-group cap never moves one
             # below another row.
             group = (
@@ -721,6 +758,7 @@ async def _pack_memories(st: _PackState) -> None:
                     code_state=_code_label(h),
                     code_rev=str(getattr(h, "code_rev", "") or ""),
                     code_written=str(getattr(h, "created_at", "") or ""),
+                    changed_in=session_change.changed_in(tags_of[id(h)]),
                 )
             )
         packed = pack_evidence(
@@ -748,6 +786,9 @@ async def _pack_memories(st: _PackState) -> None:
                 "retrieval_confidence": out.retrieval_confidence,
                 "retrieval_risk": out.retrieval_risk,
                 "route_agreement": out.route_agreement,
+                **_session_changes(
+                    [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
+                ),
             },
         )
 
@@ -947,8 +988,40 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
         return None
 
 
+# Of a request's `deadline_ms`, the share its sections have, counted from the request's
+# arrival. The caller has its answer inside the deadline when the round trip and the
+# pack's assembly fit in the rest; nothing here bounds those two.
+_SECTION_SHARE = 0.75
+
+
+def _sections_until(input: ContextPackInput) -> float | None:
+    """The loop time at which the sections stop; None without a deadline."""
+    if not input.deadline_ms:
+        return None
+    left = input.deadline_ms * _SECTION_SHARE / 1000.0 - request_work.age_s()
+    return asyncio.get_running_loop().time() + left
+
+
+async def _sections_by(
+    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
+) -> list[Any]:
+    """Each section's result at loop time `until`, in the dict's order. A section still
+    running then yields None and is named in `cut`, and its task is cancelled; an inference
+    thread or a ClickHouse statement it started is not stopped with it."""
+    tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
+    try:
+        left = max(0.0, until - asyncio.get_running_loop().time())
+        done, _ = await asyncio.wait(tasks.values(), timeout=left)
+        cut.extend(name for name, task in tasks.items() if task not in done)
+        return [task.result() if task in done else None for task in tasks.values()]
+    finally:
+        for task in tasks.values():
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
 async def _gather_sections(
-    st: _PackState, request: SearchRequest | None, plan: ReadPlan
+    st: _PackState, request: SearchRequest | None, plan: ReadPlan, until: float | None = None
 ) -> tuple[CheckedStack | None, CheckedPassages | None]:
     input = st.input
     work = (
@@ -965,9 +1038,16 @@ async def _gather_sections(
         _pack_runs(st),
     )
     names = [name for name in _DEFAULT_SECTION_ORDER if name != "decisions"]
-    results = await gather_or_cancel(
-        *(_optional_section(name, task) for name, task in zip(names, work, strict=True))
-    )
+    sections: dict[str, Awaitable[Any]] = {
+        name: _optional_section(name, task) for name, task in zip(names, work, strict=True)
+    }
+    if until is None:
+        results = await gather_or_cancel(*sections.values())
+    else:
+        results = await _sections_by(until, sections, st.cut)
+        # the decisions section is written from the memories section's hits
+        if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
+            st.cut.append("decisions")
     return cast("CheckedStack | None", results[5]), cast("CheckedPassages | None", results[8])
 
 
@@ -1025,6 +1105,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
+        cut=list(prefix.cut),
     )
 
 
@@ -1089,6 +1170,10 @@ def _render_checked_pack(
         stable_sections=stable_sections,
         stable_prefix_chars=prefix_len,
         stable_hash=stable_hash,
+        partial=bool(st.cut),
+        partial_reason=(
+            f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
+        ),
     )
     out._served_rows = served_rows(rendered, [name for name, _ in present], st.item_rows)
     return out
@@ -1198,6 +1283,7 @@ class CheckedPack:
 
 async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     input = input.model_copy(deep=True)
+    until = _sections_until(input)
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import knowledge_search, source_access
 
@@ -1227,7 +1313,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         else source_access.ReadPlan(input.org)
     )
     with private_work() if plan.marked else nullcontext():
-        stack, direct = await _gather_sections(st, request, plan)
+        stack, direct = await _gather_sections(st, request, plan, until)
         return CheckedPack(st, stack, direct, plan.marked)
 
 

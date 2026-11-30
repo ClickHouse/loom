@@ -8134,6 +8134,7 @@ class CodeTestGateOutput(TypedDict, total=False):
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
+    tests_unnamed: NotRequired[int]
     untested_total: NotRequired[int]
     unlinked_total: NotRequired[int]
     tests_capped: NotRequired[bool]
@@ -8826,6 +8827,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    deadline_ms: NotRequired[int]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -8869,6 +8871,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    deadline_ms: NotRequired[int]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -8887,6 +8890,8 @@ class ContextPackOutput(TypedDict, total=False):
     stable_hash: NotRequired[str]
     procedure_keys: NotRequired[list[str]]
     procedure_keys_withheld: NotRequired[list[str]]
+    partial: NotRequired[bool]
+    partial_reason: NotRequired[str]
 
 
 class ContextBlock(TypedDict, total=False):

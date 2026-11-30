@@ -377,13 +377,14 @@ async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
     off (`memory_extract_session_captures`): no model reads its turns, so what the user
     said and what the session worked out are not extracted. Its one extracted fact is
     the fix record stated from what the client named (`fix_record.written`), when the
-    session's tests passed on a change whose definitions the client named."""
+    session's tests passed on a change whose definitions the client named. It is marked
+    as a model's record is (`fix_records.mark`)."""
     from server.memory.app import fix_records
     from server.memory.domain import fix_record
 
     activity = await fix_records.activity_of(state)
     record = fix_record.written(activity, _repository_tags(state), str(state.session_id))
-    state.extracted_facts = [record] if record else []
+    fix_records.mark(state, [record] if record else [])
     return state
 
 

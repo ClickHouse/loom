@@ -72,6 +72,32 @@ def _branch_predicate(branch: str) -> str:
     return "AND (target_branch = '' OR target_branch = {branch:String})"
 
 
+# The state row that places a namespace's indexed head in the ledger's clock: value = the
+# merge time (unix seconds) of the newest `code_pr_history` change the head contains,
+# detail = the head it was resolved for (`server.code.app.index.history_bound`).
+HISTORY_UNTIL_KEY = "history_until"
+
+
+def _head_bound(within_head: bool = True) -> str:
+    """The predicate that keeps a `code_pr_history` read inside the namespace's indexed
+    head: a change merged after the newest one the head contains does not contribute.
+    It applies while the `history_until` row names the current `git_head`; with no row,
+    or a row resolved for another head, the read is unbounded. `within_head=False` = no
+    predicate, for a read whose purpose is the whole ledger. Rendered into the SQL text;
+    it binds the statement's own {org:String} and {ns:String}."""
+    if not within_head:
+        return ""
+    until = f"state_key = '{HISTORY_UNTIL_KEY}'"
+    return f"""AND merged_at <= (
+                SELECT if(countIf({until}) = 1
+                          AND anyIf(detail, {until}) = anyIf(state_value, state_key = 'git_head'),
+                          toDateTime(toUInt32OrZero(anyIf(state_value, {until}))),
+                          toDateTime('2100-01-01 00:00:00'))
+                FROM loom.code_index_state FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND state_key IN ('git_head', '{HISTORY_UNTIL_KEY}'))"""
+
+
 def is_test_path(path: str) -> bool:
     """The Python twin of `skip_tests_sql` — the same files."""
     p = path or ""

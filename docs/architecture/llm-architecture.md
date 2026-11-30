@@ -104,7 +104,12 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider.
+  other. A cache failure falls through to the provider. The local embedder reads it too:
+  an inference holds every ONNX thread the process has, so the sections of one
+  `context.pack` and the legs of one search, which embed the same query at the same
+  moment, run one. Its entries are keyed by the model's alias and pinned revision. With
+  `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
+  `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
   value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,

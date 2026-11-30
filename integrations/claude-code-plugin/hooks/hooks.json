@@ -24,10 +24,21 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Grep|Bash",
+        "matcher": "Read|Grep",
         "hooks": [
           {
             "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"]
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh *)",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"]
           }
@@ -96,8 +107,7 @@
           {
             "type": "command",
             "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "SessionEnd"],
-            "timeout": 10
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-record.mjs", "SessionEnd"]
           }
         ]
       }

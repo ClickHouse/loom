@@ -493,7 +493,7 @@ def test_a_record_names_no_file_created_after_the_last_test_run() -> None:
     both = f"{_WRONG} Fixed in `parse_header` in http/parse.py and `fold` in http/fold.py."
     kept, dropped = fix_record.settle([_record(both)], activity)
     assert [f["_fix_record"] for f in dropped] == ["names a file created after the last test run"]
-    assert kept == [{"key": "fix_record", "value": _WRONG, "tags": ["code"]}]
+    assert kept == [{"key": "fix_record", "value": _WRONG, "tags": ["code", "session-change"]}]
     # The record of the files the run passed on is written.
     kept, dropped = fix_record.settle([_record()], activity)
     assert dropped == [] and kept[0]["files"] == ["http/request.py", "http/parse.py"]
@@ -560,8 +560,10 @@ def test_a_record_the_session_does_not_bear_out_is_left_out_and_its_cause_kept(
 ) -> None:
     kept, dropped = fix_record.settle([_record(value, key="request_init_none_header")], activity)
     assert [f["_fix_record"] for f in dropped] == [why]
-    # The cause is an ordinary fact under the extractor's key, for the verifier to judge.
-    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": ["code"]}]
+    # The cause is a fact under the extractor's key, for the verifier to judge, tagged
+    # as true of the code before the session's change.
+    marked = ["code", "session-change"]
+    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": marked}]
 
 
 def test_a_record_that_states_no_cause_leaves_nothing() -> None:
@@ -629,7 +631,7 @@ def test_one_record_per_session_and_it_is_the_last() -> None:
     kept, dropped = fix_record.settle([first, _record()], _ACTIVITY, ["repo:r1"], "s-1")
     # The earlier one stays as its cause, in its place.
     assert [(f["key"], f["tags"]) for f in kept] == [
-        ("fix_record", ["code"]),
+        ("fix_record", ["code", "session-change"]),
         (fix_record.record_key(_CAUSE, ["repo:r1"], "s-1"), ["fix-record", "code"]),
     ]
     assert kept[0]["value"] == "`parse_header` in http/parse.py returned None."
@@ -737,11 +739,13 @@ async def test_a_capture_of_a_tested_change_writes_its_record(
 async def test_a_capture_without_a_tested_change_is_not_asked_and_writes_no_record(
     monkeypatch: pytest.MonkeyPatch, steps: list[dict[str, Any]]
 ) -> None:
-    # The extractor returns a record all the same: its cause is a fact like any other.
+    # The extractor returns a record all the same: its cause is a fact like any other,
+    # marked when the session changed a file it names.
     state, llm = await _extracted(monkeypatch, steps)
     assert llm.calls[0].system == _CODING_SESSION_SYSTEM_PROMPT
+    marked = ["session-change"] if any(s["kind"] == "file_edit" for s in steps) else []
     assert [(f["key"], f["value"], f["tags"]) for f in state.extracted_facts] == [
-        ("request_init_none_header", _WRONG, ["code"])
+        ("request_init_none_header", _WRONG, ["code", *marked])
     ]
 
 
@@ -816,10 +820,11 @@ async def test_the_cause_of_a_record_that_is_refused_is_extracted_and_judged(
     listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py\n- `test_empty_header`"
     state, _ = await _extracted(monkeypatch, [_edit(), _run(_PASS)], reply=_reply(listed))
     (cause,) = state.extracted_facts
+    # The cause names a file the session went on to change, and is marked as such.
     assert (cause["key"], cause["value"], cause["tags"]) == (
         "request_init_none_header",
         _WRONG,
-        ["code"],
+        ["code", "session-change"],
     )
     # No longer a record, so the verifier is shown it.
     llm = ScriptedLLM([json.dumps({"verdicts": [{"i": 0, "keep": True, "why": "a cause"}]})])
@@ -1016,9 +1021,11 @@ async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     assert (bulk.org, bulk.namespace, bulk.agent, bulk.session_id) == ("o", "n", "a", "s")
     (entry,) = bulk.entries
     assert (entry.memory_key, entry.value) == (record["key"], _STATED)
-    # It cites no turn, so no role is attributed to it.
+    # It cites no turn, so no role is attributed to it. It names a file the session
+    # changed, so it is marked like the record a model writes.
     unattributed = "source_role:unattributed"
-    assert entry.tags == ["fix-record", "code", "source:claude-code", "repo:r1", unattributed]
+    marked = ["fix-record", "code", "session-change"]
+    assert entry.tags == [*marked, "source:claude-code", "repo:r1", unattributed]
     assert entry.files == ["http/parse.py"] and entry.relations == []
     # Without the client's names nothing is written.
     state, llm = await _captured(monkeypatch, _capture(), [])
@@ -1028,6 +1035,27 @@ async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     chat.extra_tags = []
     _, llm = await _captured(monkeypatch, chat, [json.dumps({"facts": []})])
     assert len(llm.calls) >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_record_stated_without_a_model_carries_the_commit_of_its_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline.settings, "memory_extract_session_captures", False)
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    state = _named_capture()
+    state.extra_tags.append(f"change:{commit}")
+    state, llm = await _captured(monkeypatch, state, [])
+    assert llm.calls == []
+    (record,) = state.extracted_facts
+    assert record["tags"] == ["fix-record", "code", "session-change", f"change:{commit}"]
+    # Only the marked record carries the commit: it is taken off the capture's tags.
+    assert state.extra_tags == ["source:claude-code", "repo:r1"]
+    # A capture that leaves no record keeps no commit on its tags either.
+    bare = _capture()
+    bare.extra_tags.append(f"change:{commit}")
+    bare, _ = await _captured(monkeypatch, bare, [])
+    assert bare.extracted_facts == [] and bare.extra_tags == ["source:claude-code", "repo:r1"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

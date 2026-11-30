@@ -1,12 +1,13 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { changeCommit } from "../lib/session-memory.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
@@ -58,7 +59,7 @@ async function fixture(t, response, mode = "first", switches = {}) {
       child.on("close", (code) => resolve({ code, out, err }));
       child.stdin.end(JSON.stringify({ cwd: tmp, session_id: "session", prompt }));
     });
-  return { requests, run };
+  return { requests, run, tmp };
 }
 
 for (const [name, response] of [
@@ -83,6 +84,57 @@ test("first-prompt recall emits an accepted answer once", async (t) => {
   assert.match(JSON.parse(first.out).hookSpecificOutput.additionalContext, /use the unit suite/);
   assert.deepEqual(await run("which test should I run?"), { code: 0, out: "", err: "" });
   assert.equal(requests.length, 1);
+});
+
+test("a record of code before a commit in the checkout's history is not recalled", async (t) => {
+  const response = {
+    section_meta: { memories: { abstain: false, retrieval_confidence: 0.8, session_changes: {} } },
+    blocks: [
+      {
+        section: "memories",
+        label: "recall.memories",
+        rendered: [
+          "- [memory:n/cause source=fact changed_in=aaaa] `load` in src/a.py drops the last row.",
+          "- [memory:n/fix source=fact changed_in=aaaa] `load` dropped a row. Fixed in `load` in src/a.py.",
+          "- [memory:n/unknown source=fact changed_in=bbbb] `save` in src/b.py never flushes.",
+          "- [memory:n/pair source=fact] `load` in src/a.py and `Row.parse` in src/row.py change together.",
+        ].join("\n"),
+        citations: ["memory:n/cause", "memory:n/fix", "memory:n/unknown", "memory:n/pair"],
+      },
+    ],
+  };
+  const { run, tmp } = await fixture(t, response);
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: tmp, encoding: "utf8" }).trim();
+  git("init", "-q");
+  const began = Date.now() - 60_000;
+  fs.mkdirSync(path.join(tmp, "src"));
+  fs.writeFileSync(path.join(tmp, "src/a.py"), "fixed\n");
+  git("add", "src/a.py");
+  git("commit", "-q", "-m", "the fix");
+  // The commit as the SessionEnd capture of the fixing session names it.
+  const fix = await changeCommit(tmp, began, [path.join(tmp, "src/a.py")]);
+  assert.equal(fix, git("rev-parse", "HEAD"));
+  git("commit", "-q", "--allow-empty", "-m", "later work");
+  response.section_meta.memories.session_changes = {
+    "memory:n/cause": { commit: fix, fixed: "" },
+    "memory:n/fix": { commit: fix, fixed: "Fixed in `load` in src/a.py." },
+    // A commit this clone does not have: nothing says the checkout holds it.
+    "memory:n/unknown": { commit: "b".repeat(40), fixed: "" },
+  };
+  const { code, out, err } = await run("why does the loader drop rows?");
+  assert.equal(code, 0, err);
+  const text = JSON.parse(out).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(text, /drops the last row|dropped a row/);
+  assert.ok(
+    text.includes(
+      `- [memory:n/fix source=fact fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``,
+    ),
+  );
+  assert.match(text, /never flushes/);
+  // What the same session wrote about the file that holds after its change is
+  // not listed by the pack, and is delivered.
+  assert.match(text, /change together/);
 });
 
 test("unqualified prompts leave the first recall available", async (t) => {
@@ -234,4 +286,24 @@ test("LOOM_PROMPT_CONTEXT on outranks the option that turned the prompt's contex
   const { requests, run } = await fixture(t, PACK, null, switches);
   assert.match((await run(QUESTIONS[0])).out, /use the unit suite/);
   assert.equal(requests.length, 1);
+});
+
+for (const [name, switches, deadline] of [
+  ["the default bound", {}, 3000],
+  ["LOOM_HOOK_TIMEOUT_MS", { LOOM_HOOK_TIMEOUT_MS: "4200" }, 4200],
+  ["a bound past the field's ceiling", { LOOM_HOOK_TIMEOUT_MS: "90000" }, 60000],
+]) {
+  test(`the recall sends its request bound as the pack's deadline: ${name}`, async (t) => {
+    const { requests, run } = await fixture(t, PACK, "first", switches);
+    assert.match((await run(QUESTIONS[0])).out, /use the unit suite/);
+    assert.equal(requests[0].body.deadline_ms, deadline);
+  });
+}
+
+test("a pack cut at the deadline adds the sections that finished", async (t) => {
+  const cut = { ...PACK, partial: true, partial_reason: "deadline 3000 ms: procedures not finished" };
+  const { run } = await fixture(t, cut);
+  const first = await run(QUESTIONS[0]);
+  assert.equal(first.err, "");
+  assert.match(JSON.parse(first.out).hookSpecificOutput.additionalContext, /use the unit suite/);
 });

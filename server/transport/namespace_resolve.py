@@ -9,6 +9,9 @@ elsewhere, so:
   ("clickhouse") or a code namespace without its prefix resolves to that
   repository's code namespace. The call runs there, and the result says so
   (`namespace_resolved`).
+- A code namespace named with a longer or shorter commit hash than the
+  indexed one resolves the same way, when the caller reads exactly one such
+  namespace (`revision_matches`).
 - Any other unknown name gets "no namespace 'X'" and the nearest namespaces
   the caller can read, never the claim text.
 - The claim text stays for a real refusal on a namespace that exists.
@@ -20,6 +23,8 @@ tracker namespaces (no ClickHouse read).
 from __future__ import annotations
 
 import difflib
+import re
+from collections.abc import Iterable
 from contextvars import ContextVar
 from typing import Any
 
@@ -81,6 +86,27 @@ def match(name: str, known: dict[str, str], *, default_branch: set[str] | None =
     code = [c for c in cands if c.startswith("code-")] or cands
     main = [c for c in code if c in (default_branch or set())]
     return sorted(main or code, key=lambda c: (len(c), c))[0]
+
+
+# A code namespace that ends in a commit hash: (the name up to it, the hash).
+_REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
+
+
+def revision_matches(name: str, known: Iterable[str]) -> list[str]:
+    """The code namespaces `name` differs from only in the length of its commit
+    hash: the same name up to a trailing hash of 7 to 40 hex characters, and
+    one hash a prefix of the other (`code-app-c559a84…` in full for an index
+    named by its first 12 characters, or the reverse). The caller resolves
+    to one only when it can read exactly one of them."""
+    given = _REVISION.match(_norm(name))
+    if not given:
+        return []
+    out: list[str] = []
+    for ns in known:
+        m = _REVISION.match(_norm(ns))
+        if m and m[1] == given[1] and (m[2].startswith(given[2]) or given[2].startswith(m[2])):
+            out.append(ns)
+    return out
 
 
 def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
