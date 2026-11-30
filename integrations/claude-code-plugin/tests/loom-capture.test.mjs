@@ -1,7 +1,8 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildObservation, fallbackReason, shouldObserve, withoutMiddle } from "../hooks/loom-capture.mjs";
+import { buildObservation, fallbackReason, withoutMiddle } from "../hooks/loom-capture.mjs";
+import { shouldObserve } from "../lib/after-tool.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
