@@ -26,6 +26,7 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    MCP_PLUGIN_CODE_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
     curated_roster,
@@ -53,9 +54,12 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    SYMBOL_EDIT_SENTENCE,
+    coding_search_description,
+)
+from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import coding_search_description
 from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
@@ -411,8 +415,7 @@ def listed_tool_names(toolset: str | None, schema_profile: str | None = None) ->
     the URL's own value, as `listing_plane` reads it."""
     from server.settings import settings
 
-    resolved = resolve_toolset(toolset, settings.mcp_toolset)
-    return _listing(resolved, plane=listing_plane(resolved, schema_profile))[1]
+    return _listing(resolve_toolset(toolset, settings.mcp_toolset), schema_profile)[1]
 
 
 def name_ops_for_toolset(text: str, toolset: str | None, schema_profile: str | None = None) -> str:
@@ -465,13 +468,17 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
     return names if is_assistant(resolved) else names | SYNTHETIC_TOOL_NAMES
 
 
-def _listing(resolved: str, *, plane: str) -> tuple[list[Operation], set[str]]:
+def _listing(resolved: str, schema_profile: str | None) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
-    tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those."""
+    tool name it shows, by the connection's `listing_plane`: `code` lists the code
+    tools alone, `memory` every tool but those. A plugin connection in code mode
+    lists the code tools its own text names (`MCP_PLUGIN_CODE_OPS`)."""
+    plane = listing_plane(resolved, schema_profile)
     ops = listed_ops(resolved)
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
+        if plugin_plane(schema_profile):
+            ops = [op for op in ops if op.name in MCP_PLUGIN_CODE_OPS]
         return ops, {op.mcp_tool_name for op in ops}
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
@@ -526,6 +533,14 @@ def listed_ops(toolset: str | None) -> list[Operation]:
             continue  # Drop write / higher-than-viewer tools
         out.append(op)
     return out
+
+
+def _without_uncallable(text: str, listed: Set[str]) -> str:
+    """``text`` without the sentence that sends an edit to the pre-edit tool, on a
+    listing that has neither that tool nor `loom_op`: its client can call neither."""
+    if {LOOM_OP_TOOL_NAME, "loom_code_edit_context"} & listed:
+        return text
+    return text.replace(SYMBOL_EDIT_SENTENCE, "")
 
 
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
@@ -598,7 +613,8 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
     """The one plane this connection lists, '' when it lists every tool of its
     toolset. `code`, the code tools alone: a `coding` connection bound to a
     repository whose URL asks for the compact profile, and a plugin connection in
-    code mode, bound or not. `memory`, every tool but the code tools: a plugin
+    code mode, bound or not, which lists the ones its own text names
+    (`MCP_PLUGIN_CODE_OPS`). `memory`, every tool but the code tools: a plugin
     connection in memory mode. A plugin's mode counts on a toolset with a `coding`
     part, where its profile's own instructions do. ``schema_profile`` is the URL's
     own value: a compact profile that is only the deployment's default keeps every
@@ -660,7 +676,7 @@ async def _tools_descriptor(
     descriptors: list[dict[str, Any]] = []
     plane = listing_plane(toolset, schema_profile)
     code_only = plane == "code"
-    ops, listed = _listing(toolset, plane=plane)
+    ops, listed = _listing(toolset, schema_profile)
     writes = routes_writes(toolset)
     for op in ops:
         custom = _curated_description(toolset, op.name)
@@ -731,7 +747,8 @@ async def _tools_descriptor(
     for d in descriptors:
         if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
             continue
-        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
+        text = _without_uncallable(d["description"], listed)
+        d["description"] = name_ops_for_listing(text, listed, writes=writes)
         for schema in schemas:
             if schema in d:
                 d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)

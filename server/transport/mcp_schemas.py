@@ -409,7 +409,8 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            not know the value answers with its default profile.
 #            A plugin installed for one plane adds `?mode=memory` or `?mode=code`
 #            (`plugin_profile`): a toolset with a `coding` part then lists that
-#            plane alone, and its paragraph says that plane's sentence.
+#            plane alone (in code mode, the code tools the plugin's own text
+#            names), and its paragraph says that plane's sentence.
 #            A plugin that asks no session for a first Loom call sends
 #            `X-Loom-Tool-Loading: on-demand` (`loads_on_demand`): the listing
 #            then marks no schema to load upfront, and the paragraph says

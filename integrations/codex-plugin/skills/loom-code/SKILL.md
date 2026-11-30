@@ -1,10 +1,8 @@
 ---
 name: loom-code
 description: >
-  Use before you grep, glob or open files to answer a question about a
-  Loom-indexed codebase: where something is defined, how it works, who calls
-  it, what a change or a stack trace touches. NOT for unindexed repositories
-  or your own uncommitted files. NOT for LOCAL-FIRST sessions.
+  Use before grep or file reads for a question about Loom-indexed
+  code. NOT for LOCAL-FIRST sessions.
 ---
 
 # loom-code — the indexed answer before the grep reflex
@@ -27,9 +25,10 @@ If a hook or the current prompt already supplied sufficient evidence, use it
 without repeating the lookup. Skip code retrieval for memory-only questions,
 ordinary chat and self-contained tasks. Use memory tools for saved decisions.
 If the needed code tool is deferred, use client tool discovery (ToolSearch in
-Claude Code). A definition does not supply its callers. Retrieve the missing
-evidence, then stop. Quoting an identifier or error in a code question does not
-make it a literal-search request.
+Claude Code); one the session does not list is not offered there, so answer
+that row with local grep and file reads. A definition does not supply its
+callers. Retrieve the missing evidence, then stop. Quoting an identifier or
+error in a code question does not make it a literal-search request.
 
 ## The tools (MCP names)
 

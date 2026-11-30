@@ -230,8 +230,10 @@ def test_a_listing_of_the_code_tools_alone_is_served_the_code_skill_privately() 
 
 
 def _unserved(**connection: Any) -> None:
-    """The answers the transport gives without skills."""
-    assert _rpc("initialize", DECLARES, **connection)["result"]["capabilities"] == PRIMITIVES
+    """The answers the transport gives without skills. A plugin connection in code
+    mode declares tools alone."""
+    capabilities = _rpc("initialize", DECLARES, **connection)["result"]["capabilities"]
+    assert capabilities == PRIMITIVES or capabilities == {"tools": {}}
     for method in ("skills/list", "skills/get"):
         error = _rpc(method, {"uri": MEMORY}, **connection)["error"]
         assert error == {"code": METHOD_NOT_FOUND, "message": f"Method not found: {method!r}"}
@@ -280,7 +282,8 @@ def test_the_url_the_claude_code_plugin_ships_is_served_no_skill(
     assert parse_qs(query)["schema_profile"] == ["plugin"]
     client = _client(monkeypatch)
     declared = _post(client, query, "initialize", DECLARES).json()["result"]
-    assert declared["capabilities"] == PRIMITIVES
+    # In code mode the entry lists no prompt and no resource, and declares neither.
+    assert declared["capabilities"] == ({"tools": {}} if mode == "code" else PRIMITIVES)
     assert _post(client, query, "skills/list", {}).json()["error"]["code"] == METHOD_NOT_FOUND
     # The same toolset without the plugin's profile is served.
     plain = _post(client, "toolset=coding", "initialize", DECLARES).json()["result"]

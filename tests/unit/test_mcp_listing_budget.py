@@ -20,6 +20,7 @@ from server.operations.toolsets import (
     _MCP_CODING_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
+    MCP_PLUGIN_CODE_OPS,
 )
 from server.settings import settings
 from server.transport import mcp_op
@@ -663,17 +664,20 @@ def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none
         set_tool_loading(None)
     assert not loads_on_demand("plugin")
     marked = [t for t in eager["plugin-code"] if t.get("_meta", {}).get("anthropic/alwaysLoad")]
-    assert len(marked) == 3
-    # what the header takes out of a code-mode session's first request
-    assert 900 <= _tok(marked) <= 1100
+    # what the header takes out of a code-mode session's first request: the one
+    # upfront tool that listing holds
+    assert [t["name"] for t in marked] == ["loom_code_search"]
+    assert 300 <= _tok(marked) <= 500
 
 
 def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     """A plugin installed for one plane adds `?mode=memory` or `?mode=code` to its URL.
-    Memory mode lists the plugin's listing without its code tools, code mode its code
-    tools alone, bound to a repository or not, each tool exactly as the full listing
-    describes it. Any other mode, and a mode on another profile, changes nothing."""
-    from server.transport.mcp import _listing_params
+    Memory mode lists the plugin's listing without its code tools, code mode the code
+    tools the plugin's own text names, bound to a repository or not, each tool exactly
+    as the full listing describes it. Any other mode, and a mode on another profile,
+    changes nothing."""
+    from server.core.paths import REPO_ROOT
+    from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
     def selectors(**query: str) -> dict:
@@ -682,6 +686,7 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     both = {t["name"]: t for t in _listing("coding", False, "plugin")}
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
     assert len(both) == 23 and len(code_names) == 13
+    roster = {OPS[name].mcp_tool_name for name in MCP_PLUGIN_CODE_OPS}
     listed = {}
     for mode in ("memory", "code"):
         profile = selectors(toolset="coding", schema_profile="plugin", mode=mode)["schema_profile"]
@@ -694,21 +699,45 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            assert tool == both[name], name
-    assert set(listed["code"]) == code_names
+            whole = both[name]
+            if mode == "code":
+                # no text there names a tool the listing leaves out: the definition
+                # lookup loses its sentence about the pre-edit tool
+                said = whole["description"].replace("For an edit, use loom_code_edit_context. ", "")
+                whole = {**whole, "description": said}
+                named = re.findall(r"\bloom_[a-z_]+|\bcode\.[a-z_]+", json.dumps(tool))
+                assert set(named) <= roster, name
+            assert tool == whole, name
+    assert "loom_code_edit_context" in both["loom_code_symbol"]["description"]
+    assert set(listed["code"]) == roster < code_names
     assert set(listed["memory"]) == set(both) - code_names
+    # The roster is the code tools the plugin's instruction block and its read guard
+    # name, no more: a client writes every listed name into every request of a session.
+    plugin = REPO_ROOT / "integrations" / "claude-code-plugin" / "lib"
+    texts = (plugin / "agent-instructions.mjs").read_text() + (
+        plugin / "code-shunt.mjs"
+    ).read_text()
+    assert set(re.findall(r"\bloom_code_[a-z_]+", texts)) == roster
+    as_listed = "".join(f"mcp__plugin_loom_loom__{name}\n" for name in listed["code"])
+    assert len(as_listed) <= 170, "the names a code-mode session carries"
+    # It lists no prompt and no resource, so it declares neither: a client adds its
+    # resource tools to a session whose server declares resources.
+    assert _capabilities({}, "coding", "plugin-code") == {"tools": {}}
+    for profile in ("plugin", "plugin-memory", "compact", None):
+        assert set(_capabilities({}, "coding", profile)) == {"tools", "prompts", "resources"}
+    scope = set_code_scope("acme/code-repo")
+    try:
+        # this listing follows a request header, so its capabilities stay whole
+        assert set(_capabilities({}, "coding", "compact")) == {"tools", "prompts", "resources"}
+    finally:
+        reset_code_scope(scope)
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])
     upfront = {
         mode: {n for n, t in tools.items() if t.get("_meta", {}).get("anthropic/alwaysLoad")}
         for mode, tools in listed.items()
     }
-    assert upfront == {
-        "memory": set(),
-        "code": {"loom_code_edit_context", "loom_code_grep", "loom_code_search"},
-    }
+    assert upfront == {"memory": set(), "code": {"loom_code_search"}}
     # the counts the plugin's README and its integration page state are the builder's
-    from server.core.paths import REPO_ROOT
-
     counts = {"both": len(both), "memory": len(listed["memory"]), "code": len(listed["code"])}
     for page in (
         "integrations/claude-code-plugin/README.md",

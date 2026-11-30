@@ -15,10 +15,13 @@ test("Claude can load the code guidance without a manual slash command", () => {
 
 test("Claude can discover general Loom routing when the needed capability is unclear", () => {
   const mentor = fs.readFileSync(path.join(here, "..", "skills", "loom-mentor", "SKILL.md"), "utf8");
-  assert.doesNotMatch(mentor.split("---")[1], /^disable-model-invocation:\s*true\s*$/m);
-  for (const purpose of ["documents", "issue history", "queued work", "typed records", "decisions", "procedures"]) {
-    assert.ok(mentor.includes(purpose), purpose);
+  const frontmatter = mentor.split("---")[1];
+  assert.doesNotMatch(frontmatter, /^disable-model-invocation:\s*true\s*$/m);
+  // The description is what a session reads before it loads the skill.
+  for (const purpose of ["documents", "issues", "tasks", "records"]) {
+    assert.ok(frontmatter.includes(purpose), purpose);
   }
+  for (const purpose of ["decisions", "procedures"]) assert.ok(mentor.includes(purpose), purpose);
   assert.match(mentor, /fitting listed tool directly/);
   assert.match(mentor, /reuse sufficient context/);
   assert.match(mentor, /Writes require the user's intent and permission/);
@@ -90,9 +93,11 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   assert.match(mentor, /toolset=tracker/);
 });
 
-test("the skill listing stays within its bytes: three listed skills, short descriptions", () => {
+test("the skill listing stays within its bytes: three listed skills, one short line each", () => {
   // The client puts every listed skill's description in the first request of
-  // every session, in every mode, whether or not the skill is used. Detail
+  // every session, whether or not the skill is used, and has no way to list a
+  // plugin's skill in one mode only: a session in code mode reads the memory
+  // skill's line too. So each description is one short line, and detail
   // belongs in the body, which loads on use.
   const root = path.join(here, "..", "skills");
   const listed = {};
@@ -101,12 +106,19 @@ test("the skill listing stays within its bytes: three listed skills, short descr
     if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter)) continue;
     const folded = frontmatter.match(/^description: >\n((?: {2}.*\n?)+)/m);
     assert.ok(folded, `${name}: a folded description`);
-    listed[name] = Buffer.byteLength(folded[1].trim().replace(/\s*\n\s*/g, " "));
+    listed[name] = folded[1].trim().replace(/\s*\n\s*/g, " ");
   }
   assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor"]);
-  for (const [name, bytes] of Object.entries(listed)) {
-    assert.ok(bytes <= 400, `${name}: description is ${bytes} bytes (cap 400)`);
+  for (const [name, text] of Object.entries(listed)) {
+    const bytes = Buffer.byteLength(text);
+    assert.ok(bytes <= 100, `${name}: description is ${bytes} bytes (cap 100)`);
   }
-  const total = Object.values(listed).reduce((a, b) => a + b, 0);
-  assert.ok(total <= 1100, `listed descriptions are ${total} bytes (cap 1100)`);
+  const total = Object.values(listed).reduce((a, text) => a + Buffer.byteLength(text), 0);
+  assert.ok(total <= 280, `listed descriptions are ${total} bytes (cap 280)`);
+  // The lines as the client writes them.
+  const lines = Object.entries(listed).map(([name, text]) => `- loom:${name}: ${text}\n`);
+  assert.ok(
+    Buffer.byteLength(lines.join("")) <= 341,
+    `the listing lines are ${Buffer.byteLength(lines.join(""))} bytes`,
+  );
 });

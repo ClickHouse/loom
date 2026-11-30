@@ -2172,10 +2172,14 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
 
 # Coding descriptions focus on implementation tasks. Shared policies below are
 # derived from core text so revision and memory guidance stay consistent.
+# The sentence of the coding `code.symbol` text that names the pre-edit tool. A listing
+# with neither that tool nor `loom_op` leaves the sentence out: nothing there calls it.
+SYMBOL_EDIT_SENTENCE = "For an edit, use code.edit_context. "
 CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.symbol": (
         "Inspect a definition by name, path:symbol, or path:line. Includes source and links. "
-        "For an edit, use code.edit_context. Set `include_examples: false` to omit examples. "
+        + SYMBOL_EDIT_SENTENCE
+        + "Set `include_examples: false` to omit examples. "
         "`uses_brief: true` summarizes callers. Check freshness and source elision."
     ),
     "code.grep": (

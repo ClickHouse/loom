@@ -83,7 +83,9 @@ The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
 memory tools; the Claude Code plugin installed in code mode (`?mode=code`) lists
-the code tools alone. The lists of a `coding` connection whose URL carries
+the four code tools its own text names (`loom_code_search`, `loom_code_symbol`,
+`loom_code_callers` and `loom_code_impact`), no prompt and no resource, and its
+`initialize` answer declares the `tools` capability alone. The lists of a `coding` connection whose URL carries
 `schema_profile=compact` follow that header, so their `cacheScope` is `private`
 with the header or without it.
 

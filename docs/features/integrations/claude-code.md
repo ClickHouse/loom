@@ -387,8 +387,8 @@ loading for `loom_code_search`, `loom_code_grep`, `loom_code_symbol`,
 `schema_profile=plugin` on the `coding` toolset: every tool of the toolset in
 the compact shapes. Without the header below, the server loads three code tools
 up front on that profile: those two and `loom_code_search`. In [code mode](#modes)
-the entry lists the code tools alone; in memory mode it lists no code tool and
-loads none up front.
+the entry lists four code tools, of which only `loom_code_search` can load up
+front; in memory mode it lists no code tool and loads none up front.
 
 Nothing tells every session to call a Loom tool:
 [the instruction block](#the-instruction-block) names the search for code the agent's
@@ -398,13 +398,13 @@ use, so the entry's header helper asks the server to load none up front
 (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed for tool search,
 the first Loom call of a session costs one tool-search request, and the startup
 instructions say nothing about the code tools (in code mode there are none).
-Measured in the opt-in configuration, with `prompt_pack` on, on a scripted
-session whose prompt carried three pointers, in a project that holds the
-pointers block, the plugin adds about 2,400 bytes to the first request in code
-mode: the three skill descriptions, the tool names, the pointers, the block and
-the checkout's line. A default install adds no pointers to that request. The
-three schemas would be about 4,100 bytes more. A server that does not read the
-header keeps its own loading and its own startup instructions.
+Measured in the opt-in configuration, with `prompt_pack` on, on a session whose
+prompt carried three pointers, in a project that holds the pointers block, the
+plugin adds about 1,500 bytes to the first request in code mode: the three
+skill descriptions, the four tool names, the pointers and the block. A default
+install adds no pointers to that request, about 1,100 bytes. The one schema
+code mode can load up front would be about 1,700 bytes more. A server that does
+not read the header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
 list of operations such as `code.symbol` or synthetic tool names such as `loom_op`
@@ -648,7 +648,7 @@ claude plugin install loom@loom --config mode=code
 | ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------- |
 | `both` (default) | capture the session, recall memory and answer from the code index                     | 23 tools: every tool of the `coding` toolset |
 | `memory`         | capture the session and recall memory; no request reaches the code index              | 10 tools: the listing without its code tools |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone               |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 4 tools: search, symbol, callers and impact  |
 
 - **Code mode** captures nothing: no tool observation, chat turn, brief, working-memory
   note or session hand-off. The server has no session to extract facts from, so it makes
@@ -674,10 +674,19 @@ claude plugin install loom@loom --config mode=code
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
   plane is off sends no request and prints nothing.
+- **Code mode lists four code tools**: `loom_code_search`, `loom_code_callers` and
+  `loom_code_impact`, which the instruction block names, and `loom_code_symbol`, which
+  the code shunt's answers name. The client puts every listed tool's name in every
+  request of a session, and a session in a checkout reads, greps and edits with its
+  local tools, so the other code tools are listed only in `both`. The server declares
+  no prompts and no resources to an entry in code mode, which lists none, so the client
+  adds no resource tools for it.
 - **The three skills are listed in every mode**: a skill's description is fixed text the
-  client loads at start.
+  client loads at start, and the client cannot list a plugin's skill in one mode only.
+  Each description is one line of at most 100 bytes, 280 bytes for the three.
 - **The listing needs a server that reads `?mode=`** ([MCP reference](../../reference/mcp.md)).
-  An older server ignores it and lists both planes; the hooks follow the mode either way.
+  An older server ignores it and lists both planes, or in code mode every code tool of
+  the toolset; the hooks follow the mode either way.
 
 Codex and a hand-wired client have no install option: set `LOOM_MODE` for their hooks.
 The Codex plugin's MCP entry is fixed and lists what it always did. Under Claude Code

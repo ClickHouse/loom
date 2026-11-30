@@ -1,6 +1,6 @@
 ---
 name: loom-memory
-description: "Loom memory, not code. Use before you write anything to Loom, when the user states, decides or corrects a fact to keep, and to review what to save at the end of a substantial task. Settles durable versus scratchpad, the shape of a write and how to read Loom's answer. NOT for duplicate or bisect checks."
+description: "Use before a write to Loom memory, when the user states or corrects a fact, and when a task ends."
 ---
 
 # loom-memory — write facts a future session can trust

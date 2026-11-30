@@ -208,6 +208,19 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
 )
 
 
+# The code tools a coding-agent plugin's connection lists in code mode
+# (`?mode=code`): the ones the plugin's own text sends a session to. Its
+# instruction block names the search and, for a symbol's callers and tests,
+# `code.callers` and `code.impact`; its read guard names `code.symbol`. The
+# client puts every listed tool's name in every request of the session, and a
+# session in a checkout reads, greps and edits with its local tools, so the
+# rest of the roster's code tools are left out there. A plugin connection that
+# lists both planes keeps them all.
+MCP_PLUGIN_CODE_OPS: frozenset[str] = frozenset(
+    {"code.search", "code.symbol", "code.callers", "code.impact"}
+)
+
+
 # The "tasks" toolset (wake-up layer): the task inbox plane
 # for a session acting as an agent — pull and claim, post for another agent,
 # finish / fail / decline / defer what it claimed, renew the lease, watch

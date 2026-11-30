@@ -30,9 +30,10 @@ If the current prompt already supplied sufficient evidence, use it
 without repeating the lookup. Skip code retrieval for memory-only questions,
 ordinary chat and self-contained tasks. Use memory tools for saved decisions.
 If the needed code tool is deferred, use client tool discovery (ToolSearch in
-Claude Code). A definition does not supply its callers. Retrieve the missing
-evidence, then stop. Quoting an identifier or error in a code question does not
-make it a literal-search request.
+Claude Code); one the session does not list is not offered there, so answer
+that row with local grep and file reads. A definition does not supply its
+callers. Retrieve the missing evidence, then stop. Quoting an identifier or
+error in a code question does not make it a literal-search request.
 
 ## The tools (MCP names)
 
