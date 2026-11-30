@@ -19,10 +19,11 @@ on:
     - cron: "43 5 * * 2"
 
 permissions:
-  contents: read
+  contents: read # Resolution checks out the repository.
 
 jobs:
   resolve:
+    name: Resolve Rust SDK dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -50,12 +51,13 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   submit:
+    name: Submit the Rust SDK dependency graph
     if: github.repository == 'ClickHouse/loom' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: write
+      contents: write # The dependency submission API requires write access to publish snapshots.
     steps:
       - name: Submit this run's snapshot
         env:
