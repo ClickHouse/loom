@@ -941,9 +941,10 @@ agent verbs as a `FunctionToolset`, the same `AgentTools` as the
 `pip install 'clickhouse-loom[pydantic-ai]'`. Install the `pydantic-ai-slim` extra for
 your model's provider, such as `pydantic-ai-slim[anthropic]`.
 
-Await `recall_seat` with your configured Pydantic AI model and the authenticated
-user's ID. This example exposes only the recall tool; it does not give the model
-a memory write tool.
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace. Await `recall_seat`
+with your configured Pydantic AI model and the authenticated user's ID. The example
+exposes only the recall tool; it does not give the model a memory write tool.
 
 ```python
 from loom import Agent
