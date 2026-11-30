@@ -789,10 +789,7 @@ async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dic
     if not tags or settings.memory_search_default_namespace_scope != "all_mine":
         return None
     try:
-        # Every statement of the read, its links' among them, ends on ClickHouse at the
-        # bound the wait for it has.
-        with statement_timeout(_OWN_ROWS_SECONDS):
-            return await asyncio.wait_for(_read_own(input, path, base, tags), _OWN_ROWS_SECONDS)
+        return await asyncio.wait_for(_read_own(input, path, base, tags), _OWN_ROWS_SECONDS)
     except TimeoutError:
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
@@ -836,13 +833,19 @@ async def _read_own(
         "include_source_links": 0,
     }
     ch = get_client()
-    found, links = await asyncio.gather(
-        ch.query_all(_OWN_FILES_SQL, params), _linked(input, path, mine)
-    )
-    links_of = links or {}
-    ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
-    # a hot file's links are bound a slice at a time
-    found = found + await query_all_sliced(ch, _OWN_LINKED_SQL, params | {"linked": ids}, "linked")
+    # The memory and link statements end on ClickHouse at the bound the wait for them has.
+    # The namespaces and the principal are resolved above, outside the scope: their loads
+    # are shared with other requests.
+    with statement_timeout(_OWN_ROWS_SECONDS):
+        found, links = await asyncio.gather(
+            ch.query_all(_OWN_FILES_SQL, params), _linked(input, path, mine)
+        )
+        links_of = links or {}
+        ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
+        # a hot file's links are bound a slice at a time
+        found = found + await query_all_sliced(
+            ch, _OWN_LINKED_SQL, params | {"linked": ids}, "linked"
+        )
     rows = []
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart; a copy restored into another namespace keeps its id, and a row's links are
