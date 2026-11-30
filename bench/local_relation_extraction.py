@@ -137,10 +137,13 @@ _PERSONS = (
 )
 # One-word service names that are also ordinary words or team names.
 _AMBIGUOUS = "search billing atlas beacon identity compass".split()
-_FILLERS = "eu-west us-east Go Rust Kotlin staging".split()
+# Words that name no entity: where a service is deployed, what it is written in.
+_DEPLOY_TARGETS = "eu-west us-east ap-south staging production".split()
+_LANGUAGES = "Go Rust Kotlin Java Python".split()
 
 # (category, template, relations as (head slot, type, tail slot)). A slot's first
-# letter is its type: s service, d datastore, t team, p person, x filler (no entity).
+# letter is its type: s service, d datastore, t team, p person; w (where it is
+# deployed) and l (language) name no entity.
 # `{ts}` is "<the note's first service> team".
 _TEMPLATES: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
     ("plain", "{s} is owned by the {t}.", (("s", "owned_by", "t"),)),
@@ -184,8 +187,8 @@ _TEMPLATES: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
     ("ambiguous", "{s} depends on {s2}.", (("s", "depends_on", "s2"),)),
     ("ambiguous", "{s} is owned by the {t}, not the {ts}.", (("s", "owned_by", "t"),)),
     ("ambiguous", "{s} reads from {d}.", (("s", "depends_on", "d"),)),
-    ("undeclared", "{s} is deployed to {x}.", ()),
-    ("undeclared", "{s} is written in {x}.", ()),
+    ("undeclared", "{s} is deployed to {w}.", ()),
+    ("undeclared", "{s} is written in {l}.", ()),
     ("undeclared", "The {t} reviewed the {s} runbook.", ()),
     ("undeclared", "{p} asked about {d} retention.", ()),
     ("undeclared", "{s} and {s2} share a dashboard.", ()),
@@ -206,7 +209,14 @@ _PER_CATEGORY = {
 def _slot_values(category: str, slots: list[str], rng: random.Random) -> dict[str, str]:
     """A value for each slot, distinct within the note."""
     services = _AMBIGUOUS if category == "ambiguous" else _SERVICES
-    pools = {"s": services, "d": _DATASTORES, "t": _TEAMS, "p": _PERSONS, "x": _FILLERS}
+    pools = {
+        "s": services,
+        "d": _DATASTORES,
+        "t": _TEAMS,
+        "p": _PERSONS,
+        "w": _DEPLOY_TARGETS,
+        "l": _LANGUAGES,
+    }
     values: dict[str, str] = {}
     for slot in slots:
         if slot == "ts":

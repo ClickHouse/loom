@@ -41,6 +41,16 @@ def test_every_label_is_a_span_of_its_note_and_fits_the_declared_types() -> None
             assert not note.relations
 
 
+def test_a_word_that_names_no_entity_fits_its_sentence() -> None:
+    fits = {"is deployed to ": lre._DEPLOY_TARGETS, "is written in ": lre._LANGUAGES}
+    notes = lre.generate()
+    for phrase, pool in fits.items():
+        found = [n.text for n in notes if phrase in n.text]
+        assert found, f"no note says {phrase!r}"
+        for text in found:
+            assert text.split(phrase)[1].rstrip(".") in pool, text
+
+
 def test_exact_candidates_need_no_correction() -> None:
     c = lre.score_note(GOLD, lre.Extraction(list(GOLD.entities), list(GOLD.relations)))
     assert (c.entity_tp, c.relation_tp, c.corrections) == (2, 1, 0)
