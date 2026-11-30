@@ -577,13 +577,16 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   event's other scripts, a second at most for all of them, and a commit not
   answered by then counts as one `HEAD` does not have: a record of code as
   it was before a commit `HEAD` has is left out, a fix record whose commit
-  `HEAD` has is added as one line (`fixed_in=<commit>, which this checkout
-holds`, then what was fixed and the test commands), and a record whose
+  `HEAD` has is added as one line
+  (`fixed_in=<commit>, which this checkout holds`, then what was fixed and
+  the test commands), and a record whose
   commit is not known, or not in this clone, follows the records the pack
   does not list, with its `changed_in` label. A record the pack does not
   list is added as written, whatever its session changed. A sentence that
   explains a label (`unlinked`, `code_state`, `changed_in`) stays only while
-  a line that carries the label does.
+  a line that carries the label does, and of a sentence on two labels each
+  part stays by its own: with only `code_state=unlinked` lines left, the
+  prompt is not told what a link's state was compared with.
 - **loom-prompt-pack.** Off by default: `LOOM_PROMPT_PACK=on` or the install
   option `prompt_pack` turns it on, and `LOOM_PROMPT_CONTEXT=off` (the option
   `prompt_context`) keeps it off (**What a prompt gets**, above). Off, it
@@ -722,7 +725,8 @@ holds`, then what was fixed and the test commands), and a record whose
   process and asks nothing (`readsOnly` in lib/shell-command.mjs: every
   part of it, across `;`, `&&`, `||`, `|` and line ends, starts a program
   that writes no file, such as `grep`, `cat`, `ls`, `sed` that only prints
-  by line number or pattern, `sort` and `tree` without `-o`, `find` without
+  by line number or pattern (`-i`, BSD's `-I` and `--in-place` cut to any
+  length edit in place), `sort` and `tree` without `-o`, `find` without
   `-delete` or `-exec`, or a reading `git` subcommand without `--output`,
   and nothing is redirected to a file; a substitution, a subshell, an
   escape outside single quotes, a test run, an interpreter, `awk` and any
@@ -815,8 +819,11 @@ holds`, then what was fixed and the test commands), and a record whose
   ignore, without the ones last written before the session. A file that a
   pull, a merge, a rebase or a branch switch rewrote during the session is
   among them. The definitions are read from `git diff -U0` against that
-  commit, in a file whose extension is a programming language's (a document,
-  configuration and a file without an extension name none): the definition
+  commit, with the flags every hook's diff passes (`DIFF_ARGS`: the user's
+  diff settings change neither the paths nor the hunks, and no textconv or
+  external program runs), in a file whose extension is a programming
+  language's (a document, configuration and a file without an extension name
+  none): the definition
   git prints in each hunk header, and each added line that opens a definition
   (`class`, `def`, `function`, `func`, `fn` and the like), at most four names
   of a file. Git prints the nearest line above the

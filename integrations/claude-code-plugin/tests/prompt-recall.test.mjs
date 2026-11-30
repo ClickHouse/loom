@@ -276,6 +276,25 @@ test("a decision's label sentence stays while a decision line carries the label"
   assert.doesNotMatch(plain, /code_state/);
 });
 
+test("a sentence on two labels keeps the part whose label a kept line carries", () => {
+  const unlinked = "Loom shows no code comparison for memories marked unlinked";
+  const indexed = "code_state and rev describe the repository as indexed, not your checkout";
+  const pack = memories([
+    ["", `${unlinked}; ${indexed}.`],
+    ["memory:ns/loose", "- [memory:ns/loose source=fact code_state=unlinked] The loader reads src/a.py in batches."],
+    ["memory:ns/linked", "- [memory:ns/linked source=fact code_state=changed@abcdefabcdef] `load` reads 512 rows."],
+  ]);
+  assert.ok(renderRecall(pack, []).text.includes(`${unlinked}; ${indexed}.\n- [memory:ns/loose`));
+  // Only the unlinked record is new: the prompt is not told of a comparison with the index.
+  const loose = renderRecall(pack, ["memory:ns/linked"]).text;
+  assert.ok(loose.includes(`${unlinked}.\n- [memory:ns/loose`), loose);
+  assert.ok(!loose.includes(indexed));
+  // Only the linked one is new: nothing it gets is marked unlinked.
+  const linked = renderRecall(pack, ["memory:ns/loose"]).text;
+  assert.ok(linked.includes(`${indexed}.\n- [memory:ns/linked`), linked);
+  assert.ok(!linked.includes(unlinked));
+});
+
 test("heldCommits asks git about commit ids only, and no checkout holds none", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

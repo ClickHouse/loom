@@ -527,10 +527,12 @@ const SED_READS = /^(?:(?:(?:\d+|\$|\/[^/]*\/)(?:,(?:\+?\d+|\$|\/[^/]*\/))?)?!?[
 
 /** sed that edits no file in place, reads no script from a file and runs
  *  only scripts of SED_READS: the words after `-e`, else its first operand.
- *  A script in the same word as its `-e` is not read. */
+ *  A script in the same word as its `-e` is not read. In place is `-i`, BSD's
+ *  `-I`, and `--in-place` cut to any length: GNU takes a long option cut short
+ *  (`--in`), so `--file`, `--expression=` and `--expression` are read so too. */
 function sedReads(rest) {
-  if (rest.some((w) => /^-[A-Za-z]*(?:[if]|e.)|^--(?:in-place|file|expression=)/s.test(w))) return false;
-  const named = rest.filter((_, i) => /^-[A-Za-z]*e$|^--expression$/.test(rest[i - 1] || ""));
+  if (rest.some((w) => /^-[A-Za-z]*(?:[iIf]|e.)|^--(?:[if]|e[^=]*=)/s.test(w))) return false;
+  const named = rest.filter((_, i) => /^-[A-Za-z]*e$|^--e[a-z]*$/.test(rest[i - 1] || ""));
   const scripts = named.length ? named : rest.filter((w) => !w.startsWith("-")).slice(0, 1);
   return scripts.length > 0 && scripts.every((script) => SED_READS.test(script.replace(/\s+/g, "")));
 }
@@ -546,8 +548,8 @@ const READS_WITH = {
   sed: sedReads,
   find: (rest) => !rest.some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(w)),
   rg: (rest) => !rest.some((w) => w.startsWith("--pre")),
-  // `-o <file>` is where the result goes.
-  sort: (rest) => !rest.some((w) => /^-[A-Za-z]*o|^--output/.test(w)),
+  // `-o <file>` is where the result goes, and `--output` cut to any length.
+  sort: (rest) => !rest.some((w) => /^-[A-Za-z]*o|^--o/.test(w)),
   tree: (rest) => !rest.some((w) => /^-o|^--output/.test(w)),
   // So is a second operand; a bare `-`, the standard input, is an operand.
   uniq: (rest) => rest.filter((w) => w === "-" || !w.startsWith("-")).length < 2,
