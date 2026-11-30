@@ -126,7 +126,9 @@ the requests attributed to namespaces and can supply a partial count while a day
 is in progress. Full snapshots supply installation-wide requests and active
 users. Snapshots stay eligible for two hours from observation. Each row uses its
 latest measured UTC day for active users and its latest active day for software
-versions and database hosting labels. Account identifiers and serving process
+versions and database hosting labels. The warehouse retains the installation
+identifier and date of an unassigned snapshot for 410 days so a later snapshot
+cannot relabel that day's activity. Account identifiers and serving process
 names stay on the installation.
 
 Rollout order. Deploy the site reader so it can display the `—` row. Apply the

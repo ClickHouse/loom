@@ -119,7 +119,9 @@ domain. The `—` row collects installations that run without authentication,
 report no company domain, or report several. The active-domain count excludes
 this row. An installation stays unassigned in a window that includes reports
 from before installation-wide attribution. Those requests still contribute to
-the usage totals. Attribution uses reported domains as labels.
+the usage totals. The warehouse retains the installation identifier and date
+of an unassigned snapshot for 410 days to preserve the day's attribution when
+a snapshot is replaced. Attribution uses reported domains as labels.
 
 Each row includes all successful requests and distinct active installations
 assigned to it, including today's published activity. Active user counts use the

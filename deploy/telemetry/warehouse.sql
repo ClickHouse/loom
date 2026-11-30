@@ -90,6 +90,31 @@ ALTER TABLE loom_product_analytics.adoption_domain_snapshots
     ADD COLUMN IF NOT EXISTS successful_requests Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS active_accounts Nullable(UInt64);
 
+-- Snapshots count from midnight. Replacing a snapshot must not erase an earlier scope for that day.
+CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_unassigned_snapshot_days
+(
+    installation_id String,
+    day Date
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMM(day)
+ORDER BY (installation_id, day)
+TTL day + INTERVAL 410 DAY;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom_product_analytics.loom_adoption_record_unassigned_snapshot_day
+TO loom_product_analytics.adoption_unassigned_snapshot_days
+SQL SECURITY DEFINER AS
+SELECT installation_id, day
+FROM loom_product_analytics.adoption_domain_snapshots
+WHERE (NOT ifNull(auth_required, false) OR successful_requests IS NULL)
+    AND loom_version != '0.0.0-smoke' AND clickhouse_version != '0.0.0-smoke';
+
+INSERT INTO loom_product_analytics.adoption_unassigned_snapshot_days (installation_id, day)
+SELECT DISTINCT installation_id, day
+FROM loom_product_analytics.adoption_domain_snapshots
+WHERE (NOT ifNull(auth_required, false) OR successful_requests IS NULL)
+    AND loom_version != '0.0.0-smoke' AND clickhouse_version != '0.0.0-smoke';
+
 CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_enrollments
 (
     installation_id String,
@@ -321,7 +346,10 @@ SELECT
     argMax(activity.successful_requests, ordering) AS successful_requests,
     argMaxOrNull(activity.active_accounts, ordering) AS active_accounts,
     argMaxOrNull(activity.auth_required, activity.reported_at) AS auth_required,
-    minIf(activity.installation_scope, activity.successful_requests > 0) AS installation_scope,
+    minIf(activity.installation_scope, activity.successful_requests > 0)
+        AND (installation_id, day) NOT IN (
+            SELECT installation_id, day FROM loom_product_analytics.adoption_unassigned_snapshot_days
+        ) AS installation_scope,
     argMax(loom_version, ordering) AS loom_version,
     argMax(clickhouse_version, ordering) AS clickhouse_version,
     argMax(clickhouse_hosting, ordering) AS clickhouse_hosting,

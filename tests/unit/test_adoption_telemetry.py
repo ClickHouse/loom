@@ -833,7 +833,10 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
                 (4, 'personal', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 36, 2,
                  [('gmail.com', 2, 36, NULL)]),
                 (4, 'mixed', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 15, 2,
-                 [('mixed.example', 2, 9, NULL)])
+                 [('mixed.example', 2, 9, NULL)]),
+                (4, 'auth-changed', '{today}', '{today} 14:50:00', '1.3.0', '26.1.0', false, 100, 0, []),
+                (4, 'auth-changed', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 101, 1,
+                 [('auth-changed.example', 1, 1, NULL)])
             """,
         ],
         """
@@ -845,9 +848,9 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
     assert rows == [
         {
             "domain": "-",
-            "successful_requests": 322,
-            "active_installations": 4,
-            "active_accounts": 9,
+            "successful_requests": 423,
+            "active_installations": 5,
+            "active_accounts": 10,
         },
         {
             "domain": "company.example",
