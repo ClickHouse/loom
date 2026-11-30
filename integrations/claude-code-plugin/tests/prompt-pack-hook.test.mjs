@@ -13,6 +13,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "loom-prompt-pack.mjs");
@@ -32,9 +33,9 @@ function checkout() {
   return dir;
 }
 
-function run(stdin, env) {
+function run(stdin, env, hook = HOOK, event = "UserPromptSubmit") {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK, "UserPromptSubmit"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [hook, event], { env, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (c) => (out += c));
@@ -268,10 +269,11 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
   return {
     seen,
     dir,
+    env,
     replies,
-    ask: (prompt) =>
+    ask: (prompt, session = "contract") =>
       run(
-        { session_id: "contract", prompt_id: `p-${++promptId}`, cwd: dir, hook_event_name: "UserPromptSubmit", prompt },
+        { session_id: session, prompt_id: `p-${++promptId}`, cwd: dir, hook_event_name: "UserPromptSubmit", prompt },
         env,
       ),
   };
@@ -486,6 +488,96 @@ for (const prompt of [
     assert.ok(!context.includes("return value.strip()"));
   });
 }
+
+/** Adds to the checkout at `dir` the file the fixture's pointer names, the test files `tests`,
+ *  `files` (name to text) and an untracked interpreter of its own. */
+function parserCheckout(dir, { tests = ["tests/test_parser.py"], files = { "pytest.ini": "" } } = {}) {
+  const put = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  put("src/parser.py", "def parse_record(value):\n    return value\n");
+  for (const rel of tests) put(rel, "def test_parse_record():\n    assert True\n");
+  for (const [rel, text] of Object.entries(files)) put(rel, text);
+  const g = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "ignore" });
+  g("add", ".");
+  g("commit", "-qm", "parser");
+  put(path.relative(dir, venvPython(path.join(dir, ".venv"))), "");
+}
+
+const context = (result) => (result.out ? JSON.parse(result.out).hookSpecificOutput.additionalContext : "");
+const POINTERS =
+  "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n" +
+  "- src/parser.py:10-14 Parser.parse_record — (value)";
+/** The test line for the fixture's file, behind the interpreter `parserCheckout` left in `dir`. */
+const testLine = (dir) =>
+  `Loom test for src/parser.py: ${path
+    .relative(dir, venvPython(path.join(dir, ".venv")))
+    .split(path.sep)
+    .join("/")} ` +
+  "-m pytest -q -rf tests/test_parser.py\n" +
+  "It is the one test file named for that file. With -q -rf the last lines are one " +
+  "`FAILED <file>::<test>` line per failing test, then the totals.";
+// The fixture's pointer is Parser.parse_record in src/parser.py: this prompt names it.
+const NAMES_IT = "Why does parse_record drop the last nested record prefix?";
+
+test("a prompt that names a pointer's definition carries the one test named after its file, once a session", async (t) => {
+  const { ask, dir, env, replies, seen } = await contractFixture(t, structuredClone(REPLIES));
+  parserCheckout(dir);
+  const first = await ask(NAMES_IT, "one");
+  assert.equal(first.err, "");
+  assert.equal(context(first), `${POINTERS}\n${testLine(dir)}`);
+  // The same prompt at the same commit gives another session the same bytes, with no request added.
+  assert.equal((await ask(NAMES_IT, "two")).out, first.out);
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.search", "code.search"],
+  );
+  // A session is given a test once: its next prompt carries the pointers alone.
+  assert.equal(context(await ask(NAMES_IT, "one")), POINTERS);
+  // A prompt that does not name the definition, and one that ends by ruling a test run out.
+  assert.equal(context(await ask("How are nested record prefixes combined before validation?", "three")), POINTERS);
+  assert.equal(context(await ask(`${NAMES_IT} Do not run the tests.`, "four")), POINTERS);
+  // The test gate does not name the test again when the session edits the file; a session
+  // whose prompt carried no line gets it then.
+  replies["code.test_gate"] = {
+    obligations: true,
+    tests: [{ test_path: "tests/test_parser.py", why: "stem_partner", run: "pytest tests/test_parser.py" }],
+  };
+  fs.appendFileSync(path.join(dir, "src/parser.py"), "def parse_all(values):\n    return values\n");
+  const gate = path.join(path.dirname(HOOK), "loom-test-gate.mjs");
+  const edit = (session) =>
+    run(
+      { session_id: session, cwd: dir, tool_name: "Bash", tool_input: { command: "sed -i s/a/b/ src/parser.py" } },
+      env,
+      gate,
+      "PostToolUse",
+    );
+  assert.equal((await edit("one")).out, "");
+  assert.equal(seen.at(-1).op, "code.test_gate");
+  assert.equal(JSON.parse((await edit("three")).out).hookSpecificOutput.additionalContext, testLine(dir));
+});
+
+test("a prompt carries no test line where the checkout shows no single test or no pytest", async (t) => {
+  for (const [why, shape] of [
+    ["no pytest configuration", { files: { "setup.cfg": "[flake8]\nexclude = build\n" } }],
+    ["no test file named after the file", { tests: ["tests/test_records.py"] }],
+    ["two test files named after the file", { tests: ["tests/test_parser.py", "src/parser_test.py"] }],
+  ]) {
+    const { ask, dir } = await contractFixture(t, structuredClone(REPLIES));
+    parserCheckout(dir, shape);
+    const sent = await ask(NAMES_IT);
+    assert.equal(sent.err, "", why);
+    assert.equal(context(sent), POINTERS, why);
+  }
+  // A test file the checkout does not track is not the repository's test of the file.
+  const { ask, dir } = await contractFixture(t, structuredClone(REPLIES));
+  parserCheckout(dir, { tests: [] });
+  fs.mkdirSync(path.join(dir, "tests"));
+  fs.writeFileSync(path.join(dir, "tests", "test_parser.py"), "");
+  assert.equal(context(await ask(NAMES_IT)), POINTERS);
+});
 
 test("an elided implementation stays a pointer without a fallback request", async (t) => {
   const response = structuredClone(WIRE.symbol_body.response);

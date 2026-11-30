@@ -493,7 +493,7 @@ test("blast radius and test gate: only the diff's paths and hunk headers reach t
       cwd: dir,
       session_id: "s",
     };
-    // The edit's own requests: the radius and the tests line.
+    // The edit's own requests: the radius and the test line.
     await run("loom-blast-radius.mjs", edit, { tmp, url });
     await run(
       "loom-test-gate.mjs",
@@ -501,7 +501,7 @@ test("blast radius and test gate: only the diff's paths and hunk headers reach t
       { tmp, url, env: HOLDING },
     );
   });
-  // code.test_gate twice: for the tests line at the edit, and at the Stop, where the install
+  // code.test_gate twice: for the test line at the edit, and at the Stop, where the install
   // holds stops, of a session that ran no test.
   for (const [op, times] of [
     ["/v1/code.impact", 1],
