@@ -51,6 +51,19 @@ Keep CI's system tools beside the locked Python environment. Release-script test
 example, call `jq`. Record missing tools or an unsupported platform separately from a
 failure introduced by the diff.
 
+### CI failure locations
+
+Python CI jobs that load the worker-status plugin annotate failed test modules. The
+[`tests/_failure_annotations.py`](../../tests/_failure_annotations.py) (`emit_failed_module`)
+includes the module path and an optional source line, without test names or captured values. Repeated failures
+from the same module share one annotation.
+
+Use the location to choose a module, then follow the
+[failure reproduction instructions](../../tests/README.md#rules-every-test-keeps).
+Annotations are bounded and require pytest to report a failed test. Collection errors
+or a worker that exits before reporting a failure may have no module annotation;
+inspect the job's startup and exit status in that case.
+
 ### Generated memory-domain checks
 
 `tests/unit/test_memory_domain_generated.py` uses the dev-only Hypothesis dependency
@@ -421,6 +434,19 @@ and writes their count to its summary. The Go job builds, vets and runs the HTTP
 with the race detector. The other jobs build their package and load or compile an
 independent consumer outside the source tree. Java adapter modules have their own
 requirements and are not part of the core job.
+
+Compiler and linter diagnostics follow each SDK's configuration:
+
+| SDK       | Warning checks                                                                                                    | Configuration                                                                                                                                              |
+| --------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Go        | The native SDK workflow runs `go vet ./...`.                                                                      | [Native SDK workflow](../../.github/workflows/sdk-native.yml)                                                                                              |
+| Java core | Compiler arguments enable `-Xlint:all` and `-Werror`.                                                             | [Compiler configuration](../../sdk/java/pom.xml)                                                                                                           |
+| .NET      | Both projects enable `Nullable` and `TreatWarningsAsErrors`.                                                      | [Library](../../sdk/dotnet/src/ClickHouse.Loom/ClickHouse.Loom.csproj), [tests](../../sdk/dotnet/tests/ClickHouse.Loom.Tests/ClickHouse.Loom.Tests.csproj) |
+| Ruby      | The native SDK workflow runs `bundle exec rake test`; the default `Rake::TestTask` settings enable Ruby warnings. | [Test task](../../sdk/ruby/Rakefile)                                                                                                                       |
+
+Fix diagnostics in the affected component. Review its enabled checks and any scoped
+exceptions when investigating warnings. The Python type-checking ratchet is described
+in [CI gates](#ci-gates).
 
 The Go job also runs the pinned vulnerability analyzer on production packages under
 the selected Linux toolchain. Before scanning the SDK, it requires detection of a
