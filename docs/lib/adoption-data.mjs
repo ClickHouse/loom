@@ -80,7 +80,6 @@ function decodeDomainAccounts(encoded, directories) {
       domain,
       day,
       active_accounts,
-      serving_processes,
       successful_requests,
       active_installations,
       loom_version,
@@ -94,7 +93,6 @@ function decodeDomainAccounts(encoded, directories) {
     if (![successful_requests, active_installations].every(isCount)) return null;
     if (active_accounts !== null && !isCount(active_accounts)) return null;
     if ((day === null) !== (active_accounts === null)) return null;
-    if (serving_processes !== null && !isCount(serving_processes)) return null;
     if (loom_version !== null && !isVersion(loom_version)) return null;
     if (
       ![clickhouse_versions, postgres_versions].every((pairs) => Array.isArray(pairs) && pairs.every(isDatabaseVersion))
@@ -107,7 +105,6 @@ function decodeDomainAccounts(encoded, directories) {
       domain,
       day,
       active_accounts,
-      serving_processes,
       successful_requests,
       active_installations,
       loom_version,

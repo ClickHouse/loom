@@ -3,7 +3,7 @@
 // A collection is a shelf of documents that only grants open (`col-…`). An agent searches
 // the ones it can read without naming them (knowledge.search and loom_search fan out over
 // them), but it cannot write into one, or say where a hit came from, without knowing the
-// names. This line names them: one `collection.list` call, cached for a minute per token,
+// names. This line names them: one `collection.list` call at session start,
 // listing only what the caller's grants already reach. Silent when there are none, on an op
 // the deployment does not serve, and on any error.
 //

@@ -108,17 +108,12 @@ activity.
 The [collector deployment guide](../../../deploy/telemetry/README.md) covers the
 warehouse and dashboard setup. The public [adoption page](https://loom.clickhouse.com/adoption)
 shows aggregate self-hosted usage and open-source distribution metrics. The
-self-hosted summary includes today's completed reporting windows. The directory
-shows contact domains with attributed successful requests in the lookback period
-and orders names by those requests. Overview totals include activity with or
-without a reported contact domain. The one-year view uses the 90-day directory.
-The overview breaks down successful requests with and without published domain
-attribution across the selected window's completed UTC days. For each installation
-and day, the breakdown uses the full-day report when available and the half-day
-reports otherwise.
-The directory counts requests and active installations from all disclosed
-activity. Snapshots and completed daily reports provide active users and serving
-processes for the latest measured UTC day. The Loom, ClickHouse, and Postgres
+self-hosted overview sums the counts across all domains in the directory's
+window. Search and pagination only affect the directory rows on screen. The
+one-year view uses the 90-day directory. Successful requests and active
+installations include today's published activity. Each domain's active user
+count comes from its latest measured UTC day. A user or installation can
+contribute to more than one domain. The Loom, ClickHouse, and Postgres
 columns use each domain's latest active UTC day. The database columns show each
 active installation's latest hosting and version pair for that day, with
 duplicates removed. Older reports can supply a ClickHouse version alone.

@@ -9,11 +9,10 @@ import {
   adoptionFilters,
   adoptionGrowthForRange,
   adoptionPaths,
-  completedRequestAttribution,
   csvBody,
-  dailyActivityForRange,
+  domainOverviewStats,
+  firstDailyAccountReport,
   relativeChange,
-  selfHostedOverview,
   summarizeOss,
 } from "./adoption-view.mjs";
 
@@ -90,71 +89,52 @@ test("retains the cumulative baseline and sorts the selected growth periods", ()
   assert.deepEqual(adoptionGrowthForRange([july], monthly, "2026-08-01"), [{ ...july, current: false }]);
 });
 
-test("finds actual daily account and process observations in the selected window", () => {
-  const first = { grain: "day", period: "2026-11-26", active_accounts: 0, serving_processes: null };
-  const measured = { grain: "day", period: "2026-11-27", active_accounts: 11, serving_processes: 35 };
+test("finds the first measured daily account count in the selected window", () => {
   const rows = [
-    { grain: "week", period: "2026-11-23", serving_processes: 90 },
-    { grain: "day", period: "2026-11-28", active_accounts: 15, serving_processes: 60 },
-    measured,
-    { grain: "day", period: "2026-11-25", serving_processes: 1 },
-    first,
+    { grain: "week", period: "2026-11-23", active_accounts: 90 },
+    { grain: "day", period: "2026-11-28", active_accounts: 15 },
+    { grain: "day", period: "2026-11-27", active_accounts: 11 },
+    { grain: "day", period: "2026-11-25", active_accounts: 1 },
+    { grain: "day", period: "2026-11-26", active_accounts: 0 },
   ];
-  assert.deepEqual(dailyActivityForRange(rows, "active_accounts", "2026-11-26", "2026-11-28"), [first, measured]);
-  assert.deepEqual(dailyActivityForRange(rows, "serving_processes", "2026-11-26", "2026-11-28"), [measured]);
-  assert.deepEqual(dailyActivityForRange(rows, "serving_processes", "2026-11-26", "2026-11-27"), []);
+  assert.equal(firstDailyAccountReport(rows, "2026-11-26", "2026-11-28"), "2026-11-26");
+  assert.equal(firstDailyAccountReport(rows, "2026-11-23", "2026-11-25"), undefined);
 });
 
-test("shows installation totals for the window and coverage for each daily count", () => {
-  const rows = [
-    { grain: "day", period: "2026-11-28", active: 2, reporting: 2, active_accounts: 9 },
-    {
-      grain: "day",
-      period: "2026-11-29",
-      active: 1,
-      reporting: 2,
-      active_accounts: 5,
-      account_reporting_installations: 2,
-      serving_processes: 4,
-      process_reporting_installations: 1,
-    },
-    { grain: "day", period: "2026-11-30", active: 3, reporting: 3 },
-  ];
-  const summary = { active: 2, operations: 900_000 };
-  const overview = selfHostedOverview(rows, summary, "2026-10-31", "2026-11-30");
+test("sums exactly the domains in the directory", () => {
+  const metrics = {
+    "first.example": { active_accounts: 3, active_installations: 2, successful_requests: 85000 },
+    "second.example": { active_accounts: 6, active_installations: 2, successful_requests: 15000 },
+    "unlisted.example": { active_accounts: 11, active_installations: 7, successful_requests: 800000 },
+  };
+  const values = (names) => domainOverviewStats(names, metrics).map(({ value }) => value);
 
-  assert.deepEqual(overview.stats, [
-    { label: "Active users", value: 5, note: "Nov 29, 2026 UTC · 2 installations reported" },
-    { label: "Active installations", value: 2, note: "With successful requests in the selected window" },
-    { label: "Serving processes", value: 4, note: "Nov 29, 2026 UTC · 1 installation reported" },
-    { label: "Successful requests", value: 900_000, note: "Across all reporting installations in the selected window" },
-  ]);
-  assert.equal(overview.coverage, "Nov 29, 2026 UTC · 1 of 2 reporting installations had successful requests");
-  assert.equal(overview.firstAccountDay, "Nov 28, 2026");
+  assert.deepEqual(values(["first.example"]), [1, 3, 2, 85000]);
+  assert.deepEqual(values(["first.example", "second.example"]), [2, 9, 4, 100000]);
 });
 
-test("distinguishes zero activity from missing daily reporting counts in the overview", () => {
-  const rows = [{ grain: "day", period: "2026-11-29", active: 0, reporting: 1, active_accounts: 0 }];
-  const overview = selfHostedOverview(rows, undefined, "2026-10-31", "2026-11-30");
-  assert.deepEqual(overview.stats[0], { label: "Active users", value: 0, note: "Reported Nov 29, 2026 UTC" });
-  assert.equal(overview.stats[2].note, "Process data unavailable");
-  assert.equal(overview.coverage, "Nov 29, 2026 UTC · 0 of 1 reporting installations had successful requests");
-  assert.equal(selfHostedOverview([], undefined, "2026-10-31", "2026-11-30").coverage, null);
-});
-
-test("reconciles domain attribution within the selected complete UTC window", () => {
-  const totals = [
-    { range_days: 30, comparison: "current", operations: 1000, attributed_operations: 800 },
-    { range_days: 30, comparison: "current_complete", operations: 900, attributed_operations: 640 },
-    { range_days: 90, comparison: "current_complete", operations: 1200, attributed_operations: 0 },
-    { range_days: 365, comparison: "current_complete", operations: 10, attributed_operations: 15 },
-  ];
-  assert.deepEqual(completedRequestAttribution(totals, 30), { attributed: 640, unattributed: 260 });
-  assert.deepEqual(completedRequestAttribution(totals, 90), { attributed: 0, unattributed: 1200 });
-  assert.equal(completedRequestAttribution(totals, 365), null);
-  assert.equal(
-    completedRequestAttribution([{ range_days: 30, comparison: "current_complete", operations: 1 }], 30),
-    null,
+test("sums available domain counts and distinguishes zero from missing data", () => {
+  const names = ["first.example", "second.example"];
+  const stats = domainOverviewStats(names, {
+    "first.example": { active_accounts: 0, active_installations: 1, successful_requests: 12 },
+    "second.example": { active_accounts: null, active_installations: 2, successful_requests: 18 },
+  });
+  assert.deepEqual(
+    stats.map(({ value }) => value),
+    [2, 0, 3, 30],
+  );
+  assert.equal(stats[1].note, "Counts available for 1 of 2 domains");
+  assert.deepEqual(
+    domainOverviewStats(names).map(({ value }) => value),
+    [2, null, null, null],
+  );
+  assert.deepEqual(
+    domainOverviewStats(null).map(({ value }) => value),
+    [null, null, null, null],
+  );
+  assert.deepEqual(
+    domainOverviewStats([]).map(({ value }) => value),
+    [0, 0, 0, 0],
   );
 });
 
@@ -203,6 +183,8 @@ test("projects only an in-progress period with every completed day represented",
   const [header, , forecast] = adoptionCsv("activity", data, [], []);
   assert.equal(forecast[header.indexOf("projected_requests")], 280);
   assert.ok(!header.includes("reporting_installations"));
+  assert.ok(!header.includes("serving_processes"));
+  assert.ok(!header.includes("process_days_reported"));
   assert.equal(adoptionCsv("unknown", [], [], []), null);
 });
 
@@ -239,17 +221,16 @@ test("keeps a reported opening calendar month that overlaps the rolling window",
   const filters = adoptionFilters(new URLSearchParams("days=30&grain=month"));
   assert.deepEqual(
     activityForRange(rows, filters, "2027-01-01").map(
-      ({ period, reporting, active, operations, active_accounts, serving_processes, opening }) => [
+      ({ period, reporting, active, operations, active_accounts, opening }) => [
         period,
         reporting,
         active,
         operations,
         active_accounts,
-        serving_processes,
         opening,
       ],
     ),
-    [["2026-12-01", 2, 0, null, null, null, true]],
+    [["2026-12-01", 2, 0, null, null, true]],
   );
 });
 
@@ -270,7 +251,6 @@ test("clips opening totals and daily peaks to the selected days", () => {
       server_errors: 2,
       active_accounts: 30,
       accounts_days_reported: 3,
-      serving_processes: 9,
       days_reported: 3,
     },
     {
@@ -283,7 +263,6 @@ test("clips opening totals and daily peaks to the selected days", () => {
       llm_calls: 91,
       server_errors: 2,
       active_accounts: 30,
-      serving_processes: 9,
     },
     {
       grain: "day",
@@ -296,8 +275,6 @@ test("clips opening totals and daily peaks to the selected days", () => {
       server_errors: 0,
       active_accounts: 0,
       account_reporting_installations: 1,
-      serving_processes: 3,
-      process_reporting_installations: 2,
     },
     {
       grain: "day",
@@ -305,8 +282,6 @@ test("clips opening totals and daily peaks to the selected days", () => {
       operations: 0,
       active_accounts: 0,
       account_reporting_installations: 2,
-      serving_processes: 1,
-      process_reporting_installations: 1,
     },
     { grain: "day", period: "2026-05-01", operations: 200, memory_requests: 200 },
   ];
@@ -322,9 +297,6 @@ test("clips opening totals and daily peaks to the selected days", () => {
   assert.equal(opening.active_accounts, 0);
   assert.equal(opening.accounts_days_reported, 2);
   assert.equal(opening.account_reporting_installations, 2);
-  assert.equal(opening.serving_processes, 3);
-  assert.equal(opening.processes_days_reported, 2);
-  assert.equal(opening.process_reporting_installations, 2);
   assert.equal(opening.median_agents, 17);
   assert.equal(opening.reporting, 7);
   assert.equal(opening.active, 6);

@@ -39,7 +39,6 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { createHash } from "node:crypto";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
@@ -228,29 +227,16 @@ async function taskInboxLine(scope, token) {
   return line;
 }
 
-/** A few lines naming the collections this token can read (`collection.list`), so an agent
- *  can write into one or say where a hit came from without being told the names. Cached a
- *  minute per (server, org, token), the failures too; "" when there are none or on any error. */
+/** Ask the server each session so the line reflects the caller's current collection access. */
 async function collectionsLine(scope, token) {
   if (!scope || !scope.org) return "";
-  // The answer is the token's own (its grants in the org): two agents sharing this home with
-  // their own tokens never read each other's line. tmpStatePath hashes the key again.
-  const tokenId = createHash("sha256")
-    .update(String(token || ""))
-    .digest("hex")
-    .slice(0, 16);
-  const cp = tmpStatePath("collections", `${resolveServerUrl()}|${scope.org}|${tokenId}`);
-  const cached = readJsonFile(cp, null);
-  if (cacheIsFresh(cached)) return cached.line;
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });
-  let line = "";
   try {
-    line = renderCollectionsLine(result);
+    return renderCollectionsLine(result);
   } catch {
     // A Node built without Intl: the primer goes on without the lines.
+    return "";
   }
-  writeJsonFile(cp, { ts: Date.now(), line });
-  return line;
 }
 
 /** This project's saved session briefs, so a session that starts after a
