@@ -51,6 +51,13 @@ from server.settings import settings
 
 router = APIRouter()
 
+_EMAIL_ATOM = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
+_SIGNUP_EMAIL_DOMAIN = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)"
+)
+
 
 async def provision_account(
     *,
@@ -221,8 +228,14 @@ async def _claim_checked(
         raise _name_claimed(namespace)
     await _refuse_empowered(ch, org, namespace)
 
-    contact_email = (input.email or "").strip().lower()
-    if "@" not in contact_email or "." not in contact_email.split("@", 1)[1]:
+    contact_email = input.email.strip().lower()
+    local, _, domain = contact_email.rpartition("@")
+    if (
+        len(contact_email) > 254
+        or len(local) > 64
+        or not _SIGNUP_EMAIL_LOCAL.fullmatch(local)
+        or not _SIGNUP_EMAIL_DOMAIN.fullmatch(domain)
+    ):
         raise HTTPException(
             status_code=400,
             detail={
