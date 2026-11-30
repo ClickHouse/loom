@@ -1419,8 +1419,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.search": (
         "Find implementations by question, behavior or identifier using `query`. "
-        "Returns indexed source, file:line spans and linked project decisions and lessons. "
-        "Use returned evidence before reading more files. For a definition use "
+        "Returns places with matching lines; `bodies: 'auto'` adds source and `next_cursor`, "
+        "a larger `top_k` or `token_budget` more places. For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "

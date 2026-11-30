@@ -86,16 +86,18 @@ def _language(path: str) -> str:
 
 
 def test_prompt_pack_reads_a_query_as_the_search_ranking_does():
-    """The hook drops an answer of tests the query did not ask for; it must read the
-    query as the ranking that lifted them does."""
+    """The hook drops the tests and the documents a query did not ask for; it must read
+    the query as the ranking that lifted them does."""
     wire = _intent()
     assert set(wire["test_words"]) == priors._TEST_INTENT_TOKENS
+    assert set(wire["doc_words"]) == priors._DOC_INTENT_TOKENS
     assert (
         wire["long_query_lexemes"] == Settings.model_fields["code_search_query_max_tokens"].default
     )
     assert wire["intent_head_lexemes"] == priors._INTENT_HEAD_LEXEMES
     for case in wire["intent"]:
         assert priors.asks_for_tests(case["query"]) == case["tests"], case["query"]
+        assert priors.asks_for_docs(case["query"]) == case["docs"], case["query"]
 
 
 def test_prompt_pack_reads_a_bug_report_as_the_search_does():
@@ -160,14 +162,18 @@ def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():
 def test_prompt_pack_calls_source_what_the_index_calls_source():
     """The hook sends no pointer into a file a fix is not made in. The path rule is the
     hook's own; where the index has a notion of source the two agree: a path the hook
-    keeps as source is source to the index and not one its ranking demotes, and a file
-    with one of the index's document suffixes is no source to the hook."""
+    keeps as source is source to the index and not one its ranking demotes as a test or
+    as prose, a file with one of the index's document suffixes is a document to the
+    hook, and so is a file the ranking reads as a change log by its name."""
     wire = _intent()
     for path in wire["source_paths"]:
         assert verdicts.classify_path(path) == verdicts.PATH_CLASS_SRC, path
         assert not priors._noise_path(path), path
+        assert not priors.is_prose_path(path), path
     for suffix in neighbours._DOC_SUFFIXES:
-        assert any(path.endswith(suffix) for path in wire["not_source_paths"]), suffix
+        assert any(path.endswith(suffix) for path in wire["document_paths"]), suffix
+    for path in wire["change_log_paths"]:
+        assert priors.is_prose_path(path), path
 
 
 def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
