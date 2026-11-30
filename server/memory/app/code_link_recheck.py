@@ -19,6 +19,7 @@ from server.code.domain.anchor import (
     bare_name,
     local_name,
     locate,
+    path_matches,
     recheck,
     resolve,
     unnumbered,
@@ -720,7 +721,7 @@ async def _recheck_pending(
 async def _file_links_beside(org: str, cns: str, moves: list[Move]) -> list[Move]:
     """The drops of the file links beside the definitions `moves` link: a memory's link
     to a file goes once it has one to a definition in that file."""
-    at = {(m.row["memory_id"], m.link.path) for m in moves if m.link}
+    at = {(m.row["memory_id"], m.link.path) for m in moves if m.link and m.link.qualified_name}
     if not at:
         return []
     rows = await store.for_memories(org, sorted({mid for mid, _ in at}))
@@ -757,8 +758,9 @@ async def _resolve_pending(
 ) -> list[Move]:
     """Drop expired names and what waits for a raw tool observation, and resolve the
     rest whose definitions exist at the head. A name a fix record holds back
-    (`fix_record.waiting_names`) resolves only once the head's text of its definition
-    is not the one it was first read against (`_as_first_read`)."""
+    (`fix_record.waiting_names`) resolves only once the head shows the record's change
+    (`_shown`), and all of the record's names are settled then: a held-back name that
+    names no one definition is dropped, as it is never linked for any other memory."""
     waiting: list[PendingLink] = []
     dropped: list[PendingLink] = []
     for r in rows:
@@ -777,27 +779,120 @@ async def _resolve_pending(
     wanted = sorted({bare_name(r["qualified_name"]) for r in names})
     defs = await code.candidates(org, cns, names=wanted)
     # the files each memory names pick between namesakes, as when it was first linked
-    heads = await store.memory_heads(org, sorted({r["memory_id"] for r in names}))
-    named = {h["mid"]: [str(f) for f in h.get("files") or []] for h in heads}
+    heads = {
+        h["mid"]: h for h in await store.memory_heads(org, sorted({r["memory_id"] for r in names}))
+    }
+    named = {mid: [str(f) for f in h.get("files") or []] for mid, h in heads.items()}
     held = {
-        h["mid"]: fix_record.waiting_names(h.get("tags") or [], link_pass.text_of(h["value"]))
-        for h in heads
+        mid: fix_record.waiting_names(h.get("tags") or [], link_pass.text_of(h["value"]))
+        for mid, h in heads.items()
     }
     # A common name can have thousands of definitions. Keep the pure matching
     # work off the event loop so lease renewal can run even during a large page.
     targets = await asyncio.to_thread(_pending_definitions, names, defs, named)
-    moves = []
+    read: list[tuple[PendingLink, Definition | None, bool]] = []
     for r, target in zip(names, targets, strict=True):
         try:
             here = await links.at_head(files, head, target) if target is not None else None
-            held_back = r["qualified_name"] in held.get(r["memory_id"], ())
-            if here is not None and held_back and await _as_first_read(files, r, here):
-                continue  # trunk still has the code from before the record's change
         except code.ParseFailed:
             continue  # Keep the row pending for the next scan.
+        read.append((r, here, target is None))
+    back = [(r, here) for r, here, _ in read if r["qualified_name"] in held.get(r["memory_id"], ())]
+    before, now = await _shown(org, cns, head, files, back, heads, held)
+    moves = []
+    unnamed: list[PendingLink] = []
+    for r, here, no_target in read:
+        held_back = r["qualified_name"] in held.get(r["memory_id"], ())
+        if held_back and r["memory_id"] not in before | now:
+            continue  # trunk still has the code from before the record's change
         if here is not None:
             moves.append(_anchored(r, here, head))
-    return moves
+        elif held_back and no_target and not _qualified(r["qualified_name"]):
+            unnamed.append(r)
+    await store.insert(store.tombstones(unnamed))
+    return moves + await _clause_files(org, cns, head, files, [heads[m] for m in now], moves)
+
+
+def _qualified(name: str) -> bool:
+    """A name that says where it is defined: one trunk does not define yet waits."""
+    return "::" in name or "." in name
+
+
+async def _shown(
+    org: str,
+    cns: str,
+    head: str,
+    files: link_pass.RepoReads,
+    back: list[tuple[PendingLink, Definition | None]],
+    heads: dict[str, dict[str, Any]],
+    held: dict[str, frozenset[str]],
+) -> tuple[set[str], set[str]]:
+    """The fix records, among those of the held-back names `back` (each with its
+    definition at the head), whose change trunk has shown: (before this pass, at this
+    head). Before: one of the record's names is linked already (`links.change_shown`).
+    At this head: the text of one of its names is not the one it was first read against
+    (`_as_first_read`), or the head holds the commit the record names
+    (`links.holds_change`). The change is one event for the record: a name of it whose
+    own text did not change, or that the session's commit did not touch, is linked at
+    the same head, never at a later unrelated edit."""
+    ids = sorted({r["memory_id"] for r, _ in back})
+    existing: dict[str, list[LinkRow]] = defaultdict(list)
+    for a in await store.for_memories(org, ids):
+        if a["code_namespace"] == cns:
+            existing[a["memory_id"]].append(a)
+    before = {mid for mid in ids if links.change_shown(held[mid], existing[mid])}
+    now: set[str] = set()
+    for r, here in back:
+        mid = r["memory_id"]
+        if mid in before or mid in now or here is None:
+            continue
+        if not await _as_first_read(files, r, here):
+            now.add(mid)
+    for mid in ids:
+        if mid not in before | now and await links.holds_change(org, cns, head, heads[mid]):
+            now.add(mid)
+    return before, now
+
+
+async def _clause_files(
+    org: str,
+    cns: str,
+    head: str,
+    files: link_pass.RepoReads,
+    memories: list[dict[str, Any]],
+    moves: list[Move],
+) -> list[Move]:
+    """The file links of the fix records whose change the head now shows (`memories`),
+    anchored at the head: a link to a file was made when its record was first read, at
+    the file's text from before the change, and the record states the file after it.
+    Not a file `moves` links a definition in: that link is dropped for the finer one
+    (`_file_links_beside`)."""
+    if not memories:
+        return []
+    by_id = {m["mid"]: m for m in memories}
+    finer = {(m.row["memory_id"], m.link.path) for m in moves if m.link}
+    cited = await links.cited(org, sorted(by_id))
+    out: list[Move] = []
+    for a in await store.for_memories(org, sorted(by_id)):
+        if a["code_namespace"] != cns or a["qualified_name"] or not a["path"]:
+            continue
+        if (a["memory_id"], a["path"]) in finer or a["anchored_commit"] == head:
+            continue
+        clause = fix_record.waiting_files(
+            by_id[a["memory_id"]].get("tags") or [],
+            link_pass.text_of(by_id[a["memory_id"]]["value"]),
+        )
+        if clause and not any(path_matches(a["path"], f) for f in clause):
+            continue  # a file the cause names: it is stated as the session found it
+        try:
+            here = await links.at_head(
+                files, head, Definition(a["path"], "", ""), cited.get(a["memory_id"], [])
+            )
+        except code.ParseFailed:
+            continue
+        if here is not None:
+            out.append(_anchored(a, here, head))
+    return out
 
 
 async def _as_first_read(files: link_pass.RepoReads, r: PendingLink, here: Definition) -> bool:
