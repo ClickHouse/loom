@@ -317,6 +317,7 @@ def test_search_hits_drop_ranking_internals_and_keep_the_answer() -> None:
             "as_of": FRESH,
             "trace_run_id": "t",
         },
+        {"bodies": "auto"},
     )
     hit = out["results"][0]
     assert set(hit) == {"path", "start_line", "end_line", "kind", "body", "next"}
@@ -1137,6 +1138,7 @@ def test_a_search_hit_keeps_what_it_does_and_the_repositorys_own_callees() -> No
                 {"path": "b.cpp", "callees": [{"name": "boost::shared_ptr::operator*"}]},
             ]
         },
+        {"bodies": "auto"},
     )
     first, second = out["results"]
     assert first["description"] == "Tracks quota usage per query."

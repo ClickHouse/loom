@@ -310,11 +310,47 @@ for a follow-up lookup when the relevant notes are already in context.
 `0` means unlimited. A request's `token_budget` overrides that default, including
 `token_budget: 0` for an unlimited response. This applies to HTTP and MCP, cursor pages
 and searches across repositories. `top_k` still limits the number of results per page,
-and `bodies: "none"` still returns pointers without code bodies (the MCP default).
+and `bodies: "none"` still returns pointers without code bodies.
 Small finite budgets prioritize result heads over optional risk annotations.
 
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
+
+### Search replies over MCP
+
+Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
+two matching `lines` of at most 120 characters:
+
+```json
+{
+  "path": "src/Access/EnabledQuota.cpp",
+  "start_line": 212,
+  "end_line": 268,
+  "symbol": "DB::EnabledQuota::used",
+  "kind": "function",
+  "reason": "words #2, meaning #7",
+  "lines": ["231: if (used > max) throwQuotaExceed(...)", "240: intervals.used[type] += value;"]
+}
+```
+
+- `reason` is the unit's rank in the lexical leg's pool (`words`) and the vector
+  leg's (`meaning`), or the leg that proposed it: `exact name` for a symbol-table
+  match, `named in the query` for a definition the query names.
+- `lines` are the lines that hold most of the query's words. Each has its line number
+  when the indexed body covers the span line for line; a class skeleton's lines have none.
+- The first place has `body` in place of `lines` when the source is at most 30 lines
+  and it is the only result or its score is at least twice the second's.
+- The places fit 600 tokens by the server's estimate of four characters a token.
+  Matching lines leave the last places first, then the last places leave and
+  `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
+- The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
+  `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
+  lagging index keeps every `as_of` field.
+
+`bodies: "auto"` returns the op's page as HTTP does, lean of ranking internals: source,
+callees, risk annotations and `next_cursor`. HTTP and SDK replies do not change with
+the transport.
 
 ### Read caller lessons before editing a dependency
 
