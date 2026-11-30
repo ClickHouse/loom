@@ -648,8 +648,14 @@ class ChatArm:
 
 
 def parse_chat_reply(text: str, reply: str) -> Extraction:
-    """The reply's JSON as spans of `text`; an entity not found in the note is dropped."""
-    data = json.loads(reply[reply.index("{") : reply.rindex("}") + 1])
+    """The reply's last non-empty JSON object as spans of `text`; an entity not found in the
+    note is dropped. Some models print an empty object before the answer."""
+    decoder, objects, at = json.JSONDecoder(), [], reply.index("{")
+    while at >= 0:
+        obj, end = decoder.raw_decode(reply, at)
+        objects.append(obj)
+        at = reply.find("{", end)
+    data = next((o for o in reversed(objects) if o), {})
     by_surface: dict[str, Entity] = {}
     taken: list[Entity] = []
     lowered = text.lower()
@@ -736,7 +742,7 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
     out["by_category"] = {c: summarize(v) for c, v in by_category.items() if v.notes}
     out["denied_relations_extracted"] = denied
     out["skipped"] = skipped
-    out["notes_per_s"] = round(len(notes) / wall_s, 1) if wall_s else None
+    out["notes_per_s"] = round(len(notes) / wall_s, 3) if wall_s else None
     out["cold_start_s"] = round(load_s + first_s, 3)
     # A chat arm's compute is the model server's, not this process's.
     out["cpu_s_per_note"] = round(cpu_s / len(notes), 5) if arm.in_process and notes else None

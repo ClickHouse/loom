@@ -185,3 +185,8 @@ def test_only_denied_relations_count_as_wrong_edges_by_wording(monkeypatch) -> N
     report = lre.render_report([result])
     assert "Denied relations extracted (wrong graph edges), by wording:" in report
     assert "| spans | " + " | ".join(["1"] * len(lre.NEGATION_FORMS)) + " |" in report
+
+
+def test_a_chat_reply_that_opens_with_an_empty_object_is_read_from_the_answer_after_it() -> None:
+    reply = '{}\n{"entities": [{"text": "checkout-api", "type": "service"}], "relations": []}'
+    assert lre.parse_chat_reply(TEXT, reply).entities == [API]
