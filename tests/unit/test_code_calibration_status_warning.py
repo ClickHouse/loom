@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
 from server.code.app import index_status
+from server.core import ch
 from server.memory.app import embedder_calibration
 
 
@@ -29,6 +31,33 @@ class CalibrationStatusWarningTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         lookup.assert_awaited_once_with("org-one", "repo-one")
+
+    async def test_caught_store_error_and_cached_result_explain_inherited_thresholds(self) -> None:
+        query = AsyncMock(side_effect=ValueError("detail must stay out of status"))
+        settings = SimpleNamespace(
+            memory_calibration_namespace_ttl_s=60,
+            memory_calibration_namespace_miss_ttl_s=10,
+        )
+        with (
+            patch.object(ch, "get_client", return_value=SimpleNamespace(query_one=query)),
+            patch.object(embedder_calibration, "settings", settings),
+            patch.object(embedder_calibration, "time", SimpleNamespace(monotonic=lambda: 100.0)),
+            patch.object(embedder_calibration, "_ns_overrides", {}),
+            patch.object(embedder_calibration, "_ns_found_at", {}),
+            patch.object(embedder_calibration, "_ns_negative_at", {}),
+        ):
+            first = await index_status._calibration_warnings("org-one", "repo-one")
+            cached = await index_status._calibration_warnings("org-one", "repo-one")
+        self.assertEqual(
+            first,
+            [
+                "No namespace calibration is available; code retrieval uses cluster or "
+                "configured thresholds."
+            ],
+        )
+        self.assertEqual(cached, first)
+        self.assertNotIn("detail must stay out of status", " ".join(first))
+        query.assert_awaited_once()
 
     async def test_lookup_failure_does_not_break_status_or_disclose_error_text(self) -> None:
         lookup = AsyncMock(side_effect=ValueError("detail must stay out of status"))
