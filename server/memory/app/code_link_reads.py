@@ -228,9 +228,11 @@ async def _on_history(
     return kept
 
 
-async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Classify every readable link made from the evidence in the served memory revision."""
-    states = ["unknown"] * len(rows)
+def _guidance_candidates(
+    org: str, rows: Sequence[Mapping[str, Any]], states: list[str]
+) -> dict[int, tuple[str, str, str, str]]:
+    """The rows whose revision can have links, keyed by row index to (memory id, namespace,
+    code namespace, inputs hash); a row with no code namespace settles in `states` here."""
     candidates: dict[int, tuple[str, str, str, str]] = {}
     for index, row in enumerate(rows):
         if not {"namespace", "tags", "files", "user_id"} <= row.keys():
@@ -250,6 +252,13 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
             files = [str(path) for path in row["files"] or ()]
             inputs = inputs_hash(sha, files, cns, str(row["user_id"]))
             candidates[index] = (str(row["memory_id"]), ns, cns, inputs)
+    return candidates
+
+
+async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Classify every readable link made from the evidence in the served memory revision."""
+    states = ["unknown"] * len(rows)
+    candidates = _guidance_candidates(org, rows, states)
     if not candidates:
         return states
     try:

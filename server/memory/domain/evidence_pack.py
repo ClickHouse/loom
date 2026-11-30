@@ -85,6 +85,18 @@ def _opening(states: list[str], changed: bool) -> list[str]:
     return [sentence for sentence in said if sentence]
 
 
+def _labels(item: EvidenceItem) -> str:
+    """The `key=value` labels a line carries after its citation."""
+    marker = " conflict=true" if item.conflict else ""
+    date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
+    code = f" code_state={item.code_state}" if item.code_state else ""
+    code += f" rev={item.code_rev[:12]}" if item.code_rev else ""
+    if code:
+        code += code_change.written_on(item.code_written, item.code_first_written)
+    code += session_change.label(item.changed_in)
+    return f"source={item.source}{item.author}{_derived(item)}{date}{marker}{code}"
+
+
 def pack_evidence(
     items: list[EvidenceItem],
     *,
@@ -138,15 +150,7 @@ def pack_evidence(
     changed = False  # a line served is of a memory of code before its session's change
     for item in ordered:
         group = item.group or item.source or "fact"
-        marker = " conflict=true" if item.conflict else ""
-        date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
-        code = f" code_state={item.code_state}" if item.code_state else ""
-        code += f" rev={item.code_rev[:12]}" if item.code_rev else ""
-        if code:
-            code += code_change.written_on(item.code_written, item.code_first_written)
-        code += session_change.label(item.changed_in)
-        labels = f"source={item.source}{item.author}{_derived(item)}{date}{marker}{code}"
-        line = one_item(f"- [{label_part(item.citation)} {labels}] {item.text}")
+        line = one_item(f"- [{label_part(item.citation)} {_labels(item)}] {item.text}")
         # the line fits with the sentences the list then opens with
         said = _opening([*served, _state(item)], changed or bool(item.changed_in))
         if len("\n".join([*said, *lines, line])) > char_budget:
