@@ -283,9 +283,7 @@ test("reads measured company activity and excludes smoke versions and private fi
     ...measurements,
     day: null,
     active_accounts: null,
-    loom_version: null,
-    clickhouse_versions: [],
-    postgres_versions: [],
+    ...databaseVersions,
   };
   const activity = { ...period, active_accounts: 0, accounts_days_reported: 1, account_reporting_installations: 2 };
   const rows = {

@@ -270,7 +270,8 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
         """
         INSERT INTO loom_product_analytics.adoption_reports
             (installation_id, window_start, window_end, day, schema_version, loom_version,
-             clickhouse_version, requests, successful_requests, user_domains,
+             clickhouse_version, clickhouse_hosting, postgres_hosting, postgres_version,
+             requests, successful_requests, user_domains,
              active_accounts, serving_processes, daily_successful_requests, domain_activity)
         WITH
             toDate('2026-11-27') - days_ago AS report_day,
@@ -280,7 +281,11 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
                     request_count + 5, request_count) AS domain_requests
         SELECT
             instance, report_start, report_start + INTERVAL 12 HOUR, report_day, schema,
-            loom, clickhouse, request_count, request_count,
+            loom, clickhouse,
+            if(instance = 'names-only', 'cloud', ''),
+            if(instance = 'names-only', 'oss', ''),
+            if(instance = 'names-only', '17.5', ''),
+            request_count, request_count,
             if(instance = 'quiet' AND schema = 3, [], [(domain, toUInt64(87), domain_requests)]),
             measured, processes, if(schema = 3, domain_requests, NULL),
             if(isNull(published), [], [(domain, assumeNotNull(published), domain_requests, processes)])
@@ -309,6 +314,7 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
             ('noon', 1, 3, 0, '1.2.0', '26.1.0', 'long-running.example', 0, 999, 999),
             ('internal', 1, 3, 12, '1.2.0', '26.1.0', 'long-running.example', 99, 99, 99),
             ('smoke-ch', 1, 3, 12, '1.2.0', '0.0.0-smoke', 'long-running.example', 99, 99, 99),
+            ('old-id', 0, 2, 0, '1.2.3', '26.3.0', 'long-running.example', 1, NULL, NULL),
             ('unfinished', 0, 3, 12, '1.2.0', '26.1.0', 'long-running.example', 99, 99, 99)
         )
         """,
@@ -363,29 +369,29 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
         (30, "long-running.example"): (
             "2026-11-26",
             11,
-            62,
+            63,
             2,
-            "1.1.0",
+            "1.2.3",
             "2026-08-19",
-            "2026-11-26",
+            "2026-11-27",
             11,
         ),
         (90, "long-running.example"): (
             "2026-11-26",
             11,
-            62,
+            63,
             2,
-            "1.1.0",
+            "1.2.3",
             "2026-08-19",
-            "2026-11-26",
+            "2026-11-27",
             11,
         ),
         (30, "gmail.com"): ("2026-11-21", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21", 1),
         (90, "gmail.com"): ("2026-11-21", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21", 1),
-        (30, "names-only.example"): (None, None, 20, 1, None, "2026-11-24", "2026-11-26", None),
-        (90, "names-only.example"): (None, None, 20, 1, None, "2026-11-24", "2026-11-26", None),
-        (30, "quiet.example"): (None, None, 8, 1, None, "2026-11-20", "2026-11-20", None),
-        (90, "quiet.example"): (None, None, 8, 1, None, "2026-11-20", "2026-11-20", None),
+        (30, "names-only.example"): (None, None, 20, 1, "1.1.0", "2026-11-24", "2026-11-26", None),
+        (90, "names-only.example"): (None, None, 20, 1, "1.1.0", "2026-11-24", "2026-11-26", None),
+        (30, "quiet.example"): (None, None, 8, 1, "1.1.0", "2026-11-20", "2026-11-20", None),
+        (90, "quiet.example"): (None, None, 8, 1, "1.1.0", "2026-11-20", "2026-11-20", None),
         (90, "previous.example"): (
             "2026-10-07",
             2,
@@ -397,6 +403,15 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
             None,
         ),
     }
+    version_only_rows = [
+        row
+        for row in map(json.loads, report["domain_accounts"])
+        if row["domain"] == "names-only.example"
+    ]
+    assert len(version_only_rows) == 2
+    for row in version_only_rows:
+        assert row["clickhouse_versions"] == [["cloud", "26.1.0"]]
+        assert row["postgres_versions"] == [["oss", "17.5"]]
     companies = {
         (row["grain"], row["period"]): (row["companies"], row["days_reported"])
         for row in map(json.loads, report["company_trends"])
@@ -826,6 +841,7 @@ def test_public_domain_directory_uses_latest_snapshot_until_daily_report() -> No
     assert domain_rows["stale.example"]["active_installations"] == 1
     assert domain_rows["stale.example"]["active_accounts"] is None
     assert domain_rows["stale.example"]["day"] is None
+    assert domain_rows["stale.example"]["clickhouse_versions"] == [["", "26.1.0"]]
     assert domain_rows["shared.example"]["active_installations"] == 2
     assert domain_rows["shared.example"]["loom_version"] == "1.3.0"
     assert domain_rows["shared.example"]["clickhouse_versions"] == [

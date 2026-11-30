@@ -132,15 +132,16 @@ snapshot counts for the same installation and domain. When a completed report
 lists a domain without details and its snapshot is still recent, the directory
 uses the completed request total and version with users and processes from the
 snapshot. Snapshots stay eligible for two hours from observation. An activity row
-requires an eligible snapshot or completed domain activity counts. The first
+requires attributed successful requests in a report or eligible snapshot. The first
 activity date can precede the selected window.
 The public response contains counts and version labels. Account identifiers and
 serving process names stay on the installation.
 The domain directory also publishes distinct ClickHouse and Postgres hosting and
-version pairs reported on the latest measured day. Apply the additive warehouse
-columns and redeploy the collector before rolling out servers that send these
-fields. The saved Query API query reads the added view columns through its
-existing projection.
+version pairs reported on the latest active day. Deploy the site with support
+for missing daily measurements before applying the warehouse SQL. The saved
+Query API query reads the added view columns through its existing projection.
+Upgrade reporting workers once the collector and warehouse accept the new fields.
+Restore the previous directory view before rolling back the site's reader.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.
