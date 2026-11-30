@@ -79,6 +79,8 @@ def _refusal(**kw: Any) -> dict[str, Any]:
         "é" * 33 + "@example.com",
         "an　a@example.com",
         "ana@-bücher.de",
+        "ana@bücher。de",
+        "ana@ｅxample.com",
     ],
 )
 def test_signup_rejects_a_malformed_email(ch: _CH, email: str) -> None:
@@ -93,6 +95,7 @@ def test_signup_rejects_a_malformed_email(ch: _CH, email: str) -> None:
         " Me+Loom@Team.Example.COM ",
         "me@gmail.com",
         "ana@bücher.de",
+        "ana@xn--bcher-kva.de",
         "δοκιμή@example.com",
         "ana@example.中国",
     ],

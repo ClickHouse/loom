@@ -218,8 +218,9 @@ def _valid_signup_email(email: str) -> bool:
     local_bytes = len(local.encode("utf-8"))
     if local_bytes > 64:
         return False
+    # The stored spelling is the sign-in identifier, so refuse compatibility mappings.
     try:
-        ascii_domain = idna.encode(domain, uts46=True).decode("ascii")
+        ascii_domain = idna.encode(domain, strict=True).decode("ascii")
     except idna.IDNAError:
         return False
     _, dot, suffix = ascii_domain.rpartition(".")
