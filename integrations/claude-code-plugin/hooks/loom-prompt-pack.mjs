@@ -17,7 +17,8 @@
 // (`promptCheck` in lib/test-gate.mjs): that test's command and what its
 // output ends with. It costs no request, a session gets a test once, and the
 // test gate does not name it again at edit time. Otherwise nothing is said
-// about tests.
+// about tests, and nothing where LOOM_TEST_GATE says off or block: the line is
+// the test gate's.
 //
 //   LOOM_PROMPT_PACK=on             enable
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
@@ -39,6 +40,7 @@
 import {
   envNumber,
   envSwitch,
+  gateAdvises,
   gitToplevel,
   planeEnabled,
   postBounded,
@@ -75,6 +77,8 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 const PICK_ON = envSwitch("LOOM_PROMPT_PACK_PICK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK", false));
 // A picked answer waits for the server's model call.
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
+// The test line is the test gate's: sent in the modes that name a test at edit time.
+const TEST_LINE = gateAdvises();
 
 /** The checkout's indexed repository: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates). */
@@ -189,7 +193,8 @@ async function main() {
     timeoutMs: left,
   });
   const text = renderLookup(lookup, body, res, repo);
-  const check = text && lookup.op === "code.search" ? await testLine(res, body, prompt, root, payload, started) : "";
+  const check =
+    TEST_LINE && text && lookup.op === "code.search" ? await testLine(res, body, prompt, root, payload, started) : "";
   scheduleExit(0);
   return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }

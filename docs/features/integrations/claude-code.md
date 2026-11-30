@@ -985,6 +985,7 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   that pointer's file, when the file is Python source with exactly one test file named
   after it and the checks above hold. It adds no request, the same prompt at the same
   commit gets the same text, and the edit of that file then adds no line.
+  `LOOM_TEST_GATE=off` or `block` sends none.
 - **When.** Once per file and once per test per session, on the result of the edit tool
   or shell command that changed the file. It costs no model request. A file is asked about at
   its first change only, so a function changed later in the same file is not named. A

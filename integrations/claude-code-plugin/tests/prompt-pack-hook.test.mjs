@@ -571,6 +571,13 @@ test("a prompt carries no test line where the checkout shows no single test or n
     assert.equal(sent.err, "", why);
     assert.equal(context(sent), POINTERS, why);
   }
+  // The line is the test gate's: an install that turned the gate off, or holds stops
+  // on the named tests alone, gets the pointers and no line.
+  for (const mode of ["off", "block"]) {
+    const gated = await contractFixture(t, structuredClone(REPLIES), { LOOM_TEST_GATE: mode });
+    parserCheckout(gated.dir);
+    assert.equal(context(await gated.ask(NAMES_IT)), POINTERS, mode);
+  }
   // A test file the checkout does not track is not the repository's test of the file.
   const { ask, dir } = await contractFixture(t, structuredClone(REPLIES));
   parserCheckout(dir, { tests: [] });

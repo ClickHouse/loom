@@ -645,7 +645,8 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   prompt's bound. The same prompt at the same commit gets the same bytes.
   A session is given a test once: the hook notes it in the test gate's
   session state, so neither a later prompt nor the edit of the file names
-  it again.
+  it again. The line is the test gate's: LOOM_TEST_GATE=off or block sends
+  none.
   **The listwise pick** is off by default; with the pointers on,
   `LOOM_PROMPT_PACK_PICK=on` or the install option `prompt_pack_pick` turns
   it on. For a request that reads as

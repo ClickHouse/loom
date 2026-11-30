@@ -199,7 +199,7 @@ export function gateMode(env = process.env) {
   return envSwitch("CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE", false, env) ? "stop" : "advise";
 }
 
-/** Whether the gate names an edited file's tests at edit time. */
+/** Whether the gate names a file's own test, at edit time and with a prompt. */
 export function gateAdvises(env = process.env) {
   return ["advise", "stop"].includes(gateMode(env));
 }
