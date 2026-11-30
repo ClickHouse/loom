@@ -107,9 +107,9 @@ pull request the tag ships.
    pull request raises `MIN_SERVER_VERSION` in
    `integrations/claude-code-plugin/lib/server-version.mjs` to this version, syncs it into the
    Codex plugin and bumps both plugin versions: clients get it only through a new plugin version.
-3. After the release pull request merges, push one tag. For an urgent release, push the final tag
-   directly once the checks pass. For a candidate soak, push `vX.Y.Z-rc.1` first and publish the
-   final on the highest candidate's commit after the soak.
+3. After the release pull request merges, push the final tag once the checks pass. For a requested
+   candidate soak, push `vX.Y.Z-rc.1` first and publish the final on the highest candidate's
+   commit after the soak.
 
    ```bash
    git tag vX.Y.Z <merge commit>
