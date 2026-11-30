@@ -188,8 +188,9 @@ def _current(a: LinkRow, proof: tuple[str, set[str]], kept: Mapping[tuple[str, s
 _HISTORY_READS = 4
 # not a setting: distinct (repository, commit) pairs one request checks; the rest read unknown
 _HISTORY_PAIRS = 8
-# not a setting: seconds the whole ancestry phase may take; a late answer reads as unknown
-_HISTORY_DEADLINE = 0.2
+# not a setting: seconds the whole ancestry phase may take; a late answer reads as unknown.
+# Search bounds all of guidance at 0.2, so this stays well under it and leaves room to answer.
+_HISTORY_DEADLINE = 0.1
 
 
 async def _on_history(
@@ -225,19 +226,6 @@ async def _on_history(
     except TimeoutError:
         log.debug("Guidance link history past its deadline")
     return kept
-
-
-async def _confirm(
-    org: str,
-    positive: dict[tuple[str, str], list[tuple[int, str]]],
-    states: list[str],
-) -> None:
-    """Serve the positive states of the repositories whose checked head is the indexed one."""
-    indexed = await _guidance_indexed_heads(org, [cns for cns, _ in positive])
-    for (cns, checked_head), hits in positive.items():
-        if indexed.get(cns) == checked_head:
-            for index, state in hits:
-                states[index] = state
 
 
 async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -285,36 +273,40 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
     for link in links:
         key = (link["memory_id"], link["namespace"], link["code_namespace"], link["inputs_hash"])
         by_revision[key].append(link)
-    positive: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
     states_by_index = {
         index: guidance_link_state(by_revision.get(key, []), readable)
         for index, key in candidates.items()
     }
-    # git ancestry only for links that could still earn positive guidance
-    eligible = [
-        a
+    # Only a memory that could still earn positive guidance costs a git read: a fresh or
+    # moved state, a checkpoint that is the indexed head, and no link owed a recheck.
+    served = {
+        index: key
         for index, key in candidates.items()
         if states_by_index[index] in {"fresh", "moved"}
         and isinstance(proof := coverage.get(key[2]), tuple)
         and proof[0]
+    }
+    with sequential_reads():
+        indexed = await _guidance_indexed_heads(org, sorted({key[2] for key in served.values()}))
+    eligible = [
+        a
+        for key in served.values()
+        if indexed.get(key[2]) == coverage[key[2]][0]
+        and not any(a["path"] in coverage[key[2]][1] for a in by_revision.get(key, []))
         for a in by_revision.get(key, [])
-        if a["path"] not in proof[1]
     ]
     kept = await _on_history(org, coverage, eligible)
     for index, key in candidates.items():
-        rows_for_hit = by_revision.get(key, [])
         state = states_by_index[index]
-        if state in {"fresh", "moved"}:
-            proof = coverage.get(key[2])
-            if not isinstance(proof, tuple):
-                continue
-            if not proof[0] or not all(_current(a, proof, kept) for a in rows_for_hit):
-                continue
-            positive[key[2], proof[0]].append((index, state))
-        else:
+        if index not in served:
+            if state not in {"fresh", "moved"}:
+                states[index] = state
+            continue
+        proof = coverage[key[2]]
+        if indexed.get(key[2]) == proof[0] and all(
+            _current(a, proof, kept) for a in by_revision.get(key, [])
+        ):
             states[index] = state
-    with sequential_reads():
-        await _confirm(org, positive, states)
     return states
 
 

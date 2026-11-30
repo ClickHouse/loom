@@ -515,6 +515,90 @@ async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_read
     assert seen_active == [True, True]
 
 
+def _two_memories(monkeypatch, links, *, owed: str = "", descends=None) -> None:
+    from server.memory.app import code_link_reads
+
+    head = "a" * 40
+
+    async def readable(org, namespaces):
+        return namespaces
+
+    async def for_memories(org, ids):
+        return links
+
+    async def checked_head(org, ns):
+        return head
+
+    async def link_cursor(name):
+        return owed
+
+    async def all_state_many(pairs):
+        return {
+            ("o", "code-a"): {
+                "clone_head": {"value": head, "detail": "main"},
+                "git_head": {"value": head},
+            }
+        }
+
+    async def yes(org, ns, ancestor, descendant):
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends or yes)
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", for_memories)
+    monkeypatch.setattr(
+        code_link_reads.code, "repo_for_namespace", lambda *_: SimpleNamespace(git_branch="main")
+    )
+    monkeypatch.setattr(
+        code_link_reads.code, "CodeRepo", lambda: SimpleNamespace(all_state_many=all_state_many)
+    )
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_history_read_does_not_wipe_an_at_head_memory(monkeypatch) -> None:
+    """Search bounds guidance at 0.2 seconds; the history deadline fires first, so the
+    memory checked at the head keeps its state when another memory's pair is slow."""
+    import asyncio
+
+    from server.memory.app import code_link_reads
+
+    async def slow(org, ns, ancestor, descendant):
+        await asyncio.sleep(30)
+        return True
+
+    links = [
+        _link("m1", checked="a" * 40),
+        _link("m2", checked="c" * 40, covered=1),
+    ]
+    _two_memories(monkeypatch, links, descends=slow)
+    rows = [_excerpt("m1", "one"), _excerpt("m2", "two")]
+    states = await asyncio.wait_for(code_link_reads.guidance_code_states("o", rows), 0.2)
+    assert states == ["fresh", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_a_memory_owed_a_recheck_spends_no_history_read(monkeypatch) -> None:
+    """One owed link rules out the whole memory, so its clean links take no pair slot."""
+    from server.memory.app import code_link_reads
+
+    asked: list[str] = []
+
+    async def descends(org, ns, ancestor, descendant):
+        asked.append(ancestor)
+        return True
+
+    links = [
+        _link("m1", qn="a::A::x", path="src/owed.py", checked="c" * 40, covered=1),
+        _link("m1", qn="a::A::y", path="src/clean.py", checked="d" * 40, covered=1),
+    ]
+    _two_memories(monkeypatch, links, owed='["src/owed.py"]', descends=descends)
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["unknown"]
+    assert asked == []
+
+
 @pytest.mark.asyncio
 async def test_code_gone_from_trunk_still_teaches_the_branch_that_has_it(monkeypatch) -> None:
     links = [_link("m1", state="missing", since="c3")]

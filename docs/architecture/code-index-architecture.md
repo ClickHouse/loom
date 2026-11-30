@@ -900,11 +900,14 @@ until the next pass covers it. The checkpoint and the links are read together un
 checkpoint.
 
 A covered link at an older commit needs one `git merge-base --is-ancestor` to prove that
-commit is on the checkpoint's history. A read runs those checks only for links that could
-still serve positive guidance: a fresh or moved state, a checkpoint, and no path owed a
-recheck. One request checks at most 8 distinct (repository, commit) pairs, four at a time,
-under one 0.2 second deadline. A pair over the cap, or still running at the deadline, is
-cancelled and reads as unknown, so a slow mirror never turns a link positive.
+commit is on the checkpoint's history. A read runs those checks only for a memory that
+could still serve positive guidance: a fresh or moved state, a checkpoint that is the
+indexed head, and no link owed a path recheck. If any link of a memory fails that, none of
+its links is checked. One request checks at most 8 distinct (repository, commit) pairs,
+four at a time, under one 0.1 second deadline, inside the 0.2 second budget search gives
+guidance. A pair over the cap is never started, and a running pair is cancelled at the
+deadline. Both read as unknown, so a slow mirror never turns a link positive and never
+costs the memories that were checked at the head.
 
 ## Invariants
 
