@@ -1,0 +1,223 @@
+"""The maven-scheme branch of the delta converter: scip-java's `semanticdb
+maven` symbols and the Scala converter's `scip maven` symbols resolve to
+qualified names spelled like the fast tier's Java lane (the document's path
+dotted, extension dropped, then the type/member chain), signatures are the
+full symbol string on rows and edge endpoints alike, and only targets the
+index itself defines become edges."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parents[2] / "scripts/scip_harness/scip_to_delta.py"
+_SPEC = importlib.util.spec_from_file_location("scip_jvm_test_converter", _PATH)
+assert _SPEC and _SPEC.loader
+c = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = c
+_SPEC.loader.exec_module(c)
+
+pb = c._ensure_scip_pb2()
+
+_JAVA = "semanticdb maven maven/com.example/demo 1.0 "  # scip-java's scheme
+_SCALA = "scip maven com.example:mini 0.1.0 "  # the SemanticDB converter's scheme
+
+# the definitions the prepass found: symbol string → (qualified name, kind),
+# each scoped by the document that defines it
+_DEFS = {
+    _JAVA + "example/App#": ("src.main.java.example.App::App", "class"),
+    _JAVA + "example/App#main().": ("src.main.java.example.App::App.main", "function"),
+    _JAVA + "example/App#`<init>`().": ("src.main.java.example.App::App.`<init>`", "function"),
+    _JAVA + "example/Greeter#greet().": ("src.main.java.example.Greeter::Greeter.greet", "function"),
+    _JAVA + "example/Greeter#prefix.": ("src.main.java.example.Greeter::Greeter.prefix", "field"),
+    _JAVA + "example/Greeter#greet(+2).": ("src.main.java.example.Greeter::Greeter.greet", "function"),
+    _SCALA + "example/User#greet().": ("src.main.scala.example.User::User.greet", "function"),
+}
+
+
+@pytest.fixture
+def jvm_map():
+    c._JVM = dict(_DEFS)
+    yield c._JVM
+    c._JVM = None
+
+
+@pytest.mark.parametrize(
+    ("symbol", "want"),
+    [
+        (_JAVA + "example/App#", ("src.main.java.example.App::App", "class", _JAVA + "example/App#")),
+        (
+            _JAVA + "example/App#main().",
+            ("src.main.java.example.App::App.main", "function", _JAVA + "example/App#main()."),
+        ),
+        (
+            _JAVA + "example/App#`<init>`().",
+            ("src.main.java.example.App::App.`<init>`", "function", _JAVA + "example/App#`<init>`()."),
+        ),
+        (
+            _JAVA + "example/Greeter#greet().",
+            ("src.main.java.example.Greeter::Greeter.greet", "function", _JAVA + "example/Greeter#greet()."),
+        ),
+        (
+            _JAVA + "example/Greeter#greet(+2).",
+            ("src.main.java.example.Greeter::Greeter.greet", "function", _JAVA + "example/Greeter#greet(+2)."),
+        ),
+        (
+            _JAVA + "example/Greeter#prefix.",
+            ("src.main.java.example.Greeter::Greeter.prefix", "field", _JAVA + "example/Greeter#prefix."),
+        ),
+        (
+            _SCALA + "example/User#greet().",
+            ("src.main.scala.example.User::User.greet", "function", _SCALA + "example/User#greet()."),
+        ),
+    ],
+)
+def test_definitions_resolve_to_the_fast_tier_spelling(jvm_map, symbol, want):
+    assert c._parse_symbol(symbol) == want
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    [
+        _JAVA + "example/Greeter#greet().(name)",  # a parameter's own definition
+        _JAVA + "example/AttributeMap#[A]",  # a type parameter
+        _JAVA + "java/io/PrintStream#println(+8).",  # a JDK target: defined nowhere here
+        _JAVA + "java/util/Arrays#",  # same, a type
+        "semanticdb maven . . example/",  # an unbound package chain
+        "semanticdb maven . . java/util/",  # ditto, from an import
+        "local 0",  # scip-java's local spelling
+        "local0",  # the Scala converter's
+    ],
+)
+def test_skipworthy_symbols_resolve_to_none(jvm_map, symbol):
+    assert c._parse_symbol(symbol) is None
+
+
+def test_a_maven_symbol_without_a_definition_map_is_none():
+    c._JVM = None
+    assert c._parse_symbol(_JAVA + "example/App#") is None
+
+
+def _occ(symbol: str, line: int, start: int, end: int, roles: int):
+    o = pb.Occurrence()
+    o.symbol = symbol
+    o.symbol_roles = roles
+    o.range.extend([line, start, end])
+    return o
+
+
+def _document(rel: str, occurrences, symbols=()):
+    d = pb.Document()
+    d.relative_path = rel
+    d.occurrences.extend(occurrences)
+    for symbol, kind in symbols:
+        si = d.symbols.add()
+        si.symbol = symbol
+        si.kind = kind
+    return d
+
+
+def _index(*documents) -> bytes:
+    index = pb.Index()
+    index.documents.extend(documents)
+    return index.SerializeToString()
+
+
+app = [
+    _occ(_JAVA + "example/", 0, 8, 15, 0),
+    _occ(_JAVA + "example/App#", 4, 13, 16, 1),
+    _occ(_JAVA + "example/App#`<init>`().", 4, 13, 16, 1),
+    _occ(_JAVA + "example/App#main().", 6, 23, 27, 1),
+    _occ(_JAVA + "example/Greeter#", 7, 8, 15, 0),
+    _occ(_JAVA + "example/Greeter#greet().", 8, 29, 34, 0),
+    _occ("semanticdb maven jdk 17 java/lang/System#", 9, 8, 14, 0),
+    _occ("semanticdb maven jdk 17 java/io/PrintStream#println(+8).", 9, 19, 26, 0),
+]
+greeter = [
+    _occ(_JAVA + "example/Greeter#", 5, 13, 20, 1),
+    _occ(_JAVA + "example/Greeter#prefix.", 7, 25, 31, 1),
+    _occ(_JAVA + "example/Greeter#greet().", 13, 18, 23, 1),
+    _occ(_JAVA + "example/Greeter#greet().(name)", 13, 31, 35, 1),
+]
+
+
+_GREETER_TABLE = [(_JAVA + "example/Greeter#", pb.SymbolInformation.Kind.Interface)]
+
+
+def test_a_maven_index_prepares_as_jvm_and_converts():
+    data = _index(
+        _document("src/main/java/example/App.java", app),
+        _document("src/main/java/example/Greeter.java", greeter, _GREETER_TABLE),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert run.is_jvm
+    assert set(c._JVM) == {
+        _JAVA + "example/App#",
+        _JAVA + "example/App#`<init>`().",
+        _JAVA + "example/App#main().",
+        _JAVA + "example/Greeter#",
+        _JAVA + "example/Greeter#prefix.",
+        _JAVA + "example/Greeter#greet().",
+    }
+    # the indexer's own kind beats the descriptor's shape: an interface is an
+    # interface, not the class its `#` suggests
+    assert c._JVM[_JAVA + "example/Greeter#"] == (
+        "src.main.java.example.Greeter::Greeter",
+        "interface",
+    )
+
+    out = c._convert_document(_document("src/main/java/example/App.java", app), run)
+    rows = {s["qualified_name"]: s for s in out["symbols"]}
+    assert "src.main.java.example.App::App" in rows
+    assert rows["src.main.java.example.App::App"]["kind"] == "class"
+    main = rows["src.main.java.example.App::App.main"]
+    assert main["kind"] == "function"
+    assert main["signature"] == _JAVA + "example/App#main()."
+    assert main["name"] == "main"
+
+    # one edge: main calls Greeter#greet(), with both signatures the full
+    # symbol strings — the same source the rows carry, so the ids match
+    (edge,) = out["edges"]
+    assert edge["edge_kind"] == "calls"
+    assert edge["from_qualified_name"] == "src.main.java.example.App::App.main"
+    assert edge["from_signature"] == _JAVA + "example/App#main()."
+    assert edge["to_qualified_name"] == "src.main.java.example.Greeter::Greeter.greet"
+    assert edge["to_signature"] == _JAVA + "example/Greeter#greet()."
+    assert edge["line"] == 9
+
+    other = c._convert_document(
+        _document("src/main/java/example/Greeter.java", greeter, _GREETER_TABLE), run
+    )
+    rows = {s["qualified_name"]: s for s in other["symbols"]}
+    assert set(rows) == {
+        "src.main.java.example.Greeter::Greeter",
+        "src.main.java.example.Greeter::Greeter.prefix",
+        "src.main.java.example.Greeter::Greeter.greet",
+    }
+    assert rows["src.main.java.example.Greeter::Greeter"]["kind"] == "interface"
+    assert rows["src.main.java.example.Greeter::Greeter.prefix"]["kind"] == "field"
+
+
+def test_the_converter_output_scheme_prepares_as_jvm_too():
+    scala = [
+        _occ(_SCALA + "example/User#", 2, 6, 10, 1),
+        _occ(_SCALA + "example/User#greet().", 3, 6, 11, 1),
+        _occ("local0", 4, 4, 8, 1),
+    ]
+    data = _index(_document("src/main/scala/example/User.scala", scala))
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert run.is_jvm
+    out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
+    rows = {s["qualified_name"]: s for s in out["symbols"]}
+    assert set(rows) == {"src.main.scala.example.User::User", "src.main.scala.example.User::User.greet"}
+    assert out["edges"] == []
+
+
+def test_a_non_maven_index_leaves_no_jvm_map_behind():
+    data = _index(_document("pkg/app.py", [_occ("scip-python python project version `pkg.app`/helper().", 0, 0, 6, 1)]))
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert not run.is_jvm
+    assert c._JVM is None

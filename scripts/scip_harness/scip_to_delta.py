@@ -95,6 +95,11 @@ _DESC_RE = re.compile(
 # getScoreById`), and reads merge the two tiers by qualified name.
 # --------------------------------------------------------------------------
 TS_SCHEME = "scip-typescript"
+# The JVM producers: scip-java writes `semanticdb maven <name> <version> …`,
+# the SemanticDB converter `scip maven <name> <version> …`. Both are one
+# maven scheme; the branch below recognises either spelling.
+JVM_SCHEMES = ("scip", "semanticdb")
+JVM_MANAGER = "maven"
 _TS_CODE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".d.ts")
 _TS_DESC_RE = re.compile(
     r"(?:`(?P<quoted>[^`]+)`|(?P<plain>[^`/#().:\[\]\s]+))"
@@ -227,6 +232,10 @@ class _GoContext:
 _GO_PACKAGE_RE = re.compile(r"(?m)^package\s+([A-Za-z_]\w*)")
 GO_SCHEME = "scip-go"
 _GO: _GoContext | None = None
+
+# The JVM definitions found index-wide: symbol string → (qualified name, kind),
+# filled by `_jvm_prepass` before any document converts.
+_JVM: dict[str, tuple[str, str]] | None = None
 
 
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
@@ -427,6 +436,101 @@ _GO_SCIP_KINDS: dict[str, str] = {
     "EnumMember": "const",
 }
 
+# The JVM kinds, spelled the way the fast tier's Java lane spells them
+# (lang_java writes class/interface/enum/record for types, `function` for
+# methods and constructors). A Scala object has no fast-tier analogue; a
+# `class` row is the honest neighbour.
+_JVM_SCIP_KINDS: dict[str, str] = {
+    "Class": "class",
+    "Interface": "interface",
+    "Struct": "struct",
+    "Enum": "enum",
+    "Object": "class",
+    "Method": "function",
+    "Constructor": "function",
+    "Field": "field",
+    "Property": "field",
+    "Variable": "field",
+}
+
+
+def _jvm_module_scope(rel: str) -> str:
+    """A JVM document's scope: its path dotted with the extension dropped —
+    `src/main/java/example/App.java` → `src.main.java.example.App`, the fast
+    tier's Java lane spelling (`module_scope` on the server side)."""
+    name = rel.rsplit("/", 1)[-1]
+    stem = rel[: rel.rfind(".")] if "." in name else rel
+    return stem.replace("/", ".")
+
+
+def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
+    """The descriptor chain of a maven symbol → (dotted type/member chain,
+    shape-kind) or None for skip-worthy symbols: locals aside (the caller
+    filters them), a parameter or type parameter, or a package-only chain.
+    Namespace descriptors carry no chain entry — the document's path scope
+    already holds the package."""
+    matches = list(_TS_DESC_RE.finditer(descriptor))
+    if not matches or "".join(match[0] for match in matches) != descriptor:
+        return None
+    if any(
+        match.group("param") is not None or match.group("tparam") is not None for match in matches
+    ):
+        return None
+    chain: list[str] = []
+    shape = ""
+    for match in matches:
+        name = match.group("quoted") or match.group("plain")
+        if match.group("disamb") is not None:
+            chain.append(name)
+            shape = "function"
+        elif match.group("term") == "/":
+            continue
+        elif match.group("term") == "#":
+            chain.append(name)
+            shape = "class"
+        else:
+            chain.append(name)
+            shape = "field"
+    if not chain:
+        return None
+    return ".".join(chain), shape
+
+
+def _jvm_prepass(data, scip_pb2) -> dict[str, tuple[str, str]]:
+    """Every JVM definition's (qualified name, kind), index-wide, before any
+    document converts. The qualified name is scoped by the document that
+    defines the symbol — the fast tier's spelling — so a reference in another
+    file resolves to the same row; the kind prefers the document's own
+    SymbolInformation table (an interface is an interface, not the class its
+    `#` suggests) and falls back to the descriptor's shape."""
+    names: dict[int, str] = {}
+    try:
+        names = {
+            v.number: v.name
+            for v in scip_pb2.SymbolInformation.DESCRIPTOR.enum_types_by_name["Kind"].values
+        }
+    except (AttributeError, KeyError):
+        pass
+    out: dict[str, tuple[str, str]] = {}
+    for doc in _stream_documents(data, scip_pb2):
+        scope = _jvm_module_scope(doc.relative_path)
+        table: dict[str, str] = {}
+        for si in doc.symbols:
+            kind = _JVM_SCIP_KINDS.get(names.get(int(getattr(si, "kind", 0)), ""), "")
+            if kind and si.symbol not in table:
+                table[si.symbol] = kind
+        for occ in doc.occurrences:
+            if not occ.symbol_roles & 0x1:  # SymbolRole.Definition
+                continue
+            parts = occ.symbol.split(" ", 4)
+            if len(parts) < 5 or parts[0] not in JVM_SCHEMES or parts[1] != JVM_MANAGER:
+                continue
+            chain = _parse_jvm_chain(parts[4])
+            if chain is None:
+                continue
+            out.setdefault(occ.symbol, (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+    return out
+
 
 def _go_prepass(data: bytes, scip_pb2, ctx: _GoContext) -> None:
     """Every definition's kind from the indexer's own
@@ -485,6 +589,21 @@ def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
     return "::".join(names), kind, signature
 
 
+def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
+    """A maven-scheme symbol through the definition map the prepass built:
+    (qualified name, kind, the full symbol string). The string is the
+    signature — symbol ids hash the qualified name with the normalized
+    signature, and an edge endpoint whose signature differs from its row's
+    lands on another id, so both carry the same source. None for a symbol
+    the index defines nowhere (a JDK target): not an edge target here."""
+    if _JVM is None:
+        return None
+    entry = _JVM.get(symbol)
+    if entry is None:
+        return None
+    return entry[0], entry[1], symbol
+
+
 def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
     """(qualified_name, kind, signature_hint) or None for skip-worthy
     symbols (namespaces, file pseudo-symbols, locals)."""
@@ -497,6 +616,8 @@ def _parse_symbol(symbol: str) -> tuple[str, str, str] | None:
         return None
     if parts[0] == "scip-python":
         return _parse_python_symbol(parts[4])
+    if parts[0] in JVM_SCHEMES and parts[1] == JVM_MANAGER:
+        return _parse_jvm_symbol(symbol)
     names: list[str] = []
     kind = ""
     sig = ""
@@ -944,6 +1065,19 @@ def _index_scheme(data: bytes, scip_pb2) -> str:
     return ""
 
 
+def _index_manager(data: bytes, scip_pb2) -> str:
+    """The manager (the scheme's second token: `maven`, `gomod`, …) of the
+    first non-local symbol — the JVM producers are one maven scheme under
+    two spellings (`semanticdb maven` for scip-java, `scip maven` for the
+    SemanticDB converter)."""
+    for doc in _stream_documents(data, scip_pb2):
+        fields = [si.symbol for si in doc.symbols if not si.symbol.startswith("local ")]
+        fields += [occ.symbol for occ in doc.occurrences if not occ.symbol.startswith("local ")]
+        if fields:
+            return fields[0].split(" ")[1] if " " in fields[0] else ""
+    return ""
+
+
 def _project_root(data: bytes, scip_pb2) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
     a file:// URI), or None when the metadata record is absent. Metadata
@@ -1009,11 +1143,13 @@ class _Run:
         exclude_generated: bool,
         *,
         is_python: bool = False,
+        is_jvm: bool = False,
     ) -> None:
         self.src = src
         self.is_ts = is_ts
         self.is_cxx = is_cxx
         self.is_python = is_python
+        self.is_jvm = is_jvm
         self.ctors = ctors
         self.ancestors = ancestors
         self.exclude_generated = exclude_generated
@@ -1031,10 +1167,15 @@ def _prepare(
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
         src = _SourceLines(Path(source_root) if source_root else None)
-    global _TS, _GO
+    global _TS, _GO, _JVM
     _TS = None
     scheme = _index_scheme(data, scip_pb2)
     is_ts = scheme == TS_SCHEME
+    is_jvm = scheme in JVM_SCHEMES and _index_manager(data, scip_pb2) == JVM_MANAGER
+    # JVM definitions resolve through a map built index-wide: the qualified
+    # name is scoped by the defining document, so a cross-file reference
+    # lands on the row its target defines
+    _JVM = _jvm_prepass(data, scip_pb2) if is_jvm else None
     # Go symbols take the fast tier's package scope
     _GO = (
         _GoContext(src.root if src.available else None, path_prefix)
@@ -1057,7 +1198,8 @@ def _prepare(
         ctors = _ctor_overloads(_top_level_records(data), scip_pb2)
     ancestors = _implementation_targets(data, scip_pb2)
     return _Run(
-        src, is_ts, is_cxx, ctors, ancestors, exclude_generated, is_python=scheme == "scip-python"
+        src, is_ts, is_cxx, ctors, ancestors, exclude_generated,
+        is_python=scheme == "scip-python", is_jvm=is_jvm,
     )
 
 
@@ -1157,7 +1299,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
             symbols.append(
                 {
                     "qualified_name": qname,
-                    "name": qname.split("::")[-1],
+                    # The JVM chain is dotted inside the last `::` segment
+                    # (`…App::App.main`); the fast tier's Java lane names a
+                    # member bare, so the row's name is the chain's last dot
+                    # segment — the same spelling answers name lookups.
+                    "name": (
+                        qname.split("::")[-1].rsplit(".", 1)[-1]
+                        if run.is_jvm
+                        else qname.split("::")[-1]
+                    ),
                     "kind": kind,
                     "signature": sig,
                     "line_start": line,
