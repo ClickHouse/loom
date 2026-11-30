@@ -54,12 +54,17 @@ when the deployment indexes more than one repository.
   `--allow-fake-embedder` (development only).
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
   under `var/code_repos` (bind-mounted into the containers). The host operator shares
-  that directory with them through a group, gid 999 here. Prepare it once:
+  that directory with them through a group, gid 999 here. Prepare it once.
 
   ```bash
+  mkdir -p var/code_repos
   sudo chgrp -R 999 var/code_repos && sudo chmod -R g+rwX,o-rwx var/code_repos
   sudo find var/code_repos -type d -exec chmod g+s {} +
   ```
+
+  For a blue-green deploy from another checkout, point its `var/code_repos` symlink
+  at the existing mirror directory. Compose requires the bind source to exist.
+  Before switching the proxy, `redeploy.sh` checks access as both container users.
 
   The setgid bit keeps new entries in the group. Then add the host operator to the
   group and set `LOOM_CODE_REPOS_SHARED_GID=999` in `.env`, which the containers and
