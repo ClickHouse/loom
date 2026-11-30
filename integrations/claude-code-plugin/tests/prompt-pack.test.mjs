@@ -249,6 +249,46 @@ test("the index is asked about the request, not about how to answer it", () => {
   );
 });
 
+test("a prompt that opens as a card of labelled lines is searched by its request field", () => {
+  const report = "Float value formatting in FITS header\n\nA float is written with more digits than it was read with.";
+  const card =
+    "Fix this bug to solve the issue based on ../manual.yaml:\n" +
+    "  instance_id: project__project-1\n" +
+    "  repo: project/project\n" +
+    "  base_commit: a3f4ae6cd24d5ecdf49f213d77b3513dd509a06c\n" +
+    `  problem_statement: ${report}`;
+  const query = "Float value formatting in FITS header A float is written with more digits than it was read with.";
+  assert.equal(searchQuery(report), query);
+  assert.equal(searchQuery(card), query);
+  assert.equal(searchBody({ org: "o", namespace: "n" }, card).query, query, "the request the hook sends");
+  assert.equal(searchQuery(`\n\nrepo: project/project\nIssue: ${report}`), query, "no lead-in line");
+  assert.equal(
+    searchQuery(`repo: project/project\ntask description:\n${report}`),
+    query,
+    "the value starts on the next line",
+  );
+  // Not a card: one labelled line, labelled lines below a question, no request field,
+  // and a request too short to search with.
+  for (const prose of [
+    "Task: why does the merge selector skip small parts?",
+    "why does this job fail on the merge selector?\n\nname: build\ntask: compile the merge selector",
+    "repo: project/project\nbranch: main\nwhere is the merge selector decided?",
+    "repo: project/project\nissue: fix it",
+  ])
+    assert.equal(searchQuery(prose), prose.replace(/\s+/g, " "), prose);
+});
+
+test("a long run of labelled lines, colons or leading whitespace is matched in linear time", () => {
+  const prompts = [
+    "k: v\n".repeat(20000) + "issue: why does the merge selector skip parts?",
+    "a: ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    " ".repeat(20000) + "repo: project/project\n" + "issue:" + " ".repeat(20000),
+  ];
+  const start = performance.now();
+  for (const prompt of prompts) searchQuery(prompt);
+  assert.ok(performance.now() - start < 500, "the card match backtracks over the run");
+});
+
 test("a wrapper tag followed by a long whitespace run and no close tag is matched in linear time", () => {
   const prompt = "please look at this <task>" + " ".repeat(2000) + "why";
   const start = performance.now();

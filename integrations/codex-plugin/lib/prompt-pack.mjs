@@ -141,13 +141,25 @@ const WRAPPED_OPEN_RE = /<(question|task|issue|request|query|problem)>/gi;
 const INSTRUCTION_RE =
   /\b(do not|don't|never)\s+(edit|modify|change|write|run|build)\b|\b(end|finish|format)\s+your\s+(reply|answer|response)\b|\breply\s+with\b|\bJSON\s+list\b|\bfor example\s+\[/i;
 
-/** The text to search the index with: the request inside a wrapper block when
- *  there is one, without the sentences that only instruct the agent (how to
- *  work, how to format the answer) — their words match CI scripts and tests,
- *  not the code the request is about. */
+// A prompt that opens as a card of `label: value` lines, up to the value of the field
+// that holds the request: an optional lead-in line that ends in a colon, one to twelve
+// other fields (a task id, a repository, a commit), then `issue:`, `task:`,
+// `problem_statement:` and the like. It matches at the start only, so labelled lines
+// pasted below a question (a configuration file with a `task:` key) are not a card.
+const CARD_REQUEST_RE =
+  /^(?:[^\n]*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S[^\n]*\n){1,12}?[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?=\S)/i;
+
+/** The text to search the index with: the request inside a wrapper block, or
+ *  the value of the request field of a card of labelled lines, when there is
+ *  one, without the sentences that only instruct the agent (how to work, how
+ *  to format the answer) — their words match CI scripts and tests, not the
+ *  code the request is about. A card's lead-in and other fields are not
+ *  searched either: a file name there stops the index ranking definitions
+ *  ahead of a file's other chunks, a word like `manual` reads as asking for
+ *  documentation, and an id or a commit hash takes a search term. */
 export function searchQuery(prompt) {
   const p = String(prompt || "");
-  const wrapped = wrappedBlock(p);
+  const wrapped = wrappedBlock(p) ?? cardRequest(p);
   const body = wrapped !== null && wrapped.length >= MIN_PROMPT_CHARS ? wrapped : p;
   const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
   const q = kept.join(" ").replace(/\s+/g, " ").trim();
@@ -169,6 +181,14 @@ function wrappedBlock(p) {
     unclosed.add(name);
   }
   return null;
+}
+
+/** The trimmed value of the request field of a prompt that opens as a card of
+ *  labelled lines, to the end of the prompt, or null. */
+function cardRequest(p) {
+  const head = p.trimStart();
+  const open = CARD_REQUEST_RE.exec(head);
+  return open ? head.slice(open[0].length).trim() : null;
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
