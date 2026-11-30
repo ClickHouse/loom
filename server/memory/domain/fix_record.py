@@ -10,7 +10,8 @@ that ran its tests is in it. Both are in the session's tool observations
 The record is written only for a session that changed a file other than a test and, after
 its last change, saw a test run pass. The changed files are the ones the client found
 changed in the checkout when the session ended, each with the time it was last written,
-whatever wrote them; a client that reports none is read by its edit tool's calls. A test
+whatever wrote them; a client that reports none is read by its edit tool's calls, without
+the ones on a file it created once its last test run was over (`_edits`). A test
 run is a command that names a runner, or one that does more than show text and whose
 output closes with a runner's summary. The extractor is then asked for one fact that
 states the cause and names the changed definitions beside their files, which is what the
@@ -125,6 +126,9 @@ _FAILED = re.compile(
     r"|Traceback \(most recent call last\)|No module named ",
     re.M,
 )
+# What an edit tool answers when its call created the file: Claude Code's `Write` says
+# `create` for a file that was not there or was empty, and `update` for one that held text.
+_CREATED = re.compile(r'\s*\{\s*"type"\s*:\s*"create"')
 # Text of a patch or of code: a fence, a hunk or file header, an added or removed line.
 _PATCH_TEXT = re.compile(r"```|^(?:@@ |diff --git |\+\+\+ |--- |[+-]\s*\S)", re.M)
 _FIXED_IN = re.compile(r"\bfixed in\b", re.I)
@@ -149,6 +153,8 @@ class Activity:
     edited: tuple[str, ...]
     # the test commands that passed after the last change, oldest first
     commands: tuple[str, ...]
+    # the files it created after its last test run, which no run loaded
+    created: tuple[str, ...] = ()
 
 
 def _unescaped(text: str) -> str:
@@ -302,21 +308,34 @@ def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
     return listed, True if passed else None
 
 
-def _edits(steps: Sequence[Mapping[str, Any]]) -> tuple[dict[str, None], int]:
-    """The paths the edit tool's calls of `steps` name, and the place of the last one
-    (-1 when there is none)."""
+def _edits(
+    steps: Sequence[Mapping[str, Any]], ran: int
+) -> tuple[dict[str, None], int, dict[str, None]]:
+    """The paths the edit tool's calls of `steps` name, the place of the last one (-1 when
+    there is none), and the paths passed over: a call that created its file (`_CREATED`)
+    after `ran`, the place of the session's last test run, is no change."""
     edited: dict[str, None] = {}
+    created: dict[str, None] = {}
     last_edit = -1
     for i, step in enumerate(steps):
         paths = [str(p) for p in step.get("file_paths") or [] if p]
         # An edit names its file; a step kept without its content names none.
-        if str(step.get("kind") or "") == "file_edit" and paths:
-            last_edit = i
-            # The file the tool was given, else the first path of the step: the ones
-            # after it may be paths the edited text only quotes.
-            asked = _INPUT.search(str(step.get("narrative") or ""))
-            edited[(_json_string(asked[1], "file_path") if asked else "") or paths[0]] = None
-    return edited, last_edit
+        if str(step.get("kind") or "") != "file_edit" or not paths:
+            continue
+        narrative = str(step.get("narrative") or "")
+        # The file the tool was given, else the first path of the step: the ones
+        # after it may be paths the edited text only quotes.
+        asked = _INPUT.search(narrative)
+        path = (_json_string(asked[1], "file_path") if asked else "") or paths[0]
+        answered = _OUTPUT.search(narrative)
+        made = path in created or (answered and _CREATED.match(answered[1]))
+        # A file the session edited before was there: one made again is a change.
+        if i > ran and made and path not in edited:
+            created[path] = None
+            continue
+        last_edit = i
+        edited[path] = None
+    return edited, last_edit, created
 
 
 def session_activity(
@@ -335,19 +354,25 @@ def session_activity(
     a file does not matter, and neither does an edit that left no file changed (a test
     file put back as it was). A run seen in the second of the last write counts as
     after it. Without `changed` (None: the client reported nothing) the session's
-    changes are its edit tool's calls, and its runs the ones after the last of them."""
+    changes are its edit tool's calls, but for the ones on a file it created after its
+    last test run (`_edits`), and its runs the ones after the last of them."""
+    created: dict[str, None] = {}
     if changed is None:
-        edited, last_edit = _edits(steps)
-        after = steps[last_edit + 1 :]
+        tested = [_test_run(step) for step in steps]
+        ran = max((i for i, run in enumerate(tested) if run), default=-1)
+        edited, last_edit, created = _edits(steps, ran)
+        runs = [run for run in tested[last_edit + 1 :] if run]
     else:
         edited = dict.fromkeys(c.path for c in changed if not is_test_path(c.path))
         last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
         after = [step for step in steps if (at := step.get("at")) and at >= last]
-    runs = [run for step in after if (run := _test_run(step))]
+        runs = [run for step in after if (run := _test_run(step))]
     if not edited or not runs or runs[-1][1] is not True:
         return None
     passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok and command)
-    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:]) if passed else None
+    if not passed:
+        return None
+    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
 
 
 def is_fix_record(fact: Mapping[str, Any]) -> bool:
@@ -412,6 +437,8 @@ def _refused(value: str, files: Sequence[str], activity: Activity | None) -> str
         return "patch text"
     if not _names_edit(files, activity.edited):
         return "names no edited file"
+    if _names_edit(files, activity.created):
+        return "names a file created after the last test run"
     if not _definitions(_parts(value)[1]):
         return "names no definition"
     return ""
@@ -435,12 +462,12 @@ def settle(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """`facts` with at most one fix record, and the records left out, each with the
     reason under `_fix_record`. Without an `activity` none is kept. The record kept is
-    the last that names a file the session edited and a definition and quotes no patch
-    (a long session is extracted in segments, and its last one holds the summary); it
-    gets its key (`record_key`, with the capture's `repository` tags and `session`), the
-    files its own text names, and the test commands that passed as its last sentence. A
-    record left out stays in its place as its cause (`_cause_fact`): the extractor was
-    told to state the cause nowhere else."""
+    the last that names a file the session edited, none it created after its last test
+    run, and a definition, and quotes no patch (a long session is extracted in segments,
+    and its last one holds the summary); it gets its key (`record_key`, with the capture's
+    `repository` tags and `session`), the files its own text names, and the test commands
+    that passed as its last sentence. A record left out stays in its place as its cause
+    (`_cause_fact`): the extractor was told to state the cause nowhere else."""
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     chosen = False

@@ -1103,7 +1103,9 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         # A templated substitution supersedes the rows it replaces; nothing is
         # flagged, nothing is deleted.
         from server.memory.app.conflicts import apply_refines
+        from server.memory.domain.conflicts import refused_refines
 
+        refused: list[str] = []
         with traced("conflicts.apply_refines", peers=len(conflict_result.refined_peers)):
             await apply_refines(
                 org=input.org,
@@ -1113,7 +1115,9 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 refined_peers=conflict_result.refined_peers,
                 ch=ch,
                 follows=w.follows,
+                refused=refused,
             )
+        conflict_result = refused_refines(conflict_result, refused)
     return conflict_result
 
 

@@ -7853,7 +7853,9 @@ class CodeSearchInput(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7892,7 +7894,9 @@ class CodeSearchBody(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7937,6 +7941,7 @@ class CodeSearchOutput(TypedDict, total=False):
     abstain_reason: NotRequired[str]
     retrieval_risk: NotRequired[Literal["low", "medium", "high", "abstain"]]
     retrieval_confidence: NotRequired[float]
+    pick_confidence: NotRequired[Literal["", "high", "medium", "low"]]
     route_agreement: NotRequired[float]
     calibration_explanation: NotRequired[str]
     tokens_returned: NotRequired[int]
@@ -8528,6 +8533,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
+    proposals: NotRequired[Optional[int]]
     keys: NotRequired[Optional[list[str]]]
 
 
@@ -12087,6 +12093,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     sources: NotRequired[list["KnowledgeSourceEntry"]]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
+    self_service: NotRequired[bool]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -15342,6 +15349,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    count_only: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -15351,6 +15359,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):

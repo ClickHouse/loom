@@ -41,6 +41,16 @@
           "type": "boolean",
           "description": "Self-hosted adoption reports, including public aggregate activity for contact domains. Set false to stop adoption reporting."
         },
+        "adoption_telemetry_postgres_hosting": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "cloud",
+            "oss"
+          ],
+          "type": "string",
+          "description": "Postgres hosting label in adoption reports. auto detects known managed endpoints. Set cloud or oss to classify a custom endpoint."
+        },
         "allow_insecure": {
           "default": false,
           "type": "boolean",
@@ -1481,6 +1491,11 @@
           "type": "number",
           "description": "Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without it the gc waits another interval."
         },
+        "code_mirror_gc_pack_limit": {
+          "default": 500,
+          "type": "integer",
+          "description": "Packs a mirror or compiler-tier checkout may hold between gcs before a geometric repack merges the small ones, under the same room check. Every mirror fetch writes a pack and a shared checkout's sandboxed job mounts each one it links (a few thousand overflow its argv); each repack makes every shared checkout run a full gc, so it stays far above git's own limit of 50."
+        },
         "code_mirror_gc_timeout_s": {
           "default": 14400.0,
           "exclusiveMinimum": 0,
@@ -2118,10 +2133,11 @@
             "off",
             "default",
             "flat",
-            "structural"
+            "structural",
+            "functions_first"
           ],
           "type": "string",
-          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; off disables it."
+          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; functions_first applies flat's and ranks an issue body functions first; off disables it."
         },
         "code_search_llm_leg_grace_ms": {
           "default": 0,
@@ -2167,6 +2183,11 @@
           "default": 1500,
           "type": "integer",
           "description": "A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files)."
+        },
+        "code_search_pick_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. \"\" = off: such a request keeps the plain ranking."
         },
         "code_search_pr_leg": {
           "default": "issue",
@@ -2216,7 +2237,7 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, and a test or documentation word asks for tests or docs only among the first 16 lexemes). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
         },
         "code_search_rerank_default": {
           "default": "",
@@ -3617,6 +3638,11 @@
           "type": "integer",
           "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
         },
+        "knowledge_source_self_service_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth is separate: it stays on for each provider whose connect_*_client_id is set."
+        },
         "knowledge_source_sync_cap_share": {
           "default": 0.25,
           "exclusiveMinimum": 0.0,
@@ -3953,6 +3979,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
+        },
+        "mcp_skills_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on the Claude Code plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods."
         },
         "mcp_toolset": {
           "default": "core",

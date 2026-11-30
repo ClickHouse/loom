@@ -32,6 +32,7 @@ MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
 # modern client gets a recognised modern error instead of a guess.
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 
 # Cache hints the list results carry (2026-07-28 `CacheableResult`; harmless
 # extra fields to earlier clients, whose result schemas pass unknown keys

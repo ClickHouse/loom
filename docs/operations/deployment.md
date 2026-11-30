@@ -731,6 +731,7 @@ job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 | `code.ask` synthesis                  | `LOOM_CODE_ASK_LLM_MODEL`               | `LOOM_LLM_MODEL`  |
 | `code.search` HyDE passage            | `LOOM_CODE_SEARCH_HYDE_MODEL`           | off               |
 | `code.search` concept expansion       | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` | off               |
+| `code.search` listwise pick           | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
 | `code.bisect_candidates` rerank       | `LOOM_CODE_BISECT_LLM_RERANK_MODEL`     | `gpt-6-luna`      |
 | File and module summary cards         | `LOOM_CODE_SUMMARY_MODEL`               | `LOOM_LLM_MODEL`  |
 | Duplicate check rerank                | `LOOM_TRACKER_DUPCHECK_RERANK_MODEL`    | `gpt-6-luna`      |
@@ -907,7 +908,8 @@ with the same code at once, since whoever holds the code and claims first wins. 
 ends every token minted under the account before it; mint those again. See
 [agent claims](../architecture/security.md#identity-modes).
 
-There is no email verification and no self-serve password reset. For a lost account the
+Self-signup requires a well-formed email address. Loom checks its format. The address
+remains self-reported. There is no self-serve password reset. For a lost account the
 operator runs `loom claim-release --org <org> --namespace <ns>`: it revokes the grants,
 clears the owner and deactivates the namespace. The memories and the name stay, so a new
 signup cannot take the name and become admin over the old data. `erasure.request` with

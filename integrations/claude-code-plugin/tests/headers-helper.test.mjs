@@ -178,56 +178,29 @@ test("the helper names the project directory in its URL's fragment, not the chec
   assert.equal(run(codex, box).parsed["X-Loom-Code-Scope"], "clickhouse/code-plugin");
 });
 
-test("the plugin's entry asks for its tool schemas on demand in a project whose instruction file holds no Loom block", () => {
+test("the plugin's entry asks for its tool schemas on demand, whatever the project's instruction file holds", () => {
   const ON_DEMAND = { "X-Loom-Tool-Loading": "on-demand" };
   const plugin = (dir, mode = "both") => ({
     CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
   });
   const repo = gitRepo();
-  const sub = path.join(repo, "src");
-  fs.mkdirSync(sub);
-  // No instruction file, and one without the block: nothing there asks for a Loom call.
-  assert.deepEqual(loadingHeader(repo, plugin(repo)), ON_DEMAND);
-  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Project\n");
-  assert.deepEqual(loadingHeader(repo, plugin(repo, "code")), ON_DEMAND);
-  // The file is the checkout's, whichever of its folders the session opened.
-  assert.deepEqual(loadingHeader(sub, plugin(sub)), ON_DEMAND);
-  // With the block, as setup writes it or as an older plugin wrote it, the schemas stay loaded up front.
+  // Nothing asks for a first Loom call, so no schema is read on every request.
+  assert.deepEqual(loadingHeader(plugin(repo)), ON_DEMAND);
+  assert.deepEqual(loadingHeader(plugin(repo, "code")), ON_DEMAND);
+  // an entry on another profile, or with none (Codex's): the server's own loading
+  assert.deepEqual(loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${repo}` }), {});
+  assert.deepEqual(loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?schema_profile=compact#${repo}` }), {});
+  assert.deepEqual(loadingHeader({}), {});
+  // memory mode lists no code tool and loads none up front
+  assert.deepEqual(loadingHeader(plugin(repo, "memory")), {});
+  // The helper, run as Claude Code runs it, sends the header beside the bearer:
+  // with the block setup writes in the project's file, with none, and outside a checkout.
+  const sent = (dir) => run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off", ...plugin(dir) }).parsed;
+  const expected = { Authorization: "Bearer env.tok", ...ON_DEMAND };
+  assert.deepEqual(sent(repo), expected);
   fs.writeFileSync(path.join(repo, "CLAUDE.md"), `# Project\n\n${instructionBlock()}\n`);
-  assert.deepEqual(loadingHeader(repo, plugin(repo)), {});
-  assert.deepEqual(loadingHeader(sub, plugin(sub)), {});
-  const older = instructionBlock().replace("first code lookup", "first lookup");
-  fs.writeFileSync(path.join(repo, "CLAUDE.md"), `${older}\n`);
-  assert.deepEqual(loadingHeader(repo, plugin(repo)), {});
-  // A block in the AGENTS.md that CLAUDE.md imports counts, and one it does not import does not.
-  fs.writeFileSync(path.join(repo, "AGENTS.md"), `${instructionBlock()}\n`);
-  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Project\n");
-  assert.deepEqual(loadingHeader(repo, plugin(repo)), ON_DEMAND);
-  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "@AGENTS.md\n");
-  assert.deepEqual(loadingHeader(repo, plugin(repo)), {});
-  // Outside a checkout the directory's own file is read.
-  const { cwd: bare } = sandbox();
-  assert.deepEqual(loadingHeader(bare, plugin(bare)), ON_DEMAND);
-  fs.writeFileSync(path.join(bare, "CLAUDE.md"), `${instructionBlock()}\n`);
-  assert.deepEqual(loadingHeader(bare, plugin(bare)), {});
-  // Only the plugin's own entry is asked: another profile's listing reads no such header, and an
-  // unsubstituted or empty fragment names no project.
-  fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Project\n");
-  fs.rmSync(path.join(repo, "AGENTS.md"));
-  assert.deepEqual(loadingHeader(repo, { CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${repo}` }), {});
-  assert.deepEqual(
-    loadingHeader(repo, { CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?schema_profile=compact#${repo}` }),
-    {},
-  );
-  assert.deepEqual(loadingHeader(repo, {}), {});
-  // A memory-mode entry lists no code tool and loads none up front, so it asks for nothing.
-  assert.deepEqual(loadingHeader(repo, plugin(repo, "memory")), {});
-  for (const dir of ["", "${CLAUDE_PROJECT_DIR}"]) assert.deepEqual(loadingHeader(dir, plugin(dir)), {}, dir);
-  // The helper, run as Claude Code runs it, sends the header beside the bearer.
-  assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off", ...plugin(repo) }).parsed, {
-    Authorization: "Bearer env.tok",
-    ...ON_DEMAND,
-  });
+  assert.deepEqual(sent(repo), expected);
+  for (const dir of [sandbox().cwd, "", "${CLAUDE_PROJECT_DIR}"]) assert.deepEqual(sent(dir), expected, dir);
 });
 
 test("projectDir: the fragment as it is, whatever the path holds", () => {

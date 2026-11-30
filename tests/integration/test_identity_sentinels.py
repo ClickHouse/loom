@@ -2,13 +2,16 @@
 session ("-") reads as unset: memory.search with `run_id: "-"` reads every run's
 rows, memory.update with `user_id` / `session_id` "-" (or `agent: "*"`) resolves
 the key across the namespace, a startup context.pack reads every user's rows, and
-run.begin mints an id of its own. A named value still narrows."""
+run.begin mints an id of its own. A named value still narrows, except a context.pack's
+session: it names the session that reads, and narrows the pack's memories only under
+`read_scope: own_session`."""
 
 from __future__ import annotations
 
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -178,6 +181,53 @@ async def test_startup_pack_skips_transcripts_before_its_limit(
         text = await eventually(memories, description="the fact outlives newer transcripts")
 
     assert "ls " not in text and "Retries hid the drift." not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"query": "When do deploys go out?", "only_sections": ["memories", "decisions"]},
+        {"mode": "startup", "query": ""},
+    ],
+    ids=["by query", "at startup"],
+)
+async def test_a_pack_naming_a_new_session_recalls_an_earlier_sessions_memory(
+    control_plane_url: str, mint_test_token, body: dict[str, Any]
+) -> None:
+    """A pack's `session_id` names the session that reads (a coding plugin sends its own
+    at every prompt): a fact an earlier session wrote comes back, and
+    `read_scope: own_session` keeps the pack to the session it names."""
+    from loom import Agent
+
+    ns = f"ps-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG)
+    fact = "Deploys go out on Tuesday."
+    async with Agent(
+        org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await a.memory.set(
+            "deploy:day", fact, memory_type="semantic", user_id="u1", session_id="s-earlier"
+        )
+
+        async def memories(session_id: str, **fields: str) -> str:
+            pack = await a.call(
+                "context.pack",
+                {**body, "top_k": 3, **fields},
+                user_id="u1",
+                session_id=session_id,
+            )
+            return pack["sections"].get("memories", "")
+
+        async def recalled() -> bool:
+            return fact in await memories("s-new")
+
+        await eventually(recalled, description="a new session's pack recalls the fact")
+        assert fact in await memories("s-earlier", read_scope="own_session")
+        assert fact not in await memories("s-new", read_scope="own_session")
+        # Another user's pack, bounded to that user, reads none of it from any session.
+        other = await a.call("context.pack", {**body, "top_k": 3}, user_id="u2", session_id="s-new")
+        assert fact not in other["sections"].get("memories", "")
 
 
 @pytest.mark.asyncio

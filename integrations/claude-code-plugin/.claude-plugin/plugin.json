@@ -1,7 +1,7 @@
 {
   "name": "loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.91",
+  "version": "1.2.99",
   "description": "Shared long-term memory and code intelligence for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -49,6 +49,30 @@
       "title": "Local-first code search",
       "description": "Off by default. On: search the working tree with grep/Read and use the code index only when this checkout is exactly at the indexed commit (LOOM_CODE_LOCAL_FIRST=on does the same).",
       "default": false
+    },
+    "prompt_pack": {
+      "type": "boolean",
+      "title": "Code pointers with a prompt",
+      "description": "Off by default. On: in an indexed repository the first 2,000 characters of each prompt are searched in Loom's code index, and up to three pointers (paths and line ranges) are added to the request (LOOM_PROMPT_PACK=on does the same). Off, a prompt sends no code-index request and the agent searches the index with its tools. Run /loom:loom-setup after a change: the repository's instruction block follows this option.",
+      "default": false
+    },
+    "prompt_pack_pick": {
+      "type": "boolean",
+      "title": "Model-picked pointers for a bug report",
+      "description": "Off by default, and only with `prompt_pack` on. On: for a prompt that reads as a bug report, the Loom server's pick model chooses the code pointers, and they are sent only when it says it is confident of the first (LOOM_PROMPT_PACK_PICK=on does the same). Needs a server that sets LOOM_CODE_SEARCH_PICK_MODEL; without one such a prompt gets no pointers. Adds a model call, two to three seconds, to such a prompt.",
+      "default": false
+    },
+    "prompt_recall": {
+      "type": "string",
+      "title": "Memory recall with a prompt",
+      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
+      "default": "first"
+    },
+    "prompt_context": {
+      "type": "boolean",
+      "title": "Add Loom's context to a prompt",
+      "description": "On by default. Off: the plugin adds nothing to a prompt and sends its text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers and no memory recall. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
+      "default": true
     },
     "code_repo": {
       "type": "string",
