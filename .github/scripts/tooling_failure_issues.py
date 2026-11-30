@@ -1,4 +1,4 @@
-"""Open maintenance issues for failed checks and scanner alerts on the default branch."""
+"""Open maintenance issues for failed checks on the default branch."""
 
 from __future__ import annotations
 
@@ -47,8 +47,6 @@ ISSUE_PUBLISHERS = {
     "identity-testing.yml": "Record trusted probe maintenance",
     "sdk-native.yml": "Record trusted SDK failures",
 }
-SCANNERS = {"CodeQL": "codeql-alerts", "Scorecard": "scorecard-alerts"}
-SECURITY_URL = f"https://github.com/{REPO}/security/code-scanning"
 CI_STEPS = {
     "Validate the PyPI description in both distributions": (
         "twine",
@@ -214,30 +212,6 @@ def collect_failures(api: Api, workflows: list[str]) -> dict[str, Finding]:
     return failures
 
 
-def collect_scanning_findings(api: Api) -> dict[str, Finding]:
-    # The issue acknowledges alert numbers. GitHub Security tracks their lifecycle.
-    query = urlencode({"state": "open", "ref": "refs/heads/main"})
-    latest: dict[str, int] = {}
-    for alert in list_rows(api, f"code-scanning/alerts?{query}"):
-        tool = (alert.get("tool") or {}).get("name")
-        if tool not in SCANNERS or alert.get("state") != "open":
-            continue
-        number = alert["number"]
-        if type(number) is not int or number <= 0:
-            raise ValueError("Expected a positive code scanning alert number")
-        latest[tool] = max(latest.get(tool, 0), number)
-    return {
-        SCANNERS[tool]: Finding(
-            number,
-            f"Review open {tool} alerts on main",
-            f"{tool} has open code scanning alerts on `main`.",
-            "Review code scanning alerts",
-            SECURITY_URL,
-        )
-        for tool, number in latest.items()
-    }
-
-
 def existing_issues(api: Api, findings: dict[str, Finding]) -> set[str]:
     matched = set()
     query = urlencode({"state": "all", "creator": BOT})
@@ -298,7 +272,6 @@ def main() -> None:
 
     sources = select_workflows(event_name, event)
     if event_name in {"schedule", "workflow_dispatch"}:
-        sources.append("code-scanning")
         # Rotate so a consistently slow prefix cannot starve the last sources.
         offset = int(time.time() // 3600) % len(sources)
         sources = sources[offset:] + sources[:offset]
@@ -307,10 +280,7 @@ def main() -> None:
     failed_sources: list[str] = []
     for source in sources:
         try:
-            if source == "code-scanning":
-                findings.update(collect_scanning_findings(lookup))
-            else:
-                findings.update(collect_failures(lookup, [source]))
+            findings.update(collect_failures(lookup, [source]))
         except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
             failed_sources.append(f"{source} ({type(exc).__name__})")
     created, failed_writes = report(github_api, findings)

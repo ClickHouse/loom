@@ -11,7 +11,6 @@ from tooling_failure_issues import (
     BOT,
     REPO,
     collect_failures,
-    collect_scanning_findings,
     main,
     report,
     select_workflows,
@@ -44,7 +43,6 @@ def run(
 def fake_api(
     runs: list[dict],
     issues: list[dict] | None = None,
-    alerts: list[dict] | None = None,
     jobs: list[dict] | dict[int, list[dict]] | None = None,
 ) -> Mock:
     def request(path: str, *, payload: dict | None = None) -> dict | list:
@@ -53,10 +51,6 @@ def fake_api(
             assert issues is not None
             issues.append({**payload, "state": "open", "user": {"login": BOT}})
             return {"number": 1}
-        if path.startswith("code-scanning/alerts?"):
-            params = parse_qs(urlsplit(path).query)
-            assert params["ref"] == ["refs/heads/main"] and params["state"] == ["open"]
-            return alerts or []
         if "/jobs?" in path:
             if isinstance(jobs, dict):
                 return {"jobs": jobs.get(int(path.split("/")[2]), [])}
@@ -65,6 +59,7 @@ def fake_api(
             return issues or []
         if "missing.yml" in path:
             raise HTTPError(path, 404, "Not found", None, None)
+        assert path.startswith("actions/workflows/") and "/runs?" in path
         params = parse_qs(urlsplit(path).query)
         assert params["branch"] == ["main"] and params["status"] == ["completed"]
         return {
@@ -85,6 +80,49 @@ def report_failures(api: Mock, workflows: list[str]) -> int:
 
 
 class ToolingIssuesTests(unittest.TestCase):
+    def test_scheduled_sweep_uses_only_workflow_metadata_and_issue_history(self) -> None:
+        issues: list[dict] = []
+        api = fake_api([run(2)], issues)
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / "event.json"
+            event.write_text("{}")
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_REPOSITORY": REPO,
+                        "GITHUB_REF": "refs/heads/main",
+                        "GITHUB_EVENT_PATH": str(event),
+                        "GITHUB_EVENT_NAME": "schedule",
+                    },
+                ),
+                patch("tooling_failure_issues.github_api", api),
+            ):
+                main()
+        self.assertTrue(issues)
+        for call in api.call_args_list:
+            endpoint = urlsplit(call.args[0]).path
+            self.assertTrue(
+                endpoint == "issues"
+                or endpoint.startswith("actions/workflows/")
+                and endpoint.endswith("/runs")
+                or endpoint.startswith("actions/runs/")
+                and endpoint.endswith("/jobs"),
+                endpoint,
+            )
+        self.assertFalse(any("raw_error" in issue["body"] for issue in issues))
+
+    def test_main_refuses_other_repositories_and_refs_before_any_api_access(self) -> None:
+        for repository, ref in (("fork/loom", "refs/heads/main"), (REPO, "refs/pull/1/merge")):
+            with (
+                self.subTest(repository=repository, ref=ref),
+                patch.dict(os.environ, {"GITHUB_REPOSITORY": repository, "GITHUB_REF": ref}),
+                patch("tooling_failure_issues.github_api") as api,
+                self.assertRaisesRegex(SystemExit, "default branch of the owning repository"),
+            ):
+                main()
+            api.assert_not_called()
+
     def test_workflow_run_requires_an_eligible_main_failure(self) -> None:
         event = {"workflow_run": run(2, event="schedule")}
         self.assertEqual(select_workflows("workflow_run", event), ["external-links.yml"])
@@ -111,8 +149,7 @@ class ToolingIssuesTests(unittest.TestCase):
 
     def test_sweep_reports_other_findings_after_a_workflow_lookup_failure(self) -> None:
         issues: list[dict] = []
-        alerts = [{"number": 4, "state": "open", "tool": {"name": "CodeQL"}}]
-        api = fake_api([run(2)], issues, alerts)
+        api = fake_api([run(2)], issues)
 
         def request(path: str, *, payload: dict | None = None) -> dict | list:
             if "/jobs?" in path:
@@ -133,7 +170,7 @@ class ToolingIssuesTests(unittest.TestCase):
                 patch("tooling_failure_issues.github_api", request),
                 patch(
                     "tooling_failure_issues.select_workflows",
-                    return_value=["external-links.yml", "http-contract.yml"],
+                    return_value=["external-links.yml", "http-contract.yml", "go-api.yml"],
                 ),
                 self.assertRaisesRegex(SystemExit, r"http-contract[.]yml"),
             ):
@@ -141,25 +178,23 @@ class ToolingIssuesTests(unittest.TestCase):
 
         self.assertEqual(len(issues), 2)
         self.assertTrue(any("external-links" in issue["title"] for issue in issues))
-        self.assertTrue(any("codeql-alerts" in issue["title"] for issue in issues))
+        self.assertTrue(any("go-api" in issue["title"] for issue in issues))
 
     def test_one_failed_issue_create_does_not_skip_other_findings(self) -> None:
         issues: list[dict] = []
-        alerts = [{"number": 4, "state": "open", "tool": {"name": "CodeQL"}}]
-        api = fake_api([run(2)], issues, alerts)
-        findings = collect_scanning_findings(api)
-        findings.update(collect_failures(api, ["external-links.yml"]))
+        api = fake_api([run(2)], issues)
+        findings = collect_failures(api, ["external-links.yml", "go-api.yml"])
 
         def request(path: str, *, payload: dict | None = None) -> dict | list:
-            if payload is not None and payload["title"].startswith("[tooling-ci:codeql-alerts]"):
+            if payload is not None and payload["title"].startswith("[tooling-ci:external-links]"):
                 raise IncompleteRead(b"")
             return api(path, payload=payload)
 
         self.assertEqual(
-            report(request, findings), (1, ["codeql-alerts issue creation (IncompleteRead)"])
+            report(request, findings), (1, ["external-links issue creation (IncompleteRead)"])
         )
         self.assertEqual(len(issues), 1)
-        self.assertTrue(issues[0]["title"].startswith("[tooling-ci:external-links]"))
+        self.assertTrue(issues[0]["title"].startswith("[tooling-ci:go-api]"))
 
     def test_lookup_budget_leaves_time_to_report_collected_findings(self) -> None:
         issues: list[dict] = []
@@ -216,56 +251,6 @@ class ToolingIssuesTests(unittest.TestCase):
     def test_the_default_branch_can_be_missing_an_unmerged_workflow(self) -> None:
         api = fake_api([])
         self.assertEqual(report_failures(api, ["missing.yml"]), 0)
-
-    def test_scanner_alerts_create_one_issue_per_tool_without_alert_details(self) -> None:
-        issues: list[dict] = []
-        alerts = [
-            {
-                "number": number,
-                "state": state,
-                "tool": {"name": tool},
-                "rule": {"description": "private finding text"},
-                "html_url": "https://example.test/private-alert",
-            }
-            for number, state, tool in (
-                (2, "open", "CodeQL"),
-                (3, "open", "CodeQL"),
-                (4, "open", "Scorecard"),
-                (5, "fixed", "CodeQL"),
-                (6, "open", "Zizmor"),
-            )
-        ]
-        api = fake_api([], issues, alerts)
-        self.assertEqual(report(api, collect_scanning_findings(api)), (2, []))
-        self.assertEqual(report(api, collect_scanning_findings(api)), (0, []))
-        self.assertEqual(
-            [issue["title"] for issue in issues],
-            [
-                "[tooling-ci:codeql-alerts] Review open CodeQL alerts on main",
-                "[tooling-ci:scorecard-alerts] Review open Scorecard alerts on main",
-            ],
-        )
-        for issue in issues:
-            self.assertIn(
-                "https://github.com/ClickHouse/loom/security/code-scanning", issue["body"]
-            )
-            self.assertNotIn("private", issue["body"])
-        self.assertIn("codeql-alerts 3 -->", issues[0]["body"])
-
-    def test_closed_scanner_issue_stays_closed_when_only_older_alerts_remain(self) -> None:
-        issues = [
-            {
-                "body": "<!-- loom-tooling-failure:v1 codeql-alerts 3 -->",
-                "state": "closed",
-                "user": {"login": BOT},
-            }
-        ]
-        alerts = [{"number": 2, "state": "open", "tool": {"name": "CodeQL"}}]
-        api = fake_api([], issues, alerts)
-        self.assertEqual(report(api, collect_scanning_findings(api)), (0, []))
-        alerts.append({"number": 4, "state": "open", "tool": {"name": "CodeQL"}})
-        self.assertEqual(report(api, collect_scanning_findings(api)), (1, []))
-        self.assertEqual(issues[0]["state"], "closed")
 
     def test_contributor_and_contract_workflows_can_report_failures(self) -> None:
         workflows = select_workflows("schedule", {})
