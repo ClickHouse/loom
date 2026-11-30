@@ -2060,8 +2060,7 @@ class _FileRow:
 
 
 def _set_default_scope(base: str, operator: str, body: dict[str, Any]) -> None:
-    """Set or clear the deployment's default scope, and wait until every server process
-    has adopted it (one refresh of the overrides)."""
+    """Set or clear the deployment's default scope (a live setting)."""
     r = httpx.post(
         f"{base}/v1/admin/settings.set",
         json={"name": _SCOPE_SETTING, **body},
@@ -2069,8 +2068,15 @@ def _set_default_scope(base: str, operator: str, body: dict[str, Any]) -> None:
         timeout=30.0,
     )
     assert r.status_code == 200, r.text
-    refresh = float(os.environ.get("LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS", "10"))
-    time.sleep(max(1.0, refresh) + 1.0)
+
+
+# Each web process answers some of the calls; the count covers them.
+_FILE_LOOKUPS = 6
+
+
+def _owner_is_served(base: str, row: _FileRow) -> list[bool]:
+    """Whether each of the owner's lookups served the canary."""
+    return [row.nonce in _for_file(base, row.owner, row).text for _ in range(_FILE_LOOKUPS)]
 
 
 @pytest.fixture
@@ -2078,7 +2084,9 @@ def file_row(control_plane_url: str, mint_test_token) -> typing.Iterator[_FileRo
     """A canary the owner wrote about a file of a repository, in a namespace beside the
     one their file lookups address, on a deployment whose default scope is `all_mine`
     for the length of the test: the setting is deployment-wide, so a platform admin
-    sets it and clears it afterwards."""
+    sets it and clears it afterwards. Yields once every server process serves the owner
+    the canary (the setting is adopted, the row is readable), and returns once none
+    does."""
     org, tail = unique_org("leak-file"), uuid.uuid4().hex[:6]
     row = _FileRow(
         org=org,
@@ -2111,9 +2119,21 @@ def file_row(control_plane_url: str, mint_test_token) -> typing.Iterator[_FileRo
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
     _set_default_scope(control_plane_url, operator, {"value": "all_mine"})
     try:
+        wait_until(
+            lambda: all(_owner_is_served(control_plane_url, row)),
+            max_wait=30.0,
+            interval=0.5,
+            description="every server process to serve the owner the canary",
+        )
         yield row
     finally:
         _set_default_scope(control_plane_url, operator, {"clear": True})
+        wait_until(
+            lambda: not any(_owner_is_served(control_plane_url, row)),
+            max_wait=30.0,
+            interval=0.5,
+            description="every server process to read the shipped scope again",
+        )
 
 
 def _for_file(base: str, token: str, row: _FileRow, **over: Any) -> httpx.Response:
@@ -2121,10 +2141,6 @@ def _for_file(base: str, token: str, row: _FileRow, **over: Any) -> httpx.Respon
     caller's own namespace, the path and the checkout's `repo:` tag."""
     body = {"org": row.org, "namespace": row.home, "path": row.path, "tags": [row.repo]}
     return _post(base, token, "memory.for_file", body | over)
-
-
-# Each web process answers some of the calls; the count covers them.
-_FILE_LOOKUPS = 6
 
 
 def test_positive_control_the_owner_reads_their_row_of_another_namespace_for_its_file(
