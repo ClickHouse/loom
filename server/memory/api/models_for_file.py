@@ -22,11 +22,11 @@ file rules and design decisions live) runs the same query per readable
 namespace, merged in the same order, team rows marked with their author. Where
 the deployment's default scope is `all_mine`
 (`memory_search_default_namespace_scope`) and the request names its repository
-(a `repo:` tag), the caller's other own namespaces are read as well, under the
-tag filter; their rows follow the others in the places `top_k` leaves and print
-with their namespace and author. Each hit carries its `source_resource_id`
-and its `verification` state; a decision's rendered line carries the source
-after its value.
+(a `repo:` tag), the rows the caller wrote in their other own namespaces are
+read as well, by those tags; they follow the others in the places `top_k` and
+`token_budget` leave, each on one capped line that names its namespace. Each
+hit carries its `source_resource_id` and its `verification` state; a
+decision's rendered line carries the source after its value.
 """
 
 from __future__ import annotations
@@ -64,8 +64,9 @@ class MemoryForFileInput(BaseModel):
     # read beside `namespace`. Each is checked for read access like `namespace` would be
     # and skipped silently when unreadable; its rows carry `namespace` and render as
     # "Team rule (by <actor>):", or "Decision (by <actor>):" for a decision, which carries
-    # its source. The tag filter applies to `namespace` and the caller's other own
-    # namespaces, never to these: a code namespace is already the repository's.
+    # its source. The tag filter applies to `namespace` (and its `repo:` tags to the
+    # caller's other own namespaces), never to these: a code namespace is already the
+    # repository's.
     extra_namespaces: list[str] = Field(default_factory=list, max_length=2)
 
 
@@ -85,7 +86,8 @@ class _MemoryForFileHit(BaseModel):
     agent: str = ""
     updated_at: datetime | None = None
     # Where the row lives: the request's namespace, one of its extra_namespaces, or
-    # another of the caller's own namespaces (a deployment whose default scope is all_mine).
+    # another of the caller's own namespaces, for a row the caller wrote there (a
+    # deployment whose default scope is all_mine).
     namespace: str = ""
     # Who wrote the row (`human:<subject>` / `process:<subject>`);
     # a team row (rule or decision) renders with it.

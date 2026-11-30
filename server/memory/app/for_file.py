@@ -33,6 +33,7 @@ from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
 from server.memory.domain.trust import row_verification
 from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -70,7 +71,10 @@ _WHOLE_ROW = (
 )
 _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
-_SELECT = f"""
+
+def _select(scope: str, columns: str = "") -> str:
+    """The rows read for a file, of the namespaces `scope` names."""
+    return f"""
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
@@ -83,20 +87,30 @@ SELECT
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
     if({{include_source_links:UInt8}}, toString(content_sha256), '') AS source_sha,
     ({{full_values:UInt8}} = 0 AND value_len > {_READ_BYTES}) AS value_truncated,
-    arrayFilter(f -> {_FILE_MATCH}, files) AS matched_files
+    arrayFilter(f -> {_FILE_MATCH}, files) AS matched_files{columns}
 FROM loom.memory FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}}
+WHERE org = {{org:String}} AND {scope}
   AND ({FILE_LISTING_VISIBLE})
   AND status IN {{statuses:Array(String)}}
   AND (length({{tags:Array(String)}}) = 0 OR hasAny(tags, {{tags:Array(String)}}))
   AND ({{whole_only:UInt8}} = 0 OR {_WHOLE_ROW})
 """
+
+
+_SELECT = _select("namespace = {ns:String}")
+# The caller's other namespaces in one statement: the rows the caller wrote there.
+_OWN_SELECT = _select(
+    "namespace IN {nss:Array(String)} AND actor = {actor:String}",
+    ", CAST(namespace AS String) AS row_namespace",
+)
 _ORDER = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 LIMIT {{lim:UInt32}}
 """
 _FILES_SQL = f"{_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files){_ORDER}"
 _LINKED_SQL = f"{_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
+_OWN_FILES_SQL = f"{_OWN_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files){_ORDER}"
+_OWN_LINKED_SQL = f"{_OWN_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
 
 
 def _whole_bytes() -> int:
@@ -273,6 +287,10 @@ def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
     )
 
 
+def _header(path: str, n: int) -> str:
+    return f"Loom: {n} memor{'y' if n == 1 else 'ies'} anchored to {path} — read before editing:"
+
+
 def _more_line(path: str, rest: int) -> str:
     return f'- … {rest} more; memory.for_file(path="{path}") lists them.'
 
@@ -310,12 +328,11 @@ def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True
 
 def _own_name(hit: dict[str, Any], home: str) -> str:
     """What a row of the caller's is called: its key, and for a row of another of the
-    caller's namespaces where it is and who wrote it, since a key alone reads `home`."""
+    caller's namespaces where it is, since a key alone reads `home`."""
     key = str(hit["memory_key"])
     if not _elsewhere(hit, home):
         return key
-    by = f", by {_author(hit)}" if _author(hit) else ""
-    return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}"{by})'
+    return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
 
 
 def listing_line(hit: dict[str, Any]) -> str:
@@ -359,6 +376,7 @@ def render_block(
     home: str = "",
     now: datetime | None = None,
     shown: list[dict[str, Any]] | None = None,
+    after: list[dict[str, Any]] | None = None,
 ) -> tuple[str, int, bool]:
     """Prompt-ready block. Returns (text, tokens, truncated); `shown`, when given, gets
     each hit whose row the block prints.
@@ -370,18 +388,20 @@ def render_block(
     removal footer always print, and the "… more" line whenever a row is counted on it, so
     a budget smaller than those can be exceeded. `home` is the caller's namespace; a row
     of a namespace the request named beside it is a team row (rule or decision), rendered
-    with its author and age, and the block ends with how to remove one; a row of another
-    of the caller's own namespaces (`own`) prints with that namespace and its author.
-    When a printed row names code, what was
-    compared (`code_change.compared`) follows the header; the row that first needs it, or
-    needs more of it, pays for it from its own budget or ceiling."""
+    with its author and age, and the block ends with how to remove one. `after` are the
+    rows the caller wrote in other namespaces of their own: each prints on one capped
+    line that names its namespace, in the room the rows of `hits` left under
+    `token_budget`, so none of them costs a row of `hits` its line; the header counts
+    the ones printed and the "… more" line the ones left out. When a printed row names
+    code, what was compared (`code_change.compared`) follows the header; the row that
+    first needs it, or needs more of it, pays for it from its own budget or ceiling."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
     budget_chars = token_budget * CHARS_PER_TOKEN
     whole_chars = settings.memory_for_file_whole_tokens * CHARS_PER_TOKEN
     n = len(hits)
-    lines = [f"Loom: {n} memor{'y' if n == 1 else 'ies'} anchored to {path} — read before editing:"]
+    lines = [_header(path, n)]
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
     used = len(lines[0]) + (len(footer) + 1 if footer else 0)
@@ -431,13 +451,47 @@ def render_block(
             used += cost
         else:
             whole_used += cost
+    lines, left_out = _with_after(
+        path, lines, n, after or [], now, home, budget_chars - used, left_out, printed, said
+    )
     if compared := code_change.compared(said):
         lines.insert(1, compared)
     more = [_more_line(path, left_out)] if left_out else []
     named = [_whole_left_out_line(whole_left, home)] if whole_left else []
     text = "\n".join([*lines, *more, *named, *([footer] if footer else [])])
-    truncated = bool(left_out or whole_left)
-    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, truncated
+    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, bool(left_out or whole_left)
+
+
+def _with_after(
+    path: str,
+    lines: list[str],
+    count: int,
+    after: list[dict[str, Any]],
+    now: datetime,
+    home: str,
+    room: int,
+    left_out: int,
+    printed: list[dict[str, Any]],
+    said: set[str],
+) -> tuple[list[str], int]:
+    """`render_block`'s lines for `count` hits with the rows of `after` that fit in `room`
+    characters, one capped line each, under a header that counts them; and `left_out`
+    with the ones that do not fit. Room is kept for a "… more" line that counts every
+    row that may be left out. `printed` gains the hits whose rows print, `said` their
+    code states."""
+    rows: list[str] = []
+    for h in after:
+        row = _row_line(h, now, home, whole=False)
+        state = str(h.get("code_state") or "")
+        cost = len(row) + 1 + _compared_chars(said | {state}) - _compared_chars(said)
+        if cost + len(_more_line(path, left_out + len(after))) + 1 > room:
+            left_out += 1
+            continue
+        rows.append(row)
+        printed.append(h)
+        said.add(state)
+        room -= cost
+    return [_header(path, count + len(rows)), *lines[1:], *rows], left_out
 
 
 def _stamp(r: dict[str, Any]) -> float:
@@ -742,17 +796,30 @@ async def _merged_rows(
     return _supersede_order(merged[: int(input.top_k)]), skipped
 
 
-async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dict[str, Any]]:
-    """The rows of the caller's other own namespaces for the file, marked `own`, in the
-    block's order: where the deployment's default scope is `all_mine`
+def _own_tags(input: MemoryForFileInput) -> list[str]:
+    """The request's `repo:` tags when the caller's other namespaces are read for it; none
+    when they are not: the deployment's default scope is not `all_mine`, or the request
+    names no repository."""
+    if settings.memory_search_default_namespace_scope != "all_mine":
+        return []
+    return [t for t in input.tags or [] if t.startswith("repo:")]
+
+
+async def _own_rows(
+    input: MemoryForFileInput, path: str, base: str, tags: list[str]
+) -> list[dict[str, Any]]:
+    """The rows for the file that the caller wrote in other namespaces of their own,
+    marked `own`, in the block's order: where the deployment's default scope is `all_mine`
     (`memory_search_default_namespace_scope`), the namespaces a search with no named scope
     reads (`server.auth.fanout`: its kinds, its cap), so a lesson prompt recall serves is
-    also served for the file it is about. Only for a request that names its repository
-    (a `repo:` tag): those namespaces hold the rows of every repository the caller works
-    in, and a path alone is in each of them. None when the read fails or takes longer
-    than `_OWN_ROWS_SECONDS`: it only adds to what the request's own namespaces hold."""
-    tags = list(input.tags or [])
-    if not any(t.startswith("repo:") for t in tags):
+    also served for the file it is about. Only for a request that names its repository:
+    those namespaces hold the rows of every repository the caller works in, and a path
+    alone is in each of them, so the rows are asked for by the request's `repo:` tags
+    (`tags`, from `_own_tags`).
+    Only the caller's own writes: another person's row in a shared namespace is a team's,
+    and a team's rows are read from the namespaces the request names. None when the read
+    fails or takes longer than `_OWN_ROWS_SECONDS`: it only adds to the request's own."""
+    if not tags:
         return []
     try:
         return await asyncio.wait_for(_read_own(input, path, base, tags), _OWN_ROWS_SECONDS)
@@ -764,24 +831,54 @@ async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dic
 async def _read_own(
     input: MemoryForFileInput, path: str, base: str, tags: list[str]
 ) -> list[dict[str, Any]]:
+    """One statement over the caller's other namespaces for the rows that name the file,
+    and one for the rows linked to code in it, whatever the number of namespaces."""
     from server.auth.fanout import namespaces_to_search
+    from server.memory.app.provenance import writer_actor
 
-    scope = settings.memory_search_default_namespace_scope
-    named = {input.namespace, *input.extra_namespaces}
-    read = (await namespaces_to_search(input.org, input.namespace, scope)).read
+    named = {input.namespace, *(str(ns or "").strip() for ns in input.extra_namespaces)}
+    read = (await namespaces_to_search(input.org, input.namespace, "all_mine")).read
     mine = [ns for ns in read if ns not in named]
-    if not mine:
+    actor = writer_actor()
+    if not mine or not actor:
         return []
-    linked = asyncio.ensure_future(_linked(input, path, mine))
-    try:
-        got = await asyncio.gather(
-            *(_rows_for(input, ns, path, base, tags, linked) for ns in mine),
-            return_exceptions=True,
+    links_of = await _linked(input, path, mine) or {}
+    params = {
+        "org": input.org,
+        "nss": mine,
+        "actor": actor,
+        "p": path,
+        "b": base,
+        "tags": tags,
+        "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
+        "lim": int(input.top_k),
+        "whole_bytes": _whole_bytes(),
+        "whole_only": 0,
+        "full_values": 0,
+        "include_source_links": 0,
+    }
+    ch = get_client()
+    found = await ch.query_all(_OWN_FILES_SQL, params)
+    ids = sorted(m for m, links in links_of.items() if {a["state"] for a in links} != {"missing"})
+    if ids:
+        found = found + await query_all_sliced(
+            ch, _OWN_LINKED_SQL, params | {"linked": ids}, "linked"
         )
-    finally:
-        linked.cancel()  # a no-op once read
-    rows = [r | {"own": True} for res in got if not isinstance(res, BaseException) for r in res]
-    return sorted(rows, key=_order_key)
+    rows = []
+    for r in {str(r["memory_id"]): r for r in found}.values():
+        links = links_of.get(str(r["memory_id"]), [])
+        rows.append(
+            r
+            | {
+                "namespace": str(r["row_namespace"]),
+                "own": True,
+                "code_state": code_change.worst([a["state"] for a in links]),
+                "code_changed_since": code_change.worst_commit(links),
+                "code_rev": code_change.anchored_commit(links),
+                "links": links,
+            }
+        )
+    return _supersede_order(sorted(rows, key=_order_key))
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -874,27 +971,34 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
     base = path.rsplit("/", 1)[-1]
-    # Read beside the request's own namespaces; its rows take the places `top_k` leaves,
-    # after the request's own, so a wider read never costs a row the narrower one served.
-    more = asyncio.ensure_future(_own_rows(input, path, base))
-    try:
-        rows, _skipped = await _merged_rows(input, path, base)
-    except BaseException:
-        more.cancel()
-        raise
-    rows = rows + _supersede_order((await more)[: max(int(input.top_k) - len(rows), 0)])
+    # The rows the caller wrote in their other namespaces are read beside the request's
+    # own and take the places `top_k` leaves after them: a wider read never costs a row
+    # the narrower one served. With no row of the request's own they are the block's rows.
+    own_tags = _own_tags(input)
+    if own_tags:
+        note_budget_shape("own_namespaces")
+    (rows, _skipped), others = await asyncio.gather(
+        _merged_rows(input, path, base), _own_rows(input, path, base, own_tags)
+    )
+    others = others[: max(int(input.top_k) - len(rows), 0)]
+    if not rows:
+        rows, others = others, []
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
-    for r in rows:
+    for r in [*rows, *others]:
         hit = _hit(r, input)
         hits.append(hit)
-        # `own`: a row of another of the caller's namespaces prints as the caller's
         to_render.append(_as_printed(_with_ids(hit, r) | {"own": bool(r.get("own"))}))
 
     shown: list[dict[str, Any]] = []
     rendered, tokens, truncated = render_block(
-        path, to_render, input.token_budget, home=input.namespace, shown=shown
+        path,
+        to_render[: len(rows)],
+        input.token_budget,
+        home=input.namespace,
+        shown=shown,
+        after=to_render[len(rows) :],
     )
     out = MemoryForFileOutput(
         path=path,

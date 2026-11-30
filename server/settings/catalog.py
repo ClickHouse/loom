@@ -3718,8 +3718,8 @@ class MemorySearchSettings(BaseModel):
     # the addressed namespace only; "all_mine" also reads the caller's own
     # namespaces (the MCP loom_search asks for it by name), see
     # docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
-    # memory.for_file follows it: under "all_mine" a file's memories are read from
-    # the same namespaces as a prompt's.
+    # memory.for_file follows it for a request that names its repository: under
+    # "all_mine" it also serves the rows the caller wrote in their other namespaces.
     memory_search_default_namespace_scope: Annotated[Literal["this", "all_mine"], LIVE] = "this"
     # Namespace kinds an all_mine fan-out spans (memory.search,
     # conversation.search, MCP loom_search; knowledge.search reads
@@ -6862,6 +6862,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.save_message": {"rewrite": 350},
     "memory.bulk_get": {"audited": 130},
+    # "own_namespaces": the read of the caller's other namespaces, bounded at 500 ms, beside
+    # the base scan (a deployment whose default scope is all_mine).
+    "memory.for_file": {"own_namespaces": 650},
     "memory.append_batch": {"webhook": 350},
     "memory.bulk_set": {"webhook": 350},
     "memory.delete": {"webhook": 80},
