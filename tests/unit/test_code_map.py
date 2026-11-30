@@ -1,5 +1,5 @@
 """code.map: the rendered repo map stops at its token budget, is cached per
-(org, namespace, prefix, budget) for its TTL, degrades to the include-graph
+(org, namespace, prefix, budget, commit) for its TTL, degrades to the include-graph
 map when the call-graph read fails, and abstains when no card matches."""
 
 from __future__ import annotations
@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from server.code.api.models_context import CodeMapInput
+from server.code.api.models_context import CodeContextPackInput, CodeMapInput
 from server.code.app import context as hc
+from server.core.errors import OverloadedError
 from server.settings import settings
 
 
@@ -29,6 +30,8 @@ class _Repo:
     ) -> None:
         self.summaries, self.callers, self.callers_fail = summaries, callers or [], callers_fail
         self.summary_reads: list[tuple[str, str, str]] = []
+        self.head = "abc123"
+        self.head_reads = 0
 
     async def top_summaries(
         self, org: str, ns: str, model: str, *, module_prefix: str, limit: int
@@ -50,7 +53,8 @@ class _Repo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert key == "git_head"
-        return "abc123"
+        self.head_reads += 1
+        return self.head
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +72,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _render(repo: _Repo, prefix: str = "", budget: int = 2000, ns: str = "n") -> str:
-    return asyncio.run(hc._render_map(repo, "o", ns, prefix, budget))  # type: ignore[arg-type]
+    return asyncio.run(hc._render_map(repo, "o", ns, prefix, budget)).text  # type: ignore[arg-type]
 
 
 def test_the_map_reads_with_the_embedder_model_and_lists_the_hubs() -> None:
@@ -169,3 +173,119 @@ def test_a_prefix_no_card_matches_abstains(monkeypatch: pytest.MonkeyPatch) -> N
         "# Repo map (include-graph and call-graph hubs; per-merge fresh)"
     ]
     assert trace["abstain"] is True and trace["returned_ids"] == []
+
+
+@pytest.mark.parametrize("initial_head", ["abc123", ""])
+def test_an_index_advance_rebuilds_a_warm_map(
+    monkeypatch: pytest.MonkeyPatch, initial_head: str
+) -> None:
+    repo = _Repo([_summary("src/a")])
+    repo.head = initial_head
+    first, _ = _handle(monkeypatch, repo)
+    assert first.commit_sha == initial_head and "src/a" in first.map
+
+    repo.head = "def456"
+    repo.summaries = [_summary("src/b")]
+    second, _ = _handle(monkeypatch, repo)
+    assert second.commit_sha == "def456" and "src/b" in second.map
+    assert "src/a" not in second.map
+    assert len(repo.summary_reads) == 2
+    repeated, _ = _handle(monkeypatch, repo)
+    assert repeated.map == second.map and repeated.commit_sha == second.commit_sha
+    assert len(repo.summary_reads) == 2
+
+
+def test_a_cache_hit_keeps_its_commit_when_the_index_advances_after_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo([_summary("src/a")])
+    first, _ = _handle(monkeypatch, repo)
+
+    async def _advance_after_head(org: str, ns: str, key: str) -> str:
+        head = await _Repo.get_state(repo, org, ns, key)
+        repo.head = "def456"
+        repo.summaries = [_summary("src/b")]
+        return head
+
+    monkeypatch.setattr(repo, "get_state", _advance_after_head)
+    reads = repo.head_reads
+    cached, _ = _handle(monkeypatch, repo)
+    assert cached.map == first.map and cached.commit_sha == first.commit_sha
+    assert repo.head_reads == reads + 1
+    assert len(repo.summary_reads) == 1
+
+    latest, _ = _handle(monkeypatch, repo)
+    assert latest.commit_sha == "def456" and "src/b" in latest.map
+
+
+@pytest.mark.parametrize("advances", [1, 2])
+def test_a_head_change_during_render_discards_the_map_and_retries(
+    monkeypatch: pytest.MonkeyPatch, advances: int
+) -> None:
+    repo = _Repo([_summary("src/a")])
+    top_summaries = repo.top_summaries
+
+    async def _advancing_summaries(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await top_summaries(*args, **kwargs)
+        if len(repo.summary_reads) <= advances:
+            repo.head = f"commit-{len(repo.summary_reads)}"
+            repo.summaries = [_summary(f"src/revision-{len(repo.summary_reads)}")]
+        return rows
+
+    monkeypatch.setattr(repo, "top_summaries", _advancing_summaries)
+    out, _ = _handle(monkeypatch, repo)
+    assert out.commit_sha == f"commit-{advances}"
+    assert f"src/revision-{advances}" in out.map and "src/a" not in out.map
+    assert len(repo.summary_reads) == advances + 1
+    assert len(hc._MAP_CACHE) == 1
+    repeated, _ = _handle(monkeypatch, repo)
+    assert repeated.map == out.map and repeated.commit_sha == out.commit_sha
+    assert len(repo.summary_reads) == advances + 1
+
+
+def test_continuous_index_advances_fail_without_caching_an_unstable_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo([_summary("src/a")])
+    top_summaries = repo.top_summaries
+
+    async def _always_advancing(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await top_summaries(*args, **kwargs)
+        repo.head = f"commit-{len(repo.summary_reads)}"
+        repo.summaries = [_summary(repo.head)]
+        return rows
+
+    monkeypatch.setattr(repo, "top_summaries", _always_advancing)
+    with pytest.raises(OverloadedError, match="index changed") as caught:
+        _handle(monkeypatch, repo)
+    assert caught.value.status_code == 503
+    assert len(repo.summary_reads) == 3
+    assert len(hc._MAP_CACHE) == 0
+
+    monkeypatch.setattr(repo, "top_summaries", top_summaries)
+    recovered, _ = _handle(monkeypatch, repo)
+    assert recovered.commit_sha == repo.head and repo.head in recovered.map
+    assert len(hc._MAP_CACHE) == 1
+
+
+def test_orientation_uses_the_map_cache_and_rebuilds_after_an_index_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo([_summary("src/a")])
+    _handle(monkeypatch, repo)
+
+    async def _no_docs(org: str, ns: str, text: str, token_budget: int) -> str:
+        return text
+
+    monkeypatch.setattr(hc, "_with_repo_docs", _no_docs)
+    request = CodeContextPackInput(org="o", namespace="n")
+    first = asyncio.run(hc.handle_code_context_pack(request))
+    assert first.source == "orientation" and "src/a" in first.context
+    assert len(repo.summary_reads) == 1
+
+    repo.head = "def456"
+    repo.summaries = [_summary("src/b")]
+    second = asyncio.run(hc.handle_code_context_pack(request))
+    assert second.source == "orientation" and "src/b" in second.context
+    assert "src/a" not in second.context
+    assert len(repo.summary_reads) == 2
