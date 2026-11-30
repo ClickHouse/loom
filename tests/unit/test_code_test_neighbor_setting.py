@@ -14,8 +14,13 @@ def test_neighbor_default_preserves_the_candidate_limit() -> None:
     assert CodeSettings().code_test_neighbor_rows == 200
 
 
-@pytest.mark.parametrize("limit", [0, -1])
-def test_neighbor_limit_must_be_positive(limit: int) -> None:
+def test_neighbor_limit_accepts_the_query_parameter_maximum() -> None:
+    limit = 2**32 - 1
+    assert CodeSettings(code_test_neighbor_rows=limit).code_test_neighbor_rows == limit
+
+
+@pytest.mark.parametrize("limit", [0, -1, 2**32])
+def test_neighbor_limit_rejects_values_outside_the_query_parameter(limit: int) -> None:
     with pytest.raises(ValidationError):
         CodeSettings(code_test_neighbor_rows=limit)
 

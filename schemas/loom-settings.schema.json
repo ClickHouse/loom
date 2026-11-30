@@ -2435,9 +2435,10 @@
         },
         "code_test_neighbor_rows": {
           "default": 200,
+          "maximum": 4294967295,
           "minimum": 1,
           "type": "integer",
-          "description": "Maximum neighboring test files examined for links to changed definitions. At least 1; larger values consider more files before ranking the results."
+          "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
         },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
