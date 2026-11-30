@@ -509,8 +509,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
-        "memories whose files[] facet names the path "
-        "(repo-relative or bare filename both match). Rows tagged `constraint` "
+        "memories whose files[] facet names the path (the path itself, a tail of "
+        "it such as a bare file name, or an absolute path ending in it; give the "
+        "path from the repository's root). Rows tagged `constraint` "
         "come first, then pinned, then by confidence; `rendered` is a "
         "prompt-ready block: decisions and constraints whole, the other rows "
         "cut at token_budget. The Claude Code plugin calls "

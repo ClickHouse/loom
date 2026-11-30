@@ -346,7 +346,10 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   them; otherwise the `entity_extractor` worker fills them. They drive the entity boost
   and the [entity graph](../features/entity-graph.md).
 - `files` are repository paths the memory is about; `memory.for_file` serves them before
-  an edit of those files.
+  an edit of those files. An entry names a file as its path from the repository's root, as
+  a tail of that path (`search/handler.py`; a bare file name, which names every file of
+  that name), or as an absolute path that ends in it. A longer relative path is another
+  directory's file.
 
 `memory.for_file` renders one line per memory. A decision or a constraint prints whole,
 up to the ceiling below, and does not count against the request's `token_budget` (300
@@ -666,7 +669,9 @@ The links are read where the code is:
   live link check, or a configured lesson budget use file-level selection. Use
   `memory.for_file` to read the broader file history.
 - `memory.for_file` serves memories linked to code in the file beside those whose
-  `files` name it, from the addressed namespace and the namespaces the call names;
+  `files` name it (the rule under [tags, entities and files](#tags-entities-and-files):
+  never the file's name alone under another directory), from the addressed namespace
+  and the namespaces the call names;
   where the deployment's default scope is `all_mine` and the call carries a `repo:`
   tag, also the rows the caller wrote in their other namespaces
   ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).

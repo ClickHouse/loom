@@ -851,7 +851,7 @@ Your deferred memory.set_from_messages batches, by the queue_id each call return
 
 ## `memory.for_file`
 
-What Loom knows about ONE file, shaped for the moment before an edit: memories whose files[] facet names the path (repo-relative or bare filename both match).
+What Loom knows about ONE file, shaped for the moment before an edit: memories whose files[] facet names the path (the path itself, a tail of it such as a bare file name, or an absolute path ending…
 
 `POST /v1/memory.for_file` · MCP `loom_memory_for_file` · role `viewer` · read
 
@@ -859,7 +859,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `path` | `str` | required | Repo-relative path ("src/Storages/MergeTreeData.cpp") or bare filename. |
+| `path` | `str` | required | The file's path from the repository's root ("src/Storages/MergeTreeData.cpp"); a path with no directory is the root's file of that name. |
 | `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send for a checkout with a remote. |
 | `top_k` | `int` | `8` | At most this many rows, across every namespace read. |
 | `token_budget` | `int` | `300` | Cap on the rendered block's rows other than decisions and constraints, which print whole outside it; the hook injects `rendered` verbatim. |

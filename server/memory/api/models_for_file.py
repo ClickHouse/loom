@@ -6,9 +6,10 @@ allocate() here", "this file is generated — edit the template") is only
 useful if it arrives BEFORE the edit, without the agent remembering to
 search. The plugin's PreToolUse hook on Edit/Write calls this op with the
 target path and injects the rendered block as additional context. Memories
-reach a file through the `files[]` facet the extractor fills (a match accepts
-a repo-relative path or a bare filename, because stored rows use both shapes)
-or through a link to code in it (`server.memory.app.code_links`).
+reach a file through the `files[]` facet the extractor fills, when an entry is
+the file's path, a tail of it (a bare file name, `search/handler.py`) or an
+absolute path that ends in it, never by the file's name alone under another
+directory; or through a link to code in it (`server.memory.app.code_links`).
 
 Read-only, VIEWER. Rows tagged `constraint` sort first, then pinned, then
 confidence; a row the conflict check linked to an older one of its namespace is
@@ -44,7 +45,8 @@ from server.memory.domain.trust import VerificationState
 class MemoryForFileInput(BaseModel):
     org: str
     namespace: str
-    # Repo-relative path ("src/Storages/MergeTreeData.cpp") or bare filename.
+    # The file's path from the repository's root ("src/Storages/MergeTreeData.cpp"); a
+    # path with no directory is the root's file of that name.
     path: str = Field(min_length=1, max_length=1024)
     # Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send
     # for a checkout with a remote. Empty = no tag filter. With no `extra_namespaces`,

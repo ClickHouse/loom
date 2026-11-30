@@ -54,13 +54,17 @@ _PAIR_ESCAPE_CHARS = 2 * _ESCAPE_CHARS
 # Rough prompt-token estimate for English prose and code paths.
 CHARS_PER_TOKEN = 4
 
-# A file reference matches the requested path when either side is the bare
-# filename of the other, or both are the same string. `p` is the request,
-# `b` its basename, `f` a stored files[] entry.
+# A stored file reference `f` names the requested path `p` when it is that path, a tail
+# of it (a bare file name, `search/handler.py`), or an absolute path that ends in it:
+# the repository's root on the writer's machine is not known. A longer relative path is
+# another directory's file (`packages/web/src/index.ts` is not `src/index.ts`), and a
+# requested path with no directory is the root's file, so an absolute path never names
+# it. A reference with a directory is never matched by its file name alone: every
+# `models.py` would bring the rows of every other one.
 _FILE_MATCH = (
-    "(f = {p:String} OR f = {b:String} "
-    "OR endsWith(f, concat('/', {b:String})) "
-    "OR endsWith({p:String}, concat('/', f)))"
+    "(f = {p:String} OR endsWith({p:String}, concat('/', f)) "
+    "OR (startsWith(f, '/') AND position({p:String}, '/') > 0 "
+    "AND endsWith(f, concat('/', {p:String}))))"
 )
 
 # A decision or constraint prints whole, so it is read up to the block's ceiling at twelve
@@ -552,7 +556,6 @@ async def _rows_for(
     input: MemoryForFileInput,
     namespace: str,
     path: str,
-    base: str,
     tags: list[str],
     linked: asyncio.Task[dict[str, list[LinkRow]] | None],
     *,
@@ -570,7 +573,6 @@ async def _rows_for(
         "org": input.org,
         "ns": namespace,
         "p": path,
-        "b": base,
         "tags": tags,
         "statuses": statuses,
         "lim": int(input.top_k),
@@ -723,7 +725,6 @@ def _order_key(r: dict[str, Any]) -> tuple[Any, ...]:
 async def _merged_rows(
     input: MemoryForFileInput,
     path: str,
-    base: str,
     *,
     whole_only: bool = False,
     full_values: bool = False,
@@ -742,7 +743,6 @@ async def _merged_rows(
             input,
             input.namespace,
             path,
-            base,
             tags,
             linked,
             whole_only=whole_only,
@@ -758,7 +758,6 @@ async def _merged_rows(
                     input,
                     ns,
                     path,
-                    base,
                     [],
                     linked,
                     whole_only=whole_only,
@@ -787,7 +786,7 @@ async def _merged_rows(
     return _supersede_order(merged[: int(input.top_k)]), skipped
 
 
-async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dict[str, Any]] | None:
+async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]] | None:
     """The rows for the file that the caller wrote in other namespaces of their own,
     marked `own`, in the block's order: where the deployment's default scope is `all_mine`
     (`memory_search_default_namespace_scope`), the namespaces a search with no named scope
@@ -803,7 +802,7 @@ async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dic
     if not tags or settings.memory_search_default_namespace_scope != "all_mine":
         return None
     try:
-        return await asyncio.wait_for(_read_own(input, path, base, tags), _OWN_ROWS_SECONDS)
+        return await asyncio.wait_for(_read_own(input, path, tags), _OWN_ROWS_SECONDS)
     except TimeoutError:
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
@@ -812,7 +811,7 @@ async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dic
 
 
 async def _read_own(
-    input: MemoryForFileInput, path: str, base: str, tags: list[str]
+    input: MemoryForFileInput, path: str, tags: list[str]
 ) -> list[dict[str, Any]] | None:
     """One statement over the caller's other namespaces for the rows that name the file,
     beside the read of their links to code in it, then one for the rows those links
@@ -837,7 +836,6 @@ async def _read_own(
         "actors": actors,
         "any_actor": int(any_actor),
         "p": path,
-        "b": base,
         "tags": tags,
         "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
         "lim": int(input.top_k),
@@ -920,11 +918,9 @@ async def listing_rows(
     or `constraint`). `include_source_links` carries private checked link metadata for
     callers that match the listing to retained source windows."""
     path = repo_relative(input.path)
-    base = path.rsplit("/", 1)[-1]
     rows, skipped = await _merged_rows(
         input,
         path,
-        base,
         whole_only=whole_only,
         full_values=True,
         include_source_links=include_source_links,
@@ -973,12 +969,11 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
-    base = path.rsplit("/", 1)[-1]
     # The rows the caller wrote in their other namespaces are read beside the request's
     # own and take the places `top_k` leaves after them: a wider read never costs a row
     # the narrower one served.
     (rows, _skipped), others = await asyncio.gather(
-        _merged_rows(input, path, base), _own_rows(input, path, base)
+        _merged_rows(input, path), _own_rows(input, path)
     )
     if others is not None:
         note_budget_shape("own_namespaces")
