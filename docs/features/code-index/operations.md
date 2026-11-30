@@ -120,7 +120,8 @@ the candidates.
 A definition with no test call site to show carries `tests` and
 `test_link_state` in place of `examples`. `tests` holds the first three test
 files [`code.test_gate`](#find-the-tests-a-change-obliges) lists for an edit of
-that definition, each with its `why`. `test_link_state` is `executed` or
+that definition, each with its `why`; there is no `tests` when the gate names
+none of the definition's leads. `test_link_state` is `executed` or
 `unexecuted` when a verified coverage run measured the definition, else
 `linked` when a call chain links a test to it and `unlinked` when none does.
 `unlinked` is not proof that no test runs it.
@@ -465,7 +466,9 @@ The diff shape returns the functions the changed lines sit in, the tests linked 
 `co_change_missing`; `files` alone treats every function in those files as changed.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
-name the same tests; test-map rows of the impacted paths ride as `test_map` rows.
+name the same tests; test-map rows of the impacted paths ride as `test_map` rows. A
+change with nothing but leads lists at most four of them here too, and
+`code.test_gate` says in `tests_unnamed` how many more there are.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
@@ -519,7 +522,8 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
 - `test_map`: mined history ties the file to an edited file, and says nothing about a
-  touched definition. The history is the merged changes the indexed commit contains
+  touched definition. The history is the merged changes the indexed commit contains,
+  as of the last `code_graph_stats` pass
   ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)).
 - `file_neighbor`: the file calls `callees` other definitions of the edited files and says
   nothing about a touched definition. Neighbours are a lead when little else is known:
@@ -546,10 +550,13 @@ A `static_call` row at two or more hops and a `file_neighbor` row are leads: a b
 that every test reaches through its subclasses, or a file many tests call into, links to
 dozens of test files. When every row of a change is a lead, `tests` names at most four of
 them, the strongest first, and `tests_unnamed` counts the ones left out. The cut does not
-fall between leads the order cannot tell apart: when the fifth is as strong as the
-fourth, every lead of that strength is left out, so seven files that each call one
-definition of the edited file name none. A row of any other kind keeps the whole list,
-and `tests_unnamed` is then 0.
+fall between `file_neighbor` rows the order cannot tell apart: when the fifth row is as
+strong as the fourth, every neighbour of that strength is left out, so seven files that
+each call one definition of the edited file name none. `static_call` rows of one strength
+are cut by path: each links a test to a touched definition, so a change a call chain
+links to tests always names one. `tests_unnamed` is a lower bound: the index reads at
+most 200 neighbour files, and counts no neighbour beside four or more `static_call` rows.
+A row of any other kind keeps the whole list, and `tests_unnamed` is then 0.
 
 The touched definitions land in two lists with different meanings:
 
@@ -567,8 +574,9 @@ The touched definitions land in two lists with different meanings:
   string-dispatched entry points and public APIs the call graph holds no edge for. A
   `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
 
-`obligations` is true while `tests` or `untested` is non-empty, so a change whose leads
-are all counted in `tests_unnamed` obliges none. A green test says as much
+`obligations` is true while `tests` or `untested` is non-empty, so a change whose only
+leads are neighbours of one strength, all counted in `tests_unnamed`, obliges none. A
+green test says as much
 as its row's `why`: a `coverage` test was measured executing a touched definition; a
 `static_call` test is linked to one by a call chain and usually, not always, runs it; a
 `stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the

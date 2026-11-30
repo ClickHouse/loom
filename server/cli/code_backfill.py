@@ -476,9 +476,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # every commit it has not seen, from where the live backfill left it.
     if not paths_file and not suffix:
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
+        from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import record_backfill_stamps
 
         await record_backfill_stamps(repo, org, ns)
+        # Where the commit sits in the merged-PR ledger, so a backfill of an older
+        # commit is not ranked or linked by changes merged after it.
+        await history_bound.publish(cfg, repo)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not paths_file:
         # Cleared once the phase has published: an interrupted run resumes at the end.

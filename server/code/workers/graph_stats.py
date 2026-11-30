@@ -7,7 +7,8 @@ modify-written FULL (mirror-every-column) so the LLM summary text written
 by code_summary survives a rank refresh.
 
 test_map methods: `path_convention` (src/**/tests/ name-stem match) and
-`pr_cooccurrence` (source+test changed together in >= 2 merged PRs).
+`pr_cooccurrence` (source+test changed together in >= 2 merged PRs the indexed
+head contains; a live row those PRs no longer yield is tombstoned).
 
 Symbol fan-in: one aggregation
 over live `calls` edges per namespace becomes loom.code_symbol_stats —
@@ -441,7 +442,7 @@ async def _run(result: CodeGraphStatsResult) -> None:
         pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
         pass_context.check_stop()
         try:
-            await _run_repo(cfg.org, cfg.namespace, result)
+            await _run_repo(cfg, result)
             result.legs_done += 1
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
@@ -547,13 +548,53 @@ def _rank_unchanged(live: dict[str, Any], rank: float, in_degree: int, out_degre
     )
 
 
-async def _run_repo(org: str, ns: str, result: CodeGraphStatsResult) -> None:
+async def _co_change_rows(
+    repo: Any, org: str, ns: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The test map's `pr_cooccurrence` rows the ledger yields inside the indexed head,
+    and a tombstone for each live one it no longer yields: a row mined before the
+    bound applied, or from a change past a head that has moved back."""
+    from server.code.store.index import build_row
+
+    mined = [
+        build_row(
+            "code_test_map",
+            org=org,
+            namespace=ns,
+            src_path=str(pr["src_path"]),
+            method="pr_cooccurrence",
+            test_path=str(pr["test_path"]),
+            confidence=min(0.9, 0.3 + 0.1 * int(pr["n"])),
+            evidence=f"co-changed in {pr['n']} PRs",
+        )
+        for pr in await repo.pr_file_pairs(org, ns)
+    ]
+    gone = await repo.live_test_pairs(org, ns, "pr_cooccurrence") - {
+        (r["src_path"], r["test_path"]) for r in mined
+    }
+    now = naive_utc_now()
+    retired = [
+        build_row(
+            "code_test_map",
+            org=org,
+            namespace=ns,
+            src_path=src,
+            method="pr_cooccurrence",
+            test_path=test,
+            tombstoned_at=now,
+        )
+        for src, test in sorted(gone)
+    ]
+    return mined, retired
+
+
+async def _run_repo(cfg: Any, result: CodeGraphStatsResult) -> None:
     from server.code.app.index import history_bound
     from server.code.domain.index.pagerank import degrees, pagerank
-    from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo, build_row
     from server.embedding.embedder import get_embedder
 
+    org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     model = get_embedder().model_name
 
@@ -564,9 +605,7 @@ async def _run_repo(org: str, ns: str, result: CodeGraphStatsResult) -> None:
     known = set(file_hashes)
     # The co-change rows below are mined inside the indexed head. The ingest pass
     # publishes that bound after its last leg, which can be after this pass starts.
-    cfg = repo_for_namespace(org, ns)
-    if cfg is not None:
-        await history_bound.publish(cfg, repo)
+    await history_bound.publish(cfg, repo)
 
     raw_includes = await repo.include_edges(org, ns)
     edges = _resolve_includes(raw_includes, known)
@@ -638,22 +677,11 @@ async def _run_repo(org: str, ns: str, result: CodeGraphStatsResult) -> None:
     # loop (and the supervisor lease it renews) keeps running.
     test_rows = await asyncio.to_thread(_path_convention_rows, org, ns, known)
     pass_context.check_stop()  # the thread ran on past a lost lease
-    pairs = await repo.pr_file_pairs(org, ns)
-    for pr in pairs:
-        test_rows.append(
-            build_row(
-                "code_test_map",
-                org=org,
-                namespace=ns,
-                src_path=str(pr["src_path"]),
-                method="pr_cooccurrence",
-                test_path=str(pr["test_path"]),
-                confidence=min(0.9, 0.3 + 0.1 * int(pr["n"])),
-                evidence=f"co-changed in {pr['n']} PRs",
-            )
-        )
-    for start in range(0, len(test_rows), 5000):
-        await repo.insert_rows("code_test_map", test_rows[start : start + 5000])
+    mined, retired = await _co_change_rows(repo, org, ns)
+    test_rows += mined
+    written = test_rows + retired
+    for start in range(0, len(written), 5000):
+        await repo.insert_rows("code_test_map", written[start : start + 5000])
     result.test_map_rows = len(test_rows)
     await _publish_test_map(repo, org, ns, len(test_rows), head)
 

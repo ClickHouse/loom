@@ -317,7 +317,7 @@ def test_a_change_with_nothing_but_leads_names_four_and_counts_the_rest() -> Non
     assert (len(few.tests), few.tests_unnamed) == (4, 0)
 
 
-def test_the_cut_does_not_fall_between_leads_of_one_strength() -> None:
+def test_the_cut_does_not_fall_between_neighbours_of_one_strength() -> None:
     """Seven files that each call one other definition of the edited file: the first four
     by path are no better a lead than the other three, so none is named."""
     ones = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
@@ -327,8 +327,6 @@ def test_the_cut_does_not_fall_between_leads_of_one_strength() -> None:
     g = _leads(neighbors=[{"path": "tests/test_most.py", "callees": 5}, *ones])
     assert [r["test_path"] for r in g.tests] == ["tests/test_most.py"]
     assert g.tests_unnamed == 7
-    g = _leads(impacted=_chains([3, 2, 2, 2, 2, 1]))
-    assert [r["test_path"] for r in g.tests] == ["tests/test_f00.py"] and g.tests_unnamed == 5
     # Chains come before neighbours, and every neighbour is counted.
     g = _leads(
         impacted=_chains([3, 2]), neighbors=[{"path": "tests/test_most.py", "callees": 5}, *ones]
@@ -337,10 +335,28 @@ def test_the_cut_does_not_fall_between_leads_of_one_strength() -> None:
     assert g.tests_unnamed == 7
 
 
+def test_chains_of_one_strength_are_cut_by_path() -> None:
+    """Five files with one test each that reaches the touched definition in two calls: a
+    chain links a test to it, so four are named, the path deciding, and the change the
+    index calls `linked` has tests to run."""
+    g = _leads(impacted=_chains([1] * 5))
+    assert [r["test_path"] for r in g.tests] == [f"tests/test_f0{i}.py" for i in range(4)]
+    assert (g.tests_total, g.tests_unnamed, g.obligations) == (4, 1, True)
+    assert (g.states, g.unlinked) == ({"s1": "linked"}, [])
+    # The tie at the cut is below a stronger chain too.
+    g = _leads(impacted=_chains([3, 2, 2, 2, 2, 1]))
+    assert [r["callers"] for r in g.tests] == [3, 2, 2, 2] and g.tests_unnamed == 2
+    # Neighbours of one strength beside chains are left out, and the chains stay.
+    ones = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
+    g = _leads(impacted=_chains([1] * 3), neighbors=ones)
+    assert [r["why"] for r in g.tests] == ["static_call"] * 3 and g.tests_unnamed == 7
+
+
 def test_a_row_that_is_not_a_lead_keeps_the_whole_list() -> None:
     """The cut is for a change with nothing but leads. A test that calls the touched
-    definition itself, a file named after the edited module or a test-map row keeps every
-    row, and neighbours then only fill the list to four."""
+    definition itself, a file named after the edited module that no chain of two or more
+    calls links, or a test-map row keeps every row, and neighbours then only fill the list
+    to four."""
     far = _chains([2] * 10)
     ones = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
     direct = _leads(impacted={**far, "d": _node("test_d", "tests/test_direct.py", 1, ["s1"])})
@@ -349,6 +365,13 @@ def test_a_row_that_is_not_a_lead_keeps_the_whole_list() -> None:
     named = _leads(impacted=far, neighbors=ones, named={"tests/test_a.py": "src/a.py"})
     assert (len(named.tests), named.tests_unnamed) == (11, 0)
     assert named.tests[0]["named_for"] == "src/a.py"
+    # The named file reached in two calls is a lead like the others: it is first of four.
+    far_named = _leads(impacted=far, named={"tests/test_f07.py": "src/a.py"})
+    assert [r["test_path"] for r in far_named.tests] == [
+        "tests/test_f07.py",
+        *[f"tests/test_f0{i}.py" for i in range(3)],
+    ]
+    assert (far_named.tests[0]["why"], far_named.tests_unnamed) == ("static_call", 6)
     mapped = {"test_path": "tests/test_history.py", "src_path": "src/a.py", "confidence": 0.3}
     filled = _leads(test_map=[mapped], neighbors=ones)
     assert [r["why"] for r in filled.tests] == ["test_map", *["file_neighbor"] * 3]

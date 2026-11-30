@@ -27,7 +27,8 @@ class CodeTestGateInput(_CodeIdentity):
     shorter than four) tests that call other definitions of the edited files — each row
     saying why it is there and how to run it (or `run_unknown` when the harness is not
     derivable from the path; never a guessed command). A change linked to tests only
-    through other definitions names at most four of them and counts the rest."""
+    through other definitions names at most four of them, with a lower bound on the rest
+    in `tests_unnamed`."""
 
     # Changed file paths; a test file here is itself a test to run. Unioned with the
     # diff's paths; files and/or `diff` must be given.
@@ -213,11 +214,14 @@ class CodeTestGateOutput(BaseModel):
     obligations: bool = False
     # Rows of `tests` before `limit`.
     tests_total: int = 0
-    # Test files left out of `tests` when every row is a lead: a `static_call` row at two
-    # or more hops or a `file_neighbor` row, as for a base class every test reaches through
-    # its subclasses. At most four leads are named, the strongest first, and none of a
-    # group the order cannot tell apart at the cut (seven files that each call one
-    # definition of the edited file name none). 0 when any row is of another kind.
+    # At least this many test files are left out of `tests` when every row is a lead: a
+    # `static_call` row at two or more hops or a `file_neighbor` row, as for a base class
+    # every test reaches through its subclasses. At most four leads are named, the
+    # strongest first. Of `file_neighbor` rows the order cannot tell apart at the cut none
+    # is named (seven files that each call one definition of the edited file name none);
+    # `static_call` rows of one strength are cut by path, so a change a call chain links
+    # to tests names one. A lower bound: at most 200 neighbour files are read, and none is
+    # counted beside four or more `static_call` rows. 0 when any row is of another kind.
     tests_unnamed: int = 0
     # Rows of `untested` before `limit`.
     untested_total: int = 0

@@ -770,7 +770,9 @@ class PrHistoryMixin(CodeRepoBase):
         self, org: str, ns: str, *, min_cooccur: int = 2, limit: int = 20000
     ) -> list[dict[str, Any]]:
         """(src_path, test_path, n) pairs of source+test files that changed
-        together in >= min_cooccur merged PRs."""
+        together in >= min_cooccur merged PRs. The order is total, so a ledger with
+        more pairs than `limit` yields the same ones on every read: the test-map leg
+        retires the rows of the pairs a read does not return."""
         return await self._ch.query_all(
             f"""
             SELECT src AS src_path, tst AS test_path, count() AS n
@@ -785,7 +787,7 @@ class PrHistoryMixin(CodeRepoBase):
             )
             GROUP BY src, tst
             HAVING n >= {{min_c:UInt32}}
-            ORDER BY n DESC
+            ORDER BY n DESC, src, tst
             LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "min_c": min_cooccur, "limit": limit},
