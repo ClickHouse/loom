@@ -7,16 +7,20 @@
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
 // and local-only tasks skip it. Render the actual evidence without a cross-turn
-// cache; later prompts may follow working-tree or index changes. Of a search
-// answer only its places to edit are sent (`places` in lib/prompt-pack.mjs): a
-// definition in source, one pointer per place. A document, a numbered
-// migration, a top-level `extern` or `release` directory and a packaging
-// script are sent only when the prompt names the file, a test when it does or when
-// the prompt asks for tests, and source outside a definition (leading
-// comments and imports, module-level code) is not sent. A class and its own
-// methods send one pointer, a range over 200 lines gives way to a definition
-// the answer holds inside it, and is otherwise sent as its first line and
-// its length. An answer with no place sends nothing.
+// cache; later prompts may follow working-tree or index changes. Each unit of
+// a search answer is held to the place test on its own (`places` in
+// lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
+// Rust and Java source a definition passes, and leading comments, imports
+// and module-level code do not; a unit of any other file passes whatever its
+// kind. A test passes when the prompt asks for tests or names its file, a
+// document when the prompt asks for documentation or names its file, and a
+// numbered Python migration, a top-level `extern` or `release` directory and
+// a packaging script only when the prompt names the file. A class and its
+// own methods send one pointer, a range over 200 lines gives way to a
+// definition the answer holds inside it, and is otherwise sent as its first
+// line and its length. An answer with no unit that passes sends nothing. The
+// test does not say a pointer is where the fix is made: an answer that holds
+// only other places is sent too.
 //
 // Below the pointers of a search answer goes one test line, when the first
 // pointer sent whose definition the prompt names is a Python file with exactly one
@@ -104,7 +108,8 @@ function requestLookup(op, body, options) {
 const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
 
 /** The pointers a search answer sends for the prompt: none unless the answer
- *  passes the gates, then its places to edit. */
+ *  passes the gates, then its places to edit. A file or a definition is named
+ *  by the whole prompt, not only by the request the search was asked with. */
 const sentPointers = (body, response, prompt) =>
   accept(response, MIN_CONF) && pickHolds(body, response)
     ? places(response, { query: body.query, text: prompt, cap: searchCap(body), picked: Boolean(body.rerank) })

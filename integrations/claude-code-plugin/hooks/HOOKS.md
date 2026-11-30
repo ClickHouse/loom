@@ -603,21 +603,36 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. Under either gate only the answer's places to edit are sent,
-  one pointer per place, because the model re-reads the pointers on every later
-  request: a unit that is not a place is not carried by one that is, and an
-  answer with no place sends nothing (`places` in lib/prompt-pack.mjs). In
+  value instead. Under either gate each unit of the answer is held to the
+  place test on its own, and only the units that pass, the answer's places to
+  edit, are sent, one pointer per place, because the model re-reads the
+  pointers on every later request: a unit that is not a place is not carried
+  by one that is, and an answer with no place sends nothing (`places` in
+  lib/prompt-pack.mjs). In
   Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a unit
   is a place when it is a definition (a function or method, a class, a named
   symbol); the file's leading comments and imports and its module-level code
   are not, and neither is any unit of a source file the index could not parse.
   A unit of any other file is a place: a notebook, a component file, SQL,
   shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP,
-  C#, Swift). A unit of a file a fix is not made in is a place only when the
-  prompt names the file: a document (`.md`, `.mdx`, `.markdown`, `.rst`,
-  `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or `documentation` directory that is not a requirements, constraints or CMake file), a migration file named by its number under
-  `migrations` or `migrate`, and at the top of the repository the `extern` and `release` directories and `setup.py`, `fabfile.py` and `noxfile.py`. Generated
-  and vendored files are kept out of the index by its denylist. A file is named, spelled as its path spells it, by the path or a tail of two or more of its segments, by its base name after `./`, or by a bare base name that has an extension and no directory before it: `CHANGES` as a word names no file. Naming a file
+  C#, Swift). A document is a place when the request asks for documentation
+  or the prompt names the file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`,
+  a change log, release notes or a README by its name (`CHANGES`, `HISTORY`
+  and `NEWS` as written, `changelog`, `release notes` and `readme` in any
+  letter case), and a `.txt` file of a `doc`, `docs` or `documentation`
+  directory that is not a requirements, constraints or CMake file. A unit of
+  another file a fix is not made in is a place only when the prompt names the
+  file: a Python migration file named by its number under `migrations`, and
+  at the top of the repository the `extern` and `release` directories, their
+  documents too, and `setup.py`, `fabfile.py` and `noxfile.py`. A migration
+  written by hand in SQL or another language is source. Generated and
+  vendored files are kept out of the index by its denylist. A file is named,
+  spelled as its path spells it, by the path or a tail of two or more of its
+  segments under any directory, by its base name after `./`, or by a bare
+  base name that has an extension and no directory before it: `CHANGES` as a
+  word names no file. A mention anywhere in the prompt counts, also in a
+  sentence that tells the agent what not to edit and in a pasted traceback:
+  the hook does not read which way a mention points. Naming a file
   lifts the rule on its path, not the rule on definitions. A test counts when
   the request asks for tests or the prompt names the test's file. For a request that
   asks for tests module-level code, and a unit of a source file the index
@@ -626,7 +641,13 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   directory. The hook reads whether a request asks for tests as the search
   ranking does: from every search term (a word or a part of an identifier) of
   a request of at most 48 terms, and from the first 16 of a longer one, so an
-  issue that names a test where the fault showed does not ask for tests. A
+  issue that names a test where the fault showed does not ask for tests.
+  Whether a request asks for documentation is read from the same terms: one
+  of `doc`, `docs`, `documentation`, `documented`, `readme`, `changelog`,
+  `release`, `releases`, `guide`, `tutorial` and `manual`, the words for
+  which the search ranking lifts its penalty on documents. A request to
+  change a page that holds none of them gets no pointer to a document it
+  does not name. A
   test is a file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a
   framework keeps in a directory named `test` and design documents in a
   directory named `specs` count only for such a request or by name.
@@ -634,14 +655,19 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   range and the ranges the answer holds inside it (a class and its own
   methods) are one place: each innermost definition the prompt names stays
   (the last segment of its name, four characters or more, as a whole word),
-  else the one the index ranked first. A range of more than 200 lines gives
-  way to a definition the answer holds inside it, which is the part of it the
-  search matched; with none, it is sent as its first line, the definition's
-  signature, with its length (`path:643 Permutation (372 lines)`). For a
+  else the range when the prompt names it, else the one the index ranked
+  first. What is chosen so, when it is a range of more than 200 lines, gives
+  way to the first-ranked definition the answer holds inside it, which is the
+  part of it the search matched, so a long class the prompt names is sent as
+  that method; with none inside it, it is sent as its first line, the
+  definition's signature, with its length
+  (`path:643 Permutation (372 lines)`). For a
   picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
   first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
-  a fix is made, and no field of the answer tells the two apart.
+  a fix is made, and no field of the answer tells the two apart. The place
+  test reads a unit's path and kind and does not tell them apart either: an
+  answer that holds only other places is sent.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends

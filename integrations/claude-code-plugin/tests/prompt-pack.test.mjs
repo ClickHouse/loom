@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  DOC_WORDS,
   INTENT_HEAD_LEXEMES,
   ISSUE_MIN_WORDS,
   ISSUE_WORD_PREFIXES,
@@ -11,6 +12,7 @@ import {
   PICK,
   TEST_WORDS,
   accept,
+  asksForDocs,
   asksForTests,
   checkPointer,
   codeLookup,
@@ -97,8 +99,11 @@ test("a unit of any other file speaks with no definition in the answer", () => {
     }
 });
 
+// The documents of the fixture: by suffix or place, and by a change-log name the index's ranking reads too.
+const DOCUMENTS = [...INTENT.document_paths, ...INTENT.change_log_paths];
+
 test("a file a fix is not made in is a place only for a prompt that names it", () => {
-  for (const path of INTENT.not_source_paths)
+  for (const path of [...DOCUMENTS, ...INTENT.not_source_paths])
     for (const kind of ["function", "class_skeleton", "comment_block", "other"]) {
       assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
       assert.equal(speaks([unit(kind, path)], "add a test for the s3 retry"), false, `${kind} ${path}`);
@@ -106,9 +111,12 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
       const named = unit(kind, path);
       const place = INTENT.definition_kinds.includes(kind) || !HELD.some((suffix) => path.endsWith(suffix));
       // A name is a path, or a base name with an extension: a bare word such as CHANGES names no file.
+      // A bare word the index reads as asking for documentation (ChangeLog, Readme) keeps a document.
       for (const name of [path, path.split("/").pop()]) {
-        const kept = place && (name.includes("/") || name.includes(".")) ? [named] : [];
-        assert.deepEqual(sent([named], `the s3 retry in ${name} is wrong`), kept, `${kind} ${name}`);
+        const prompt = `the s3 retry in ${name} is wrong`;
+        const asked = DOCUMENTS.includes(path) && asksForDocs(prompt);
+        const kept = place && (name.includes("/") || name.includes(".") || asked) ? [named] : [];
+        assert.deepEqual(sent([named], prompt), kept, `${kind} ${name}`);
       }
     }
   // A name that only looks like one of them is source: a framework's migration code, a module named for news.
@@ -152,13 +160,15 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   assert.equal(speaks([page], "the example in retry.rst.in is wrong"), false);
   assert.equal(speaks([page], "the example in my_retry.rst is wrong"), false);
   assert.equal(speaks([page], "see /work/checkout/docs/howto/retry.rst, the example is wrong."), true);
+  // A tail of the path names the file under any directory: a checkout prefix cannot be told from another one.
+  assert.equal(speaks([page], "the example in other/howto/retry.rst is wrong"), true);
   // A file at the top of the repository is named by its bare name, not by a path that ends in it.
   const packaging = unit("function", "setup.py");
   assert.equal(speaks([packaging], "the build in examples/demo/setup.py fails on the s3 extra"), false);
   assert.equal(speaks([packaging], "setup.py drops the s3 extra"), true);
   assert.equal(speaks([packaging], "the build in ./setup.py drops the s3 extra"), true);
   // A longer path names its own file, not the file a part of it spells.
-  assert.equal(speaks([unit("other", "docs/CHANGES")], "the list in docs/CHANGES/1.2.rst is stale"), false);
+  assert.equal(speaks([unit("other", "notes/CHANGES")], "the list in notes/CHANGES/1.2.rst is stale"), false);
   assert.equal(speaks([unit("other", "CHANGES")], "BREAKING CHANGES in the retry default are not applied"), false);
   // A named file lifts the rule on its path, not the rule on definitions, and a named test needs no request for tests.
   assert.equal(speaks([unit("file_header", "src/io/retry.py")], "fix the retry in src/io/retry.py"), false);
@@ -178,7 +188,11 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   // A file with no document suffix outside those directories is the file's content.
   assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
   assert.equal(speaks([unit("other", "docs/requirements.txt")], "which version of the docs builder do we pin"), true);
+  // A script named history is source, though the index's ranking reads the name as a change log in any case.
   assert.equal(speaks([unit("function", "bin/history")], "the history command drops the last entry"), true);
+  // A migration is a Python file named by its number: one written by hand in another language is source.
+  for (const path of ["db/migrate/20240101120000_add_uploads.rb", "schemas/migrations/042_uploads.sql"])
+    assert.equal(speaks([unit("other", path)], "add a column for the upload deadline"), true, path);
   // What is kept under a test directory is a test: sent when the prompt asks for tests, whatever it is.
   for (const path of ["tests/README.md", "tests/migrations/test_squashed/0001_initial.py"]) {
     assert.equal(speaks([unit("class_skeleton", path)]), false, path);
@@ -192,14 +206,34 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   assert.equal(speaks([unit("other", "CHANGES")], "add an entry for the retry default to ../CHANGES"), false);
 });
 
+test("a document is a place for a prompt that asks for documentation as the index reads it", () => {
+  const pages = [unit("comment_block", "docs/howto/retry.rst"), unit("other", "CHANGES")];
+  const asks = "update the documentation for the retry default";
+  for (const path of DOCUMENTS)
+    for (const kind of ["comment_block", "other"]) assert.equal(speaks([unit(kind, path)], asks), true, path);
+  // The index ranked the documents first on purpose: they are sent in its order, beside source.
+  const definition = unit("function", "src/io/retry.py");
+  assert.deepEqual(sent([pages[0], definition, pages[1]], asks), [pages[0], definition, pages[1]]);
+  // A request to change a page that holds none of those words asks for none, and names no file.
+  assert.equal(speaks(pages, "update the retry settings page to mention the new default"), false);
+  // The other files a fix is not made in stay out, and so does a document under a top-level extern or release directory.
+  for (const path of [...INTENT.not_source_paths, "extern/raster/README.md", "release/notes.rst"])
+    assert.equal(speaks([unit("function", path)], asks), false, path);
+  // A document kept with the tests is a test: the index demotes it unless the prompt asks for tests.
+  assert.equal(speaks([unit("comment_block", "tests/README.md")], asks), false);
+  // A document's preamble counts as the rest of it does; a preamble of held source does not.
+  assert.equal(speaks([unit("file_header", "src/io/retry.py")], asks), false);
+});
+
+const at = (symbol, start_line, end_line, path = "pkg/ops/models.py") => ({
+  path,
+  start_line,
+  end_line,
+  symbol,
+  kind: symbol.includes("::") ? "function" : "class_skeleton",
+});
+
 test("a class and its own methods send one pointer, the innermost the prompt names", () => {
-  const at = (symbol, start_line, end_line, path = "pkg/ops/models.py") => ({
-    path,
-    start_line,
-    end_line,
-    symbol,
-    kind: symbol.includes("::") ? "function" : "class_skeleton",
-  });
   const cls = at("RenameIndex", 879, 1025);
   const forwards = at("RenameIndex::database_forwards", 934, 969);
   const describe = at("RenameIndex::describe", 990, 998);
@@ -239,7 +273,16 @@ test("a class and its own methods send one pointer, the innermost the prompt nam
   // The same range twice is one pointer, and the cap counts places.
   assert.deepEqual(sent([cls, { ...cls }, next], "the rename operation crashes"), [cls, next]);
   assert.deepEqual(sent([cls, forwards, describe, other, next], "the rename operation crashes", 2), [cls, other]);
-  // A range over the stated length gives way to the definition the answer holds inside it, named or not.
+  // Ranges that overlap without one holding the other: a unit inside both stands for one of them only.
+  const left = at("Alpha", 1, 100, "b.py");
+  const right = at("Beta", 50, 150, "b.py");
+  const shared = at("Beta::part", 60, 90, "b.py");
+  assert.deepEqual(sent([shared, left, right], "Alpha drops the last item"), [left]);
+});
+
+test("a range over the stated length gives way to what ranks first inside it", () => {
+  // The names are read first, the length second: the class the prompt names is chosen, and being
+  // long it gives way to the method the search matched inside it, named or not.
   const long = at("Permutation", 643, 1014, "pkg/combinatorics/permutations.py");
   const product = at("Permutation::__mul__", 900, 930, "pkg/combinatorics/permutations.py");
   const cycles = at("Permutation::cyclic_form", 940, 975, "pkg/combinatorics/permutations.py");
@@ -259,11 +302,9 @@ test("a class and its own methods send one pointer, the innermost the prompt nam
   assert.deepEqual(sent(nested, "the rename operation crashes"), [nested[2]]);
   assert.deepEqual(sent(nested, "Middle drops the last item"), [nested[2]]);
   assert.deepEqual(sent(nested.slice(0, 2), "the rename operation crashes"), [nested[1]]);
-  // Ranges that overlap without one holding the other: a unit inside both stands for one of them only.
-  const left = at("Alpha", 1, 100, "b.py");
-  const right = at("Beta", 50, 150, "b.py");
-  const shared = at("Beta::part", 60, 90, "b.py");
-  assert.deepEqual(sent([shared, left, right], "Alpha drops the last item"), [left]);
+  // A class of 200 lines or fewer keeps its pointer when the prompt names it.
+  const short = at("Permutation", 880, 1079, "pkg/combinatorics/permutations.py");
+  assert.deepEqual(sent([short, product, cycles], "Permutation multiplication gives the wrong order"), [short]);
 });
 
 test("a picked answer is sent only when its first result is a place", () => {
@@ -357,11 +398,15 @@ test("module-level code of held source counts when the prompt asks for tests", (
   assert.equal(speaks([{ path: "conftest.py", start_line: 1 }], fixture), false);
 });
 
-test("the hook reads whether a query asks for tests as the index does", () => {
+test("the hook reads whether a query asks for tests or for documentation as the index does", () => {
   assert.deepEqual([...TEST_WORDS].sort(), INTENT.test_words);
+  assert.deepEqual([...DOC_WORDS].sort(), INTENT.doc_words);
   assert.equal(LONG_QUERY_LEXEMES, INTENT.long_query_lexemes);
   assert.equal(INTENT_HEAD_LEXEMES, INTENT.intent_head_lexemes);
-  for (const { query, tests } of INTENT.intent) assert.equal(asksForTests(query), tests, query);
+  for (const { query, tests, docs } of INTENT.intent) {
+    assert.equal(asksForTests(query), tests, query);
+    assert.equal(asksForDocs(query), docs, query);
+  }
 });
 
 test("the wrapped request is the query that is read", () => {

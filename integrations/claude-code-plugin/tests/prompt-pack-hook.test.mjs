@@ -409,18 +409,22 @@ test("a search answer injects only its places to edit, one pointer per place", a
     await context(tests, "Which tests cover how nested record prefixes are combined?"),
     /tests\/test_parser\.py:3-9 test_prefixes/,
   );
-  // A document is a place only for a prompt that names its file.
+  // A document is a place for a prompt that names its file or asks for documentation.
   const pages = await contractFixture(
     t,
     answer([
-      { path: "docs/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
+      { path: "pages/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
       { path: "CHANGES", start_line: 1, end_line: 40, kind: "other" },
     ]),
   );
   assert.equal((await pages.ask("Update the record settings page to mention the new prefix default")).out, "");
   assert.equal(
-    await context(pages, "Update docs/settings/records.md to mention the new prefix default"),
-    `${LEAD}\n- docs/settings/records.md:12-40`,
+    await context(pages, "Update pages/settings/records.md to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40`,
+  );
+  assert.equal(
+    await context(pages, "Update the documentation of the record settings to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40\n- CHANGES:1-40`,
   );
   // What is not a place does not ride along with what is, and a class and its own methods are one place.
   const mixed = await contractFixture(

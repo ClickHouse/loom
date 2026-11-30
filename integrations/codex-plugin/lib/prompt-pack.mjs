@@ -2,8 +2,9 @@
 //
 // One bounded lookup per qualifying prompt: typed names use the corresponding
 // code operation; concepts use search. Render pointers, respect abstention and
-// confidence, send of a search answer only its places to edit, one per place,
-// and deduplicate only within this response so later edits stay visible.
+// confidence, hold each unit of a search answer to the place test on its own,
+// send one pointer for a range and the ranges inside it, and deduplicate only
+// within this response so later edits stay visible.
 
 import { redactHead, redactSecrets } from "./loom-client.mjs";
 
@@ -311,20 +312,26 @@ const DEFINITION_SOURCE_RE =
 // benchmarks with them.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// Files a fix is not made in: a document (the index's document suffixes, a
-// change log, a text file of a documentation directory that is not a build
-// file), a numbered migration file, and at the top of a repository its
-// `extern` and `release` directories and its packaging scripts. A framework's
-// migration code (`migrations/state.py`) is source: only a file named by its
-// number is a migration. Generated and vendored files need no rule here: the
-// indexer's denylist keeps them out of the index.
-const NOT_SOURCE_RES = [
+// A document: the index's document suffixes, a change log, release notes or a
+// README by its name, and a text file of a documentation directory that is
+// not a build file. `changelog`, `release notes` and `readme` name one in any
+// letter case, as the index's ranking reads the first two. `CHANGES`,
+// `HISTORY` and `NEWS` name one as written here: in lower case each is also
+// the name of a script (`bin/history`), which the ranking reads as a change
+// log all the same.
+const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
-  /(?:^|\/)(?:CHANGES|CHANGELOG|ChangeLog|Changelog|HISTORY|NEWS|README)(?:\.txt)?$/,
+  /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
+  /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
-  /(?:^|\/)(?:migrations|migrate)\/\d[^/]*$/,
-  /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/,
 ];
+// Other files a fix is not made in: a Python migration file named by its
+// number, and at the top of a repository its `extern` and `release`
+// directories and its packaging scripts. A framework's migration code
+// (`migrations/state.py`) and a migration written by hand in SQL or another
+// language are source. Generated and vendored files need no rule here: the
+// indexer's denylist keeps them out of the index.
+const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on
@@ -349,9 +356,25 @@ export const TEST_WORDS = new Set([
   "runner",
   "pipeline",
 ]);
+// The index lifts its penalty on documents for a query that holds one of
+// these words, so the documents it ranks first are there on purpose and the
+// hook keeps them (the same fixture holds both sides to one rule).
+export const DOC_WORDS = new Set([
+  "doc",
+  "docs",
+  "documentation",
+  "documented",
+  "readme",
+  "changelog",
+  "release",
+  "releases",
+  "guide",
+  "tutorial",
+  "manual",
+]);
 // A query of more lexemes than this is an issue body, and only its opening
-// can ask for tests: the server's `code_search_query_max_tokens` default and
-// its intent head.
+// can ask for tests or documentation: the server's
+// `code_search_query_max_tokens` default and its intent head.
 export const LONG_QUERY_LEXEMES = 48;
 export const INTENT_HEAD_LEXEMES = 16;
 const CAMEL_RE = /[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
@@ -373,11 +396,20 @@ function lexemes(query) {
   return [...seen];
 }
 
+/** The lexemes of `query` that can say what it asks for. */
+function intentLexemes(query) {
+  const all = lexemes(query);
+  return all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+}
+
 /** Whether the index reads `query` as asking for tests. */
 export function asksForTests(query) {
-  const all = lexemes(query);
-  const read = all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
-  return read.some((word) => TEST_WORDS.has(word));
+  return intentLexemes(query).some((word) => TEST_WORDS.has(word));
+}
+
+/** Whether the index reads `query` as asking for documentation. */
+export function asksForDocs(query) {
+  return intentLexemes(query).some((word) => DOC_WORDS.has(word));
 }
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -394,10 +426,12 @@ function namesDefinition(text, unit) {
 
 /** Whether `text` names the file at `path`, as the path spells it: by the
  *  path or a tail of two or more of its segments, by its base name after
- *  `./`, or by a bare base name that has an extension. Before a bare base
- *  name no directory stands: a path of another directory that ends in the
- *  same name names another file. A base name with no extension (`CHANGES`)
- *  is a word of too many prompts. */
+ *  `./`, or by a bare base name that has an extension. A tail names the file
+ *  under any directory (`other/howto/retry.rst` names `docs/howto/retry.rst`):
+ *  a checkout prefix cannot be told from another directory. Before a bare
+ *  base name no directory stands: a path of another directory that ends in
+ *  the same name names another file. A base name with no extension
+ *  (`CHANGES`) is a word of too many prompts. */
 function namesFile(text, path) {
   const has = (before, name) => new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
   const segments = path.split("/");
@@ -407,22 +441,25 @@ function namesFile(text, path) {
   return has("A-Za-z0-9_./-", `\\./${escapeRe(base)}`) || (base.includes(".") && has("A-Za-z0-9_./-", escapeRe(base)));
 }
 
-/** Whether a unit of a search answer is a place to edit. A test is one when
- *  the query asks for tests, whatever it is, or when `text` names its file;
- *  any other file a fix is not made in (`NOT_SOURCE_RES`) only when `text`
- *  names it. In source the hook holds to definitions a place is a
- *  definition, whatever names the file: not a file's preamble and, unless
- *  the query asks for tests, not its module-level code. */
-function isPlace(unit, tests, text) {
+/** Whether a unit of a search answer passes the place test. A test passes
+ *  when the query asks for tests (`asks.tests`), whatever it is, or when
+ *  `text` names its file; a document (`DOCUMENT_RES`) when the query asks for
+ *  documentation (`asks.docs`) or `text` names it; any other file a fix is
+ *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
+ *  hook holds to definitions a place is a definition, whatever names the
+ *  file: not a file's preamble and, unless the query asks for tests, not its
+ *  module-level code. */
+function isPlace(unit, asks, text) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
+  const matches = (patterns) => patterns.some((pattern) => pattern.test(path));
   if (TEST_PATH_RE.test(path)) {
-    if (tests) return true;
+    if (asks.tests) return true;
     if (!named) return false;
-  } else if (!named && NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
+  } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
   if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
-  return tests && unit.kind === "other";
+  return asks.tests && unit.kind === "other";
 }
 
 const firstLine = (unit) => Number(unit.start_line || 0);
@@ -439,47 +476,61 @@ const within = (inner, outer) =>
 export const LONG_RANGE_LINES = 200;
 
 /**
- * The pointers a search answer sends: its places to edit (`isPlace`), in rank
- * order, at most `cap`, and no range inside another. The model re-reads the
- * pointers on every later request, so a unit that is not a place is not
- * carried by one that is. A range and the ranges inside it (a class and its
- * own methods) are one place: each innermost definition inside it that
- * `text` names stands for it; else, for a range over `LONG_RANGE_LINES`, what
- * ranks first inside it; else the range when `text` names it; else what ranks
- * first of the range and the ranges inside it. `query` is the text the search
- * was asked with (it says whether tests were asked for) and `text` the prompt
- * (it says what is named). For a `picked` answer the server's confidence is
- * in its first result, and the pick was measured on its first `cap`: when
- * the first is no place nothing is sent, and no result below them is.
+ * The pointers a search answer sends: the units that pass the place test
+ * (`isPlace`), in rank order, at most `cap`, and no range inside another. The
+ * model re-reads the pointers on every later request, so a unit that fails
+ * the test is not carried by one that passes. The test reads a unit's path
+ * and kind: it does not say the fix is made there, and no rule here drops an
+ * answer that holds only other places.
+ *
+ * A range and the ranges inside it (a class and its own methods) send one
+ * pointer, chosen in two steps:
+ * 1. The names (`byName`): each innermost definition inside the range that
+ *    `text` names; else the range when `text` names it; else what ranks
+ *    first of the range and the ranges inside it.
+ * 2. The length (`byLength`): what step 1 chose, when it is over
+ *    `LONG_RANGE_LINES` and the answer holds a range inside it, gives way to
+ *    the first-ranked of those, and that one in turn. So a long class the
+ *    prompt names is sent as the method the search matched inside it, named
+ *    or not.
+ *
+ * `query` is the text the search was asked with (it says whether tests or
+ * documentation were asked for) and `text` the prompt (it says what is named:
+ * a mention anywhere in it counts, also in a sentence that tells the agent
+ * what not to edit and in a pasted traceback). For a `picked` answer the
+ * server's confidence is in its first result, and the pick was measured on
+ * its first `cap`: when the first is no place nothing is sent, and no result
+ * below them is.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
-  const tests = asksForTests(query);
+  const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
   const prompt = String(text || "");
   const results = (res?.results || []).slice(0, picked ? cap : undefined);
-  if (picked && results.length && !isPlace(results[0], tests, prompt)) return [];
+  if (picked && results.length && !isPlace(results[0], asks, prompt)) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {
     const pointer = pointerOf(unit);
-    if (seen.has(pointer) || !isPlace(unit, tests, prompt)) return false;
+    if (seen.has(pointer) || !isPlace(unit, asks, prompt)) return false;
     seen.add(pointer);
     return true;
   });
   const named = (unit) => namesDefinition(prompt, unit);
-  /** The units that stand for the place `unit` spans. */
-  const standFor = (unit) => {
-    const inner = ranked.filter((other) => other !== unit && within(other, unit));
+  const inside = (unit) => ranked.filter((other) => other !== unit && within(other, unit));
+  const byName = (unit) => {
+    const inner = inside(unit);
     const innermost = inner.filter(
       (one) => named(one) && !inner.some((other) => other !== one && named(other) && within(other, one)),
     );
-    if (innermost.length) return innermost.flatMap(standFor);
-    if (inner.length && lineCount(unit) > LONG_RANGE_LINES) return standFor(inner[0]);
-    const first = named(unit) ? unit : ranked.find((other) => other === unit || inner.includes(other));
-    return first === unit ? [unit] : standFor(first);
+    if (innermost.length) return innermost;
+    return [named(unit) ? unit : ranked.find((other) => other === unit || inner.includes(other))];
   };
-  const sent = new Set(
-    ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other))).flatMap(standFor),
-  );
-  // Two ranges that overlap without one holding the other can each be stood for by a unit inside both.
+  const byLength = (unit) => {
+    const inner = inside(unit);
+    return inner.length && lineCount(unit) > LONG_RANGE_LINES ? byLength(inner[0]) : unit;
+  };
+  const outermost = ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other)));
+  const sent = new Set(outermost.flatMap(byName).map(byLength));
+  // No range inside another: two ranges that overlap without one holding the other can each choose a unit inside both.
   const apart = (unit) => ![...sent].some((other) => other !== unit && within(unit, other));
   return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
 }

@@ -453,8 +453,9 @@ It skips explicit memory questions,
 local-only changes and self-contained requests. Ambiguous or empty typed answers do
 not trigger another automatic lookup. Search pointers are sent only when
 the index labels its own answer low-risk (or, with `LOOM_PROMPT_PACK_MIN_CONF`
-set, from that confidence) and never when it abstains. Under either gate only the
-answer's places to edit are sent, one pointer per place, because the model re-reads the
+set, from that confidence) and never when it abstains. Under either gate each unit of
+the answer is held to the place test on its own, and only the units that pass, the
+answer's places to edit, are sent, one pointer per place, because the model re-reads the
 pointers on every later request: a unit that is not a place is not carried by one that
 is, and an answer with no place sends nothing. In Python, C and C++, TypeScript and
 JavaScript, Go, Rust and Java source a unit is a place when it is a definition (a
@@ -462,10 +463,22 @@ function or method, a class, a named symbol); the file's leading comments and im
 and its module-level code are not, and neither is any unit of a source file the index
 could not parse. A unit of any other file is a place: a notebook, a component file, SQL,
 shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift).
-A unit of a file a fix is not made in is a place only when the prompt names the file: a
-document (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or `documentation` directory that is not a requirements, constraints or CMake file), a migration file named by
-its number under `migrations` or `migrate`, and at the top of the repository the `extern` and `release` directories and `setup.py`, `fabfile.py` and `noxfile.py`. Generated and
-vendored files are kept out of the index by its denylist. A file is named, spelled as its path spells it, by the path or a tail of two or more of its segments, by its base name after `./`, or by a bare base name that has an extension and no directory before it: `CHANGES` as a word names no file. Naming a
+A document is a place when the request asks for documentation or the prompt names the
+file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log, release notes or a
+README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,
+`release notes` and `readme` in any letter case), and a `.txt` file of a `doc`, `docs`
+or `documentation` directory that is not a requirements, constraints or CMake file. A
+unit of another file a fix is not made in is a place only when the prompt names the
+file: a Python migration file named by its number under `migrations`, and at the top of
+the repository the `extern` and `release` directories, their documents too, and
+`setup.py`, `fabfile.py` and `noxfile.py`. A migration written by hand in SQL or another
+language is source. Generated and vendored files are kept out of the index by its
+denylist. A file is named, spelled as its path spells it, by the path or a tail of two
+or more of its segments under any directory, by its base name after `./`, or by a bare
+base name that has an extension and no directory before it: `CHANGES` as a word names no
+file. A mention anywhere in the prompt counts, also in a sentence that tells the agent
+what not to edit and in a pasted traceback: the hook does not read which way a mention
+points. Naming a
 file lifts the rule on its path, not the rule on definitions. A test counts when the
 request asks for tests or the prompt names the test's file. For a request that asks for tests
 module-level code, and a unit of a source file the index could not parse, count too: a
@@ -473,19 +486,27 @@ pytest fixture in `conftest.py` and a CI definition written as assignments are
 module-level code outside any test directory. The hook reads whether a request asks for
 tests as the search ranking does: from every search term (a word or a part of an
 identifier) of a request of at most 48 terms, and from the first 16 of a longer one, so
-an issue that names a test where the fault showed does not ask for tests. A test is a
+an issue that names a test where the fault showed does not ask for tests. Whether a
+request asks for documentation is read from the same terms: one of `doc`, `docs`,
+`documentation`, `documented`, `readme`, `changelog`, `release`, `releases`, `guide`,
+`tutorial` and `manual`, the words for which the search ranking lifts its penalty on
+documents. A request to change a page that holds none of them gets no pointer to a
+document it does not name. A test is a
 file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a framework keeps in a directory named
 `test` and design documents in a directory named `specs` count only for such a request
 or by name.
 No pointer's range lies inside another's. A range and the ranges the answer holds inside
 it (a class and its own methods) are one place: each innermost definition the prompt
 names stays (the last segment of its name, four characters or more, as a whole word),
-else the one the index ranked first. A range of more than 200 lines gives way to a
-definition the answer holds inside it, which is the part of it the search matched; with
-none, it is sent as its first line, the definition's signature, with its length
+else the range when the prompt names it, else the one the index ranked first. What is
+chosen so, when it is a range of more than 200 lines, gives way to the first-ranked
+definition the answer holds inside it, which is the part of it the search matched, so a
+long class the prompt names is sent as that method; with none inside it, it is sent as
+its first line, the definition's signature, with its length
 (`path:643 Permutation (372 lines)`). The low-risk label says the index holds code about
 the prompt, not that the pointers are where a fix is made, and no field of the answer
-tells the two apart.
+tells the two apart. The place test reads a unit's path and kind and does not tell them
+apart either: an answer that holds only other places is sent.
 The pointers are candidates, and
 the text does not tell the model to stop searching. The prompt waits for the lookup
 no longer than `LOOM_PROMPT_PACK_TIMEOUT_MS` (2.5 s), which the repository lookup and
@@ -737,7 +758,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | Event                                                         | Script                      | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Off switch                                                                                                                         |
 | ------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | SessionStart                                                  | `loom-session-start.mjs`    | one budgeted `context.pack` primer (working-memory note, pins, profile, memories, decisions, procedures, recent runs), one line naming an indexed checkout's code namespace and the repository's memory tag (left out in a new session whose MCP connection carries the checkout: the server then applies both), a line naming the project's saved session briefs, a task-inbox line (`task.counts`), a few lines naming the collections the token can read (`collection.list`), and a line for a checkout without [the instruction block](#the-instruction-block)                                                                                                         | `LOOM_INJECT_CONTEXT=false`, `LOOM_CODE_MAP=false`, `LOOM_TASK_INBOX_LINE=off`, `LOOM_COLLECTIONS_LINE=off`, `LOOM_SETUP_LINE=off` |
-| UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | off by default, and then no request ([what a prompt gets](#what-a-prompt-gets)); on, up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk (or it reaches `LOOM_PROMPT_PACK_MIN_CONF`) and then only the answer's places to edit, one pointer per place: a definition, a unit of a file the hook does not hold to definitions, a document, a numbered migration or a release script only when the prompt names the file, a test when the prompt names it or asks for tests, and for such a prompt module-level code; below them the test line for a pointer whose definition the prompt names ([the test gate](#the-test-gate)) | off unless `prompt_pack` or `LOOM_PROMPT_PACK=on`; `LOOM_PROMPT_CONTEXT=off`                                                       |
+| UserPromptSubmit                                              | `loom-prompt-pack.mjs`      | off by default, and then no request ([what a prompt gets](#what-a-prompt-gets)); on, up to three `code.search` pointers for the prompt, only when the index rates its answer low-risk (or it reaches `LOOM_PROMPT_PACK_MIN_CONF`) and then only the answer's places to edit, one pointer per place: a definition, a unit of a file the hook does not hold to definitions, a document or a test when the prompt names it or asks for documentation or tests, a Python migration or a release script only if named, and module-level code when it asks for tests; below them the test line for a pointer whose definition the prompt names ([the test gate](#the-test-gate)) | off unless `prompt_pack` or `LOOM_PROMPT_PACK=on`; `LOOM_PROMPT_CONTEXT=off`                                                       |
 | UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain: whole records, and none of code as it was before a commit the checkout already has                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`; `LOOM_PROMPT_CONTEXT=off`                                                     |
 | UserPromptSubmit                                              | `loom-run.mjs`              | opens the session's run (`run.begin`, `run_id = cc-<session_id>`, goal = the first prompt); the prompt does not wait for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `LOOM_RUN_LEDGER=off`                                                                                                              |
 | PreToolUse (Read, Grep; Bash for a command that runs `gh`)    | `loom-code-shunt.mjs`       | the code shunt and the tracker shunt ([next section](#the-code-shunt))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_CODE_SHUNT=off`, `LOOM_TRACKER_SHUNT=off`                                                                                    |
