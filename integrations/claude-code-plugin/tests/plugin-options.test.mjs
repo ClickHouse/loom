@@ -10,6 +10,7 @@ import path from "node:path";
 import {
   applyPluginOptions,
   helperEnvHidden,
+  installPointers,
   installServerUrl,
   installTokenNotice,
   mcpServerUrl,
@@ -292,6 +293,32 @@ test("sameServer compares origins and folds the loopback spellings", () => {
   assert.equal(sameServer("https://a.example", "http://a.example"), false);
   assert.equal(sameServer("not a url", "not a url/"), true); // unparsable: string compare
   assert.equal(sameServer("", "http://localhost:7777"), false);
+});
+
+test("the hook saves whether the options turn the prompt's code pointers on, for the setup script", () => {
+  const state = { tmp: tmp() };
+  try {
+    assert.equal(installPointers(state), undefined, "no session saved an install");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    assert.equal(installPointers(state), false, "off by default");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, state);
+    assert.equal(installPointers(state), true);
+    // the option that turns off everything a prompt gets outranks it
+    const off = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" };
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", ...off }, state);
+    assert.equal(installPointers(state), false);
+    // the environment outranks the option, as for the hooks
+    saveInstall(
+      { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", LOOM_PROMPT_PACK: "off" },
+      state,
+    );
+    assert.equal(installPointers(state), false);
+    // a hand-wired hook saves nothing: the setup script reads the environment itself
+    saveInstall({ LOOM_PROMPT_PACK: "on" }, state);
+    assert.equal(installPointers(state), undefined);
+  } finally {
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  }
 });
 
 test("the hook saves the install URL and whether it ran as the plugin's for the status script", () => {

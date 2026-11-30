@@ -3,7 +3,13 @@
 import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { instructionStatus, missingBlockMessage, noBlockReason, setupMode } from "../lib/agent-instructions.mjs";
+import {
+  instructionStatus,
+  missingBlockMessage,
+  noBlockReason,
+  setupMode,
+  setupPointers,
+} from "../lib/agent-instructions.mjs";
 import {
   agentMode,
   decodeTokenClaims,
@@ -22,6 +28,7 @@ import {
   helperEnvHidden,
   helperToken,
   installMode,
+  installPointers,
   ranAsPlugin,
   sameServer,
   statusServerUrl,
@@ -189,7 +196,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     exchangeUrl: resolveServerUrl(),
     instructions:
       root && !noBlockReason(root, setupMode(process.env, installMode()))
-        ? instructionStatus(root, fixed ? "codex" : "claude-code")
+        ? instructionStatus(root, fixed ? "codex" : "claude-code", setupPointers(process.env, installPointers()))
         : undefined,
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

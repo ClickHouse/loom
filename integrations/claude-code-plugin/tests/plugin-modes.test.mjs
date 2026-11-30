@@ -57,8 +57,10 @@ test("every hook script names its plane, and HOOKS.md lists the same planes for 
   assert.deepEqual(Object.keys(listed).sort(), [...hookScripts].sort(), "the Modes table lists a script that is gone");
 });
 
-// What the scripted session sends, by plane.
-const CODE = ["code.impact", "code.index_status", "code.outline", "code.repos", "code.search", "code.test_gate"];
+// What the scripted session sends, by plane. The prompt's search is the code
+// pointers', which an install turns on (`prompt_pack`).
+const CODE = ["code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
+const POINTERS = ["code.search"];
 const LEDGER = ["cost.record_turns", "run.begin", "run.complete"];
 const MEMORY = [
   "collection.list",
@@ -90,6 +92,21 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   assert.ok(first(code) < first(both), `code ${first(code)} >= both ${first(both)}`);
   assert.match(code.startText, /^# Loom code index: example\/app @ main[^\n]*loom_code_\* calls\.\n$/);
   assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
+});
+
+test("the prompt's text goes to the code index only where the install turns the pointers on", async () => {
+  const [both, code, memory, silenced] = await Promise.all([
+    runSession({ pointers: true }),
+    runSession({ mode: "code", pointers: true }),
+    runSession({ mode: "memory", pointers: true }),
+    runSession({ pointers: true, env: { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" } }),
+  ]);
+  assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
+  // Memory mode sends no code request, whatever the option says.
+  assert.deepEqual(memory.ops, [...LEDGER, ...MEMORY].sort());
+  // The option that turns off everything a prompt gets outranks it.
+  assert.deepEqual(silenced.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
 });
 
 test("the other wirings name their mode in LOOM_MODE", async () => {

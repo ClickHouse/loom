@@ -410,10 +410,10 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            A plugin installed for one plane adds `?mode=memory` or `?mode=code`
 #            (`plugin_profile`): a toolset with a `coding` part then lists that
 #            plane alone, and its paragraph says that plane's sentence.
-#            A plugin whose prompt hook brings the index's pointers with the
-#            prompt sends `X-Loom-Tool-Loading: on-demand` (`loads_on_demand`):
-#            the listing then marks no schema to load upfront, and the paragraph
-#            says nothing about the code tools.
+#            A plugin that asks no session for a first Loom call sends
+#            `X-Loom-Tool-Loading: on-demand` (`loads_on_demand`): the listing
+#            then marks no schema to load upfront, and the paragraph says
+#            nothing about the code tools.
 
 SCHEMA_PROFILES = ("standard", "full", "compact")
 DEFAULT_SCHEMA_PROFILE = "standard"
@@ -424,9 +424,10 @@ PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values()
 
 
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
-# its prompt hook brings the index's pointers with the prompt and nothing tells the
-# agent to call a Loom tool first, so a schema loaded upfront is read on every request
-# of a session that rarely calls it.
+# nothing tells every session to call a Loom tool (its instruction block names the
+# search for a task that does not say where its code is, or one its prompt hook's
+# pointers miss), so a schema loaded upfront is read on every request of a session
+# that rarely calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
 

@@ -63,9 +63,13 @@ session. Loom's session primer arrives at the top, and from then on:
 
 Then set Loom up in each repository you work in: in a session there, run
 `/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: Loom's
-pointers arrive with a prompt, and Loom's code search is for a task they do not cover.
+code search is for a task that does not say where its code is.
 Without that block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+The plugin adds recalled memory to the first prompt of a session and no code pointers;
+`--config prompt_pack=true` adds the code index's pointers to each prompt, and
+`--config prompt_context=false` stops everything it adds to a prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
 
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.

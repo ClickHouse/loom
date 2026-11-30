@@ -13,7 +13,9 @@ covers what to index first, the request, the block, when to send nothing, what t
 pattern costs and its limits.
 
 The pipeline owns the agent, its tools and its prompt. Loom is called by the pipeline,
-not by the agent: the agent needs no Loom tool, plugin or credential.
+not by the agent: the agent needs no Loom tool, plugin or credential. An agent that
+does run with a Loom plugin needs one switch
+([below](#with-a-coding-agent-plugin-installed)).
 
 ## Index the repository first
 
@@ -115,6 +117,37 @@ The example builds the block this way:
 calls the entries candidates and tells the agent to check one or search. Keep that
 wording: a prompt that tells the agent to edit the listed code turns a wrong pointer
 into a wrong change.
+
+## With a coding-agent plugin installed
+
+The [Claude Code](../features/integrations/claude-code.md) and
+[Codex](../features/integrations/codex.md) plugins can answer a prompt themselves: a
+memory recall on the first prompt of a session and, where the install turned them on,
+the code index's pointers on every prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)). A
+task prompt that already carries the block above, or records the pipeline read through
+the SDK, would get the same content searched for and added a second time, and the
+session would pay for both copies on every request.
+
+Start that agent with one variable in its environment:
+
+```bash
+LOOM_PROMPT_CONTEXT=off claude -p "$(cat prompt.txt)"
+```
+
+The plugin then adds nothing to a prompt and sends its text to no lookup: no pointers
+and no recall, whatever the install's other options say. Everything else the plugin
+does is unchanged: the agent keeps Loom's tools, and the session is still captured.
+
+- **An install only the pipeline uses** can set the option once:
+  `claude plugin install loom@loom --config prompt_context=false`.
+- **The session primer is separate.** At the start of a session the plugin adds a
+  primer of pinned and recent memory, which is not an answer to the prompt.
+  `LOOM_INJECT_CONTEXT=false` turns it off.
+- **The repository's instruction block** should be the one for prompts without the
+  plugin's pointers ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+  It tells the agent to search the index for a task that does not say where its code
+  is, which agrees with the lead line of the pipeline's own block.
 
 ## Send nothing when the index does not stand behind its answer
 

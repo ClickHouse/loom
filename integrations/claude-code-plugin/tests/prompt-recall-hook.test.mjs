@@ -17,7 +17,7 @@ const PACK = {
   ],
 };
 
-async function fixture(t, response, mode = "first") {
+async function fixture(t, response, mode = "first", switches = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-recall-hook-"));
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -43,8 +43,9 @@ async function fixture(t, response, mode = "first") {
     LOOM_API_KEY: "test-token",
     LOOM_ORG: "o",
     LOOM_NAMESPACE: "n",
-    LOOM_PROMPT_RECALL: mode,
+    ...(mode ? { LOOM_PROMPT_RECALL: mode } : {}),
     LOOM_HOOK_DEBUG: "on",
+    ...switches,
   });
   const run = (prompt) =>
     new Promise((resolve, reject) => {
@@ -171,3 +172,55 @@ for (const mode of ["first", "on"]) {
     assert.equal(requests.length, 0);
   });
 }
+
+const SILENT = { code: 0, out: "", err: "" };
+const QUESTIONS = ["why did this test fail?", "which test should I run?"];
+
+test("with no variable and no option the recall is the first qualifying prompt's", async (t) => {
+  const { requests, run } = await fixture(t, PACK, null);
+  assert.match((await run(QUESTIONS[0])).out, /use the unit suite/);
+  assert.deepEqual(await run(QUESTIONS[1]), SILENT);
+  assert.equal(requests.length, 1);
+});
+
+test("the prompt_recall option picks the mode, and the variable outranks it", async (t) => {
+  const every = await fixture(t, { blocks: [] }, null, { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "on" });
+  for (const prompt of QUESTIONS) assert.deepEqual(await every.run(prompt), SILENT);
+  assert.equal(every.requests.length, 2);
+  const never = await fixture(t, PACK, null, { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" });
+  for (const prompt of QUESTIONS) assert.deepEqual(await never.run(prompt), SILENT);
+  assert.equal(never.requests.length, 0);
+  const variable = await fixture(t, PACK, "first", { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" });
+  assert.match((await variable.run(QUESTIONS[0])).out, /use the unit suite/);
+  assert.equal(variable.requests.length, 1);
+});
+
+for (const [name, mode, switches] of [
+  ["the option, in the default mode", null, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }],
+  ["the variable, over recall on every prompt", "on", { LOOM_PROMPT_CONTEXT: "off" }],
+  [
+    "the option, over the prompt_recall option",
+    null,
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "on" },
+  ],
+  [
+    "the option, in a memory install",
+    "first",
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", CLAUDE_PLUGIN_OPTION_MODE: "memory" },
+  ],
+]) {
+  test(`prompt_context off sends no recall and adds nothing: ${name}`, async (t) => {
+    const { requests, run } = await fixture(t, PACK, mode, switches);
+    for (const prompt of [...QUESTIONS, "What did we decide about record prefixes?"]) {
+      assert.deepEqual(await run(prompt), SILENT);
+    }
+    assert.equal(requests.length, 0);
+  });
+}
+
+test("LOOM_PROMPT_CONTEXT on outranks the option that turned the prompt's context off", async (t) => {
+  const switches = { LOOM_PROMPT_CONTEXT: "on", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" };
+  const { requests, run } = await fixture(t, PACK, null, switches);
+  assert.match((await run(QUESTIONS[0])).out, /use the unit suite/);
+  assert.equal(requests.length, 1);
+});

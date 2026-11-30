@@ -64,8 +64,9 @@ async function stub() {
   };
 }
 
-/** A checkout set up for Loom: its instruction files hold the block. */
-function sandbox() {
+/** A checkout set up for Loom: its instruction files hold the block for
+ *  `pointers`, the setting of the prompt's code pointers. */
+function sandbox(pointers) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
   const tmp = path.join(dir, "tmp");
@@ -78,7 +79,8 @@ function sandbox() {
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
   fs.writeFileSync(path.join(cwd, "tests", "test_app.py"), "def test_f0():\n    assert True\n");
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(cwd, name), `${instructionBlock()}\n`);
+  for (const name of ["CLAUDE.md", "AGENTS.md"])
+    fs.writeFileSync(path.join(cwd, name), `${instructionBlock(pointers)}\n`);
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", "https://github.com/example/app.git");
@@ -127,15 +129,16 @@ async function settled(box, server, timeoutMs = 45000) {
 
 /**
  * Run the scripted session. `mode` is the plugin's `mode` option (unset when
- * undefined); `plugin` the plugin directory, this checkout's by default.
+ * undefined); `pointers` turns the `prompt_pack` option on; `plugin` is the
+ * plugin directory, this checkout's by default.
  * Resolves to {ops, startText, promptContext, outputs}: the distinct ops the
  * stub received, sorted, without the health probe; the SessionStart text;
  * the prompt's additional context; and the scripts that printed, per event.
  */
-export async function runSession({ mode, plugin = PLUGIN, env: extra = {} } = {}) {
+export async function runSession({ mode, pointers = false, plugin = PLUGIN, env: extra = {} } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const server = await stub();
-  const box = sandbox();
+  const box = sandbox(pointers);
   const sid = `mode-${process.pid}-${Date.now()}`;
   const env = hostEnv({
     PATH: process.env.PATH,
@@ -145,6 +148,7 @@ export async function runSession({ mode, plugin = PLUGIN, env: extra = {} } = {}
     CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
     LOOM_AUTO_SIGNUP: "off",
     ...(mode === undefined ? {} : { CLAUDE_PLUGIN_OPTION_MODE: mode }),
+    ...(pointers ? { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" } : {}),
     ...extra,
   });
   const outputs = [];
