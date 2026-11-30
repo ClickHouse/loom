@@ -138,8 +138,9 @@ preference, a decision) and nothing the session worked out (the cause of a bug, 
 pitfall) is extracted from it. It leaves what needs no model: a
 [fix record stated from the client's names](#the-record-without-a-model), a user fact an
 assistant turn states as its premise, what its turns ask to forget, and its turns as
-evidence and verbatim chunks. Other captures (a conversation, a trajectory replay) are
-extracted as before.
+evidence and verbatim chunks. An embedding is not one of these calls: the capture's turns
+are still embedded to read the memories near them, and what it stores is embedded as it
+is written. Other captures (a conversation, a trajectory replay) are extracted as before.
 
 ### The fix record
 
@@ -338,6 +339,13 @@ and four names of each, and from the commands that passed:
 Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
 `pytest tests/test_parse.py -q`.
 ```
+
+The files stated are the ones a call of the session's edit tool names, when the session
+made such a call: a file that a pull, a merge or a branch switch rewrote during the
+session is among the changed files with the definitions of other people's commits, and
+is left out. A session with no edit-tool call wrote its change with a command, and every
+changed file's names are stated. A session whose edit-tool calls name none of the changed
+files (an edit put back) states no record.
 
 It says where the change is and which tests passed on it. It does not say what was asked
 or what the cause was, and it quotes no turn of the session, whatever kind of change the

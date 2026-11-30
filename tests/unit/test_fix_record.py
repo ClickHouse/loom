@@ -932,6 +932,40 @@ def test_the_definitions_of_a_changed_file_that_is_no_test_are_kept_beside_it() 
     assert activity is not None and activity.named == (("src/a.py", ("Parser",)),)
 
 
+def test_a_file_the_sessions_edit_tool_did_not_write_names_no_definition() -> None:
+    # The edit tool wrote one file. A pull during the session rewrote seven more, which
+    # the client lists among the changed files with the definitions of other commits.
+    at = _AT.replace(second=5)
+    pulled = [fix_record.Change(f"http/a{i}.py", at, (f"Pulled{i}",)) for i in range(7)]
+    own = fix_record.Change("http/parse.py", at, ("parse_header",))
+    ran = _at(_run(_PASS), 6)
+    activity = fix_record.session_activity([_at(_edit(), 4), ran], [*pulled, own])
+    assert activity is not None and activity.named == (("http/parse.py", ("parse_header",)),)
+    # Every changed file is still one a model's record may name.
+    assert len(activity.edited) == 8
+    record = fix_record.written(activity, ["repo:r1"], "s")
+    assert record is not None and record["files"] == ["http/parse.py"]
+    assert record["value"].startswith("Fixed in `parse_header` in http/parse.py. Tests passed")
+    # The tool may be given the path as the client lists it.
+    relative = fix_record.session_activity([_at(_edit("http/parse.py"), 4), ran], [*pulled, own])
+    assert relative is not None and relative.named == activity.named
+    # A file of the same name in another folder is not the one the tool wrote.
+    nested = fix_record.Change("vendor/http/parse.py", at, ("Vendored",))
+    both = fix_record.session_activity([_at(_edit(), 4), ran], [own, nested])
+    assert both is not None and both.named == activity.named
+    # An edit put back leaves no file of the tool's among the changed ones: no record
+    # is stated from the files something else wrote.
+    undone = fix_record.session_activity([_at(_edit("/work/repo/http/x.py"), 4), ran], pulled)
+    assert undone is not None and undone.named == ()
+    assert fix_record.written(undone, ["repo:r1"], "s") is None
+    # A session with no edit tool call wrote its change with a command: every file's
+    # names are kept, six files of them stated.
+    by_command = fix_record.session_activity([ran], [*pulled, own])
+    assert by_command is not None and len(by_command.named) == 8
+    stated = fix_record.written(by_command, ["repo:r1"], "s")
+    assert stated is not None and stated["files"] == [f"http/a{i}.py" for i in range(6)]
+
+
 async def _captured(
     monkeypatch: pytest.MonkeyPatch, state: pipeline_state.WorkflowState, replies: list[str]
 ) -> tuple[pipeline_state.WorkflowState, ScriptedLLM]:

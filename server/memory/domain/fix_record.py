@@ -375,7 +375,12 @@ def session_activity(
     a file does not matter, and neither does an edit that left no file changed (a test
     file put back as it was). A run seen in the second of the last write counts as
     after it. The definitions the client named in an edited file are kept beside it
-    (`Activity.named`). Without `changed` (None: the client reported nothing) the
+    (`Activity.named`) when a call of the session's edit tool names that file
+    (`_tool_wrote`): a file that a pull, a merge or a branch switch rewrote is among
+    the changed ones with the definitions of other changes, which a record stated
+    without a model (`written`) would give as the session's. A session with no edit
+    tool call wrote its change with a command, and keeps the names of every file.
+    Without `changed` (None: the client reported nothing) the
     session's changes are its edit tool's calls, but for the ones on a file it created
     after its last test run (`_edits`), and its runs the ones after the last of them."""
     created: dict[str, None] = {}
@@ -387,7 +392,13 @@ def session_activity(
         runs = [run for run in tested[last_edit + 1 :] if run]
     else:
         edited = dict.fromkeys(c.path for c in changed if not is_test_path(c.path))
-        named = {c.path: c.definitions for c in changed if c.path in edited and c.definitions}
+        edits = [e.replace("\\", "/") for e in _edits(steps, len(steps))[0]]
+        wrote = _tool_wrote([c.path for c in changed], edits)
+        named = {
+            c.path: c.definitions
+            for c in changed
+            if c.path in edited and c.definitions and (c.path in wrote or not edits)
+        }
         last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
         after = [step for step in steps if (at := step.get("at")) and at >= last]
         runs = [run for step in after if (run := _test_run(step))]
@@ -414,6 +425,19 @@ def _checkout(listed: Sequence[str], edits: Sequence[str]) -> str | None:
     return min(holds_all, key=len, default=None)
 
 
+def _tool_wrote(listed: Sequence[str], edits: Sequence[str]) -> dict[str, str]:
+    """The client's `listed` files that a call of the session's edit tool names, each
+    with the path the call gave (`edits`): the listed path itself, or that path under
+    the checkout's folder (`_checkout`). A file of the same name in another folder is
+    not one of them."""
+    root = _checkout(listed, edits)
+    given = set(edits)
+    wrote = {path: path for path in listed if path in given}
+    if root is not None:
+        wrote |= {path: under for path in listed if (under := f"{root}/{path}") in given}
+    return wrote
+
+
 def session_changes(
     steps: Sequence[Mapping[str, Any]], changed: Sequence[Change] | None = None
 ) -> tuple[str, ...]:
@@ -427,11 +451,9 @@ def session_changes(
     ran = max((i for i, step in enumerate(steps) if _test_run(step)), default=-1)
     paths = list(_edits(steps, ran)[0])
     if changed is not None:
-        edits = [e.replace("\\", "/") for e in paths]
         listed = [c.path for c in changed]
-        root = _checkout(listed, edits)
-        named = set(edits) if root is not None else set()
-        paths = [under if (under := f"{root}/{path}") in named else path for path in listed]
+        wrote = _tool_wrote(listed, [e.replace("\\", "/") for e in paths])
+        paths = [wrote.get(path, path) for path in listed]
     return tuple(p for p in dict.fromkeys(paths) if not is_test_path(p))
 
 
