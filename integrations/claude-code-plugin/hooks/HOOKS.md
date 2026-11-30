@@ -614,19 +614,17 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   A unit of any other file is a place: a notebook, a component file, SQL,
   shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP,
   C#, Swift). A unit of a file a fix is not made in is a place only when the
-  request names the file: a document (`.md`, `.mdx`, `.markdown`, `.rst`,
-  `.adoc`, a change log or README, and a file of a `doc`, `docs` or
-  `documentation` directory in none of the languages above), a migration file
-  named by its number under `migrations` or `migrate`, a generated or vendored
-  file (`_pb2.py`, `.pb.go`, `.pb.cc`, `.pb.h`, `.min.js`, `.min.css`,
-  `.d.ts`, `.generated.*`, and the directories `generated`, `node_modules`,
-  `vendor`, `third_party`, `extern`, `dist` and `build`), the `release`
-  directory at the top of the repository, and `setup.py`, `fabfile.py` and
-  `noxfile.py`. A file is named by its path, or by its base name where no
-  directory stands before it, in the request the index was searched with: a
-  sentence that only tells the agent how to work names nothing. Naming a file
+  prompt names the file: a document (`.md`, `.mdx`, `.markdown`, `.rst`,
+  `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or
+  `documentation` directory), a migration file named by its number under
+  `migrations` or `migrate`, the `extern` and `release` directories at the top
+  of the repository, and `setup.py`, `fabfile.py` and `noxfile.py`. Generated
+  and vendored files are kept out of the index by its denylist. A file is
+  named by its path, or by its base name where no directory stands before it,
+  so a file at the top of the repository is named by its bare name or
+  `./name`. Naming a file
   lifts the rule on its path, not the rule on definitions. A test counts when
-  the request asks for tests or names the test's file. For a request that
+  the request asks for tests or the prompt names the test's file. For a request that
   asks for tests module-level code, and a unit of a source file the index
   could not parse, count too: a pytest fixture in `conftest.py` and a CI
   definition written as assignments are module-level code outside any test
@@ -640,7 +638,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   directory named `specs` count only for such a request or by name.
   **One pointer per place.** No pointer's range lies inside another's. A
   range and the ranges the answer holds inside it (a class and its own
-  methods) are one place: each innermost definition the request names stays
+  methods) are one place: each innermost definition the prompt names stays
   (the last segment of its name, four characters or more, as a whole word),
   else the one the index ranked first. A range of more than 200 lines gives
   way to a definition the answer holds inside it, which is the part of it the

@@ -69,10 +69,7 @@ const HELD = INTENT.definition_source_paths.map((path) => path.slice(path.lastIn
 const ASK = "where do we retry s3 uploads";
 /** The pointers the hook sends of `results` for `prompt`: tests are read from the query the hook sent. */
 const sent = (results, prompt = ASK, cap = 3) =>
-  places(
-    { results },
-    { query: searchBody({ org: "o", namespace: "n" }, prompt).query, text: searchQuery(prompt), cap },
-  );
+  places({ results }, { query: searchBody({ org: "o", namespace: "n" }, prompt).query, text: prompt, cap });
 /** Whether the hook sends any pointer of `results` for `prompt`. */
 const speaks = (results, prompt = ASK) => sent(results, prompt).length > 0;
 
@@ -156,8 +153,9 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   const packaging = unit("function", "setup.py");
   assert.equal(speaks([packaging], "the build in examples/demo/setup.py fails on the s3 extra"), false);
   assert.equal(speaks([packaging], "setup.py drops the s3 extra"), true);
-  // A sentence that tells the agent how to work names nothing: the request does.
-  assert.equal(speaks([packaging], "The build drops the s3 extra. Do not edit setup.py."), false);
+  assert.equal(speaks([packaging], "the build in ./setup.py drops the s3 extra"), true);
+  // A longer path names its own file, not the file a part of it spells.
+  assert.equal(speaks([unit("other", "CHANGES")], "the list in CHANGES/1.2.rst is stale"), false);
   // A named file lifts the rule on its path, not the rule on definitions, and a named test needs no request for tests.
   assert.equal(speaks([unit("file_header", "src/io/retry.py")], "fix the retry in src/io/retry.py"), false);
   assert.equal(speaks([unit("function", "specs/retry_cases.py")], "the s3 upload fails"), false);
@@ -166,10 +164,13 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
     speaks([unit("file_header", "specs/retry_cases.py")], "specs/retry_cases.py fails on the s3 upload"),
     false,
   );
-  // Source kept in a documentation directory is source; what else is kept there is a document.
-  assert.equal(speaks([unit("function", "docs/_ext/retry_directive.py")]), true);
-  for (const path of ["docs/howto/writing-migrations.txt", "doc/_static/conf.py.txt", "Docs/api/uploads.yaml"])
-    assert.equal(speaks([unit("other", path)]), false, path);
+  // Of a documentation directory only the text files are documents by their place: source kept there is source.
+  for (const path of [
+    "docs/_ext/retry_directive.py",
+    "app/controllers/docs/pages_controller.rb",
+    "docs/api/uploads.yaml",
+  ])
+    assert.equal(speaks([unit("function", path)]), true, path);
   // A file with no document suffix outside those directories is the file's content.
   assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
   // Documentation kept under a test directory is a document, whatever the prompt asks for.
@@ -235,6 +236,15 @@ test("a class and its own methods send one pointer, the innermost the prompt nam
     assert.deepEqual(sent(results, "Permutation multiplication gives the wrong order"), [product]);
   assert.deepEqual(sent([long, product, cycles], "Permutation.cyclic_form drops fixed points"), [cycles]);
   assert.deepEqual(sent([long], "Permutation multiplication gives the wrong order"), [long]);
+  // So does a long range inside a long range: the definition matched is the innermost.
+  const nested = [
+    at("Outer", 1, 400, "a.py"),
+    at("Outer::Middle", 10, 300, "a.py"),
+    at("Outer::Middle::leaf", 20, 30, "a.py"),
+  ];
+  assert.deepEqual(sent(nested, "the rename operation crashes"), [nested[2]]);
+  assert.deepEqual(sent(nested, "Middle drops the last item"), [nested[2]]);
+  assert.deepEqual(sent(nested.slice(0, 2), "the rename operation crashes"), [nested[1]]);
 });
 
 test("a picked answer is sent only when its first result is a place", () => {

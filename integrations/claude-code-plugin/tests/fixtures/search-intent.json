@@ -174,17 +174,7 @@
     "release/fabfile.py",
     "setup.py",
     "noxfile.py",
-    "proto/upload_pb2.py",
-    "proto/upload_pb2_grpc.py",
-    "proto/upload.pb.go",
-    "web/dist/app.min.js",
-    "web/src/types/upload.d.ts",
-    "src/schema.generated.ts",
-    "sdk/src/generated/client.ts",
-    "extern/agg24-svn/include/agg_dda_line.h",
-    "static/admin/js/vendor/xregexp/xregexp.js",
-    "third_party/zlib/inflate.c",
-    "node_modules/left-pad/index.js"
+    "extern/agg24-svn/include/agg_dda_line.h"
   ],
   "source_paths": [
     "django/db/migrations/operations/models.py",
@@ -201,7 +191,10 @@
     "src/vendors/stripe.py",
     "scripts/release/prepare.py",
     "pkg/release/release.py",
-    "docs/_ext/retry_directive.py"
+    "docs/_ext/retry_directive.py",
+    "tools/build/rules.py",
+    "pkg/extern/client.py",
+    "src/generated_names.py"
   ],
   "other_paths": [
     ".cursor/rules/style.mdc",

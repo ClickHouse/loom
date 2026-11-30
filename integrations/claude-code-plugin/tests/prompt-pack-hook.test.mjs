@@ -441,8 +441,6 @@ test("a search answer injects only its places to edit, one pointer per place", a
     { LOOM_PROMPT_PACK_TOP_K: "5" },
   );
   assert.equal(await context(mixed, prompt), `${LEAD}\n- src/records.py:879-1025 RecordIndex`);
-  // A file named only in a sentence that tells the agent how to work is not named by the request.
-  assert.equal((await pages.ask(`${prompt} Do not edit docs/settings/records.md.`)).out, "");
   // Source the hook does not hold to definitions is the file's content.
   const ruby = await contractFixture(
     t,

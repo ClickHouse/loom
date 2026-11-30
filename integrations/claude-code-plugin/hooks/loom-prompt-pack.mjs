@@ -10,8 +10,8 @@
 // cache; later prompts may follow working-tree or index changes. Of a search
 // answer only its places to edit are sent (`places` in lib/prompt-pack.mjs): a
 // definition in source, one pointer per place. A document, a numbered
-// migration, a generated or vendored file and a release script are sent only
-// when the prompt names the file, a test or a fixture when it does or when
+// migration, a top-level `extern` or `release` directory and a packaging
+// script are sent only when the prompt names the file, a test or a fixture when it does or when
 // the prompt asks for tests, and source outside a definition (leading
 // comments and imports, module-level code) is not sent. A class and its own
 // methods send one pointer, a range over 200 lines gives way to a definition
@@ -69,7 +69,6 @@ import {
   pickHolds,
   places,
   renderPack,
-  searchQuery,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -105,23 +104,14 @@ function requestLookup(op, body, options) {
 const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
 
 /** The pointers a search answer sends for the prompt: none unless the answer
- *  passes the gates, then its places to edit. What the prompt names is read
- *  from its request, as the search is: not from a sentence that tells the
- *  agent how to work. */
+ *  passes the gates, then its places to edit. */
 const sentPointers = (body, response, prompt) =>
   accept(response, MIN_CONF) && pickHolds(body, response)
-    ? places(response, {
-        query: body.query,
-        text: searchQuery(prompt),
-        cap: searchCap(body),
-        picked: Boolean(body.rerank),
-      })
+    ? places(response, { query: body.query, text: prompt, cap: searchCap(body), picked: Boolean(body.rerank) })
     : [];
 
-function renderLookup(lookup, body, response, repo, prompt) {
+function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
-  if (lookup.op === "code.search")
-    return renderPack({ results: sentPointers(body, response, prompt) }, { cap: searchCap(body) }).text;
   if (lookup.op === "code.symbol") {
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
     const definition = response.definitions?.[0];
@@ -153,12 +143,12 @@ function renderLookup(lookup, body, response, repo, prompt) {
   ).text;
 }
 
-/** The test line for a search answer whose pointers were sent, or "": for the
- *  file `checkPointer` reads from them, inside what is left of the prompt's
- *  bound. The test gate's library is loaded only for a prompt that has such a
- *  file, and the test is noted so the gate does not name it again. */
-async function testLine(res, body, prompt, root, payload, started) {
-  const rel = checkPointer({ results: sentPointers(body, res, prompt) }, prompt, { cap: searchCap(body) });
+/** The test line for the pointers of a search answer that were sent, or "":
+ *  for the file `checkPointer` reads from them, inside what is left of the
+ *  prompt's bound. The test gate's library is loaded only for a prompt that has
+ *  such a file, and the test is noted so the gate does not name it again. */
+async function testLine(pointers, body, prompt, root, payload, started) {
+  const rel = checkPointer({ results: pointers }, prompt, { cap: pointers.length });
   const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
@@ -212,9 +202,12 @@ async function main() {
     serverUrl: resolveServerUrl(),
     timeoutMs: left,
   });
-  const text = renderLookup(lookup, body, res, repo, prompt);
-  const check =
-    TEST_LINE && text && lookup.op === "code.search" ? await testLine(res, body, prompt, root, payload, started) : "";
+  // A search answer sends its places to edit, and the test line reads the same ones.
+  const pointers = lookup.op === "code.search" ? sentPointers(body, res, prompt) : null;
+  const text = pointers
+    ? renderPack({ results: pointers }, { cap: pointers.length }).text
+    : renderLookup(lookup, body, res, repo);
+  const check = TEST_LINE && text && pointers ? await testLine(pointers, body, prompt, root, payload, started) : "";
   scheduleExit(0);
   return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }

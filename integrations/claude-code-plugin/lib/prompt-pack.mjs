@@ -314,23 +314,19 @@ const TEST_PATH_RE =
 // What tests read, wherever it is kept: counted as a test is.
 const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures|testdata)\//;
 // Files a fix is not made in, whatever the query asks for: a document (the
-// index's document suffixes, a change log), a numbered migration file, a
-// generated or vendored file (the indexer's own denylist, and `extern` and
-// `generated` directories), the release directory at the top of a repository
-// and a packaging script. A framework's migration code (`migrations/state.py`)
-// is source: only a file named by its number is a migration.
+// index's document suffixes, a change log, a text file of a documentation
+// directory), a numbered migration file, and at the top of a repository its
+// `extern` and `release` directories and its packaging scripts. A framework's
+// migration code (`migrations/state.py`) is source: only a file named by its
+// number is a migration. Generated and vendored files need no rule here: the
+// indexer's denylist keeps them out of the index.
 const NOT_SOURCE_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
   /(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|README)(?:\.txt)?$/i,
+  /(?:^|\/)(?:docs?|documentation)\/.*\.txt$/i,
   /(?:^|\/)(?:migrations|migrate)\/\d[^/]*$/,
-  /(?:^|\/)(?:generated|node_modules|vendor|third[_-]party|extern|dist|build)\//,
-  /(?:_pb2(?:_grpc)?\.py|\.pb\.(?:go|cc|h)|\.min\.(?:js|css)|\.d\.ts|\.generated\.\w+)$/,
-  /^release\/|(?:^|\/)(?:setup|fabfile|noxfile)\.py$/,
+  /^(?:extern|release)\/|(?:^|\/)(?:setup|fabfile|noxfile)\.py$/,
 ];
-// A documentation directory holds documents, and source too (a build
-// extension, an example module): only its files in no language the hook holds
-// to definitions are documents.
-const DOCS_DIR_RE = /(?:^|\/)(?:docs?|documentation)\//i;
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on
@@ -399,34 +395,32 @@ function namesDefinition(text, unit) {
 }
 
 /** Whether `text` names the file at `path`: by the path, or by its base name
- *  where no directory stands before it. A path of another directory that ends
- *  in the same base name names another file, so a file at the top of the
- *  repository is named by its bare name alone. */
+ *  where no directory stands before it (`./` is none). A path of another
+ *  directory that ends in the same base name names another file, so a file at
+ *  the top of the repository is named by its bare name alone. */
 function namesFile(text, path) {
   const names = (name, before) =>
-    new RegExp(`(?<![${before}])${escapeRe(name)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])`).test(text);
+    new RegExp(`(?<![${before}])(?:\\./)?${escapeRe(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
   const base = path.split("/").pop();
   return (path.includes("/") && names(path, "A-Za-z0-9_.-")) || (base !== "" && names(base, "A-Za-z0-9_./-"));
 }
 
 /** Whether a unit of a search answer is a place to edit. A file a fix is not
- *  made in (`NOT_SOURCE_RES`, a document of a documentation directory) is
- *  one only when `text` names the file, and a test or a fixture when it does
- *  or when the query asks for tests. In source the hook holds to definitions
- *  a place is a definition, whatever names the file: not a file's preamble
- *  and, unless the query asks for tests, not its module-level code. */
+ *  made in (`NOT_SOURCE_RES`) is one only when `text` names the file, and a
+ *  test or a fixture when it does or when the query asks for tests. In source
+ *  the hook holds to definitions a place is a definition, whatever names the
+ *  file: not a file's preamble and, unless the query asks for tests, not its
+ *  module-level code. */
 function isPlace(unit, tests, text) {
   const path = String(unit.path || "");
   if (!path) return false;
-  const held = DEFINITION_SOURCE_RE.test(path);
   const named = namesFile(text, path);
-  if (!named && (NOT_SOURCE_RES.some((pattern) => pattern.test(path)) || (!held && DOCS_DIR_RE.test(path))))
-    return false;
+  if (!named && NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
   if (TEST_PATH_RE.test(path) || FIXTURE_PATH_RE.test(path)) {
     if (tests) return true;
     if (!named) return false;
   }
-  if (DEFINITION_KINDS.has(unit.kind) || !held) return true;
+  if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
   return tests && unit.kind === "other";
 }
 
@@ -448,34 +442,41 @@ export const LONG_RANGE_LINES = 200;
  * order, at most `cap`, and no range inside another. The model re-reads the
  * pointers on every later request, so a unit that is not a place is not
  * carried by one that is. A range and the ranges inside it (a class and its
- * own methods) are one place and send one pointer: each innermost definition
- * `text` names, else the one ranked first; a range over `LONG_RANGE_LINES`
- * gives way to what the answer holds inside it. `query` is the text the
- * search was asked with (it says whether tests were asked for) and `text`
- * the request it was cut from (it says what is named). For a `picked` answer
- * the server's confidence is in its first result: when that is no place,
- * nothing is sent.
+ * own methods) are one place: each innermost definition inside it that
+ * `text` names stands for it; else, for a range over `LONG_RANGE_LINES`, what
+ * ranks first inside it; else the range when `text` names it; else what ranks
+ * first of the range and the ranges inside it. `query` is the text the search
+ * was asked with (it says whether tests were asked for) and `text` the prompt
+ * (it says what is named). For a `picked` answer the server's confidence is
+ * in its first result: when that is no place, nothing is sent.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const tests = asksForTests(query);
-  const request = String(text || "");
+  const prompt = String(text || "");
   const results = res?.results || [];
-  if (picked && results.length && !isPlace(results[0], tests, request)) return [];
+  if (picked && results.length && !isPlace(results[0], tests, prompt)) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {
     const pointer = pointerOf(unit);
-    if (seen.has(pointer) || !isPlace(unit, tests, request)) return false;
+    if (seen.has(pointer) || !isPlace(unit, tests, prompt)) return false;
     seen.add(pointer);
     return true;
   });
-  const sent = new Set();
-  for (const outer of ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other)))) {
-    const inner = ranked.filter((unit) => unit !== outer && within(unit, outer));
-    const group = lineCount(outer) > LONG_RANGE_LINES && inner.length ? inner : [outer, ...inner];
-    const named = group.filter((unit) => namesDefinition(request, unit));
-    const innermost = named.filter((unit) => !named.some((other) => other !== unit && within(other, unit)));
-    for (const unit of innermost.length ? innermost : [ranked.find((unit) => group.includes(unit))]) sent.add(unit);
-  }
+  const named = (unit) => namesDefinition(prompt, unit);
+  /** The units that stand for the place `unit` spans. */
+  const standFor = (unit) => {
+    const inner = ranked.filter((other) => other !== unit && within(other, unit));
+    const innermost = inner.filter(
+      (one) => named(one) && !inner.some((other) => other !== one && named(other) && within(other, one)),
+    );
+    if (innermost.length) return innermost.flatMap(standFor);
+    if (inner.length && lineCount(unit) > LONG_RANGE_LINES) return standFor(inner[0]);
+    const first = named(unit) ? unit : ranked.find((other) => other === unit || inner.includes(other));
+    return first === unit ? [unit] : standFor(first);
+  };
+  const sent = new Set(
+    ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other))).flatMap(standFor),
+  );
   return ranked.filter((unit) => sent.has(unit)).slice(0, cap);
 }
 
