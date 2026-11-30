@@ -150,6 +150,29 @@ def test_matching_lines_are_few_short_in_source_order_and_numbered_only_on_whole
     assert "lines" not in lean_code("code.search", _reply(_two()), {"query": "zz"})["results"][0]
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "// … continued from UInt64 Quota::usageLimit(const Account & account)\n",
+        "/* … continued from .quota-usage-limit {\n",
+        "    /* … body elided (indexed as its own chunk) … */\n",
+        "    // … body elided (indexed as its own chunk) …\n",
+        "… continued at line 61\n",
+    ],
+)
+def test_a_line_the_chunker_wrote_is_no_matching_line_in_any_language(marker: str) -> None:
+    source = "    return account.quota().usageLimit();\n"
+    piece = _unit("Quota.cpp", marker + source + "    // the limit\n")
+    query = {"query": "quota usage limit continued body elided chunk"}
+    lines = lean_code("code.search", _reply([piece, _unit("b.py", "x = 1\n")]), query)["results"][
+        0
+    ]["lines"]
+    assert [line.split(": ", 1)[1] for line in lines] == [
+        source.strip(),
+        "// the limit",
+    ]
+
+
 def test_places_fit_the_budget_and_a_call_can_set_its_own() -> None:
     line = "    quota_usage = quota_usage_limit(account, period)  # the quota a period allows\n"
     rows = [

@@ -645,6 +645,9 @@ _QUERY_WORD = re.compile(r"\w{3,}")
 # `setQuota`). A longer word matches anywhere, so `symbol` finds `free_symbols`.
 _CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _IDENTIFIER_PART = re.compile(r"[^\W_]+")
+# A line the chunker wrote, not source: a continued piece's header, an elided body,
+# a window's pointer to the next, after the language's comment leader if it has one.
+_CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
 # A pasted issue has thousands of words: the longest are the identifiers.
 _QUERY_WORDS_MAX = 32
 # A leg that proposes a unit neither content leg ranked.
@@ -676,7 +679,7 @@ def _matching_lines(row: dict[str, Any], words: list[str]) -> list[str]:
     hits = []
     for offset, line in enumerate(lines):
         text = line.strip()
-        if text.startswith("# …"):  # an elision marker, not source
+        if _CHUNK_MARKER.match(text):
             continue
         low = text.lower()
         parts = set(_IDENTIFIER_PART.findall(_CAMEL_HUMP.sub(" ", text).lower()))
