@@ -8,6 +8,7 @@ const snapshotTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:[0-5][05]:00\+00:00$/;
 const installationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const timestampPattern = /^\d{4}-\d{2}-\d{2}T(?:00|12):00:00\+00:00$/;
 const versionPattern = /^[0-9][0-9A-Za-z.+-]{0,63}$/;
+const postgresVersionPattern = /^[0-9]+(?:\.[0-9]+){0,2}(?:(?:beta|rc)[0-9]+|devel)?$/;
 const domainPattern =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/;
 const countFields = [
@@ -33,6 +34,17 @@ const countFields = [
   "embedding_tokens",
 ];
 const dailyActivityFields = ["daily_successful_requests", "active_accounts", "serving_processes", "domain_activity"];
+const databaseFields = ["clickhouse_hosting", "postgres_hosting", "postgres_version"];
+const snapshotFields = new Set([
+  "schema_version",
+  "installation_id",
+  "day",
+  "observed_at",
+  "loom_version",
+  "clickhouse_version",
+  "domain_activity",
+  ...databaseFields,
+]);
 const reportFields = new Set([
   "schema_version",
   "installation_id",
@@ -41,6 +53,7 @@ const reportFields = new Set([
   "window_end",
   "loom_version",
   "clickhouse_version",
+  ...databaseFields,
   "user_domains",
   ...dailyActivityFields,
   ...countFields,
@@ -49,6 +62,18 @@ const reportFields = new Set([
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+
+function hasValidDatabaseMetadata(report) {
+  const isHosting = (name) => !Object.hasOwn(report, name) || ["cloud", "oss"].includes(report[name]);
+  return (
+    isHosting("clickhouse_hosting") &&
+    isHosting("postgres_hosting") &&
+    (!Object.hasOwn(report, "postgres_version") ||
+      (Object.hasOwn(report, "postgres_hosting") &&
+        matches(versionPattern, report.postgres_version) &&
+        matches(postgresVersionPattern, report.postgres_version)))
+  );
+}
 
 function windowTime(value) {
   if (!matches(timestampPattern, value)) return NaN;
@@ -75,7 +100,7 @@ function isDomainActivity(row) {
 
 function isDomainSnapshot(report, now) {
   if (
-    Object.keys(report).length !== 7 ||
+    Object.keys(report).some((name) => !snapshotFields.has(name)) ||
     !matches(installationPattern, report.installation_id) ||
     !matches(versionPattern, report.loom_version) ||
     !matches(versionPattern, report.clickhouse_version) ||
@@ -251,6 +276,7 @@ export async function handleAdoption(request, { env = process.env, fetcher = fet
   if (!(snapshot ? isDomainSnapshot(report, now) : isReport(report, now))) {
     return reply({ error: "invalid_report" }, 400);
   }
+  if (!hasValidDatabaseMetadata(report)) return reply({ error: "invalid_report" }, 400);
 
   try {
     if (await storeReport(report, env, fetcher)) {

@@ -25,6 +25,10 @@ _IDENTIFIED_ACCOUNT = "org NOT IN ('', '-', '*') AND subject NOT IN ('', '-', '*
 # The ledger stamps each process as hostname:pid and uses unknown when no host is available.
 _KNOWN_PROCESS = "instance NOT IN ('', '-') AND NOT startsWith(instance, 'unknown:')"
 _DAILY_COUNTS = ("daily_successful_requests", "active_accounts", "serving_processes")
+_CLICKHOUSE_METADATA = """
+    version() AS clickhouse_version,
+    if(getSettingOrDefault('cloud_mode', false), 'cloud', 'oss') AS clickhouse_hosting
+"""
 
 ADOPTION_SQL = f"""
 WITH
@@ -34,7 +38,7 @@ WITH
 SELECT
     {{installation_id:String}} AS installation_id,
     {{loom_version:String}} AS loom_version,
-    version() AS clickhouse_version,
+    {_CLICKHOUSE_METADATA},
     (SELECT count() FROM loom.namespaces FINAL
      WHERE active = 1 AND {not_mirror_sql()}) AS total_namespaces,
     countIf(in_window) AS requests,
@@ -165,8 +169,8 @@ async def domain_snapshot(
             if error_code(exc) in _READ_LIMIT_CODES:
                 return None
             raise
-        version = await ch.query_one("SELECT version() AS clickhouse_version")
-    if version is None:
+        metadata = await ch.query_one(f"SELECT {_CLICKHOUSE_METADATA}")
+    if metadata is None:
         raise RuntimeError("adoption ClickHouse version is unavailable")
     return {
         "schema_version": 4,
@@ -174,7 +178,7 @@ async def domain_snapshot(
         "day": start.date().isoformat(),
         "observed_at": end.isoformat(),
         "loom_version": __version__,
-        "clickhouse_version": version["clickhouse_version"],
+        **metadata,
         "domain_activity": [{name: row[name] for name in _DOMAIN_ACTIVITY_FIELDS} for row in rows],
     }
 

@@ -49,6 +49,8 @@ A failed delivery is retried while its window is the latest completed one.
 | `schema_version`, `installation_id`, `day`                                                                             | Report format version, installation UUID and UTC usage date                                                                                                                                                                              |
 | `window_start`, `window_end`                                                                                           | UTC start (inclusive) and end (exclusive) of the usage window                                                                                                                                                                            |
 | `loom_version`, `clickhouse_version`                                                                                   | Loom server and connected ClickHouse versions at report time                                                                                                                                                                             |
+| `clickhouse_hosting`, `postgres_hosting`                                                                               | `cloud` or `oss` for the connected ClickHouse and, when Postgres holds live memory, Postgres                                                                                                                                             |
+| `postgres_version`                                                                                                     | Version of the Postgres server that holds live memory, when available                                                                                                                                                                    |
 | `total_namespaces`                                                                                                     | Active registered namespaces at report time, excluding private mirrors                                                                                                                                                                   |
 | `user_domains`                                                                                                         | Contact domains from standard namespaces with distinct contact counts and successful requests. The noon UTC report includes up to 30 domains. The midnight report includes domains with successful requests across the complete UTC day. |
 | `requests`, `successful_requests`, `server_errors`                                                                     | Registered operation attempts, requests with an OK status, and requests with a server error                                                                                                                                              |
@@ -62,7 +64,7 @@ A failed delivery is retried while its window is the latest completed one.
 | `llm_calls`, `input_tokens`, `output_tokens`, `embedding_tokens`                                                       | Totals recorded on the included requests                                                                                                                                                                                                 |
 
 Snapshots include the installation UUID, UTC day, observation timestamp, software
-versions, and aggregate activity for up to 2,000 eligible domains, ordered by
+versions, database hosting labels, and aggregate activity for up to 2,000 eligible domains, ordered by
 successful requests. Each snapshot counts requests and distinct active users and
 serving processes since UTC midnight. Loom skips a snapshot if its query exceeds
 five million rows or 512 MiB and still sends completed reports. The public directory refreshes every minute
@@ -79,6 +81,11 @@ across installations, so an identity shared by multiple installations can count 
 Serving process counts include web workers and can include more than one process when a
 server restarts during the day. A reporting installation with zero successful requests is idle
 for that window. A missing report leaves its activity unknown.
+
+The ClickHouse label follows the connected server's Cloud mode. Loom labels known
+managed Postgres endpoints as `cloud` and defaults other endpoints to `oss`.
+Set `LOOM_ADOPTION_TELEMETRY_POSTGRES_HOSTING` to `cloud` or `oss` for a custom
+endpoint. Database hostnames and connection strings stay on the installation.
 
 If a report exceeds 1 MiB, Loom omits optional domain activity details first. It
 then includes as many domain names as fit, starting with the most successful
@@ -101,10 +108,14 @@ warehouse and dashboard setup. The public [adoption page](https://loom.clickhous
 shows aggregate self-hosted usage and open-source distribution metrics. The
 self-hosted summary includes today's completed reporting windows. The directory
 shows contact domains with attributed successful requests in the lookback period
-and orders names by those requests. The one-year view uses the 90-day directory.
-Snapshots and completed daily reports provide successful requests, active
-installations, active users, serving processes, the latest reported Loom version,
-and first retained and latest activity dates for each domain.
+and orders names by those requests. Overview totals include activity with or
+without a reported contact domain. The one-year view uses the 90-day directory.
+The directory counts requests and active installations from all disclosed
+activity. Snapshots and completed daily reports provide active users, serving
+processes, and the latest measured Loom version for each domain. The ClickHouse and
+Postgres columns list the distinct hosting and version pairs reported on the
+domain's latest measured UTC day. Older reports can supply a ClickHouse version
+alone.
 Only standard namespaces with a contact domain in the same report contribute to
 those counts.
 `loom_adoption_windows` contains one report per

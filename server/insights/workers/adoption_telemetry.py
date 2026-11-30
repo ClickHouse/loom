@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 
 from server.clients._http import get_client as get_http_client
+from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import utc_now
 from server.core.pg_profile import recorded_authority
@@ -26,6 +30,43 @@ SNAPSHOT_INTERVAL_SECONDS = 300
 _MAX_REPORT_BYTES = 1_048_576
 # not a setting: bounds reads of the collector acknowledgement record.
 _MAX_ACK_BYTES = 4096
+_MANAGED_POSTGRES_SUFFIXES = (
+    ".pg.clickhouse.cloud",
+    ".rds.amazonaws.com",
+    ".rds.amazonaws.com.cn",
+    ".postgres.database.azure.com",
+    ".neon.tech",
+    ".supabase.co",
+    ".pooler.supabase.com",
+)
+_POSTGRES_VERSION = re.compile(r"^\d+(?:\.\d+){0,2}(?:(?:beta|rc)\d+|devel)?(?=\s|$)")
+
+
+def _postgres_hosting(dsn: str) -> str:
+    parsed = urlsplit(dsn)
+    host_spec = parsed.netloc.rsplit("@", 1)[-1] or parse_qs(parsed.query).get("host", [""])[0]
+    hosts = (
+        unquote(endpoint).partition(":")[0].lower().rstrip(".") for endpoint in host_spec.split(",")
+    )
+    return "cloud" if all(host.endswith(_MANAGED_POSTGRES_SUFFIXES) for host in hosts) else "oss"
+
+
+async def _postgres_metadata() -> dict[str, str]:
+    if settings.storage_authority != "postgres":
+        return {}
+    hosting = settings.adoption_telemetry_postgres_hosting
+    metadata = {
+        "postgres_hosting": _postgres_hosting(settings.pg_dsn) if hosting == "auto" else hosting
+    }
+    try:
+        # A slow Postgres must not hold up the ClickHouse activity reports.
+        async with asyncio.timeout(2):
+            version = await pg.fetchval("SHOW server_version")
+    except (pg.PostgresUnavailableError, TimeoutError):
+        return metadata
+    if isinstance(version, str) and (match := _POSTGRES_VERSION.match(version)):
+        metadata["postgres_version"] = match[0]
+    return metadata
 
 
 def _report_body(report: dict[str, Any]) -> bytes:
@@ -92,11 +133,13 @@ async def run_pass() -> None:
     installation_id = uuid5(NAMESPACE_URL, f"loom/adoption/v1/{UUID(authority['deployment_id'])}")
     pass_context.record_outcome("adoption_telemetry", {"installation_id": str(installation_id)})
 
+    postgres = await _postgres_metadata()
     restricted = configured_restricted_pairs()
     start, end = _reporting_window()
     cursor = start.isoformat()
     if pass_context.resume_cursor() < cursor:
         report = await window_report(start, end, installation_id, restricted=restricted, ch=ch)
+        report.update(postgres)
         if await _send_report(report, "window_start"):
             pass_context.set_cursor(cursor)
 
@@ -110,6 +153,7 @@ async def run_pass() -> None:
             {"installation_id": str(installation_id), "snapshot": "read_limit"},
         )
         return
+    snapshot.update(postgres)
     await _send_report(snapshot, "observed_at")
 
 

@@ -125,7 +125,8 @@ observed host and process pair. Workers and processes created by restarts count
 separately. Weekly and monthly activity report the peak measured daily count.
 
 The directory shows successful requests and distinct active installations by
-domain in its selected window, including today's snapshots. Active users and
+domain in its selected window, including today's snapshots and reports that
+disclose attributed requests without user or process counts. Active users and
 serving processes use the latest measured day. Completed daily counts replace the
 snapshot counts for the same installation and domain. When a completed report
 lists a domain without details and its snapshot is still recent, the directory
@@ -135,6 +136,11 @@ requires an eligible snapshot or completed domain activity counts. The first
 activity date can precede the selected window.
 The public response contains counts and version labels. Account identifiers and
 serving process names stay on the installation.
+The domain directory also publishes distinct ClickHouse and Postgres hosting and
+version pairs reported on the latest measured day. Apply the additive warehouse
+columns and redeploy the collector before rolling out servers that send these
+fields. The saved Query API query reads the added view columns through its
+existing projection.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.
