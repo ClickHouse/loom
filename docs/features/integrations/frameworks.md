@@ -1299,12 +1299,16 @@ const store = new LoomMemoryStore(agent, { tags: ["customer"] });
 
 `LoomMemoryService` owns two Pipecat `FrameProcessor`s that share one Loom `Agent` and
 user. The recall processor sits after the user context aggregator and before the LLM; the
-capture processor sits after the assistant aggregator. On each `LLMContextFrame` the recall
-processor runs `memory.search` with the turn's latest user text and inserts the matches into
-the shared `LLMContext`. Audio frames, and a second context frame for the same user text,
-pass through with no further Loom call. After the turn, the capture processor sends the
-turn's user and assistant text to `memory.set_from_messages` when it sees the assistant
-aggregator's `LLMContextAssistantTurnFrame`.
+capture processor sits after the assistant aggregator. On a committed `LLMContextFrame`,
+the recall processor searches Loom with the latest user message's text and inserts the
+matches into the shared `LLMContext`. Audio and speculative context frames pass through
+without recall. Another context frame carrying the same committed user message does not
+repeat the search; a new message with identical text does. After the turn, the capture
+processor sends the turn's user and assistant text to `memory.set_from_messages` when it
+sees the assistant aggregator's `LLMContextAssistantTurnFrame`.
+
+Pass the application's existing `SessionProtection` as `session_protection` when creating
+the Loom agent. The example assumes the application supplies it as `protection`.
 
 ```python
 from pipecat.pipeline.pipeline import Pipeline
@@ -1313,7 +1317,7 @@ from pipecat.processors.aggregators.llm_response_universal import LLMContextAggr
 from loom import Agent
 from loom.integrations.pipecat import LoomMemoryService
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+async with Agent(org="acme", namespace="support", session_protection=protection) as loom_agent:
     memory = LoomMemoryService(loom_agent, user_id="alice")
     context = LLMContext([{"role": "system", "content": "Be helpful."}])
     user, assistant = LLMContextAggregatorPair(context)
@@ -1347,8 +1351,7 @@ Extraction runs under a Loom session derived from the user and the service's `se
 and a caller may choose its session ids. When `session_id` is omitted, the service mints one
 for its lifetime, so the turns of one call share a session.
 
-Bind the application's existing `SessionProtection` before creating the service, and
-use one service per logical conversation family. The service retains constructor and
+Use one service per logical conversation family. The service retains constructor and
 callback contributors before native processing awaits, including committed context
 frames whose capture happens later. Client rebinding cannot drop an earlier contributor.
 Native user and session ids provide routing, not protection authority.
