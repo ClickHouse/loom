@@ -283,12 +283,26 @@ test("a prompt that opens as a card of labelled lines is searched by its request
     ["'", "'"],
   ])
     assert.equal(searchQuery(`repo: project/project\nproblem_statement: ${open}${report}${close}`), query, open);
-  const quotedError = `repo: project/project\nissue: "No such part" is raised when the merge selector runs`;
-  assert.equal(
-    searchQuery(quotedError),
+  // Quotes that do not enclose the whole value stay: an opening quote that closes early,
+  // and a first and a last word each in quotes of their own.
+  for (const asWritten of [
     '"No such part" is raised when the merge selector runs',
-    "an opening quote that does not close the value",
-  );
+    '"No such part" is raised when the selector reads "small"',
+    "'MergeSelector::select' is not called by 'MergeTask::run'",
+  ])
+    assert.equal(searchQuery(`repo: project/project\nissue: ${asWritten}`), asWritten, asWritten);
+  // Inside a quoted value a double quote is escaped and a single quote is doubled.
+  for (const [quoted, inside] of [
+    [
+      '"The selector raises \\"No such part\\" after a restart"',
+      'The selector raises \\"No such part\\" after a restart',
+    ],
+    ["'The selector''s merge skips small parts'", "The selector''s merge skips small parts"],
+  ])
+    assert.equal(searchQuery(`repo: project/project\nissue: ${quoted}`), inside, quoted);
+  // A wrapper block too short to search with leaves the card's request as the search text.
+  const tagged = "The <task>build</task> element of a pipeline file is dropped when it is read back.";
+  assert.equal(searchQuery(`repo: project/project\nissue: ${tagged}`), tagged);
   // Not a card: one labelled line, a labelled line of prose above the request, a first
   // line that is no lead-in (a question that ends in a colon or in a dotted name that is
   // no path, a labelled line, with or without a file name), labelled lines below a
@@ -348,6 +362,8 @@ test("a long run of labelled lines, colons, dotted words, slashes, quotes or whi
     "/" + "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
     "repo: project/project\nissue: |\n" + " ".repeat(20000),
     'repo: project/project\nissue: "' + '" '.repeat(20000) + "x",
+    'repo: project/project\nissue: "' + "\\".repeat(20001),
+    "repo: project/project\nissue: '" + "''".repeat(20000) + "x",
   ];
   const start = performance.now();
   for (const prompt of prompts) searchQuery(prompt);

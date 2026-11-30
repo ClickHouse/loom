@@ -158,8 +158,8 @@ const CARD_REQUEST_RE =
  *  documentation, and an id or a commit hash takes a search term. */
 export function searchQuery(prompt) {
   const p = String(prompt || "");
-  const wrapped = wrappedBlock(p) ?? cardRequest(p);
-  const body = wrapped !== null && wrapped.length >= MIN_PROMPT_CHARS ? wrapped : p;
+  const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
+  const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
   const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
   const q = kept.join(" ").replace(/\s+/g, " ").trim();
   return q.length >= MIN_PROMPT_CHARS ? q : p.trim();
@@ -182,6 +182,10 @@ function wrappedBlock(p) {
   return null;
 }
 
+// A value that is one quoted scalar: the quote that opens it closes it at the end, and
+// inside it a double quote is escaped and a single quote is doubled.
+const QUOTED_VALUE_RE = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')$/s;
+
 /** The trimmed value of the request field of a prompt that opens as a card of
  *  labelled lines, to the end of the prompt and without the quotes around it,
  *  or null. */
@@ -190,7 +194,7 @@ function cardRequest(p) {
   const open = CARD_REQUEST_RE.exec(head);
   if (!open) return null;
   const value = head.slice(open[0].length).trim();
-  return /^(["']).*\1$/s.test(value) ? value.slice(1, -1).trim() : value;
+  return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
