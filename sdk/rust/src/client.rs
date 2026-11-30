@@ -366,8 +366,7 @@ impl Client {
         for &key in identity_fields {
             if let Some(value) = self.identity.get(key) {
                 if matches!(key, "org" | "namespace") && value == "" {
-                    // Keep the server's blank sentinel for known operations.
-                    if key != "namespace" || policy.is_some() {
+                    if key == "org" {
                         fields.entry(key).or_insert_with(|| value.clone());
                     }
                 } else {
@@ -384,6 +383,11 @@ impl Client {
                     fields.entry(*key).or_insert_with(|| value.clone());
                 }
             }
+        }
+        // Missing namespaces get tokenless defaults or required-field validation.
+        // An empty string can instead reach a write handler as a real target.
+        if fields.get("namespace").is_some_and(|value| value == "") {
+            fields.remove("namespace");
         }
         // A body that names its own consumer wins.
         if !self.consumer.is_empty()
@@ -728,9 +732,17 @@ fn default_agent_name() -> String {
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_default();
-    let program = program
-        .strip_suffix(env::consts::EXE_EXTENSION)
-        .unwrap_or(&program);
+    agent_name_for(&program, env::consts::EXE_EXTENSION)
+}
+
+fn agent_name_for(program: &str, executable_extension: &str) -> String {
+    let program = if executable_extension.is_empty() {
+        program
+    } else {
+        program
+            .strip_suffix(&format!(".{executable_extension}"))
+            .unwrap_or(program)
+    };
     format!(
         "sdk-rust:{}",
         if program.is_empty() { "bot" } else { program }
@@ -853,6 +865,19 @@ mod tests {
         assert_eq!(consumer_value(&json!(7)), "7");
         assert_eq!(consumer_value(&json!(null)), "");
         assert_eq!(consumer_value(&json!(true)), "");
+    }
+
+    #[test]
+    fn executable_names_strip_only_the_platform_suffix() {
+        for (program, extension, expected) in [
+            ("myapp.exe", "exe", "sdk-rust:myapp"),
+            ("myapp", "exe", "sdk-rust:myapp"),
+            ("myapp.", "", "sdk-rust:myapp."),
+            ("myapp.exe", "", "sdk-rust:myapp.exe"),
+            ("", "", "sdk-rust:bot"),
+        ] {
+            assert_eq!(agent_name_for(program, extension), expected);
+        }
     }
 
     #[test]

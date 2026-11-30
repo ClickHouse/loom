@@ -13,6 +13,20 @@ fn request(server: &Server) -> Request {
 }
 
 #[test]
+fn authenticated_empty_namespaces_are_omitted_in_blocking_calls() {
+    let server = Server::new(vec![response(200, json!({"version": 1}), "")]);
+    let client = blocking::Client::builder("acme", "", "bot")
+        .base_url(&server.url)
+        .api_key("writer-token")
+        .build()
+        .unwrap();
+    client.set(SetRequest::new("key", "fact")).unwrap();
+    let sent = request(&server);
+    assert_eq!(sent.headers["authorization"], "Bearer writer-token");
+    assert!(!sent.body.as_object().unwrap().contains_key("namespace"));
+}
+
+#[test]
 fn bound_run_ids_are_validated_before_calls() {
     for run_id in ["private\nrun", "private\rrun", "private\0run"] {
         let error = blocking::Client::builder("org", "ns", "bot")

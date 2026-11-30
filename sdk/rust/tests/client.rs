@@ -438,6 +438,35 @@ async fn guide_and_mentor_ask_their_operations_for_this_identity() {
 }
 
 #[tokio::test]
+async fn authenticated_calls_omit_empty_namespaces_and_keep_explicit_targets() {
+    let server = Server::new(
+        (0..3)
+            .map(|_| response(200, json!({"version": 1}), ""))
+            .collect(),
+    );
+    let client = Client::builder("acme", "", "bot")
+        .base_url(&server.url)
+        .api_key("writer-token")
+        .build()
+        .unwrap();
+    client.set(SetRequest::new("key", "fact")).await.unwrap();
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(""))
+        .await
+        .unwrap();
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace("target"))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let request = server.request().await;
+        assert_eq!(request.headers["authorization"], "Bearer writer-token");
+        assert!(!request.body.as_object().unwrap().contains_key("namespace"));
+    }
+    assert_eq!(server.request().await.body["namespace"], "target");
+}
+
+#[tokio::test]
 async fn an_empty_org_and_namespace_are_left_to_the_server() {
     let server = Server::new(vec![
         response(200, json!({"found": false}), ""),
@@ -470,7 +499,7 @@ async fn an_empty_org_and_namespace_are_left_to_the_server() {
     for _ in 0..2 {
         let request = server.request().await;
         assert_eq!(request.body["org"], "");
-        assert_eq!(request.body["namespace"], "");
+        assert!(!request.body.as_object().unwrap().contains_key("namespace"));
     }
     let explicit = server.request().await.body;
     assert_eq!(explicit["org"], "mine");
