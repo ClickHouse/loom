@@ -1114,9 +1114,10 @@ to its AI Agent.
 
 ## Dify
 
-The [Loom tools plugin](../../../integrations/dify/README.md) runs Remember, Recall and
-Search knowledge as native Dify tools. Install its `.difypkg` from a local package
-file and configure a reachable Loom URL, a scoped writer token and the deployment's
+The Loom tools plugin runs Remember, Recall and Search knowledge as native Dify
+tools. Install it from [Dify Marketplace](https://marketplace.dify.ai/plugin/clickhouse/loom)
+or use the [local package instructions](../../../integrations/dify/README.md).
+Configure a reachable Loom URL, a scoped writer token and the deployment's
 organization, namespace and agent. Bind the User ID form field to your app's user;
 it is separate from model-generated arguments.
 
@@ -1124,8 +1125,9 @@ Remember stores a fact, Recall searches that user's memories across agents, and
 Search knowledge searches shared app documents. Both searches stay in the configured
 namespace. The plugin calls the Python SDK, adds no store and keeps data in your Loom
 deployment. [Privacy](../../../integrations/dify/PRIVACY.md) describes credentials,
-network access, provider processing and retention. The package is tested through the
-native plugin SDK against Loom; a Dify application and Dify Cloud have not been tested.
+network access, provider processing and retention. The hosted application test
+exercises native tool workflows in Dify Community Edition. It does not test
+Marketplace installation or Dify Cloud.
 
 The [MCP/OpenAPI setup](mcp-clients.md#hosted-builders-and-chat-apps) also works without
 the package.
