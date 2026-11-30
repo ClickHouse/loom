@@ -9,6 +9,7 @@ import path from "node:path";
 import {
   acceptPack,
   blockId,
+  blockItems,
   clearStrayLinks,
   loadRecallKey,
   neutraliseTagName,
@@ -76,14 +77,113 @@ test("renderRecall re-shows a block only when it carries an unseen citation", ()
   assert.doesNotMatch(out.text, /skill\.procedures/);
 });
 
-test("renderRecall caps the injected text and the seen list", () => {
+test("renderRecall keeps whole records under the cap and caps the seen list", () => {
   const out = renderRecall(PACK, [], { cap: 3, maxChars: 520 });
   assert.ok(out.text.length <= 520);
-  assert.match(noIds(out.text), /\.\.\.\[truncated\]\n<\/loom-recalled-data>$/, "the cut never takes the closing tag");
+  assert.match(out.text, /<recall\.memories>\n- deploys are Tue\/Thu\n<\/recall\.memories>/);
+  assert.doesNotMatch(out.text, /truncated|decisions|procedures/, "a record that does not fit is left out, not cut");
+  // Only what was shown is remembered: the decision is still new at the next prompt.
+  assert.deepEqual(out.seen, ["memory:ns/m1"]);
+  assert.equal(renderRecall(PACK, [], { cap: 3, maxChars: 300 }).text, "", "no record fits: nothing is said");
   const many = Array.from({ length: SEEN_CAP + 5 }, (_, i) => `memory:ns/old${i}`);
   const capped = renderRecall(PACK, many, { cap: 3 });
   assert.equal(capped.seen.length, SEEN_CAP);
   assert.equal(capped.seen.at(-1), "procedure:ns/p1");
+});
+
+const HELD = "1".repeat(40);
+const ELSEWHERE = "2".repeat(40);
+/** A memories block of `lines`, one citation each, with the pack's entries for
+ *  the records whose session changed the code they name. */
+const memories = (lines, session_changes = {}, extra = {}) => ({
+  section_meta: { memories: { retrieval_confidence: 0.8, session_changes } },
+  blocks: [
+    {
+      section: "memories",
+      label: "recall.memories",
+      rendered: lines.map(([, text]) => text).join("\n"),
+      citations: lines.map(([cite]) => cite).filter(Boolean),
+      ...extra,
+    },
+  ],
+});
+
+test("a record of code as it was before a change the checkout holds is not recalled", () => {
+  const pack = memories(
+    [
+      ["", "A memory marked changed_in was written by a session that then changed the code it names."],
+      [
+        "memory:ns/cause",
+        "- [memory:ns/cause source=fact changed_in=111111111111] `load` in src/a.py drops the last row.",
+      ],
+      ["memory:ns/fix", "- [memory:ns/fix source=fact changed_in=111111111111] `load` dropped a row. Fixed in `load`."],
+      ["memory:ns/other", "- [memory:ns/other source=fact changed_in=222222222222] `save` in src/b.py never flushes."],
+      ["memory:ns/rule", "- [memory:ns/rule source=fact] Changelog entries only for user-visible changes."],
+    ],
+    {
+      "memory:ns/cause": { commit: HELD, fixed: "" },
+      "memory:ns/fix": {
+        commit: HELD,
+        fixed: "Fixed in `load` in src/a.py.\nTests passed after the change: `pytest -q`.",
+      },
+      "memory:ns/other": { commit: ELSEWHERE, fixed: "" },
+    },
+  );
+  const asked = [];
+  const holds = (commit) => asked.push(commit) && commit === HELD;
+  const { text, seen } = renderRecall(pack, [], { holds });
+  assert.doesNotMatch(text, /drops the last row|dropped a row/, "the defect the checkout no longer has is not stated");
+  assert.ok(
+    text.includes(
+      "- [memory:ns/fix fixed_in=111111111111, which this checkout holds] " +
+        "Fixed in `load` in src/a.py. Tests passed after the change: `pytest -q`.",
+    ),
+    "a fix record is its past fix, in one line",
+  );
+  // The record whose change the checkout is not known to hold stays, after the ones no session changed.
+  assert.ok(text.indexOf("memory:ns/rule") < text.indexOf("memory:ns/other"));
+  assert.match(text, /^A memory marked changed_in/m, "the pack's own sentence about the label stays");
+  assert.deepEqual(asked.sort(), [HELD, HELD, ELSEWHERE].sort());
+  assert.deepEqual(seen.sort(), ["memory:ns/fix", "memory:ns/other", "memory:ns/rule"]);
+  // Without a checkout to ask (the default), every record is delivered as the pack wrote it.
+  assert.match(renderRecall(pack, []).text, /drops the last row/);
+  // A commit that is no commit id is not asked about.
+  const odd = memories([["memory:ns/x", "- [memory:ns/x] text"]], {
+    "memory:ns/x": { commit: "HEAD; rm -rf", fixed: "" },
+  });
+  assert.match(renderRecall(odd, [], { holds: () => assert.fail("asked") }).text, /memory:ns\/x/);
+});
+
+test("a transcript passage is not a record, and a record the pack cut is left out", () => {
+  const pack = memories([
+    ["memory:ns/chunk:s-1:0", "- [memory:ns/chunk:s-1:0 source=chunk] [user] Fix this bug: the loader drops rows."],
+    ["memory:ns/whole", "- [memory:ns/whole source=fact] The loader reads rows in batches of 512."],
+  ]);
+  const text = renderRecall(pack, []).text;
+  assert.doesNotMatch(text, /Fix this bug/);
+  assert.match(text, /batches of 512/);
+  // A sentence that explains a label goes with the last record that carries the label.
+  const unlinked = "Loom shows no code comparison for memories marked unlinked.";
+  const labelled = memories([
+    ["", unlinked],
+    ["memory:ns/long", `- [memory:ns/long source=fact code_state=unlinked] ${"x".repeat(2000)}`],
+    ["memory:ns/whole", "- [memory:ns/whole source=fact] The loader reads rows in batches of 512."],
+  ]);
+  assert.doesNotMatch(renderRecall(labelled, []).text, /unlinked/);
+  assert.ok(renderRecall(labelled, [], { maxChars: 4000 }).text.includes(unlinked));
+  const cut = memories(
+    [
+      ["memory:ns/whole", "- [memory:ns/whole source=fact] The loader reads rows in batches of 512."],
+      ["memory:ns/cut", "- [memory:ns/cut source=fact] The writer flushes every\n...[truncated]"],
+    ],
+    {},
+    { truncated: true },
+  );
+  assert.deepEqual(
+    blockItems(cut.blocks[0]).items.map((i) => i.cite),
+    ["memory:ns/whole"],
+  );
+  assert.doesNotMatch(renderRecall(cut, []).text, /truncated|flushes every/);
 });
 
 test("recallBody threads the session id and the run hook's run id into the pack", () => {

@@ -113,6 +113,23 @@ export function changedFiles(cwd, since, edited = []) {
   return out;
 }
 
+/** The commit that holds what the session changed, when the checkout at `cwd`
+ *  says so: HEAD, once every changed file is committed (nothing in the checkout
+ *  is modified or untracked) in a commit made since the session began (`since`,
+ *  epoch ms; a branch switched to at the end has an older one). "" otherwise,
+ *  and when git does not answer in time. The capture carries it as a
+ *  `change:<commit>` tag, and a later session in a checkout that holds the
+ *  commit is not told, as a present fact, what the code was before it. */
+export function changeCommit(cwd, since) {
+  const root = since ? gitToplevel(cwd) : "";
+  if (!root) return "";
+  const ask = (args) => git(args, root, { timeoutMs: 1000, raw: true, fallback: null });
+  if (ask(["status", "--porcelain", "-z"]) !== "") return "";
+  const [head, committed] = (ask(["show", "-s", "--format=%H %ct", "HEAD"]) || "").trim().split(" ");
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head || "")) return "";
+  return Number(committed) >= Math.floor(since / 1000) ? head : "";
+}
+
 export function transcriptTurns(objs) {
   const out = [];
   for (const o of objs || []) {

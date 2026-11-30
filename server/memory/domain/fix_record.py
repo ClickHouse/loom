@@ -375,11 +375,25 @@ def session_activity(
     return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
 
 
+def session_changes(
+    steps: Sequence[Mapping[str, Any]], changed: Sequence[Change] | None = None
+) -> tuple[str, ...]:
+    """The files that are no test which a session changed, whether or not a test run
+    passed after them: the ones its client found `changed` in the checkout, else the
+    paths its edit tool's calls name in `steps` (`_edits`, as the tool was given them)."""
+    if changed is None:
+        ran = max((i for i, step in enumerate(steps) if _test_run(step)), default=-1)
+        paths = list(_edits(steps, ran)[0])
+    else:
+        paths = [c.path for c in changed]
+    return tuple(p for p in dict.fromkeys(paths) if not is_test_path(p))
+
+
 def is_fix_record(fact: Mapping[str, Any]) -> bool:
     return FIX_RECORD_TAG in [str(t).lower() for t in fact.get("tags") or []]
 
 
-def _names_edit(files: Sequence[str], edited: Sequence[str]) -> bool:
+def names_edit(files: Sequence[str], edited: Sequence[str]) -> bool:
     """Whether one of `files` (as a record writes them, relative to the repository) is
     one of the `edited` paths (as the tool was given them, often absolute)."""
     paths = [e.replace("\\", "/") for e in edited]
@@ -392,6 +406,14 @@ def _parts(value: str) -> tuple[str, str]:
     fixed in `load_rows`"). A value without the phrase is both."""
     found = list(_FIXED_IN.finditer(value))
     return (value[: found[-1].start()], value[found[-1].end() :]) if found else (value, value)
+
+
+def fixed_clause(value: str) -> str:
+    """What a record's text says was changed and which commands passed after it: the text
+    from its last "Fixed in" on, without the cause before it; '' for a text without the
+    phrase."""
+    found = list(_FIXED_IN.finditer(value))
+    return value[found[-1].start() :].strip() if found else ""
 
 
 def _definitions(clause: str) -> list[str]:
@@ -435,9 +457,9 @@ def _refused(value: str, files: Sequence[str], activity: Activity | None) -> str
         return "no edit with a passing test run"
     if _PATCH_TEXT.search(value):
         return "patch text"
-    if not _names_edit(files, activity.edited):
+    if not names_edit(files, activity.edited):
         return "names no edited file"
-    if _names_edit(files, activity.created):
+    if names_edit(files, activity.created):
         return "names a file created after the last test run"
     if not _definitions(_parts(value)[1]):
         return "names no definition"

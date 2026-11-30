@@ -736,11 +736,13 @@ async def test_a_capture_of_a_tested_change_writes_its_record(
 async def test_a_capture_without_a_tested_change_is_not_asked_and_writes_no_record(
     monkeypatch: pytest.MonkeyPatch, steps: list[dict[str, Any]]
 ) -> None:
-    # The extractor returns a record all the same: its cause is a fact like any other.
+    # The extractor returns a record all the same: its cause is a fact like any other,
+    # marked when the session changed a file it names.
     state, llm = await _extracted(monkeypatch, steps)
     assert llm.calls[0].system == _CODING_SESSION_SYSTEM_PROMPT
+    marked = ["session-change"] if any(s["kind"] == "file_edit" for s in steps) else []
     assert [(f["key"], f["value"], f["tags"]) for f in state.extracted_facts] == [
-        ("request_init_none_header", _WRONG, ["code"])
+        ("request_init_none_header", _WRONG, ["code", *marked])
     ]
 
 
@@ -815,10 +817,11 @@ async def test_the_cause_of_a_record_that_is_refused_is_extracted_and_judged(
     listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py\n- `test_empty_header`"
     state, _ = await _extracted(monkeypatch, [_edit(), _run(_PASS)], reply=_reply(listed))
     (cause,) = state.extracted_facts
+    # The cause names a file the session went on to change, and is marked as such.
     assert (cause["key"], cause["value"], cause["tags"]) == (
         "request_init_none_header",
         _WRONG,
-        ["code"],
+        ["code", "session-change"],
     )
     # No longer a record, so the verifier is shown it.
     llm = ScriptedLLM([json.dumps({"verdicts": [{"i": 0, "keep": True, "why": "a cause"}]})])

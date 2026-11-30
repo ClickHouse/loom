@@ -5,8 +5,15 @@
 // one context.pack per PROMPT, restricted to the planes a prompt can use
 // mid-session (memories, decisions, procedures — the session primer already
 // carried working memory, profile and the memory stack), gated on memory's
-// own abstain and confidence, capped in characters, and never the same
-// citations twice in a session. Per prompt, never per tool turn.
+// own abstain and confidence, whole records chosen under a character cap, and
+// never the same citation twice in a session. Per prompt, never per tool turn.
+//
+// The hook is the reader that holds the checkout, so it is where a record is
+// compared with it: the pack lists, for each record whose session changed the
+// code it names, the commit that holds that change (section_meta.memories.
+// session_changes). A record whose commit the checkout holds describes code
+// that is no longer there: it is left out, and a fix record is stated as the
+// past fix it is, in one line (`fixed_in=<commit>, which this checkout holds`).
 //
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt, tagged by plane, without having to ask. Pull (the agent calling
@@ -22,7 +29,8 @@ import { sessionRunId } from "./run-hook.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 export const RECALL_SECTIONS = ["memories", "decisions", "procedures"];
 export const SEEN_CAP = 60;
-export const DEFAULT_MAX_CHARS = 1200;
+// Room for one whole record of the size a session capture writes, in its block.
+export const DEFAULT_MAX_CHARS = 1600;
 
 const RECALLED_TAG = "loom-recalled-data";
 // The tag name's letters alone: what neutraliseTagName looks for.
@@ -273,42 +281,112 @@ export function acceptPack(res, minConfidence = 0.5) {
   return res.blocks.some((b) => RECALL_SECTIONS.includes(b.section) && String(b.rendered || "").trim());
 }
 
+const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+// A passage of a stored session transcript or document, not a record: memory:<ns>/chunk:…
+const PASSAGE = /^memory:[^/]*\/chunk:/;
+
+/** A block's text as the lines before its first item and its items. An item
+ *  opens with "- " and holds the lines that follow it (the server indents a
+ *  continuation). A block the server cut ends inside its last item, which is
+ *  left out with the cut's marker. Each item's citation is the block's at the
+ *  same place, "" when the two lists do not line up. */
+export function blockItems(b) {
+  const lead = [];
+  const items = [];
+  for (const line of String(b.rendered || "")
+    .trim()
+    .split("\n")) {
+    if (line.startsWith("- ")) items.push(line);
+    else if (items.length) items[items.length - 1] += `\n${line}`;
+    else lead.push(line);
+  }
+  const cites = Array.isArray(b.citations) ? b.citations.map(String) : [];
+  const lined = items.length <= cites.length;
+  if (b.truncated) items.pop();
+  return { lead, cites, items: items.map((text, i) => ({ text, cite: lined ? cites[i] : "" })) };
+}
+
+/** One item as the prompt gets it, or null for one it does not get: a passage,
+ *  and a record that states code as it was before a change the checkout holds
+ *  (`change` is the pack's entry for the record, `holds` asks the checkout for
+ *  a commit). A fix record whose commit the checkout holds is its "Fixed in"
+ *  clause in one line. `later`: the record's session changed the code it names
+ *  and the checkout is not known to hold that change, so it follows the rest. */
+function promptRecord(item, change, holds) {
+  if (PASSAGE.test(item.cite)) return null;
+  const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
+  if (!commit || !holds(commit)) return { ...item, later: Boolean(change) };
+  const fixed = String(change.fixed || "")
+    .split(/\s+/)
+    .join(" ")
+    .trim();
+  if (!fixed) return null;
+  return {
+    cite: item.cite,
+    text: `- [${item.cite} fixed_in=${commit.slice(0, 12)}, which this checkout holds] ${fixed}`,
+    later: false,
+  };
+}
+
+// The labels the pack explains in the sentences a block opens with.
+const EXPLAINED = /\b(?:unlinked|changed_in|code_state)\b/g;
+
+/** The opening sentences of a block that still apply to the `lines` kept: one
+ *  that explains a label stays only while a kept record carries that label. */
+function leadFor(lead, lines) {
+  const labels = lines.map((line) => line.slice(0, line.indexOf("] ") + 1));
+  return lead.filter((sentence) => {
+    const words = sentence.match(EXPLAINED);
+    return !words || words.some((w) => labels.some((label) => label.includes(w)));
+  });
+}
+
+const partText = (parts) =>
+  parts.map((p) => `<${p.tag}>\n${[...leadFor(p.lead, p.lines), ...p.lines].join("\n")}\n</${p.tag}>`).join("\n");
+
 /**
- * Render the recall blocks whose citations the session has not all seen, in
- * pack order, tagged by plane label, inside the recalled-data block, at most
- * `cap` blocks and about `maxChars` characters (the cut falls inside the
- * block, never on its delimiters). Returns {text, seen}; "" when nothing is new.
+ * Render the recall records the session has not seen, in pack order, tagged by
+ * plane label, inside the recalled-data block: at most `cap` blocks, and whole
+ * records only, each added while the text stays within `maxChars` (a record
+ * that does not fit is left out, never cut). `holds(commit)` says whether the
+ * checkout holds a commit; see promptRecord for what that leaves out.
+ * Returns {text, seen}; "" when no record is new or none fits.
  */
-export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS } = {}) {
+export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false } = {}) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
-  const parts = [];
-  for (const b of res.blocks || []) {
-    if (!RECALL_SECTIONS.includes(b.section)) continue;
-    const body = String(b.rendered || "").trim();
-    if (!body) continue;
-    const cites = Array.isArray(b.citations) ? b.citations.map(String) : [];
-    if (cites.length && cites.every((c) => seenSet.has(c))) continue;
-    for (const c of cites) {
-      if (!seenSet.has(c)) {
-        seenSet.add(c);
-        next.push(c);
-      }
-    }
-    const tag = b.label || b.section;
-    parts.push(`<${tag}>\n${body}\n</${tag}>`);
-    if (parts.length >= cap) break;
-  }
-  while (next.length > SEEN_CAP) next.shift();
-  if (!parts.length) return { text: "", seen: next };
   const conf = Number(res.section_meta?.memories?.retrieval_confidence ?? 0).toFixed(2);
   const header =
     `Loom recall for this prompt (confidence ${conf}; blocks are tagged by plane, ` +
     `citations are memory keys — search memory yourself for anything deeper):`;
   const room = maxChars - header.length - 1 - recalledDataBlock("").length;
-  let inner = parts.join("\n");
-  if (inner.length > room) inner = `${inner.slice(0, Math.max(0, room - 16)).trimEnd()}\n...[truncated]`;
-  return { text: `${header}\n${recalledDataBlock(inner)}`, seen: next };
+  const changes = res.section_meta?.memories?.session_changes || {};
+  const parts = [];
+  for (const b of res.blocks || []) {
+    if (!RECALL_SECTIONS.includes(b.section)) continue;
+    const { lead, cites, items } = blockItems(b);
+    const shown = cites.length && cites.every((c) => seenSet.has(c));
+    const records = items
+      .filter((item) => (item.cite ? !seenSet.has(item.cite) : !shown))
+      .map((item) => promptRecord(item, b.section === "memories" ? changes[item.cite] : null, holds))
+      .filter(Boolean);
+    const part = { tag: b.label || b.section, lead, lines: [] };
+    for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
+      const added = { ...part, lines: [...part.lines, record.text] };
+      if (partText([...parts, added]).length > room) continue;
+      part.lines.push(record.text);
+      for (const c of record.cite ? [record.cite] : cites) {
+        if (seenSet.has(c)) continue;
+        seenSet.add(c);
+        next.push(c);
+      }
+    }
+    if (part.lines.length) parts.push(part);
+    if (parts.length >= cap) break;
+  }
+  while (next.length > SEEN_CAP) next.shift();
+  if (!parts.length) return { text: "", seen: next };
+  return { text: `${header}\n${recalledDataBlock(partText(parts))}`, seen: next };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the

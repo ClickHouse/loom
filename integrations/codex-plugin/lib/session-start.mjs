@@ -41,6 +41,22 @@ export function bookmarkBranch(result, project) {
   return at < 0 ? "" : noteBranch(rendered.slice(at + open.length).split("</working-memory>")[0]);
 }
 
+// What the primer asks the pack for: every section but the ones a search for
+// the primer's own words would fill (memories, decisions). No task is known at
+// session start, so such a search returns records about other work; pinned
+// memories ride the memory stack, standing instructions the profile, and the
+// records for a task come with its prompt (lib/prompt-recall.mjs).
+export const PRIMER_SECTIONS = [
+  "working_memory",
+  "profile",
+  "namespace_health",
+  "namespace_guide",
+  "mentor",
+  "memory_stack",
+  "procedures",
+  "runs",
+];
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
  *  session ("" when none); `bookmark: false` asks for no project's bookmark. */
 export function startPackBody(
@@ -60,6 +76,7 @@ export function startPackBody(
     mode: "startup",
     token_budget: tokenBudget,
     top_k: 5,
+    only_sections: PRIMER_SECTIONS,
     // Only this project's Stop-hook bookmark, not every repository's the
     // agent has worked in; "-" asks for none. Never empty, which serves all.
     session_block: bookmark ? blockKeyFor(scope.project) : "-",

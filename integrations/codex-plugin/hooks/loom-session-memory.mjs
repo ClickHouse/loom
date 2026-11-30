@@ -18,7 +18,13 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
-import { changedFiles, sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import {
+  changeCommit,
+  changedFiles,
+  sessionMemoryBody,
+  sessionToolEchoes,
+  transcriptTurns,
+} from "../lib/session-memory.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
@@ -62,8 +68,12 @@ function handOff(payload, journal, recalledKeys) {
   // transcript read from its tail shows neither when the session began nor
   // every edit-tool call, so its session's change is not known.
   const whole = fileSize(transcript) <= MAX_TRANSCRIPT_BYTES;
-  const changed = whole ? changedFiles(payload.cwd || process.cwd(), sessionStart(objs), editedFiles(objs)) : null;
+  const began = sessionStart(objs);
+  const changed = whole ? changedFiles(payload.cwd || process.cwd(), began, editedFiles(objs)) : null;
   if (changed) body.changed_files = changed;
+  // The commit that holds those changes, once the session committed them all.
+  const commit = changed && changed.length ? changeCommit(payload.cwd || process.cwd(), began) : "";
+  if (commit) body.extra_tags.push(`change:${commit}`);
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });
 }

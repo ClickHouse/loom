@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
@@ -29,7 +30,7 @@ from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
-from server.memory.domain import code_change
+from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_ORDER,
@@ -457,6 +458,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             # the row's first write: a pin, a lock or a write of the text moves
             # `updated_at`, never this
             code_first_written=r.created_at.isoformat() if r.created_at else "",
+            changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
         for h in hits
         for r in [h.row]
@@ -555,6 +557,32 @@ def _code_now(hit: Any) -> str:
     carries the state."""
     moved = code_change.note("", moved=getattr(hit, "code_moved", None) or [])
     return f"{moved.lstrip()} " if moved else ""
+
+
+def _stored_text(hit: Any) -> str:
+    """The text of a hit's stored value, read back from its excerpt (`build_excerpt`):
+    without the key the excerpt ends with, and a string value without its JSON quoting
+    when the excerpt holds all of it."""
+    text = str(hit.content_excerpt or "").removesuffix(f" (#{hit.memory_key})")
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return text
+    return decoded if isinstance(decoded, str) else text
+
+
+def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str, Any]:
+    """`session_changes` for the memories section's meta, absent when it lists nothing:
+    by citation, the commit and "Fixed in" clause of each record served whose session
+    changed the code it names (`session_change.served`). A client that holds the
+    checkout reads from it which records its checkout already holds the change of.
+    `served` is (citation, hit, the hit's tags) in line order."""
+    changes = {
+        cite: note
+        for cite, hit, tags in served
+        if (note := session_change.served(tags, _stored_text(hit)))
+    }
+    return {"session_changes": changes} if changes else {}
 
 
 async def _pack_decisions_from_hits(
@@ -674,7 +702,10 @@ async def _pack_memories(st: _PackState) -> None:
     # that wants the recipe's LLM legs calls memory.search.
     search_input._llm_free = True
     out = await handle_memory_search(search_input)
-    hits = _without_transcript_rows(list(out.results or []))
+    found = list(out.results or [])
+    # read before the filter below takes the tags off the hits
+    tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
+    hits = _without_transcript_rows(found)
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
@@ -685,6 +716,7 @@ async def _pack_memories(st: _PackState) -> None:
     if hits:
         evidence: list[EvidenceItem] = []
         row_of: dict[str, tuple[str, str]] = {}
+        hit_of: dict[str, Any] = {}
         for h in hits:
             ns = h.namespace or input.namespace
             source = getattr(h, "source", "fact") or "fact"
@@ -693,6 +725,7 @@ async def _pack_memories(st: _PackState) -> None:
             if resource:
                 cite = f"{cite}#{resource}"
             row_of[cite] = hit_row(h, input.namespace)  # a chunk's parent
+            hit_of.setdefault(cite, h)
             # A governed definition is its own group, so the per-group cap never moves one
             # below another row.
             group = (
@@ -721,6 +754,7 @@ async def _pack_memories(st: _PackState) -> None:
                     code_state=_code_label(h),
                     code_rev=str(getattr(h, "code_rev", "") or ""),
                     code_written=str(getattr(h, "created_at", "") or ""),
+                    changed_in=session_change.changed_in(tags_of[id(h)]),
                 )
             )
         packed = pack_evidence(
@@ -748,6 +782,9 @@ async def _pack_memories(st: _PackState) -> None:
                 "retrieval_confidence": out.retrieval_confidence,
                 "retrieval_risk": out.retrieval_risk,
                 "route_agreement": out.route_agreement,
+                **_session_changes(
+                    [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
+                ),
             },
         )
 

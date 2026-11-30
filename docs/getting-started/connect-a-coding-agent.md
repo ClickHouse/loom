@@ -42,8 +42,9 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 ## How do I give Claude Code shared memory?
 
 Install the Loom plugin with the server URL and a writer token for the namespace you
-want to share. The plugin loads relevant memories at session start and gives the agent
-tools to save and search facts.
+want to share. The plugin loads your pinned memories and profile at session start, the
+memories that match a task with its first prompt, and gives the agent tools to save and
+search facts.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom

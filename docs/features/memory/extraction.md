@@ -321,6 +321,40 @@ session merged it before it ended) waits for the next edit of those definitions,
 linked to its files until then. A record rewritten after its names were linked is
 linked like any rewritten memory, at the head of that time.
 
+#### Facts about code the session changed
+
+A capture states the code as its session found it: the cause of a bug as the code was
+before the session's edits, in the present tense, and in the fix record what the session
+changed. Once that change is in a checkout, such a fact describes code that is no longer
+there. So each fact a session capture keeps that names a file its session changed (a
+file that is no test) carries the tag `session-change`. The changed files are the ones
+the fix record reads, `changed_files` or the session's edit-tool calls, whether or not a
+test run passed after them: a session with no fix record still changed the code its
+cause names.
+
+A capture's client that knows which commit holds the session's change sends it as the
+tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none). The
+Claude Code and Codex plugins send the checkout's `HEAD` when the session changed files,
+nothing in the checkout is modified or untracked at its end, and `HEAD` was committed
+after the session began.
+
+No read leaves such a memory out: a checkout is the caller's, and Loom does not see it.
+[`context.pack`](../../reference/operations/context.md#contextpack) says what it knows:
+
+- the line of a marked memory carries `changed_in=<commit>` (twelve characters), or
+  `changed_in=unknown` when no commit was sent, and the memories block opens with one
+  sentence on what the label means;
+- `section_meta.memories.session_changes` lists, by citation, each marked record it
+  serves: `commit`, and for a fix record `fixed`, its text from "Fixed in" on.
+
+A client that holds the checkout decides with them. Before a prompt, the plugins ask git
+whether `HEAD` has the commit in its history (`git merge-base --is-ancestor`): a marked
+fact whose commit it has is not added to the prompt, a fix record whose commit it has is
+added as its `fixed` text in one line (`fixed_in=<commit>, which this checkout holds`),
+and a marked record with no commit, or one the checkout does not have, is added after
+the records no session changed. `memory.search` and `loom_search` serve the memory as
+written.
+
 #### Two records of the same code
 
 The key holds the session, so a later session that fixes another bug in the same

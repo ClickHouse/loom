@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  changeCommit,
   changedFiles,
   sessionMemoryBody,
   sessionToolEchoes,
@@ -587,6 +588,12 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
     const inside = await sent("s-inside", path.join(dir, "src/a.py"));
     assert.equal(inside.messages.length, 2);
     assert.deepEqual(inside.changed_files, [{ path: "src/a.py", modified_at: written }]);
+    // The change is in no commit yet, so the capture names none.
+    assert.equal(changeCommit(dir, Date.now() - 60_000), "");
+    assert.deepEqual(
+      inside.extra_tags.filter((t) => t.startsWith("change:")),
+      [],
+    );
     // An edit outside the checkout: the capture goes without the field.
     const outside = await sent("s-outside", path.join(tmp, "elsewhere.py"));
     assert.equal(outside.messages.length, 2);
@@ -606,6 +613,22 @@ test("the SessionEnd hook posts the changed files with the capture, and none whe
     ]);
     assert.equal(long.messages.length, 2);
     assert.equal("changed_files" in long, false);
+    // The session committed its change: the capture names the commit that holds it.
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "fix a", "src/a.py"], {
+      cwd: dir,
+    });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    const committed = await sent("s-committed", path.join(dir, "src/a.py"));
+    assert.deepEqual(
+      committed.changed_files.map((c) => c.path),
+      ["src/a.py"],
+    );
+    assert.ok(committed.extra_tags.includes(`change:${head}`), committed.extra_tags.join(" "));
+    assert.equal(changeCommit(dir, Date.now() - 60_000), head);
+    // A clean checkout whose HEAD is older than the session (a branch switched to
+    // at its end) holds none of the session's commits.
+    assert.equal(changeCommit(dir, Date.now() + 60_000), "");
+    assert.equal(changeCommit(dir, 0), "", "no start time, nothing known");
   } finally {
     server.close();
     // The flusher removes its job once the post is answered.

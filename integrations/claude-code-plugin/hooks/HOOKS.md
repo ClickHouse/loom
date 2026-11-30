@@ -295,7 +295,12 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   whose shell carries none of them.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
-  `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
+  `LOOM_CONTEXT_RUNS=true`). It asks for every section but `memories` and
+  `decisions` (`only_sections`): no task is known at session start, so a
+  search for the primer's own words returns records about other work.
+  Pinned memories come in the memory stack, standing instructions in the
+  profile, and a task's records with its prompt (**loom-prompt-recall**).
+  When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
   the pack again without the note (`session_block: "-"`); the first answer
@@ -492,9 +497,24 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
-  Injects only unseen blocks, only when memory is not abstaining and
-  retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), capped at
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1200).
+  Injects only unseen records, only when memory is not abstaining and
+  retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
+  pack's order, while the text stays within the cap: one that does not fit
+  is left out, never cut, and so is a passage of a stored transcript
+  (`memory:<namespace>/chunk:…`), which is no record. When none fits, the
+  hook adds nothing. The pack lists the records whose own session changed
+  the code they name, each with the commit that holds that change when its
+  capture sent one (`section_meta.memories.session_changes`). For each such
+  record the hook asks the checkout whether `HEAD` has the commit in its
+  history (`git merge-base --is-ancestor`, at most a second): a record of
+  code as it was before a commit `HEAD` has is left out, a fix record whose
+  commit `HEAD` has is
+  added as one line (`fixed_in=<commit>, which this checkout holds`, then
+  what was fixed and the test commands), and a record whose commit is not
+  known, or not in this clone, follows the records no session changed, with
+  its `changed_in` label. A sentence that explains a label stays only while
+  a record that carries the label does.
 - **loom-prompt-pack.** Off by default: `LOOM_PROMPT_PACK=on` or the install
   option `prompt_pack` turns it on, and `LOOM_PROMPT_CONTEXT=off` (the option
   `prompt_context`) keeps it off (**What a prompt gets**, above). Off, it
@@ -685,7 +705,14 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   commit made before the session began and the untracked files git does not
   ignore, without the ones last written before the session. A file that a
   pull, a merge, a rebase or a branch switch rewrote during the session is
-  among them. That is at most four git calls of at most a second each. The
+  among them. That is at most four git calls of at most a second each. When
+  that list holds a file, nothing in the checkout is modified or untracked
+  (`git status --porcelain`) and `HEAD` was committed after the session
+  began, every change is in `HEAD`, and the capture carries the tag
+  `change:<HEAD>`: the commit that holds what the session changed, which a
+  later session's recall compares with its own checkout
+  (**loom-prompt-recall**). At most four more git calls, each of at most a
+  second. The
   list is left out, and the server reads the session's edit-tool calls
   instead, when the transcript is longer than the 8 MB the hook reads (its
   tail shows neither when the session began nor every edit-tool call), the
@@ -777,7 +804,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off                                                |
-| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
+| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (off), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                         | prompt-pack                   | per-prompt code pointers, opt-in; their confidence gate and count                               |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
 | `LOOM_PROMPT_PACK_PICK` (off), `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                      | prompt-pack                   | the listwise pick for a bug report, sent only on `high`; the bound of such a prompt             |
