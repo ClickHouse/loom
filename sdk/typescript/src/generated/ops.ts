@@ -2195,6 +2195,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   total?: number | null;
+  proposals?: number | null;
   keys?: string[] | null;
 }
 
@@ -4586,6 +4587,7 @@ export interface KnowledgeSourceListOutput {
   sources?: KnowledgeSourceEntry[];
   enabled?: boolean;
   accepts_sources?: boolean;
+  self_service?: boolean;
 }
 
 export interface KnowledgeSourceParseLinksInput {
@@ -6824,6 +6826,7 @@ export interface MemoryProposalsInput {
   tags?: string[];
   only?: "" | "ready";
   limit?: number;
+  count_only?: boolean;
 }
 
 export interface MemoryProposal {

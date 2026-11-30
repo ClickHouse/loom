@@ -4069,6 +4069,11 @@ fn knowledge_source_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "knowledge.source.list:accepts_sources"
     );
+    assert_eq!(
+        encoded["self_service"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.source.list:self_service"
+    );
 }
 #[test]
 fn knowledge_source_inspect() {
@@ -5413,6 +5418,11 @@ fn conflicts_list() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:total"
+    );
+    assert_eq!(
+        encoded["proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:proposals"
     );
     assert_eq!(
         encoded["keys"],

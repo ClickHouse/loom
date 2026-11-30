@@ -121,6 +121,64 @@ export function planeEnabled(plane, env = process.env) {
   return plane === "ledger" || mode === "both" || mode === plane;
 }
 
+// --- what a prompt gets -------------------------------------------------------
+// Two lookups can answer a prompt before the model reads it: the code index's
+// pointers (hooks/loom-prompt-pack.mjs) and the memory recall
+// (hooks/loom-prompt-recall.mjs). Each reads its switch here, the environment
+// above the install option, and `prompt_context` rules both out.
+
+/** Whether the plugin may add anything to a prompt: on unless
+ *  LOOM_PROMPT_CONTEXT, else the `prompt_context` option, turns it off, for a
+ *  session whose prompt already carries Loom's answer. */
+export function promptContextOn(env = process.env) {
+  return envSwitch("LOOM_PROMPT_CONTEXT", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT", true, env), env);
+}
+
+/** Whether the install asks for the code index's pointers: off unless
+ *  LOOM_PROMPT_PACK, else the `prompt_pack` option, turns it on. The
+ *  repository's instruction block follows this answer alone
+ *  (lib/agent-instructions.mjs): the block is a committed file, and
+ *  `prompt_context` off is one session's or one pipeline's choice. */
+export function promptPointersAsked(env = process.env) {
+  return envSwitch("LOOM_PROMPT_PACK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK", false, env), env);
+}
+
+/** Whether a prompt is searched in the code index for pointers: asked for
+ *  (`promptPointersAsked`), with the prompt's context on. */
+export function promptPointersOn(env = process.env) {
+  return promptPointersAsked(env) && promptContextOn(env);
+}
+
+/** The recall's setting as written: LOOM_PROMPT_RECALL, else the
+ *  `prompt_recall` option, trimmed and in lower case; "" when neither is set.
+ *  A blank variable is unset, as for `envSwitch`, and leaves the option in force. */
+function promptRecallValue(env) {
+  const word = (v) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase();
+  return word(env.LOOM_PROMPT_RECALL) || word(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
+}
+
+/** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
+ *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
+ *  value (`unknownRecallValue` names one that is no word of either kind). */
+export function promptRecallMode(env = process.env) {
+  const v = promptRecallValue(env) || "first";
+  if (!promptContextOn(env)) return "off";
+  if (v === "first") return v;
+  return ON_WORDS.has(v) ? "on" : "off";
+}
+
+/** A recall setting that names no mode, "" when it names one or nothing is
+ *  set. `prompt_recall` is free text at install: such a value turns the recall
+ *  off, and the status check prints it, so only its first characters: text
+ *  pasted into the wrong option is not shown whole. */
+export function unknownRecallValue(env = process.env) {
+  const v = promptRecallValue(env);
+  return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
+}
+
 // --- auth + scoping ----------------------------------------------------------
 
 // File-based config for a hosted/remote Loom: ~/.loom/config.json may hold

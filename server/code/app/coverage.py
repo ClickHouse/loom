@@ -420,10 +420,10 @@ async def claim_tests(
     exact_terms = {t for t, tier in terms.items() if tier == cc.EXACT_SCOPED}
     ordered_terms = list(terms.items())
     # The terms' test-tree greps are one statement per claim.
-    map_rows, greps, cov_rows = await asyncio.gather(
+    map_rows, greps, (cov_rows, _) = await asyncio.gather(
         repo.test_map_detail(org, ns, src_paths, limit=cap) if src_paths else _empty_list(),
         _grep_tests_many(repo, org, ns, [(t, cap) for t, _ in ordered_terms]),
-        repo.coverage_rows_for(org, ns, src_paths) if src_paths else _empty_list(),
+        repo.coverage_rows_for(org, ns, src_paths),
     )
     current, historical = await partition_coverage_rows(
         repo,

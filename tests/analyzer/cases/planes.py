@@ -650,6 +650,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_list(ORG, NS, ch=ch)
     await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
+    await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
     await C.lookup_keys_for_ids(ORG, [_UUID], ch=ch, namespace=NS)
@@ -1109,6 +1110,18 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
+async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`memory.proposals` lists or counts, each with and without its prefix and tags: the
+    handlers case fills `count_only`, which leaves the filtered listing undriven."""
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app.proposals_ops import handle_memory_proposals
+
+    filters: dict[str, Any] = {"prefix": "k", "tags": ["billing"]} if c["filters"] else {}
+    await handle_memory_proposals(
+        MemoryProposalsInput(org=ORG, namespace=NS, count_only=c["count_only"], **filters)
+    )
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.store import learnings
@@ -1148,6 +1161,15 @@ def cases() -> list[Case]:
             "server.knowledge.app.conversations",
             _conversation_threads,
             {"fields": (None, ["msg_count"], ["last_role"]), "agent": ("*", AGENT)},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "memory_proposals",
+            "server.memory.app.proposals_ops",
+            _proposals,
+            {"count_only": (False, True), "filters": (False, True)},
             rows=_HANDLER_ROWS,
         )
     )

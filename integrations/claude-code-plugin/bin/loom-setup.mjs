@@ -10,10 +10,13 @@
 //
 // The block names a code tool, so nothing is written for an install in
 // memory mode (the plugin's `mode` option as the last session saved it, else
-// LOOM_MODE) or in a checkout a session found unindexed. No server is called.
-import { applyInstructions, noBlockReason, setupMode } from "../lib/agent-instructions.mjs";
+// LOOM_MODE) or in a checkout a session found unindexed. Its text follows the
+// prompt's code pointers (the `prompt_pack` option as the last session saved
+// it, else LOOM_PROMPT_PACK): a run after it changed replaces the block. The
+// `prompt_context` option does not change the text. No server is called.
+import { applyInstructions, noBlockReason, setupMode, setupPointers } from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
-import { entryIsFixed, installMode } from "../lib/plugin-options.mjs";
+import { entryIsFixed, installMode, installPointers } from "../lib/plugin-options.mjs";
 
 const SAID = {
   written: "wrote the Loom block to",
@@ -34,7 +37,11 @@ if (args.some((a) => a !== "--remove")) {
   process.stdout.write(`loom: ${reason}: nothing written\n`);
 } else {
   try {
-    const { file, action } = applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove });
+    const { file, action } = applyInstructions(root, {
+      client: entryIsFixed() ? "codex" : "claude-code",
+      remove,
+      pointers: setupPointers(process.env, installPointers()),
+    });
     process.stdout.write(`loom: ${SAID[action]} ${file}\n`);
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);

@@ -12,7 +12,7 @@ from typing import Any
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched
 
-# `coverage_rows_for` reads this many paths; a caller with more knows its read was cut.
+# `coverage_rows_for` reads coverage rows for at most this many paths.
 COVERAGE_ROW_PATHS = 50
 
 
@@ -43,13 +43,15 @@ class CoverageMixin(CodeRepoBase):
 
     async def coverage_rows_for(
         self, org: str, ns: str, paths: list[str], *, limit: int = 2000
-    ) -> list[dict[str, Any]]:
-        """The `coverage` test-map rows of the first `COVERAGE_ROW_PATHS` paths, most specific
-        first (the order total): the claim filters them by the subject's span,
-        so it reads them all rather than the flat strongest page."""
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return the most specific coverage rows first and whether a read bound was reached.
+
+        The result can be incomplete when there are more than `COVERAGE_ROW_PATHS` paths
+        or when the query returns `limit` rows.
+        """
         if not paths:
-            return []
-        return await self._ch.query_all(
+            return [], False
+        rows = await self._ch.query_all(
             """
             SELECT src_path, test_path, confidence, evidence
             FROM loom.code_test_map FINAL
@@ -61,6 +63,7 @@ class CoverageMixin(CodeRepoBase):
             """,
             {"org": org, "ns": ns, "paths": paths[:COVERAGE_ROW_PATHS], "limit": limit},
         )
+        return rows, len(paths) > COVERAGE_ROW_PATHS or len(rows) >= limit
 
     async def coverage_files_for(
         self, org: str, ns: str, paths: list[str]

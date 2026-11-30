@@ -29,6 +29,7 @@ import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { readCache, writeCache } from "../lib/repo-scope.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
+import { installPointers } from "../lib/plugin-options.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -363,7 +364,7 @@ const REPOS = {
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
  *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer. */
-async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
+async function fakeLoom({ pack = () => ({}), repos = REPOS, collections = () => ({}) } = {}) {
   const ops = [];
   const packs = [];
   const srv = http.createServer((req, res) => {
@@ -380,8 +381,10 @@ async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
             ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1 }
             : op === "context.pack"
               ? pack(packs.at(-1))
-              : {};
-      res.writeHead(200, { "content-type": "application/json" });
+              : op === "collection.list"
+                ? collections()
+                : {};
+      res.writeHead(op === "collection.list" && body === null ? 403 : 200, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
   });
@@ -501,6 +504,20 @@ test("a session in one mode asks for and hears that plane's parts alone", async 
   assert.deepEqual(option.ops, memory.ops);
 });
 
+test("each session's collections line reflects the server's current access decision", async (t) => {
+  const { home, dir } = checkout(t);
+  let response = { collections: [{ namespace: "col-handbook", role: "viewer" }] };
+  const loom = await fakeLoom({ collections: () => response });
+  t.after(loom.close);
+  const start = () => startSession(loom.url, dir, home, { env: PLUGIN });
+
+  assert.match(await start(), /"collection":"col-handbook"/);
+  response = null;
+  assert.doesNotMatch(await start(), /col-handbook/);
+  response = { collections: [{ namespace: "col-research", role: "viewer" }] };
+  assert.match(await start(), /"collection":"col-research"/);
+});
+
 // The server adds the tag to a save only on a connection the helper's header
 // binds, and the hook cannot see whether the helper sent one. The line is an
 // instruction, so it holds either way.
@@ -547,8 +564,44 @@ test("a checkout without the instruction block hears so once, and the hook write
   const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
   assert.match(
     out,
-    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
   );
+  // The block follows the prompt's code pointers: one written with them off is named
+  // as one to update in a session that has them on, and the reverse.
+  for (const [written, session] of [
+    [false, { LOOM_PROMPT_PACK: "on" }],
+    [true, {}],
+  ]) {
+    const other = checkout(t, "x/y", false);
+    fs.writeFileSync(path.join(other.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
+    const said = await startSession(loom.url, other.dir, other.home, { client: "codex", env: session });
+    assert.match(said, /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./);
+    const same = checkout(t, "x/y", false);
+    fs.writeFileSync(path.join(same.dir, "AGENTS.md"), `${instructionBlock(!written)}\n`);
+    const quiet = await startSession(loom.url, same.dir, same.home, { client: "codex", env: session });
+    assert.doesNotMatch(quiet, /instruction block/);
+  }
+});
+
+test("a session that turns the prompt's context off is not told the pointers block is for the other setting", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  // An install with the pointers on, in a repository that committed their block.
+  const pointers = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
+  for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
+    const { home, dir } = checkout(t, "x/y", false);
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+    const out = await startSession(loom.url, dir, home, { env: { ...pointers, ...silenced } });
+    assert.doesNotMatch(out, /instruction block/);
+    // What the setup and status scripts read is the install's answer, not this session's.
+    assert.equal(installPointers({ tmp: home }), true);
+  }
+  // The same switches with the pointers off do not turn the block into the pointers one.
+  const { home, dir } = checkout(t, "x/y", false);
+  fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+  const out = await startSession(loom.url, dir, home, { env: { ...PLUGIN, LOOM_PROMPT_CONTEXT: "off" } });
+  assert.match(out, /CLAUDE\.md holds a Loom instruction block from [^\n]*`\/loom:loom-setup` updates it\./);
+  assert.equal(installPointers({ tmp: home }), false);
 });
 
 test("a session is not asked to set up a checkout where setup writes no block, or with the line switched off", async (t) => {

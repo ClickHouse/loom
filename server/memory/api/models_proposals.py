@@ -31,6 +31,9 @@ class MemoryProposalsInput(BaseModel):
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
+    # Answer `total`, the exact number of pending proposals that match prefix and tags,
+    # and the namespace's `policy`, with no proposal or graded count read; default off.
+    count_only: bool = False
 
 
 class MemoryProposal(BaseModel):
@@ -61,7 +64,8 @@ class MemoryProposal(BaseModel):
 class MemoryProposalsOutput(BaseModel):
     # The proposals in scope, newest first, with graded counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)
-    # Proposals in scope before `only` and `limit`.
+    # Proposals in scope before `only` and `limit`, up to the scan cap; exact with
+    # `count_only`.
     total: int = 0
     # The namespace's proposal policy: `mode` (manual / auto) and thresholds.
     policy: ProposalPolicy = Field(default_factory=ProposalPolicy)

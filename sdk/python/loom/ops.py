@@ -8533,6 +8533,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
+    proposals: NotRequired[Optional[int]]
     keys: NotRequired[Optional[list[str]]]
 
 
@@ -12092,6 +12093,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     sources: NotRequired[list["KnowledgeSourceEntry"]]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
+    self_service: NotRequired[bool]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -15347,6 +15349,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    count_only: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -15356,6 +15359,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):

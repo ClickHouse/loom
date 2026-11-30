@@ -220,6 +220,8 @@ function baseEnv(box, serverUrl, extra = {}) {
     LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000",
     // A hook's swallowed error then reaches stderr, which every case checks.
     LOOM_HOOK_DEBUG: "on",
+    // The prompt's code pointers are opt-in: on, so their requests are held to the contract.
+    LOOM_PROMPT_PACK: "on",
     ...extra,
   });
   return env;

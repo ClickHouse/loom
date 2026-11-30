@@ -262,12 +262,28 @@ test("reads measured company activity and excludes smoke versions and private fi
   const measurements = {
     day,
     active_accounts: 0,
-    serving_processes: null,
     successful_requests: 13,
     active_installations: 2,
     loom_version: "1.2.3",
     first_seen: "2026-10-01",
     last_seen: "2026-11-07",
+  };
+  const databaseVersions = {
+    clickhouse_versions: [
+      ["", "25.12"],
+      ["cloud", "26.1"],
+    ],
+    postgres_versions: [
+      ["", "16.8"],
+      ["cloud", ""],
+      ["oss", "17.5"],
+    ],
+  };
+  const namesOnly = {
+    ...measurements,
+    day: null,
+    active_accounts: null,
+    ...databaseVersions,
   };
   const activity = { ...period, active_accounts: 0, accounts_days_reported: 1, account_reporting_installations: 2 };
   const rows = {
@@ -287,7 +303,15 @@ test("reads measured company activity and excludes smoke versions and private fi
       { range_days: 90, domains: ["measured.example", "earlier.example"] },
     ],
     domain_accounts: [
-      { range_days: 30, domain: "measured.example", ...measurements, installation_id: "private" },
+      {
+        range_days: 30,
+        domain: "measured.example",
+        ...measurements,
+        ...databaseVersions,
+        serving_processes: 7,
+        installation_id: "private",
+      },
+      { range_days: 30, domain: "names-only.example", ...namesOnly },
       { range_days: 30, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "private.example", ...measurements },
@@ -314,13 +338,13 @@ test("reads measured company activity and excludes smoke versions and private fi
   assert.deepEqual(selfHosted.versions, [versions]);
   assert.deepEqual(selfHosted.activity, [activity]);
   assert.deepEqual(selfHosted.domainAccounts, {
-    30: { "measured.example": measurements },
-    90: { "earlier.example": measurements },
+    30: { "measured.example": { ...measurements, ...databaseVersions }, "names-only.example": namesOnly },
+    90: { "earlier.example": { ...measurements, clickhouse_versions: [], postgres_versions: [] } },
   });
   assert.deepEqual(selfHosted.firstObservation, firstObservation);
   assert.deepEqual(selfHosted.companyTrends, [companyTrend]);
 
-  rows.domain_accounts[0].active_accounts = null;
+  rows.domain_accounts[0].clickhouse_versions = [["custom.example", "26.1"]];
   rows.company_trends[0].period_end = day;
   const malformed = (await read()).selfHosted;
   assert.equal(malformed.domainAccounts, null);

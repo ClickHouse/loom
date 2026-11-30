@@ -1,7 +1,8 @@
-// loom-prompt-pack as the host runs it: on, in an indexed checkout, against a
-// server that answers code.search, it injects the index's pointers — and it
-// never fails silently on its own code (a missing import once made every
-// prompt throw inside runHookMain, which swallows the error).
+// loom-prompt-pack as the host runs it: off unless asked for, and then it sends
+// no request at all; on, in an indexed checkout, against a server that answers
+// code.search, it injects the index's pointers — and it never fails silently
+// on its own code (a missing import once made every prompt throw inside
+// runHookMain, which swallows the error).
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -102,6 +103,120 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
     server.close();
   }
 });
+
+/** A checkout, a temp directory and a server that records every request it
+ *  gets and answers code.search with one definition. `cached` writes the
+ *  checkout's lookup as SessionStart leaves it: an indexed repository. */
+async function listening(t, { cached }) {
+  const dir = checkout();
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-pack-off-")));
+  if (cached) {
+    fs.writeFileSync(
+      cachePathFor(dir, tmp),
+      JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
+    );
+  }
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      seen.push(req.url);
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          abstain: false,
+          retrieval_confidence: 0.8,
+          retrieval_risk: "low",
+          repos: [],
+          results: [{ path: "src/parser.py", start_line: 10, end_line: 14, symbol: "combine", kind: "function" }],
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const ask = (switches) =>
+    run(
+      {
+        session_id: "s",
+        cwd: dir,
+        hook_event_name: "UserPromptSubmit",
+        prompt: "How are nested record prefixes combined before validation?",
+      },
+      hostEnv({
+        PATH: process.env.PATH,
+        HOME: tmp,
+        TMPDIR: tmp,
+        LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+        LOOM_API_KEY: "t",
+        LOOM_HOOK_DEBUG: "on",
+        ...switches,
+      }),
+    );
+  return { seen, ask };
+}
+
+const SILENT = { code: 0, out: "", err: "" };
+/** Every setting that leaves the prompt's code pointers off. */
+const POINTERS_OFF = [
+  ["no option and no variable", {}],
+  ["the option off", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
+  ["the variable off over the option", { LOOM_PROMPT_PACK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }],
+  ["only the pick asked for", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }],
+  [
+    "prompt_context off over the option",
+    { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
+  ],
+  ["LOOM_PROMPT_CONTEXT off over the variable", { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }],
+  [
+    "LOOM_PROMPT_CONTEXT off over both options",
+    {
+      LOOM_PROMPT_CONTEXT: "off",
+      CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true",
+      CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "true",
+    },
+  ],
+];
+
+for (const [name, switches] of POINTERS_OFF) {
+  test(`off, the hook sends no request, in an indexed checkout or one nothing looked up: ${name}`, async (t) => {
+    // An indexed checkout: no search. One with no cached lookup: no repository lookup either.
+    for (const cached of [true, false]) {
+      const { seen, ask } = await listening(t, { cached });
+      assert.deepEqual(await ask(switches), SILENT);
+      assert.deepEqual(seen, [], `cached=${cached}`);
+    }
+  });
+}
+
+/** Every setting that turns the prompt's code pointers on. */
+const POINTERS_ON = [
+  ["the option", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }],
+  ["the variable", { LOOM_PROMPT_PACK: "on" }],
+  ["the variable over the option", { LOOM_PROMPT_PACK: "on", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
+  [
+    "LOOM_PROMPT_CONTEXT on over its option",
+    { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "on", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
+  ],
+];
+
+for (const [name, switches] of POINTERS_ON) {
+  test(`on, the hook searches and sends the pointers, and looks an unknown checkout up: ${name}`, async (t) => {
+    const known = await listening(t, { cached: true });
+    const sent = await known.ask(switches);
+    assert.equal(sent.err, "");
+    assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(known.seen, ["/v1/code.search"]);
+    const unknown = await listening(t, { cached: false });
+    assert.deepEqual(await unknown.ask(switches), SILENT);
+    assert.deepEqual(unknown.seen, ["/v1/code.repos"]);
+  });
+}
 
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/code-query-wire.json", import.meta.url), "utf8"));
 const REPLIES = WIRE.responses;

@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// loom-prompt-pack — UserPromptSubmit. On by default; LOOM_PROMPT_PACK=off turns it off.
+// loom-prompt-pack — UserPromptSubmit. Off by default: LOOM_PROMPT_PACK=on or
+// the install option `prompt_pack` turns it on, and LOOM_PROMPT_CONTEXT=off
+// (the option `prompt_context`) keeps it off. Off, it sends no request, not
+// the repository lookup either.
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
@@ -8,7 +11,7 @@
 // of only tests the prompt did not ask for and source outside a definition
 // (leading comments and imports, module-level code) sends nothing.
 //
-//   LOOM_PROMPT_PACK=off            disable
+//   LOOM_PROMPT_PACK=on             enable
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
 //                                   0.7 by default). A search with no semantic leg
@@ -31,6 +34,7 @@ import {
   gitToplevel,
   planeEnabled,
   postBounded,
+  promptPointersOn,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
@@ -52,7 +56,7 @@ import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
-const ENABLED = planeEnabled("code") && envSwitch("LOOM_PROMPT_PACK", true);
+const ENABLED = planeEnabled("code") && promptPointersOn();
 // The user's prompt waits on this lookup; pointers that arrive later help no one.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
 // Unset, the gate is the index's own low-risk label.

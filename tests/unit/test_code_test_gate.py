@@ -403,6 +403,7 @@ class _Repo:
         self.neighbor_definitions: dict[str, str] = {}
         self.coverage_files: dict[str, dict[str, Any]] = {}
         self.coverage_rows: list[dict[str, Any]] = []
+        self.coverage_limit = 2000
         self.kinds: tuple[str, ...] = ()
 
     async def functions_for_paths(self, org, ns, paths, *, kinds=(), with_revision=False, **_kw):
@@ -442,8 +443,9 @@ class _Repo:
     async def coverage_files_for(self, org, ns, paths):
         return {p: f for p, f in self.coverage_files.items() if p in paths}
 
-    async def coverage_rows_for(self, org, ns, paths, *, limit=2000):
-        return [r for r in self.coverage_rows if r["src_path"] in paths][:limit]
+    async def coverage_rows_for(self, org, ns, paths):
+        rows = [r for r in self.coverage_rows if r["src_path"] in paths][: self.coverage_limit]
+        return rows, len(rows) >= self.coverage_limit
 
     async def get_state(self, org, ns, key):
         return "c" * 40
@@ -757,11 +759,7 @@ async def test_definitions_that_share_a_name_are_touched_and_measured_apart(inte
     assert [u["start_line"] for u in out.untested] == [17]
 
 
-async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(
-    intel, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import server.code.app.symbol.test_links as links
-
+async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(intel) -> None:
     repo = _py_repo()
     repo.coverage_files = {"pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[1, 99]]", "tests": 2}}
     repo.coverage_rows = [
@@ -777,7 +775,7 @@ async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(
     assert out.epistemic == "measured" and out.causes == []
     assert [t["why"] for t in out.tests].count("coverage") == 3
     # the read returned as many rows as it asks for: more may exist
-    monkeypatch.setattr(links, "_COVERAGE_ROWS", 2)
+    repo.coverage_limit = 2
     out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
     assert out.causes == ["truncated"]
     assert [t["why"] for t in out.tests].count("coverage") == 2

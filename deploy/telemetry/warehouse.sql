@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_reports
     schema_version UInt8,
     loom_version LowCardinality(String),
     clickhouse_version LowCardinality(String),
+    clickhouse_hosting LowCardinality(String),
+    postgres_hosting LowCardinality(String),
+    postgres_version LowCardinality(String),
     total_namespaces UInt64,
     requests UInt64,
     successful_requests UInt64,
@@ -44,6 +47,9 @@ TTL received_at + INTERVAL 400 DAY
 SETTINGS non_replicated_deduplication_window = 10000;
 
 ALTER TABLE loom_product_analytics.adoption_reports
+    ADD COLUMN IF NOT EXISTS clickhouse_hosting LowCardinality(String),
+    ADD COLUMN IF NOT EXISTS postgres_hosting LowCardinality(String),
+    ADD COLUMN IF NOT EXISTS postgres_version LowCardinality(String),
     ADD COLUMN IF NOT EXISTS active_accounts Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS serving_processes Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS daily_successful_requests Nullable(UInt64),
@@ -61,12 +67,20 @@ CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_domain_snapshots
     observed_at DateTime('UTC'),
     loom_version LowCardinality(String),
     clickhouse_version LowCardinality(String),
+    clickhouse_hosting LowCardinality(String),
+    postgres_hosting LowCardinality(String),
+    postgres_version LowCardinality(String),
     domain_activity Array(Tuple(domain String, active_accounts UInt64, successful_requests UInt64, serving_processes Nullable(UInt64)))
 )
 ENGINE = ReplacingMergeTree(observed_at)
 ORDER BY (day, installation_id)
 TTL observed_at + INTERVAL 2 DAY
 SETTINGS non_replicated_deduplication_window = 10000;
+
+ALTER TABLE loom_product_analytics.adoption_domain_snapshots
+    ADD COLUMN IF NOT EXISTS clickhouse_hosting LowCardinality(String),
+    ADD COLUMN IF NOT EXISTS postgres_hosting LowCardinality(String),
+    ADD COLUMN IF NOT EXISTS postgres_version LowCardinality(String);
 
 CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_enrollments
 (
@@ -158,7 +172,10 @@ WHERE installation_id NOT IN (
 
 -- Complete-day reports can cover the same requests as earlier half-day reports.
 CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_domain_daily AS
-WITH schema_version = 3 AND window_end = toDateTime(day + 1, 'UTC') AND daily_successful_requests IS NOT NULL AS complete_day
+WITH
+    schema_version = 3 AND window_end = toDateTime(day + 1, 'UTC') AND daily_successful_requests IS NOT NULL AS complete_day,
+    schema_version = 2 OR complete_day AS disclosed,
+    disclosed AND counts.successful_requests > 0 AS has_activity
 SELECT
     installation_id,
     day,
@@ -174,10 +191,16 @@ SELECT
     ) AS disclosed_requests,
     groupBitOrIf(
         toUInt8(multiIf(complete_day, 3, window_start = toDateTime(day, 'UTC'), 1, 2)),
-        schema_version = 2 OR complete_day
+        disclosed
     ) AS disclosed_windows,
-    countIf(schema_version = 2 OR complete_day) > 0 AS disclosure_reports
-FROM loom_product_analytics.loom_external_adoption_windows
+    countIf(disclosed) > 0 AS disclosure_reports,
+    maxIf(window_end, has_activity) AS reported_at,
+    argMaxIf(report.loom_version, window_end, has_activity) AS loom_version,
+    argMaxIf(report.clickhouse_hosting, window_end, has_activity) AS clickhouse_hosting,
+    argMaxIf(report.clickhouse_version, window_end, has_activity) AS clickhouse_version,
+    argMaxIf(report.postgres_hosting, window_end, has_activity) AS postgres_hosting,
+    argMaxIf(report.postgres_version, window_end, has_activity) AS postgres_version
+FROM loom_product_analytics.loom_external_adoption_windows AS report
 LEFT ARRAY JOIN user_domains AS counts
 GROUP BY installation_id, day, domain;
 
@@ -202,6 +225,10 @@ LIMIT 50;
 CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_live_domains AS
 SELECT snapshot.day, snapshot.installation_id,
        if(completed.present = 0, snapshot.loom_version, completed.loom_version) AS loom_version,
+       if(completed.present = 0, snapshot.clickhouse_version, completed.clickhouse_version) AS clickhouse_version,
+       if(completed.present = 0, snapshot.clickhouse_hosting, completed.clickhouse_hosting) AS clickhouse_hosting,
+       if(completed.present = 0, snapshot.postgres_hosting, completed.postgres_hosting) AS postgres_hosting,
+       if(completed.present = 0, snapshot.postgres_version, completed.postgres_version) AS postgres_version,
        if(completed.present = 0, snapshot.observed_at, completed.window_end) AS reported_at,
        arrayMap(item -> CAST((
            item.domain, item.active_accounts,
@@ -212,7 +239,8 @@ SELECT snapshot.day, snapshot.installation_id,
            mapContains(completed.requests, item.domain) AND NOT has(completed.measured, item.domain)
        ), snapshot.domain_activity)) AS domain_activity
 FROM (
-    SELECT day, installation_id, loom_version, observed_at, domain_activity
+    SELECT day, installation_id, loom_version, clickhouse_version, clickhouse_hosting,
+           postgres_hosting, postgres_version, observed_at, domain_activity
     FROM loom_product_analytics.adoption_domain_snapshots FINAL
     WHERE day BETWEEN toDate(now('UTC')) - 1 AND toDate(now('UTC'))
         AND observed_at BETWEEN now('UTC') - INTERVAL 2 HOUR AND now('UTC')
@@ -223,7 +251,8 @@ FROM (
         )
 ) AS snapshot
 LEFT JOIN (
-    SELECT day, installation_id, loom_version, window_end, 1 AS present,
+    SELECT day, installation_id, loom_version, clickhouse_version, clickhouse_hosting,
+           postgres_hosting, postgres_version, window_end, 1 AS present,
            mapFromArrays(arrayMap(item -> item.domain, user_domains),
                          arrayMap(item -> item.successful_requests, user_domains)) AS requests,
            arrayMap(item -> item.domain, domain_activity) AS measured
@@ -234,32 +263,46 @@ LEFT JOIN (
 SETTINGS join_use_nulls = 0;
 
 -- Only reports covered by the public domain-sharing notice supply names.
+CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_disclosed_domain_daily AS
+WITH
+    toDate(now('UTC')) AS today_utc,
+    tuple(report.reported_at, report.completed) AS version_order
+SELECT day, installation_id, domain, max(attributed_requests) AS disclosed_requests,
+       max(report.reported_at) AS reported_at,
+       argMax(report.loom_version, version_order) AS loom_version,
+       argMax(report.clickhouse_hosting, version_order) AS clickhouse_hosting,
+       argMax(report.clickhouse_version, version_order) AS clickhouse_version,
+       argMax(report.postgres_hosting, version_order) AS postgres_hosting,
+       argMax(report.postgres_version, version_order) AS postgres_version
+FROM (
+    SELECT day, installation_id, domain, disclosed_requests AS attributed_requests, 1 AS completed,
+           reported_at, loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version
+    FROM loom_product_analytics.loom_adoption_domain_daily
+    WHERE day <= today_utc AND disclosed_requests > 0
+    UNION ALL
+    SELECT day, installation_id, counts.domain, counts.successful_requests, 0,
+           reported_at, loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version
+    FROM loom_product_analytics.loom_adoption_live_domains
+    ARRAY JOIN domain_activity AS counts
+    WHERE counts.successful_requests > 0
+) AS report
+GROUP BY day, installation_id, domain;
+
 CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_disclosed_domains AS
 WITH toDate(now('UTC')) AS today_utc
 SELECT
     domain,
     sumIf(disclosed_requests, day >= today_utc - 30) AS successful_requests_30d,
     sum(disclosed_requests) AS successful_requests_90d
-FROM (
-    SELECT day, installation_id, domain, max(attributed_requests) AS disclosed_requests
-    FROM (
-        SELECT day, installation_id, domain, disclosed_requests AS attributed_requests
-        FROM loom_product_analytics.loom_adoption_domain_daily
-        WHERE day BETWEEN today_utc - 90 AND today_utc AND disclosed_requests > 0
-        UNION ALL
-        SELECT day, installation_id, counts.domain, counts.successful_requests
-        FROM loom_product_analytics.loom_adoption_live_domains
-        ARRAY JOIN domain_activity AS counts
-    )
-    GROUP BY day, installation_id, domain
-)
+FROM loom_product_analytics.loom_adoption_disclosed_domain_daily
+WHERE day >= today_utc - 90
 GROUP BY domain;
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domains
 SQL SECURITY DEFINER AS
 SELECT domain FROM loom_product_analytics.loom_adoption_disclosed_domains;
 
--- Publish names in activity order. The attributed counts stay in the warehouse.
+-- Publish names in attributed request order.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_directories
 SQL SECURITY DEFINER AS
 SELECT directory.1 AS range_days, directory.2 AS domains
@@ -273,50 +316,66 @@ FROM (
 )
 ARRAY JOIN [(30, domains_30d), (90, domains_90d)] AS directory;
 
--- Publish daily counts from complete reports and the latest snapshots.
+-- Attribute requests even when the completed report omits distinct user and process counts.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
 WITH
     toDate(now('UTC')) AS today_utc,
-    daily.day >= today_utc - range_days AS in_window
+    daily.day >= today_utc - range_days AS in_window,
+    in_window AND daily.active_accounts IS NOT NULL AS measured
 SELECT
     daily.domain AS domain,
     range_days,
-    argMaxIf(daily.active_accounts, daily.day, in_window) AS active_accounts,
-    tupleElement(argMaxIf(tuple(daily.serving_processes), daily.day, in_window), 1) AS serving_processes,
-    maxIf(daily.day, in_window) AS day,
+    argMaxOrNullIf(daily.active_accounts, daily.day, measured) AS active_accounts,
+    tupleElement(argMaxIf(tuple(daily.serving_processes), daily.day, measured), 1) AS serving_processes,
+    maxOrNullIf(daily.day, measured) AS day,
     sumIf(daily.successful_requests, in_window) AS successful_requests,
     uniqExactArrayIf(daily.active_installation_ids, in_window) AS active_installations,
-    argMaxOrNullIf(daily.loom_version, daily.day, in_window) AS loom_version,
+    argMaxOrNullIf(daily.loom_version, daily.day, in_window AND daily.successful_requests > 0) AS loom_version,
+    argMaxIf(daily.clickhouse_versions, daily.day, in_window AND daily.successful_requests > 0) AS clickhouse_versions,
+    argMaxIf(daily.postgres_versions, daily.day, in_window AND daily.successful_requests > 0) AS postgres_versions,
     minOrNullIf(daily.day, daily.successful_requests > 0) AS first_seen,
     maxOrNullIf(daily.day, daily.successful_requests > 0 AND in_window) AS last_seen
 FROM (
     SELECT
-        counts.domain AS domain,
+        domain,
         day,
-        sum(counts.active_accounts) AS active_accounts,
-        sumOrNull(counts.serving_processes) AS serving_processes,
-        sum(counts.successful_requests) AS successful_requests,
-        groupUniqArrayIf(installation_id, counts.successful_requests > 0) AS active_installation_ids,
-        argMaxOrNullIf(loom_version, tuple(reported_at, installation_id), counts.successful_requests > 0) AS loom_version
+        sumOrNull(accounts) AS active_accounts,
+        sumOrNull(processes) AS serving_processes,
+        sum(disclosed_requests) AS successful_requests,
+        groupUniqArrayIf(installation_id, disclosed_requests > 0) AS active_installation_ids,
+        argMaxOrNullIf(loom_version, tuple(reported_at, installation_id), disclosed_requests > 0) AS loom_version,
+        arraySort(groupUniqArrayIf((clickhouse_hosting, clickhouse_version), disclosed_requests > 0))
+            AS clickhouse_versions,
+        arraySort(groupUniqArrayIf((postgres_hosting, postgres_version),
+            disclosed_requests > 0 AND (postgres_hosting != '' OR postgres_version != ''))) AS postgres_versions
     FROM (
-        SELECT day, installation_id, loom_version, window_end AS reported_at,
-               arrayFilter(count -> has(arrayMap(item -> item.domain, user_domains), count.domain),
-                           domain_activity) AS domain_activity
-        FROM loom_product_analytics.loom_external_adoption_windows
-        WHERE schema_version = 3 AND day < today_utc AND window_end = toDateTime(day + 1, 'UTC')
+        SELECT day, installation_id, domain, disclosed_requests,
+               NULL AS accounts, NULL AS processes,
+               reported_at, loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version
+        FROM loom_product_analytics.loom_adoption_disclosed_domain_daily
         UNION ALL
-        SELECT day, installation_id, loom_version, reported_at, domain_activity
-        FROM loom_product_analytics.loom_adoption_live_domains
+        SELECT day, installation_id, counts.domain, 0 AS disclosed_requests,
+               counts.active_accounts, counts.serving_processes, toDateTime(0, 'UTC'),
+               '', '', '', '', ''
+        FROM (
+            SELECT day, installation_id,
+                   arrayFilter(count -> has(arrayMap(item -> item.domain, user_domains), count.domain),
+                               domain_activity) AS domain_activity
+            FROM loom_product_analytics.loom_external_adoption_windows
+            WHERE schema_version = 3 AND day < today_utc AND window_end = toDateTime(day + 1, 'UTC')
+            UNION ALL
+            SELECT day, installation_id, domain_activity
+            FROM loom_product_analytics.loom_adoption_live_domains
+        )
+        ARRAY JOIN domain_activity AS counts
+        WHERE counts.successful_requests > 0
     )
-    ARRAY JOIN domain_activity AS counts
     GROUP BY domain, day
 ) AS daily
-INNER JOIN loom_product_analytics.loom_adoption_disclosed_domains AS disclosed USING (domain)
 ARRAY JOIN [30, 90] AS range_days
-WHERE range_days = 90 OR disclosed.successful_requests_30d > 0
 GROUP BY domain, range_days
-HAVING countIf(in_window) > 0;
+HAVING successful_requests > 0;
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_company_activity
 SQL SECURITY DEFINER AS
@@ -352,6 +411,7 @@ SELECT
     uniqExact(daily.installation_id) AS reporting,
     uniqExactIf(daily.installation_id, daily.successful_requests > 0) AS active,
     sum(daily.successful_requests) AS operations,
+    sum(ifNull(attributed.operations, 0)) AS attributed_operations,
     sum(daily.requests) AS requests,
     sum(daily.server_errors) AS server_errors,
     quantileExactOrNullIf(0.5)(daily.total_namespaces, daily.successful_requests > 0) AS median_total_namespaces,
@@ -372,6 +432,20 @@ SELECT
     sum(daily.output_tokens) AS output_tokens,
     sum(daily.embedding_tokens) AS embedding_tokens
 FROM loom_product_analytics.loom_external_adoption_daily AS daily
+LEFT JOIN (
+    WITH
+        schema_version = 3 AND window_end = toDateTime(day + 1, 'UTC')
+            AND daily_successful_requests IS NOT NULL AS complete_day,
+        arraySum(item -> item.successful_requests, user_domains) AS disclosed_requests
+    SELECT
+        day,
+        installation_id,
+        coalesce(maxOrNullIf(disclosed_requests, complete_day),
+                 sumIf(disclosed_requests, schema_version = 2)) AS operations
+    FROM loom_product_analytics.loom_external_adoption_windows
+    WHERE day BETWEEN today_utc - 730 AND today_utc AND schema_version IN (2, 3)
+    GROUP BY day, installation_id
+) AS attributed USING (day, installation_id)
 ARRAY JOIN [30, 90, 365] AS range_days
 WHERE daily.day >= today_utc - 2 * range_days AND daily.day <= today_utc
 GROUP BY range_days, comparison;

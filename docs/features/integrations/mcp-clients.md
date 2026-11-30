@@ -47,7 +47,8 @@ session has with the server alone and with the plugin:
 | `loom-memory` and `loom-code`                                      | served over MCP, where the client loads served skills | installed with the plugin            |
 | The plugin's other skills (setup, status, session, mentor, others) | no                                                    | yes                                  |
 | Session capture, and facts extracted from it                       | no: a fact is saved when the agent calls a tool       | yes, by hooks                        |
-| Memories and code pointers added to a prompt or before an edit     | no                                                    | yes, by hooks                        |
+| Memories added to a prompt or before an edit                       | no                                                    | yes, by hooks                        |
+| Code pointers added to a prompt                                    | no                                                    | by a hook, where `prompt_pack` is on |
 | A local read redirected to the code index                          | no                                                    | yes, by a hook                       |
 | The checkout's repository bound to the connection                  | only with an `X-Loom-Code-Scope` header you set       | yes, by the plugin's header helper   |
 

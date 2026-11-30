@@ -23,6 +23,7 @@ import {
   loomTokenPath,
   normalizeUrl,
   pluginDefaults,
+  promptPointersAsked,
   readConfigFile,
   writeConfigMerged,
 } from "./loom-client.mjs";
@@ -78,14 +79,19 @@ const PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 
 /** The SessionStart hook saves, for the status and setup scripts, what the
- *  agent's shell does not carry: the install options' URL and mode, and
- *  whether Claude Code ran the hook as its plugin's. A session with neither a
- *  URL nor the plugin removes a stale file. */
+ *  agent's shell does not carry: the install options' URL and mode, whether
+ *  the install asks for the prompt's code pointers (`prompt_pack` alone: a
+ *  session that turns the prompt's context off leaves the answer as it is),
+ *  the `prompt_recall` option as written, and whether Claude Code ran the
+ *  hook as its plugin's. A session with neither a URL nor the plugin removes
+ *  a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   const state = {
     url: normalizeUrl(env.CLAUDE_PLUGIN_OPTION_SERVER_URL),
     plugin: Boolean(env.CLAUDE_PLUGIN_ROOT),
     mode: String(env.CLAUDE_PLUGIN_OPTION_MODE || ""),
+    pointers: promptPointersAsked(env),
+    recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
   };
   if (state.url || state.plugin) writeJsonFile(installStatePath(tmp), state);
   else removeFile(installStatePath(tmp));
@@ -99,6 +105,18 @@ export function ranAsPlugin({ tmp } = {}) {
 /** The saved `mode` option, "" when no session saved one. */
 export function installMode({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).mode || "");
+}
+
+/** Whether the last session's install asked for the prompt's code pointers;
+ *  undefined when no session saved an install. */
+export function installPointers({ tmp } = {}) {
+  const saved = readJsonFile(installStatePath(tmp), {}).pointers;
+  return typeof saved === "boolean" ? saved : undefined;
+}
+
+/** The saved `prompt_recall` option, "" when no session saved one. */
+export function installRecall({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).recall || "");
 }
 
 /** The saved install URL, "" when no session saved one. */

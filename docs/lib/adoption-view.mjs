@@ -121,18 +121,21 @@ function openingActivity(days) {
       return [key, values.length ? values.reduce((total, value) => total + value, 0) : null];
     }),
   );
-  const peakActivity = (key, coverage, installations) => {
-    const reported = days.filter((row) => Number.isFinite(row[key]));
-    const peak = reported.reduce((highest, row) => {
-      if (!highest || row[key] > highest[key] || (row[key] === highest[key] && row.period > highest.period)) return row;
-      return highest;
-    }, null);
-    return { [key]: peak?.[key] ?? null, [coverage]: reported.length, [installations]: peak?.[installations] ?? null };
-  };
+  const reported = days.filter(({ active_accounts }) => Number.isFinite(active_accounts));
+  const peak = reported.reduce((highest, row) => {
+    if (
+      !highest ||
+      row.active_accounts > highest.active_accounts ||
+      (row.active_accounts === highest.active_accounts && row.period > highest.period)
+    )
+      return row;
+    return highest;
+  }, null);
   return {
     ...totals,
-    ...peakActivity("active_accounts", "accounts_days_reported", "account_reporting_installations"),
-    ...peakActivity("serving_processes", "processes_days_reported", "process_reporting_installations"),
+    active_accounts: peak?.active_accounts ?? null,
+    accounts_days_reported: reported.length,
+    account_reporting_installations: peak?.account_reporting_installations ?? null,
     selected_days_reported: days.length,
   };
 }
@@ -162,15 +165,53 @@ export function activityForRange(rows, filters, today) {
 }
 
 /**
- * @param {ReadonlyArray<{grain: string, period: string, active_accounts?: number | null, serving_processes?: number | null}>} rows
- * @param {"active_accounts" | "serving_processes"} key
+ * @param {ReadonlyArray<{grain: string, period: string, active_accounts?: number | null}>} rows
  * @param {string} start
  * @param {string} end
  */
-export function dailyActivityForRange(rows, key, start, end) {
+export function firstDailyAccountReport(rows, start, end) {
   return rows
-    .filter((row) => row.grain === "day" && row.period >= start && row.period < end && Number.isFinite(row[key]))
-    .sort((left, right) => left.period.localeCompare(right.period));
+    .filter(
+      ({ grain, period, active_accounts }) =>
+        grain === "day" && period >= start && period < end && Number.isFinite(active_accounts),
+    )
+    .map(({ period }) => period)
+    .sort()[0];
+}
+
+/**
+ * @param {readonly string[] | null} names
+ * @param {Record<string, {active_accounts: number | null, active_installations: number, successful_requests: number}>} metrics
+ */
+export function domainOverviewStats(names, metrics = {}) {
+  const number = new Intl.NumberFormat("en-US");
+  const rows = (names ?? []).map((domain) => (Object.hasOwn(metrics, domain) ? metrics[domain] : undefined));
+  const counts = [
+    ["Active users", "active_accounts", "Latest measured day for each domain"],
+    ["Active installations", "active_installations", "Counted per domain"],
+    ["Successful requests", "successful_requests", "Includes live activity reported today"],
+  ];
+  return [
+    {
+      label: "Active domains",
+      value: names?.length ?? null,
+      note: names === null ? "Directory unavailable" : "With attributed successful requests",
+    },
+    ...counts.map(([label, key, note]) => {
+      const values = rows.map((row) => row?.[key]).filter(Number.isFinite);
+      if (names === null || (rows.length > 0 && values.length === 0)) {
+        return { label, value: null, note: "Counts unavailable" };
+      }
+      return {
+        label,
+        value: values.reduce((total, value) => total + value, 0),
+        note:
+          values.length === rows.length
+            ? note
+            : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} domains`,
+      };
+    }),
+  ];
 }
 
 export function adoptionGrowthForRange(rows, filters, today) {
@@ -229,8 +270,6 @@ export function adoptionCsv(dataset, activity, lifecycle, oss) {
           "in_progress",
           "active_accounts",
           "account_days_reported",
-          "serving_processes",
-          "process_days_reported",
         ],
         ...activity.map((row) => [
           row.period,
@@ -242,8 +281,6 @@ export function adoptionCsv(dataset, activity, lifecycle, oss) {
           row.current,
           row.active_accounts,
           row.accounts_days_reported,
-          row.serving_processes,
-          row.processes_days_reported,
         ]),
       ];
     case "usage": {

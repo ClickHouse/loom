@@ -4,7 +4,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countConflicts, countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHasAutoResolved } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
@@ -74,11 +74,8 @@ export const MAIN: NavItem[] = RAIL_GROUPS.flatMap((g) => g.items);
 export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "gear", scope: "namespace" };
 export const DOCS_ITEM: NavItem = { id: "help", label: "Documentation", icon: "book" };
 
-// Admin drawer items. Review queue is HIDDEN by default — it's a
-// usually-empty surface (conflicts/learnings only appear on
-// multi-writer namespaces) and a permanent rail entry advertising
-// emptiness is noise. The route stays resolvable for deep links; when there's actually
-// something to review the entry slides in automatically via the badge logic below.
+// Admin drawer items. Review queue is added by `adminItems` for an admin of a memory
+// namespace, so it can be found with nothing pending or after a failed count.
 //
 // Badges are layered on at render time by `adminItems` so the
 // labels can come straight from the const while count / warning
@@ -180,15 +177,15 @@ export function adminItems(
       return { ...item, badge: badges.newAgents, badgeTone: "accent" };
     return item;
   });
-  const open = !!badges?.conflicts;
-  if (!open && !badges?.autoResolved) return items;
-  // Open conflicts warn with their count; recent auto-resolutions alone use the
-  // Auto-resolved tab's icon, no number.
+  if (!isMemoryNamespace(namespace, mine)) return items;
+  const conflicts = badges?.conflicts;
+  // The Review queue counts the review items waiting: open conflicts plus pending proposals.
   const review: NavItem = {
     id: "admin:review_queue",
     label: "Review queue",
-    icon: open ? "warning" : "flash",
-    badge: badges?.conflicts || undefined,
+    // Open conflicts warn; otherwise the entry shows the Auto-resolved tab's icon.
+    icon: conflicts ? "warning" : "flash",
+    badge: (conflicts ?? 0) + (badges?.proposals ?? 0),
   };
   return [review, ...items];
 }
@@ -207,6 +204,10 @@ export function Sidebar() {
   // Lean notification surface: badge admin items that have actionable state right now. The
   // answer is kept in the store, where the phone's More sheet reads it too.
   const badges = useStore((s) => s.adminBadges);
+  // A Review queue decision reads the badges again for the namespace shown now, and drops
+  // an answer still in flight from before it.
+  const decisions = useStore((s) => s.reviewDecisions);
+  const decisionsCounted = useRef(decisions);
   const agentsTick = useRef(0);
 
   const whoami = useStore((s) => s.whoami);
@@ -218,16 +219,17 @@ export function Sidebar() {
   // principal on a jwt-only namespace has no user row, so its list_mine is empty or
   // fails; polling on "unknown" would fire conflicts.list + cost.budget_status every 30 s
   // into AUTH_INSUFFICIENT. Unknown does not poll.
-  const roleHere = roleOnNamespace(whoami, myNamespaces, identity?.namespace ?? "");
-  // The badges count conflicts, budget and agents of the memory plane; a code index or a
-  // tracker namespace has none, so its admin is not polled for them either.
-  const pollsBadges = roleHere === "admin" && isMemoryNamespace(identity?.namespace ?? "", myNamespaces);
+  const namespaceHere = identity?.namespace ?? "";
+  const roleHere = roleOnNamespace(whoami, myNamespaces, namespaceHere);
+  // The badges count conflicts, proposals, budget and agents of the memory plane; a code
+  // index or a tracker namespace has none, so its admin is not polled for them either.
+  const pollsBadges = roleHere === "admin" && isMemoryNamespace(namespaceHere, myNamespaces);
 
-  const visibleAdmin = adminItems(whoami, myNamespaces, identity?.namespace ?? "", badges);
-  const conflicts = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
+  const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
+  const pending = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
 
-  // Fetch conflict count + recent auto-resolutions + budget + agents activity on identity
-  // change and refresh every 60s. All four are fail-quiet — a missing
+  // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
+  // on identity change and refresh every 60s. All four are fail-quiet — a missing
   // backend op just leaves its badge hidden. Only for a known admin of this
   // namespace: otherwise a viewer-only token draws AUTH_INSUFFICIENT 403s on every page
   // load, and a token-only principal through the fail-open gate. Each call also passes
@@ -252,11 +254,16 @@ export function Sidebar() {
       const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
       if (canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
-          // The badge asks for the number, not 100 rows with their values (33 MB per tick
-          // on a large namespace).
-          countConflicts({ org: identity.org, namespace: identity.namespace })
-            .then((n) => {
-              next.conflicts = n;
+          // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
+          // on a large namespace). The same read counts the pending proposals. A decision drops
+          // only its own replica's cache, so the first read after one counts fresh.
+          countReview(
+            { org: identity.org, namespace: identity.namespace },
+            { fresh: decisionsCounted.current !== decisions },
+          )
+            .then((r) => {
+              next.conflicts = r.total ?? 0;
+              next.proposals = r.proposals;
             })
             .catch(() => {
               /* hide */
@@ -310,6 +317,8 @@ export function Sidebar() {
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
       if (cancelled) return;
+      // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
+      if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });
       writeSession(badgeKey, next);
     };
@@ -336,7 +345,7 @@ export function Sidebar() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [identity, pollsBadges, roleHere, whoami, badgeKey]);
+  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions]);
 
   return (
     <aside
@@ -405,11 +414,11 @@ export function Sidebar() {
                 Admin
               </span>
               <span className="flex items-center gap-2">
-                {!!conflicts && !adminOpen && (
+                {!!pending && !adminOpen && (
                   <span>
-                    <span className="sr-only">, {conflicts} open conflicts</span>
+                    <span className="sr-only">, {pending} to review</span>
                     <span aria-hidden="true">
-                      <NavBadge count={conflicts} tone="warn" collapsed={false} />
+                      <NavBadge count={pending} tone={badges?.conflicts ? "warn" : "default"} collapsed={false} />
                     </span>
                   </span>
                 )}

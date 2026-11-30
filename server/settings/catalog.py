@@ -1024,6 +1024,12 @@ class CodeSettings(BaseModel):
     # Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without
     # it the gc waits another interval.
     code_mirror_gc_margin_gb: float = 5.0
+    # Packs a mirror or compiler-tier checkout may hold between gcs before a geometric
+    # repack merges the small ones, under the same room check. Every mirror fetch
+    # writes a pack and a shared checkout's sandboxed job mounts each one it links (a
+    # few thousand overflow its argv); each repack makes every shared checkout run a
+    # full gc, so it stays far above git's own limit of 50.
+    code_mirror_gc_pack_limit: int = 500
     # Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its
     # working tree, not a second copy. An older build's git jobs could write the shared
     # packs: turn it on only once no older replica serves, and off before a rollback.
@@ -2509,6 +2515,9 @@ class KnowledgeSettings(BaseModel):
     # credential, spends embedding calls on every changed document and model calls
     # mining it for decisions.
     knowledge_source_sync_enabled: bool = False
+    # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
+    # is separate: it stays on for each provider whose connect_*_client_id is set.
+    knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
@@ -4476,6 +4485,9 @@ class ObservabilitySettings(BaseModel):
     # Self-hosted adoption reports, including public aggregate activity for contact domains.
     # Set false to stop adoption reporting.
     adoption_telemetry_enabled: bool = True
+    # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+    # Set cloud or oss to classify a custom endpoint.
+    adoption_telemetry_postgres_hosting: Literal["auto", "cloud", "oss"] = "auto"
 
     # Master switch for OTel emission. `init_otel()` also refuses under pytest
     # regardless: server/main.py calls it at import, and a test run must never

@@ -11,8 +11,8 @@ import type { readAdoptionPage } from "../lib/adoption-request.mjs";
 import {
   adoptionGrowthForRange,
   adoptionPaths,
-  dailyActivityForRange,
   daysBefore,
+  firstDailyAccountReport,
   periodOffset,
   thresholds,
   usageMetricGroups,
@@ -20,12 +20,12 @@ import {
 import { repositoryUrl } from "../lib/site-identity.mjs";
 import AdoptionActivity from "./AdoptionActivity.astro";
 import AdoptionDomainDirectory from "./AdoptionDomainDirectory.astro";
+import AdoptionDomainOverview from "./AdoptionDomainOverview.astro";
 import AdoptionDownload from "./AdoptionDownload.astro";
 import AdoptionFilterForm from "./AdoptionFilterForm.astro";
 import AdoptionGrowth from "./AdoptionGrowth.astro";
 import AdoptionLifecycle from "./AdoptionLifecycle.astro";
 import AdoptionMetricPair from "./AdoptionMetricPair.astro";
-import AdoptionOverviewStat from "./AdoptionOverviewStat.astro";
 import AdoptionPicker from "./AdoptionPicker.astro";
 import AdoptionTrend from "./AdoptionTrend.astro";
 import AdoptionState from "./AdoptionState.astro";
@@ -61,40 +61,9 @@ const directoryFallback = ranked == null && requestedDirectoryDays === 30;
 const summary = selfHosted.totals?.find(
   ({ range_days, comparison }) => range_days === days && comparison === "current",
 );
-const accountReports = dailyActivityForRange(selfHosted.activity, "active_accounts", cutoff, today);
-const firstAccounts = accountReports[0];
-const latestAccounts = accountReports.at(-1);
-const latestInstances = dailyActivityForRange(selfHosted.activity, "serving_processes", cutoff, today).at(-1);
-const activeDomains = {
-  id: "adoption-active-domains",
-  label: "Active domains",
-  value: directoryNames?.length,
-  note:
-    directoryNames == null
-      ? "Directory unavailable"
-      : directoryDays === days
-        ? "With successful requests"
-        : `${directoryDays}-day directory`,
-};
-const overview = [
-  activeDomains,
-  {
-    label: "Active users",
-    value: latestAccounts?.active_accounts,
-    note: latestAccounts ? `Reported ${showDay(latestAccounts.period)} UTC` : "User data unavailable",
-  },
-  { label: "Active installations", value: summary?.active, note: "At least one successful request" },
-  {
-    label: "Active instances",
-    value: latestInstances?.serving_processes,
-    note: latestInstances ? `Reported ${showDay(latestInstances.period)} UTC` : "Instance data unavailable",
-  },
-  { label: "Successful requests", value: summary?.operations, note: "Across all Loom features" },
-];
-
+const firstAccountDay = firstDailyAccountReport(selfHosted.activity, cutoff, today);
 const growthMetrics = [
   { value: "installations", label: "Installations" },
-  { value: "instances", label: "Instances" },
   { value: "accounts", label: "Users" },
   { value: "requests", label: "Requests" },
 ] as const;
@@ -205,7 +174,7 @@ const directory = {
 ---
 
 {directoryRefresh ? <>
-  <AdoptionOverviewStat {...activeDomains} value={showCount(activeDomains.value)} />
+  <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} days={directoryDays} />
   <AdoptionDomainDirectory {...directory} />
 </> : (
 <SiteFrame
@@ -217,7 +186,7 @@ const directory = {
     <header class="adoption-intro">
       <Title type="h1" size="xl" family="brand">Loom adoption</Title>
       <Text size="lg" color="muted">{tab === "self-hosted"
-        ? "Follow self-hosted Loom growth and usage across reporting domains."
+        ? "Follow self-hosted Loom usage across reporting installations."
         : "Follow SDK downloads, GitHub activity, and release distribution."}</Text>
     </header>
 
@@ -236,11 +205,8 @@ const directory = {
 
     {tab === "self-hosted" ? <>
       <section aria-label="Self-hosted adoption overview" class="overview">
-        <div class="metrics">
-          {overview.map((stat) => <AdoptionOverviewStat {...stat} value={showCount(stat.value)} />)}
-        </div>
+        <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} days={directoryDays} />
         <div class="coverage">
-          {summary?.last_reported === today && <Text size="sm" color="muted">Totals include completed reporting windows today.</Text>}
           {observation && <Text size="sm" color="muted">Earliest retained report {showDay(observation.day)} UTC · Loom {observation.loom_version} · ClickHouse {observation.clickhouse_version}</Text>}
           <Link size="sm" href="/telemetry">Telemetry definitions</Link>
         </div>
@@ -269,7 +235,7 @@ const directory = {
               view={selectedGrowth}
               rangeStart={cutoff}
               rangeEnd={lastDay}
-              firstAccountReport={firstAccounts && showDay(firstAccounts.period)}
+              firstAccountReport={firstAccountDay && showDay(firstAccountDay)}
             />}
       </section>
 
@@ -290,8 +256,7 @@ const directory = {
             axisStart={cutoff}
             axisEnd={lastDay}
           />
-          <AdoptionActivity rows={events} {grain} view="activity" rangeStart={cutoff} rangeEnd={lastDay}
-            showProcesses={selfHosted.activity.some(({ serving_processes }) => Number.isFinite(serving_processes))} />
+          <AdoptionActivity rows={events} {grain} view="activity" rangeStart={cutoff} rangeEnd={lastDay} />
         </div>
       </section>
 
@@ -466,8 +431,7 @@ const directory = {
   .adoption-controls { padding-block: 0.9rem clamp(1rem, 2.5vw, 1.65rem); }
   .adoption-window { display: grid; gap: 0.2rem; text-align: end; }
   .overview { margin-block-end: clamp(1.35rem, 3vw, 2.25rem); }
-  .metrics, .sdk-metrics, .two-column { display: grid; gap: 0.75rem; }
-  .metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .sdk-metrics, .two-column { display: grid; gap: 0.75rem; }
   .sdk-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .counters, .two-column { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two-column > :only-child { grid-column: 1 / -1; }
@@ -500,14 +464,6 @@ const directory = {
   .sdk-list { display: flex; flex-wrap: wrap; gap: 0 1rem; list-style: none; padding: 0; margin-block: 0.65rem 0; }
   .sdk-list :global(a) { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
   .adoption-cta { margin-block-start: clamp(1.4rem, 3vw, 2.75rem); }
-  @media (max-width: 60rem) {
-    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .metrics > :last-child { grid-column: 1 / -1; }
-  }
   @media (max-width: 43rem) { .two-column, .sdk-metrics { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 38rem) { .adoption-window { text-align: start; } }
-  @media (max-width: 26rem) {
-    .metrics :global(.adoption-stat) { padding: 0.75rem; }
-    .metrics :global(.metric-value > :last-child) { font-size: clamp(1.125rem, 6vw, 1.5rem); }
-  }
 </style>

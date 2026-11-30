@@ -78,7 +78,7 @@ SESSION_MAX_ENTRIES = 8192
 # Caches
 # ---------------------------------------------------------------------------
 
-_cache: dict[tuple[str, str, str], tuple[float, MentorProfile | None]] = {}
+_cache: dict[tuple[str, str, str, int], tuple[float, MentorProfile | None]] = {}
 _sessions: dict[str, dict[str, Any]] = {}
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
 # Profile hint codes already shown to an agent within the profile's TTL: a
@@ -86,7 +86,7 @@ _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
 # agent per hour, not once per session — a bot that opens forty short
 # sessions an hour would otherwise read the same sentence forty times.
 # Per-call rules stay per session; the pack section stays per session.
-# Keyed like `_cache` and evicted with it, so it is bounded the same way.
+# Evicted with the default-window profile.
 _profile_shown: dict[tuple[str, str, str], set[str]] = {}
 
 # Callers the mentor never speaks to: the dashboard and the assistant toolset, which
@@ -123,28 +123,38 @@ def reset_cache() -> None:
     _profile_shown.clear()
 
 
-def _cache_put(key: tuple[str, str, str], expires_at: float, value: MentorProfile | None) -> None:
+def _cache_put(
+    identity: tuple[str, str, str],
+    expires_at: float,
+    value: MentorProfile | None,
+    *,
+    window_seconds: int = WINDOW_SECONDS_DEFAULT,
+) -> None:
+    key = (*identity, window_seconds)
     if key not in _cache and len(_cache) >= CACHE_MAX_ENTRIES:
         oldest = min(_cache, key=lambda k: _cache[k][0])
         _cache.pop(oldest, None)
-        _profile_shown.pop(oldest, None)
+        if oldest[3] == WINDOW_SECONDS_DEFAULT:
+            _profile_shown.pop(oldest[:3], None)
     _cache[key] = (expires_at, value)
+    if window_seconds != WINDOW_SECONDS_DEFAULT:
+        return
     # A fresh profile starts a fresh "already said" set — seeded with the
     # codes the ledger saw this agent shown within the TTL:
     # each uvicorn worker keeps its own set, so a session spread over four
     # workers would read one profile hint four times.
     shown = (value.facts.get("shown_codes") if value is not None else None) or ()
     if shown:
-        _profile_shown[key] = {str(c) for c in shown}
+        _profile_shown[identity] = {str(c) for c in shown}
     else:
-        _profile_shown.pop(key, None)
+        _profile_shown.pop(identity, None)
 
 
 def cached_profile(
     org: str, namespace: str, agent: str, *, clock: Callable[[], float] = time.monotonic
 ) -> MentorProfile | None:
-    """The profile if the cache holds a live one; no read otherwise."""
-    hit = _cache.get((str(org), str(namespace), str(agent)))
+    """The live default-window profile if cached; no read otherwise."""
+    hit = _cache.get((str(org), str(namespace), str(agent), WINDOW_SECONDS_DEFAULT))
     if hit is not None and hit[0] > clock():
         return hit[1]
     return None
@@ -361,16 +371,16 @@ async def mentor_profile(
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
     clock: Callable[[], float] = time.monotonic,
 ) -> MentorProfile | None:
-    """The cached profile of (org, namespace, agent); None when the TTL is 0
+    """The cached profile for this agent and window; None when the TTL is 0
     (the mentor is off), when the read failed, or while a failure is still
     remembered. Never raises."""
     ttl = _ttl()
     if ttl <= 0 or not org or not namespace:
         return None
     agent = str(agent or "-")
-    key = (str(org), str(namespace), agent)
+    identity = (str(org), str(namespace), agent)
     now = clock()
-    hit = _cache.get(key)
+    hit = _cache.get((*identity, window_seconds))
     if hit is not None and hit[0] > now:
         return hit[1]
     try:
@@ -380,7 +390,12 @@ async def mentor_profile(
         profile = None
     # A profile whose repository fact failed (the code registry unread, say) is short-lived.
     whole = profile is not None and not any(s.startswith(f"{REPOS_FACT}:") for s in profile.skipped)
-    _cache_put(key, now + (ttl if whole else min(ttl, FAILURE_TTL_SECONDS)), profile)
+    _cache_put(
+        identity,
+        now + (ttl if whole else min(ttl, FAILURE_TTL_SECONDS)),
+        profile,
+        window_seconds=window_seconds,
+    )
     return profile
 
 
@@ -388,7 +403,13 @@ def warm_profile(org: str, namespace: str, agent: str) -> None:
     """Start the read in the background when nothing is cached; the next
     call or pack reads the result. Never blocks the caller."""
     key = (str(org), str(namespace), str(agent or "-"))
-    if _ttl() <= 0 or not org or not namespace or key in _cache or key in _inflight:
+    if (
+        _ttl() <= 0
+        or not org
+        or not namespace
+        or (*key, WINDOW_SECONDS_DEFAULT) in _cache
+        or key in _inflight
+    ):
         return
     try:
         asyncio.get_running_loop()
