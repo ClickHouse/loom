@@ -269,3 +269,72 @@ def test_append_documents_merges_by_relative_path_with_the_appended_winning():
         "src/main/scala/example/User.scala",
     }
     assert by_path["src/main/java/example/App.java"].occurrences[0].symbol == "replaced"
+
+
+def test_the_cli_merges_an_existing_index_with_a_path_prefix(tmp_path, capsys):
+    """The harness builds one index per pass: each module's scip-java output
+    and each semanticdb tree merges into it, the module's directory prefixed
+    onto every document path (the delta converter then scopes qualified names
+    from the prefixed paths, unprefixed)."""
+    scip_pb = _scip()
+    base = scip_pb.Index()
+    java_doc = base.documents.add()
+    java_doc.relative_path = "src/main/java/example/App.java"
+    (java_doc.occurrences.add()).symbol = "semanticdb maven maven/com.example/demo 1.0 example/App#"
+    module_index = tmp_path / "mod.scip"
+    module_index.write_bytes(base.SerializeToString())
+
+    out = tmp_path / "pass.scip"
+
+    rc = c.main(
+        [
+            "--sourceroot",
+            str(tmp_path),
+            "--out",
+            str(out),
+            "--merge-from",
+            str(module_index),
+            "--prefix",
+            "java-mod",
+        ]
+    )
+    assert rc == 0
+    merged = scip_pb.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == [
+        "java-mod/src/main/java/example/App.java"
+    ]
+    assert merged.documents[0].occurrences[0].symbol.startswith("semanticdb maven")
+
+
+def test_the_cli_prefixes_the_semanticdb_documents_it_produces(tmp_path):
+    pb, scip_pb = _semanticdb(), _scip()
+    sem_dir = tmp_path / "META-INF" / "semanticdb"
+    sem_dir.mkdir(parents=True)
+    wrapper = pb.TextDocuments()
+    wrapper.documents.append(_document(pb))
+    (sem_dir / "User.scala.semanticdb").write_bytes(wrapper.SerializeToString())
+
+    out = tmp_path / "pass.scip"
+    rc = c.main(
+        [
+            "--sourceroot",
+            str(tmp_path),
+            "--semanticdb-dir",
+            str(sem_dir),
+            "--package-name",
+            _PKG,
+            "--package-version",
+            _VER,
+            "--out",
+            str(out),
+            "--prefix",
+            "scala-mod",
+        ]
+    )
+    assert rc == 0
+    index = scip_pb.Index()
+    index.ParseFromString(out.read_bytes())
+    assert [d.relative_path for d in index.documents] == [
+        "scala-mod/src/main/scala/example/User.scala"
+    ]

@@ -241,9 +241,10 @@ spelling, one branch for both:
   else the descriptor's shape; `f().` is a function, `Name#` a class, `x.` a
   field; parameters, type parameters, package chains, locals and JDK
   targets are skipped;
-- the signature is the full symbol string on the row and the edge endpoints
-  alike (symbol ids hash the qualified name with the normalized signature,
-  so an edge whose signature differs from its row's lands on another id);
+- the signature is the descriptor chain on the row and the edge endpoints
+  alike — never the module's coordinate or version, so a pom bump keeps every
+  symbol id and its edges; the two producers' spellings of one chain resolve
+  to one entry, so a Scala reference lands on a Java definition's row;
 - a reference to a function is a `calls` edge from the nearest preceding
   definition (neither JVM producer emits enclosing ranges — scip-clang's
   fallback regime); targets the index defines nowhere (the JDK, another

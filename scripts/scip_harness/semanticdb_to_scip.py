@@ -312,31 +312,54 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sourceroot", required=True, help="the build's root (project_root metadata)")
     p.add_argument(
         "--semanticdb-dir",
-        required=True,
-        help="the .semanticdb tree (target/*/META-INF/semanticdb)",
+        default="",
+        help="the .semanticdb tree (target/*/META-INF/semanticdb) to convert",
     )
-    p.add_argument("--package-name", required=True, help="the maven coordinate groupId:artifactId")
+    p.add_argument(
+        "--merge-from",
+        default="",
+        help="an existing index (a module's scip-java output) whose documents join --out",
+    )
+    p.add_argument(
+        "--prefix",
+        default="",
+        help="the module directory prefixed onto every document path",
+    )
+    p.add_argument("--package-name", default="", help="the maven coordinate groupId:artifactId")
     p.add_argument("--package-version", default="0.0.0")
     p.add_argument("--out", default="index.scip")
-    p.add_argument(
-        "--append-to",
-        default="",
-        help="an existing index (a scip-java one) whose documents the conversion joins",
-    )
     a = p.parse_args(argv)
+    if not a.semanticdb_dir and not a.merge_from:
+        p.error("nothing to do: pass --semanticdb-dir or --merge-from")
 
+    prefix = a.prefix.strip("/") + "/" if a.prefix.strip("/") else ""
     index = scip_pb2.Index()
-    if a.append_to and Path(a.append_to).exists() and Path(a.append_to).stat().st_size:
-        index.ParseFromString(Path(a.append_to).read_bytes())
-    produced = convert_directory(a.sourceroot, a.semanticdb_dir, a.package_name, a.package_version)
-    if not index.documents and not index.metadata.tool_info.name:
-        # nothing to join: the produced index is the whole answer
-        index = produced
+    out_path = Path(a.out)
+    if out_path.exists() and out_path.stat().st_size:
+        index.ParseFromString(out_path.read_bytes())
     else:
+        index.metadata.project_root = str(Path(a.sourceroot).absolute())
+        index.metadata.tool_info.name = TOOL_NAME
+        index.metadata.tool_info.version = TOOL_VERSION
+        index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
+    if a.merge_from:
+        other = scip_pb2.Index()
+        other.ParseFromString(Path(a.merge_from).read_bytes())
+        for doc in other.documents:
+            doc.relative_path = prefix + doc.relative_path
+        append_documents(index, other)
+    if a.semanticdb_dir:
+        produced = convert_directory(
+            a.sourceroot, a.semanticdb_dir, a.package_name, a.package_version
+        )
+        for doc in produced.documents:
+            doc.relative_path = prefix + doc.relative_path
         append_documents(index, produced)
+    if a.semanticdb_dir:
+        index.metadata.tool_info.arguments.append(f"semanticdb-dir={a.semanticdb_dir}")
 
     blob = index.SerializeToString()
-    Path(a.out).write_bytes(blob)
+    out_path.write_bytes(blob)
     n_occ = sum(len(d.occurrences) for d in index.documents)
     n_def = sum(
         1

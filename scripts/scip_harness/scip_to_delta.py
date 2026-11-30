@@ -541,7 +541,11 @@ def _jvm_prepass(data, scip_pb2, path_prefix: str = "") -> dict[str, tuple[str, 
             chain = _parse_jvm_chain(parts[4])
             if chain is None:
                 continue
-            out.setdefault(occ.symbol, (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+            # keyed by chain: either producer's spelling of one symbol lands
+            # on one entry (the first definition wins a cross-module chain
+            # collision — two modules defining the same chain keep their own
+            # rows, only the edge target is ambiguous)
+            out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
     return out
 
 
@@ -604,19 +608,24 @@ def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
 
 def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
     """A maven-scheme symbol through the definition map the prepass built:
-    (qualified name, kind, signature). The signature is the descriptor CHAIN —
-    never the module's maven coordinate or version: symbol ids hash the
+    (qualified name, kind, signature). The map is keyed by descriptor chain,
+    so either producer's spelling of one symbol — scip-java's
+    `semanticdb maven <coordinate> <chain>` or the converter's
+    `scip maven <coordinate> <chain>` — resolves to the same entry, and a
+    Scala reference lands on a Java definition's row. The signature IS the
+    chain — never the module's coordinate or version: symbol ids hash the
     qualified name with the normalized signature, and an id embedding the
-    version would tombstone every unchanged file's row on a pom bump and drop
-    its edges from callers. Rows and edge endpoints both come through here,
-    so the same source holds on both. None for a symbol the index defines
-    nowhere (a JDK target): not an edge target here."""
+    version would tombstone every unchanged file's row on a pom bump and
+    drop its edges from callers. None for a symbol the index defines nowhere
+    (a JDK target): not an edge target here."""
     if _JVM is None:
         return None
-    entry = _JVM.get(symbol)
+    parts = symbol.split(" ", 4)
+    if len(parts) < 5:
+        return None  # a local or a truncated symbol: no chain to resolve
+    entry = _JVM.get(parts[4])
     if entry is None:
         return None
-    parts = symbol.split(" ", 4)
     return entry[0], entry[1], parts[4]
 
 

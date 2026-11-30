@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# JVM compiler-tier pass, one module or many: one scip-java run per `pom.xml`
-# directory (scip-java drives a single module's Maven build — from a
-# multi-module root it builds but writes no index), each converted with
-# `--path-prefix <dir>` so the delta's paths are repository-relative, then
-# uploaded as its own batch (or written to DELTA_OUT_DIR/<dir with / as
-# __>.json; the root module, prefix "", to DELTA_OUT_DIR/.json).
+# JVM compiler-tier pass: one index for the whole checkout, one delta, one
+# batch. Each `pom.xml` directory's scip-java output (scip-java drives a
+# single module's Maven build — from a multi-module root it builds but writes
+# no index) and each module's semanticdb-scalac documents merge into the pass
+# index, the module's directory prefixed onto every document path, so the
+# delta's paths are repository-relative like the parser tier's. The root
+# `mvn install -DskipTests` puts sibling artifacts in the local repository
+# where a module's build resolves them, and emits the .semanticdb files
+# wherever a pom declares the plugin.
 #
-# The Scala route rides the same build: a root `mvn install` emits every
-# module's .semanticdb wherever a pom declares the semanticdb-scalac plugin
-# (and installs sibling artifacts, so a module's scip-java build resolves
-# them), and the converter folds those documents into the module's index.
+# One batch means the watermark advances only when the whole window applied —
+# a partial application cannot strand an un-indexed module behind an advanced
+# watermark — and any producer failure fails the pass before anything uploads
+# (the python tier's model), so the next pass retries the whole window.
 #
-#   upload mode    run_jvm_delta.sh <checkout> <loom_url> [org] [namespace]
-#   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_jvm_delta.sh <checkout> --full <head>
-#                  DELTA_OUT_DIR=/path run_jvm_delta.sh <checkout> <base> <head>
-#                  (per module, only the JVM files the window changed or
-#                  deleted; a module with none is skipped)
+#   upload mode   run_jvm_delta.sh <checkout> <loom_url> [org] [namespace]
+#   DELTA_OUT     DELTA_OUT=/path/delta.json run_jvm_delta.sh <checkout> <base|--full> <head>
+#                 the in-server worker's mode: index, convert, write the JSON
+#                 delta; no upload, no watermark read (the worker owns both).
 #
-# A producer whose build fails is a skip line on stderr ("skip <dir>: mvn
-# failed: …"), never a dead pass — the other producer still delivers what it
-# can. scip-java exiting 0 without an index is the norm for a Scala-only
-# module, not a failure.
+# The build commands (mvn, scip-java) run the repository's own build code:
+# they never see LOOM_API_KEY — the writer credential stays with the
+# uploader. A window with no JVM change uploads one empty delta (the
+# watermark still advances); a module's missing semanticdb payloads (no
+# plugin declared) are a skip line, Java-only indexing.
 #
 # Measured on a public Scala tree (Apache Spark's sql/catalyst module): 431
 # files → 293,714 occurrences convert in ~3 s; a delta of 19,078 symbols and
@@ -29,7 +32,7 @@
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_JAVA (the scip-java command:
 #      a launcher on PATH or the release jar's), MAVEN (mvn), PYTHON (venv
 #      python), MODULES (a newline list of module dirs to run instead of
-#      every pom.xml; e.g. the ones a merge touched).
+#      every pom.xml; the delta still covers the whole window).
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -40,16 +43,14 @@ NO_GC=(-c gc.auto=0 -c maintenance.auto=false)
 CHECKOUT=$(absolute_dir "${1:?checkout path}")
 SCIP_JAVA=${SCIP_JAVA:-scip-java}
 MAVEN=${MAVEN:-mvn}
-unset DELTA_OUT # one delta per module: DELTA_OUT_DIR names where they go
 
-if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
+if [[ -n "${DELTA_OUT:-}" ]]; then
   BASE=${2:?base sha or --full}
   [[ "$BASE" == "--full" ]] && BASE=""
   HEAD_SHA=${3:?head sha}
   LOOM_BASE_URL=""
   ORG=""
   NS=""
-  mkdir -p "$DELTA_OUT_DIR"
 else
   LOOM_BASE_URL=${2:?loom url}
   # Optional: address one configured repo entry (multi-repo). Defaults to the
@@ -63,8 +64,8 @@ else
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD only says where
   # the last pass left it), the entry's bare clone, and who may move the
-  # checkout: another tier's worker whose checkout it is. "-" stands for an empty field so `read` keeps the columns
-  # aligned.
+  # checkout: another tier's worker whose checkout it is. "-" stands for an
+  # empty field so `read` keeps the columns aligned.
   IDENT=$(
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
 import asyncio, os
@@ -85,7 +86,7 @@ async def m():
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
-    if producer in ("go", "typescript", "python") and "jvm" not in extras:
+    if producer in ("go", "typescript", "python", "clang") and "jvm" not in extras:
         owner = producer  # its in-process worker moves this checkout
     elif cfg and not producer and not extras:
         owner = "none"  # nothing names a jvm tier: no producer, no extra, no build-file inference
@@ -133,53 +134,79 @@ command -v "$SCIP_JAVA" >/dev/null || {
   exit 2
 }
 
-# a window's base must be a commit here, or every module's window reads empty
+# a window's base must be a commit here, or the window reads empty
 if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
 fi
 
-# A window with no JVM change at all: every module would skip, and without a
-# batch the watermark never reaches head — each pass would rebuild the root
-# build and walk the modules again. The pass uploads one empty delta (the
-# python tier's mechanism); the worker advances the watermark itself.
+# A window with no JVM change at all: no module would contribute, and without
+# a batch the watermark never reaches head — each pass would rebuild the root
+# build again. The pass uploads one empty delta (the python tier's
+# mechanism); the worker advances the watermark itself.
 if [[ -n "$BASE" ]]; then
   (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml')
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
-    if [[ -n "${DELTA_OUT_DIR:-}" ]]; then exit 0; fi
+    if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
     : >"$WORK/index.scip"
     convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
       --source-root "$CHECKOUT" --producer scip-jvm
     exit 0
   fi
-fi
-
-if [[ -n "${MODULES:-}" ]]; then
-  mapfile -t DIRS <<<"$MODULES"
+  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
 else
-  mapfile -t DIRS < <(cd "$CHECKOUT" && git_paths ls-files -- '**/pom.xml' 'pom.xml' | while IFS= read -r m; do dirname -- "$m"; done | sort -u)
+  echo ">> no scip_commit_jvm watermark — full jvm backfill"
+  CHANGED_ARGS=()
 fi
 
 # The root build: sibling artifacts into the local repository (a module's
 # scip-java build resolves them from there, not from the reactor), and the
 # .semanticdb files wherever a pom declares the plugin. A tree without JVM
-# sources skips it — every module below has nothing to index either.
-if git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | grep -q .; then
-  if ! (cd "$CHECKOUT" && "$MAVEN" -B -ntp install -DskipTests >"$WORK/mvn.log" 2>&1); then
+# sources skips it — no module below has anything to index either.
+# `wc -l` reads the whole list: `grep -q` closes the pipe early, and under
+# pipefail the SIGPIPE would read as "no sources" on a large tree.
+jvm_files=$(git -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
+if ((jvm_files > 0)); then
+  if ! (cd "$CHECKOUT" && env -u LOOM_API_KEY "$MAVEN" -B -ntp install -DskipTests \
+    >"$WORK/mvn.log" 2>&1); then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
   fi
 fi
 
-run_module() {
+# The module list reads BOTH trees: a module deleted with its last source
+# still has its files among the window's deletions, and the pass delta
+# tombstones them through the repo-wide window.
+if [[ -n "${MODULES:-}" ]]; then
+  mapfile -t DIRS <<<"$MODULES"
+else
+  mapfile -t DIRS < <(
+    cd "$CHECKOUT" && {
+      git_paths ls-files -- '**/pom.xml' 'pom.xml'
+      if [[ -n "$BASE" ]]; then
+        git ls-tree -r --name-only "$BASE" | grep -E '(^|/)pom\.xml$' || true
+      fi
+    } | while IFS= read -r m; do dirname -- "$m"; done | sort -u
+  )
+fi
+
+INDEX="$WORK/index.scip"
+FAIL=""
+
+# One module's documents into the pass index. A producer failure fails the
+# pass (nothing uploads; the next pass retries the whole window) — a partial
+# upload would advance the watermark past an un-indexed module.
+build_module() {
   local dir=$1 work prefix
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
   prefix=$dir
   [[ "$dir" == "." ]] && prefix=""
-  # the module's own sources: its subtree minus the subtrees of the modules
+  # The module's OWN sources: its subtree minus the subtrees of the modules
   # nested under it — a reactor's root pom holds none of its modules' files
-  local other excludes=() specs=()
+  # (a root that counted them would build them twice: scip-java at the root
+  # writes no index, and the Scala documents would merge unprefixed).
+  local other excludes=() java_specs scala_specs
   for other in "${DIRS[@]}"; do
     [[ "$other" == "$dir" || "$other" == "." ]] && continue
     if [[ "$dir" == "." || "$other" == "$dir/"* ]]; then
@@ -187,51 +214,47 @@ run_module() {
     fi
   done
   if [[ "$dir" == "." ]]; then
-    specs=('*.java' '*.scala')
+    java_specs=('*.java')
+    scala_specs=('*.scala')
   else
-    specs=("$dir/*.java" "$dir/*.scala")
+    java_specs=("$dir/*.java")
+    scala_specs=("$dir/*.scala")
   fi
-  local n
-  n=$(cd "$CHECKOUT" && git_paths ls-files -- "${specs[@]}" "${excludes[@]}" | wc -l)
-  if ((n < 1)); then
+  local n_java n_scala
+  n_java=$(cd "$CHECKOUT" && git_paths ls-files -- "${java_specs[@]}" "${excludes[@]}" | wc -l)
+  n_scala=$(cd "$CHECKOUT" && git_paths ls-files -- "${scala_specs[@]}" "${excludes[@]}" | wc -l)
+  if ((n_java == 0 && n_scala == 0)); then
     echo "skip $dir (no JVM sources)"
     return 0
   fi
-  local args=(--index "$work/index.scip" --commit "$HEAD_SHA" --producer scip-jvm
-    --path-prefix "$prefix" --source-root "$CHECKOUT")
-  local window=0
-  if [[ "$BASE" == "--full" || -z "$BASE" ]]; then
-    args+=(--full)
-  else
-    window=1
-    # A window — the module's changed and deleted JVM files (and pom) between
-    # BASE and HEAD, so the delta tombstones what the window removed
-    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" \
-      "${prefix:+$prefix/}*.java" "${prefix:+$prefix/}*.scala" "${prefix:+$prefix/}pom.xml")
-    if [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
-      echo "skip $dir (no JVM change in window)"
+  # scip-java drives the module's own Maven build (its clean verify re-runs
+  # the scala compile, so the .semanticdb files are in place after it). It
+  # never sees the writer token. Exiting 0 without an index is a Scala-only
+  # module's norm; a module with Java sources and no index is a failure.
+  if ((n_java > 0)); then
+    if (cd "$CHECKOUT/$dir" && env -u LOOM_API_KEY "$SCIP_JAVA" index --build-tool=Maven \
+      --output "$work/mod.scip" >"$work/scip-java.log" 2>&1) \
+      && [[ -e "$work/mod.scip" ]]; then
+      if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
+        --sourceroot "$CHECKOUT" --out "$INDEX" --merge-from "$work/mod.scip" \
+        --prefix "$prefix" >"$work/merge.log" 2>&1; then
+        echo "fail $dir: index merge failed: $(tail -1 "$work/merge.log")" >&2
+        FAIL=1
+        return 0
+      fi
+    else
+      echo "fail $dir: scip-java failed: $(tail -1 "$work/scip-java.log" 2>&1)" >&2
+      FAIL=1
       return 0
     fi
-    args+=(--base "$BASE" --changed-files "$work/changed.txt" --deleted-files "$work/deleted.txt")
   fi
-  if ((window)) && [[ ! -s "$work/changed.txt" ]]; then
-    : >"$work/index.scip" # only deletions: an empty Index, no producer run
-  else
-    # scip-java drives the module's own Maven build (its clean verify
-    # re-runs the scala compile, so the .semanticdb files are in place
-    # after it). Exiting 0 without writing the index is a Scala-only
-    # module's norm.
-    if ! (cd "$CHECKOUT/$dir" && "$SCIP_JAVA" index --build-tool=Maven \
-      --output "$work/index.scip" >"$work/scip-java.log" 2>&1); then
-      echo "skip $dir: scip-java failed: $(tail -1 "$work/scip-java.log")" >&2
-    fi
-    # The module's maven coordinate: what its Scala symbols carry (the
-    # scip-java ones carry their own, from its run). Plain concatenation —
-    # a backslash-escaped quote inside an f-string is a syntax error on
-    # every Python the harness may run under, and the shell's single-quoted
-    # string cannot carry a single quote.
-    local coord pkg ver
-    coord=$("$PYTHON" -c '
+  # The module's maven coordinate: what its Scala symbols carry (the
+  # scip-java ones carry their own, from its run). Plain concatenation —
+  # a backslash-escaped quote inside an f-string is a syntax error on
+  # every Python the harness may run under, and the shell's single-quoted
+  # string cannot carry a single quote.
+  local coord pkg ver
+  coord=$("$PYTHON" -c '
 import sys, xml.etree.ElementTree as ET
 ns = "{http://maven.apache.org/POM/4.0.0}"
 try:
@@ -243,49 +266,39 @@ try:
 except Exception:  # a malformed pom must not kill the module: the fallback stands
     print("jvm:index", "0.0.0")
 ' "$CHECKOUT/$dir/pom.xml" 2>/dev/null || true)
-    [[ -n "$coord" ]] || coord="jvm:index 0.0.0"
-    read -r pkg ver <<<"$coord"
-    # the Scala documents join the scip-java ones in the module's index
-    # (scip-java emits .java, the converter .scala: a path never both).
-    # The converter runs from the module dir — find's paths are relative
-    # to it, not to the checkout the script cd'd into.
-    local semdir
-    while IFS= read -r semdir; do
-      if ! (cd "$CHECKOUT/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
-        --sourceroot "$CHECKOUT" --semanticdb-dir "$semdir" \
-        --package-name "$pkg" --package-version "$ver" \
-        --out "$work/index.scip" --append-to "$work/index.scip" \
-        >"$work/converter.log" 2>&1); then
-        echo "skip $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
-      fi
-    done < <(cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort)
-    if [[ ! -e "$work/index.scip" ]]; then
-      echo "skip $dir: neither producer wrote an index" >&2
+  [[ -n "$coord" ]] || coord="jvm:index 0.0.0"
+  read -r pkg ver <<<"$coord"
+  # The Scala documents join the module's scip-java ones in the pass index
+  # (scip-java emits .java, the converter .scala: a path never comes from
+  # both). No payloads where no pom declares the plugin: Java-only, a skip
+  # line.
+  local semdir found=0
+  while IFS= read -r semdir; do
+    found=1
+    if ! (cd "$CHECKOUT/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
+      --sourceroot "$CHECKOUT" --semanticdb-dir "$semdir" \
+      --package-name "$pkg" --package-version "$ver" \
+      --out "$INDEX" --prefix "$prefix" \
+      >"$work/converter.log" 2>&1); then
+      echo "fail $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
+      FAIL=1
       return 0
     fi
+  done < <(cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort)
+  if ((n_scala > 0 && found == 0)); then
+    echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
   fi
-  if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
-    out="$DELTA_OUT_DIR/${prefix//\//__}.json"
-  else
-    out=""
-  fi
-  # A module's delivery failure (a converter error, a refused upload, the
-  # apply wait timing out) is that module's skip line — the loop goes on and
-  # the pass exits nonzero at the end, the Go tier's xargs shape. Killing the
-  # loop here would strand the un-started modules: the applied batches
-  # already advanced the watermark to head.
-  if ! DELTA_OUT="$out" convert_delta "${args[@]}" | tail -1; then
-    echo "skip $dir: conversion failed" >&2
-    DELIVERY_FAILED=1
-    return 0
-  fi
-  echo "done $dir"
 }
 
-DELIVERY_FAILED=""
 for dir in "${DIRS[@]}"; do
-  run_module "$dir"
+  build_module "$dir"
 done
-if [[ -n "$DELIVERY_FAILED" ]]; then
+if [[ -n "$FAIL" ]]; then
+  echo "jvm harness: a module's producer failed — nothing uploaded, the window retries" >&2
   exit 1
 fi
+[[ -e "$INDEX" ]] || : >"$INDEX"
+
+# upload mode addresses the entry the watermark was read for (ORG / NS)
+convert_delta --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
+  "${CHANGED_ARGS[@]}" --source-root "$CHECKOUT" --producer scip-jvm

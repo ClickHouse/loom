@@ -1,11 +1,11 @@
 """run_jvm_delta.sh in upload mode indexes the namespace's git_head, not
 wherever its checkout was left: it brings the checkout to git_head (from the
 bare clone when readable, else the checkout's origin), stays quiet when the
-watermark is already there, leaves alone an entry the in-process jvm worker
-owns and a checkout another tier's worker moves, and runs the semanticdb
-converter beside scip-java when the tree has Scala sources. The server-side
-reads are a stub `python` that answers the identity line; git, scip-java and
-mvn run as stubs too."""
+watermark is already there, leaves alone a checkout another tier's worker
+moves, builds one index for the whole pass (the builds never see the writer
+token), and fails the whole pass when a module's producer fails. The
+server-side reads are a stub `python` that answers the identity line; git,
+scip-java and mvn run as stubs too."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ done
 
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
 echo "scip-java $*" >>"$CALLS"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK scip-java" >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
@@ -40,6 +41,7 @@ while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 # behind, as the semanticdb-scalac plugin would.
 _FAKE_MVN = """#!/usr/bin/env bash
 echo "mvn $*" >>"$CALLS"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$CALLS"
 mkdir -p target/classes/META-INF/semanticdb
 : >target/classes/META-INF/semanticdb/example.semanticdb
 """
@@ -48,7 +50,7 @@ mkdir -p target/classes/META-INF/semanticdb
 _POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.example</groupId>
-  <artifactId>mod</artifactId>
+  <artifactId>__ARTIFACT__</artifactId>
   <version>0.1.0</version>
 </project>
 """
@@ -122,6 +124,7 @@ def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.Comple
         "LOOM_API_KEY": "k",
     }
     env.pop("DELTA_OUT", None)  # the ambient one, not the one `extra` carries
+    env.pop("DELTA_OUT_DIR", None)
     env.update(extra)
     default = (str(r["checkout"]), "http://loom", "org", "code-x")
     return subprocess.run(
@@ -144,7 +147,9 @@ def test_a_stale_checkout_is_brought_to_git_head_before_indexing(repos) -> None:
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c2"]
     assert f"--commit {repos['c2']}" in calls
     assert f"--base {repos['c1']}" in calls
-    assert "--path-prefix" in calls  # the module's delta carries repo-relative paths
+    # the module prefix is baked into the pass index at merge time, not at
+    # convert time
+    assert "--prefix" in calls
     assert "changed a.java" in calls
     assert "scip-java index" in calls
 
@@ -189,19 +194,17 @@ def test_scala_sources_run_the_build_and_the_semanticdb_converter(scala_repos) -
     )
     assert "mvn " in calls
     assert "semanticdb_to_scip.py" in calls
-    assert "scip-java index" in calls
+    assert "scip-java index" not in calls
 
 
-def test_delta_out_dir_mode_converts_without_uploading(repos) -> None:
-    out_dir = Path(str(repos["calls"])).parent / "deltas"
-    done = _script(
-        repos, str(repos["checkout"]), "--full", str(repos["c2"]), DELTA_OUT_DIR=str(out_dir)
-    )
+def test_delta_out_mode_converts_without_uploading(repos) -> None:
+    delta = Path(str(repos["calls"])).parent / "delta.json"
+    done = _script(repos, str(repos["checkout"]), "--full", str(repos["c2"]), DELTA_OUT=str(delta))
     done.check_returncode()
     calls = Path(str(repos["calls"])).read_text()
-    # the root module's delta lands in the directory under its own name
-    assert f"--dry-run {out_dir}/.json" in calls
+    assert f"--dry-run {delta}" in calls  # one delta for the whole pass
     assert "--loom-url" not in calls
+    assert "--path-prefix" not in calls  # module prefixes are baked into the index
 
 
 def _ident_snippet() -> str:
@@ -222,7 +225,7 @@ def _ident_snippet() -> str:
         ("typescript", (), "typescript"),
         ("python", (), "python"),
         ("python", ("jvm",), "manual"),
-        ("clang", (), "manual"),
+        ("clang", (), "clang"),
     ],
 )
 def test_the_manual_jvm_pass_goes_where_the_entry_says(
@@ -388,44 +391,39 @@ def test_a_window_without_jvm_changes_writes_no_delta_in_worker_mode(docs_repos)
     checkout = Path(str(r["checkout"]))
     _git(checkout, "fetch", "-q", "origin")
     _git(checkout, "checkout", "-q", "--force", str(r["c2"]))
-    out_dir = Path(str(r["calls"])).parent / "deltas"
-    done = _script(r, str(r["checkout"]), str(r["c1"]), str(r["c2"]), DELTA_OUT_DIR=str(out_dir))
+    delta = Path(str(r["calls"])).parent / "delta.json"
+    done = _script(r, str(r["checkout"]), str(r["c1"]), str(r["c2"]), DELTA_OUT=str(delta))
     done.check_returncode()
-    assert not any(out_dir.glob("*.json"))  # the worker advances the watermark itself
+    assert not delta.exists()  # the worker advances the watermark itself
     calls = Path(str(r["calls"]))
     assert not calls.exists() or calls.read_text() == ""
 
 
-def test_a_module_whose_conversion_fails_does_not_kill_the_pass(tmp_path: Path) -> None:
-    """One module's delivery failure (a converter error, a refused upload) is
-    that module's skip line — the loop goes on, the other modules' deltas are
-    written, and the pass exits nonzero so the caller knows it was partial.
-    Killing the loop instead would strand the un-started modules: the applied
-    batches already advanced the watermark to head."""
-    import subprocess
-
+def test_a_module_whose_producer_fails_fails_the_whole_pass(tmp_path: Path) -> None:
+    """One module's producer failure fails the pass before anything uploads:
+    a partial upload would advance the watermark past the failed module and
+    the next run would see the head as complete. Nothing converts, nothing
+    uploads, the window retries."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
     for mod, src in (("m1", "class A {}\n"), ("m2", "class B {}\n")):
         (work / mod).mkdir()
-        (work / mod / "pom.xml").write_text(_POM.replace("mod", mod))
+        (work / mod / "pom.xml").write_text(_POM.replace("__ARTIFACT__", mod))
         (work / mod / "a.java").write_text(src)
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    failer = _FAKE_PYTHON.replace(
-        'echo "py $(basename "$1") $*" >>"$CALLS"',
-        'if [[ "$*" == *"--path-prefix m2"* ]]; then echo "boom" >&2; exit 1; fi\n'
-        'echo "py $(basename "$1") $*" >>"$CALLS"',
+    failer = _FAKE_SCIP_JAVA.replace(
+        'echo "scip-java $*" >>"$CALLS"',
+        'if [[ "$PWD" == */m2 ]]; then echo "boom" >&2; exit 1; fi\necho "scip-java $*" >>"$CALLS"',
     )
-    for fname, body in (("python", failer), ("scip-java", _FAKE_SCIP_JAVA), ("mvn", _FAKE_MVN)):
+    for fname, body in (("python", _FAKE_PYTHON), ("scip-java", failer), ("mvn", _FAKE_MVN)):
         (bin_dir / fname).write_text(body)
         (bin_dir / fname).chmod(0o755)
-    out_dir = tmp_path / "deltas"
-    out_dir.mkdir()
+    delta = tmp_path / "delta.json"
     done = subprocess.run(
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
@@ -434,13 +432,23 @@ def test_a_module_whose_conversion_fails_does_not_kill_the_pass(tmp_path: Path) 
             "PYTHON": str(bin_dir / "python"),
             "SCIP_JAVA": str(bin_dir / "scip-java"),
             "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT_DIR": str(out_dir),
+            "DELTA_OUT": str(delta),
         },
         capture_output=True,
         text=True,
     )
-    assert done.returncode != 0  # partial, and the caller hears it
-    assert "skip m2: conversion failed" in done.stderr
+    assert done.returncode != 0
+    assert "fail m2: scip-java failed" in done.stderr
+    assert "a module's producer failed" in done.stderr
     calls = (tmp_path / "calls").read_text()
-    assert f"--dry-run {out_dir}/m1.json" in calls  # the healthy module still delivered
-    assert f"--dry-run {out_dir}/m2.json" not in calls
+    assert "scip_to_delta.py" not in calls  # nothing converted or uploaded
+    assert not delta.exists()
+    assert "scip-java index" in calls  # the healthy module still built its part
+
+
+def test_the_build_commands_never_see_the_writer_token(repos) -> None:
+    """mvn and scip-java run the repository's own build code; the writer
+    credential stays with the uploader."""
+    _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    calls = Path(str(repos["calls"])).read_text()
+    assert "TOKEN LEAK" not in calls
