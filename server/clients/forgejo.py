@@ -267,7 +267,12 @@ async def merged_prs_back_to(
     Within one call, the walk reads the page above again after each new page, and goes
     on only when it is unchanged: a PR reopened above moves the first PR of the new page
     onto the page above, and the walk then reads that page again, skipping the PRs it
-    has. A page is read whole, so `max_prs` is checked between pages, and should exceed
+    has. The check compares the page above with its first read, so a PR reopened above
+    it and another closed between the two reads of one step, which put that page back
+    as it was, can still hide the PR at the edge, as can a shift of more than a page
+    between two requests; a finished walk starts over at page 1 on the next run and
+    reads it.
+    A page is read whole, so `max_prs` is checked between pages, and should exceed
     the number of PRs closed in one second, or a resume re-reads the boundary second and
     makes no progress. The deep-history backfill: the API has no merged-date search, and
     close time is merge time for a merged PR. `sort=recentclose` needs Forgejo 12 or
