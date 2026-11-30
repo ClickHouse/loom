@@ -4,6 +4,7 @@ record is checked against before it is written."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from pathlib import Path
@@ -809,7 +810,7 @@ async def test_unreadable_observations_write_no_record(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_the_cause_of_a_record_that_is_refused_is_extracted_and_judged(
+async def test_the_cause_of_a_record_that_is_refused_is_extracted_as_a_fact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py\n- `test_empty_header`"
@@ -820,21 +821,18 @@ async def test_the_cause_of_a_record_that_is_refused_is_extracted_and_judged(
         _WRONG,
         ["code"],
     )
-    # No longer a record, so the verifier is shown it.
-    llm = ScriptedLLM([json.dumps({"verdicts": [{"i": 0, "keep": True, "why": "a cause"}]})])
-
-    async def _no_neighbours(state: pipeline_state.WorkflowState, facts: list[Any]) -> list[Any]:
-        return []
-
+    # No longer a record: a fact like any other of the capture, which no second model
+    # call judges.
+    llm = ScriptedLLM([])
     monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [llm])
-    monkeypatch.setattr(pipeline, "_stored_neighbours", _no_neighbours)
     state = await pipeline._REGISTRY["loom.verify_durable"](state, {})
-    assert [f["value"] for f in state.extracted_facts] == [_WRONG]
-    assert len(llm.calls) == 1 and "crashed request construction" in llm.calls[0].user
+    assert [f["value"] for f in state.extracted_facts] == [_WRONG] and llm.calls == []
 
 
 @pytest.mark.asyncio
-async def test_the_verifier_is_not_shown_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_only_a_trajectory_replay_is_shown_to_the_verifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     verdicts = {"verdicts": [{"i": 0, "keep": False, "why": "reports an edit"}]}
     llm = ScriptedLLM([json.dumps(verdicts)])
 
@@ -843,24 +841,185 @@ async def test_the_verifier_is_not_shown_the_record(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [llm])
     monkeypatch.setattr(pipeline, "_stored_neighbours", _no_neighbours)
-    # A capture that holds the record alone makes no verifier call.
+    # A session capture makes no verifier call, with the record alone or beside a fact.
     state = _capture()
-    state.extracted_facts = [_record()]
-    state = await pipeline._REGISTRY["loom.verify_durable"](state, {})
-    assert state.extracted_facts == [_record()] and llm.calls == []
-    # Beside another fact, only that fact is judged, and the record is kept.
     state.extracted_facts = [_record(), {"key": "k", "value": "Tests were run.", "tags": []}]
     state = await pipeline._REGISTRY["loom.verify_durable"](state, {})
-    assert state.extracted_facts == [_record()] and len(llm.calls) == 1
-    assert "Tests were run." in llm.calls[0].user and "Fixed in" not in llm.calls[0].user
+    assert len(state.extracted_facts) == 2 and llm.calls == []
     # A trajectory replay settles no record: a fact it tags as one is judged like any.
     replay = _capture()
     replay.extra_tags = ["repo:r1"]
     replay.extraction_instructions = TRAJECTORY_EXTRACTION_INSTRUCTIONS
     replay.extracted_facts = [_record()]
-    llm.replies.append(json.dumps(verdicts))
     replay = await pipeline._REGISTRY["loom.verify_durable"](replay, {})
-    assert replay.extracted_facts == [] and "Fixed in" in llm.calls[1].user
+    assert replay.extracted_facts == [] and "Fixed in" in llm.calls[0].user
+
+
+_NAMED = fix_record.Activity(
+    edited=("http/parse.py",),
+    commands=(_RUN,),
+    named=(("http/parse.py", ("parse_header", "Parser")),),
+)
+_ASKED = 'The session was asked: "An empty header value crashes request construction.". '
+_FIXED = f"{_ASKED}Fixed in `parse_header` and `Parser` in http/parse.py."
+_STATED = f"{_FIXED} Tests passed after the change: `{_RUN}`."
+
+
+def test_a_record_is_stated_from_the_definitions_the_client_named() -> None:
+    task = "An empty header value\ncrashes request construction."
+    record = fix_record.written(_NAMED, task, ["repo:r1"], "s")
+    assert record is not None and record["value"] == _STATED
+    assert record["tags"] == ["fix-record", "code"] and record["files"] == ["http/parse.py"]
+    assert record["entities"] == ["parse_header", "parser", "http/parse.py"]
+    assert record["source_message_indices"] == [0]
+    # Keyed like a record the extractor wrote: by its definitions, repository and session.
+    assert record["key"] == fix_record.record_key(_FIXED, ["repo:r1"], "s")
+    assert record["key"] != fix_record.written(_NAMED, task, ["repo:r1"], "s2")["key"]
+    # The code link pass holds the same names back as for any record.
+    assert fix_record.waiting_names(record["tags"], record["value"]) == {"parse_header", "Parser"}
+    # A request is quoted up to its first patch text, and a long one is cut.
+    fenced = fix_record.written(_NAMED, "Apply this:\n```\nreturn ()\n```", ["repo:r1"], "s")
+    assert fenced is not None and fenced["value"].startswith(
+        'The session was asked: "Apply this:".'
+    )
+    patch = fix_record.written(_NAMED, "- return None\n+ return ()", ["repo:r1"], "s")
+    assert patch is not None and patch["value"].startswith("Fixed in `parse_header`")
+    assert patch["source_message_indices"] == []
+    cut = fix_record.written(_NAMED, "word " * 100, ["repo:r1"], "s")
+    assert cut is not None and 'word…". Fixed in' in cut["value"]
+
+
+@pytest.mark.parametrize(
+    "activity",
+    [
+        None,
+        fix_record.Activity(edited=("http/parse.py",), commands=(_RUN,)),
+        # Names and paths a record cannot state between backticks.
+        dataclasses.replace(_NAMED, named=(("http/parse.py", ("a`b", "two words")),)),
+        dataclasses.replace(_NAMED, named=(("http/pa rse.py", ("parse_header",)),)),
+        # Only a file the session created after its last test run.
+        dataclasses.replace(_NAMED, created=("http/parse.py",)),
+    ],
+)
+def test_no_record_is_stated_without_a_definition_a_record_may_name(
+    activity: fix_record.Activity | None,
+) -> None:
+    assert fix_record.written(activity, "task", ["repo:r1"], "s") is None
+
+
+def test_the_definitions_of_a_changed_file_that_is_no_test_are_kept_beside_it() -> None:
+    changed = [
+        fix_record.Change("src/a.py", _AT.replace(second=5), ("Parser",)),
+        fix_record.Change("src/b.py", _AT.replace(second=5)),
+        fix_record.Change("tests/test_a.py", _AT.replace(second=5), ("test_parse",)),
+    ]
+    activity = fix_record.session_activity([_at(_run(_PASS), 6)], changed)
+    assert activity is not None and activity.named == (("src/a.py", ("Parser",)),)
+
+
+async def _captured(
+    monkeypatch: pytest.MonkeyPatch, state: pipeline_state.WorkflowState, replies: list[str]
+) -> tuple[pipeline_state.WorkflowState, ScriptedLLM]:
+    """`state` through the extract step, its session's observations one passing test run
+    seen after the client's changed files were written."""
+    llm = ScriptedLLM(replies, repeat_last=bool(replies))
+
+    async def _steps(state: pipeline_state.WorkflowState) -> list[dict[str, Any]]:
+        return [_at(_run(_PASS), 6)]
+
+    async def _inherit(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(fix_records, "session_steps", _steps)
+    monkeypatch.setattr("server.memory.app.coverage_sweep_gate.resolve", _inherit)
+    monkeypatch.setattr("server.memory.app.extract.extract._extractor_client", lambda **_: llm)
+    return await pipeline._REGISTRY["loom.llm_extract"](state, {}), llm
+
+
+def _named_capture() -> pipeline_state.WorkflowState:
+    state = _capture()
+    at = _AT.replace(second=5).isoformat() + "Z"
+    state.changed_files = [("http/parse.py", at, ("parse_header", "Parser"))]
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_capture_whose_client_named_the_change_makes_no_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state, llm = await _captured(monkeypatch, _named_capture(), [])
+    assert llm.calls == [] and (state.tokens_in, state.tokens_out) == (0, 0)
+    (record,) = state.extracted_facts
+    assert record["value"] == _STATED and record["source_message_indices"] == [0]
+    # The steps that follow keep it, up to the write, and none of them asks a model.
+    monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [llm])
+    for step in (
+        "loom.drop_session_echoes",
+        "loom.drop_activity_narration",
+        "loom.drop_non_durable",
+        "loom.verify_durable",
+        "loom.hash_dedup",
+    ):
+        state = await pipeline._REGISTRY[step](state, {})
+    assert [f["key"] for f in state.extracted_facts] == [record["key"]] and llm.calls == []
+
+
+@pytest.mark.asyncio
+async def test_what_the_user_says_after_the_request_is_read_in_one_call_beside_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _named_capture()
+    state.messages.append({"role": "user", "content": "From now on squash-merge fixes."})
+    # Two entities and no triple: a conversation's fact would be asked for one.
+    fact = {"key": "merge_strategy", "value": "The user squash-merges fixes.", "tags": []}
+    reply = json.dumps({"facts": [{**fact, "entities": ["user", "fixes"]}, _record()]})
+    state, llm = await _captured(monkeypatch, state, [reply])
+    # One call, not asked for a record; the one the reply holds all the same stays as
+    # its cause, and the record is the one stated from the client's names.
+    assert len(llm.calls) == 1 and "FIX RECORD" not in llm.calls[0].system
+    assert [f["value"] for f in state.extracted_facts] == [fact["value"], _WRONG, _STATED]
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_can_turn_the_model_call_of_a_session_capture_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline.settings, "memory_extract_session_captures", False)
+    # With the client's names the record is still written; without them nothing is.
+    state = _named_capture()
+    state.messages.append({"role": "user", "content": "From now on squash-merge fixes."})
+    state, llm = await _captured(monkeypatch, state, [])
+    assert llm.calls == [] and [f["value"] for f in state.extracted_facts] == [_STATED]
+    state, llm = await _captured(monkeypatch, _capture(), [])
+    assert llm.calls == [] and state.extracted_facts == []
+    # No other capture is a session capture: a conversation is still extracted.
+    chat = _capture()
+    chat.extra_tags = []
+    _, llm = await _captured(monkeypatch, chat, [json.dumps({"facts": []})])
+    assert len(llm.calls) >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_long_session_capture_is_read_in_one_call_from_its_latest_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline.settings, "memory_extract_size_segment_chars", 1000)
+    state = _capture()
+    state.messages = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i} " + "x" * 392}
+        for i in range(80)
+    ]
+    cited = {"key": "k", "value": "A fact.", "tags": [], "source_message_indices": [1]}
+    state, llm = await _captured(monkeypatch, state, [json.dumps({"facts": [cited]})])
+    # 80 messages of 400 characters: the last two fit, the two before are prior turns.
+    assert len(llm.calls) == 1 and state.segments == 1
+    read = llm.calls[0].user
+    assert "turn 79 " in read and "turn 78 " in read and "turn 75 " not in read
+    assert read.index("turn 76 ") < read.index("turn 77 ") < read.index("turn 78 ")
+    # A fact cites its turn by its place in the whole capture.
+    assert state.extracted_facts[0]["source_message_indices"] == [79]
+    assert pipeline._session_window_start(state.messages, 0) == 0
+    assert pipeline._session_window_start(state.messages[:1], 10) == 0
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1223,7 +1382,11 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
         session_id="s-1",
         messages=[{"role": "user", "content": "x"}],
         changed_files=[
-            {"path": "src/a.py", "modified_at": "2024-01-01T10:00:05.250Z"},
+            {
+                "path": "src/a.py",
+                "modified_at": "2024-01-01T10:00:05.250Z",
+                "definitions": ["Parser"],
+            },
             {"path": "tests/test_a.py", "modified_at": "2024-01-01T12:00:03+02:00"},
         ],
     )
@@ -1233,13 +1396,13 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
     assert again.changed_files == sent.changed_files
     pins = _extract_request_pins(again)
     assert pins["changed_files"] == [
-        ("src/a.py", "2024-01-01T10:00:05.250Z"),
-        ("tests/test_a.py", "2024-01-01T12:00:03+02:00"),
+        ("src/a.py", "2024-01-01T10:00:05.250Z", ("Parser",)),
+        ("tests/test_a.py", "2024-01-01T12:00:03+02:00", ()),
     ]
     state = _capture("s-1")
     state.changed_files = pins["changed_files"]
     assert fix_records._changed(state) == [
-        fix_record.Change("src/a.py", datetime(2024, 1, 1, 10, 0, 5, 250000)),
+        fix_record.Change("src/a.py", datetime(2024, 1, 1, 10, 0, 5, 250000), ("Parser",)),
         fix_record.Change("tests/test_a.py", datetime(2024, 1, 1, 10, 0, 3)),
     ]
 
@@ -1248,7 +1411,7 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
 
     monkeypatch.setattr(fix_records, "session_steps", _steps)
     assert await fix_records.activity_of(state) == fix_record.Activity(
-        edited=("src/a.py",), commands=(_RUN,)
+        edited=("src/a.py",), commands=(_RUN,), named=(("src/a.py", ("Parser",)),)
     )
     # A capture that reports none is read by its edit tool's calls, and one whose time
     # cannot be read writes no record.
@@ -1256,5 +1419,5 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
         org="o", namespace="n", agent="a", messages=[{"role": "user", "content": "x"}]
     )
     assert _extract_request_pins(unsent)["changed_files"] is None
-    state.changed_files = [("src/a.py", "yesterday")]
+    state.changed_files = [("src/a.py", "yesterday", ())]
     assert await fix_records.activity_of(state) is None

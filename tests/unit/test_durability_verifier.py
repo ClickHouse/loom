@@ -241,8 +241,17 @@ def test_the_prompt_names_the_fail_safes_and_the_three_tasks() -> None:
 
 
 def _state(tags: list[str], values: list[str]) -> pipeline_state.WorkflowState:
+    """A capture with `values` as its facts: a trajectory replay when `tags` say it
+    comes from the observe plane, which is the capture the step judges."""
+    replay = "from_observation" in tags
     st = pipeline_state.WorkflowState(
-        org="o", namespace="n", agent="a", session_id="s", messages=[], extra_tags=tags
+        org="o",
+        namespace="n",
+        agent="a",
+        session_id="s",
+        messages=[],
+        extra_tags=tags,
+        extraction_instructions=TRAJECTORY_EXTRACTION_INSTRUCTIONS if replay else "",
     )
     st.extracted_facts = _facts(*values)
     return st
@@ -259,14 +268,17 @@ def test_the_step_runs_after_the_rules_and_before_the_write() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_step_judges_coding_captures_only(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_step_judges_trajectory_replays_only(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _Scripted(_answer(drop=[0], n=2))
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
-    st = await mp._REGISTRY["loom.verify_durable"](_state(["source:claude-code"], ["x", "y"]), {})
+    st = await mp._REGISTRY["loom.verify_durable"](_state(["from_observation"], ["x", "y"]), {})
     assert [f["key"] for f in st.extracted_facts] == ["k1"] and st.skipped_unverified == 1
     assert not any(k.startswith("_") for f in st.extracted_facts for k in f)
     st = await mp._REGISTRY["loom.verify_durable"](_state([], ["x", "y"]), {})
     assert len(st.extracted_facts) == 2 and len(client.calls) == 1  # a personal chat: no call
+    # A plugin's session capture spends its one model call on the extraction.
+    st = await mp._REGISTRY["loom.verify_durable"](_state(["source:claude-code"], ["x", "y"]), {})
+    assert len(st.extracted_facts) == 2 and len(client.calls) == 1
 
 
 def test_the_captures_repository_is_its_repo_tags_or_else_its_project_tags() -> None:
@@ -359,7 +371,7 @@ async def test_a_fact_an_earlier_session_stored_is_not_written_again(
     client = _Scripted({**_answer(n=3), "stored": [{"i": 0, "s": 0}, {"i": 2, "s": 0}]})
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
     st = await mp._REGISTRY["loom.verify_durable"](
-        _state(["source:claude-code", "project:p", "repo:r1"], _RESTATED), {}
+        _state(["from_observation", "project:p", "repo:r1"], _RESTATED), {}
     )
     assert [f["key"] for f in st.extracted_facts] == ["k1"] and st.skipped_unverified == 2
     assert not any(k.startswith("_") for f in st.extracted_facts for k in f)
@@ -388,7 +400,7 @@ async def test_a_restatement_stays_while_an_earlier_kept_fact_has_its_key(
     async def written(listed: int) -> list[str]:
         client = _Scripted({**_answer(n=2), "stored": [{"i": listed, "s": 0}]})
         monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
-        st = _state(["source:claude-code", "repo:r1"], changed)
+        st = _state(["from_observation", "repo:r1"], changed)
         for f in st.extracted_facts:
             f["key"] = "editor"
         st = await mp._REGISTRY["loom.verify_durable"](st, {})
@@ -425,7 +437,7 @@ async def test_a_key_whose_newest_row_is_not_an_endless_served_row_of_the_reposi
     client = _Scripted({**_answer(n=3), "stored": [{"i": 0, "s": 0}]})
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
     st = await mp._REGISTRY["loom.verify_durable"](
-        _state(["source:claude-code", "repo:r1"], _RESTATED), {}
+        _state(["from_observation", "repo:r1"], _RESTATED), {}
     )
     assert len(st.extracted_facts) == 3 and world.searches and not world.events
     assert "<<memory" not in client.calls[0]
@@ -447,7 +459,7 @@ async def test_a_fact_with_its_own_validity_is_compared_with_no_stored_memory(
     # The row is read and shown for fact 1; the answer lists fact 0, which read none.
     client = _Scripted({**_answer(n=2), "stored": [{"i": 0, "s": 0}]})
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
-    st = _state(["source:claude-code", "repo:r1"], _RESTATED[:2])
+    st = _state(["from_observation", "repo:r1"], _RESTATED[:2])
     st.extracted_facts[0].update(validity)
     st = await mp._REGISTRY["loom.verify_durable"](st, {})
     assert world.batches == [_RESTATED[1:2]] and len(world.searches) == 1
@@ -463,7 +475,7 @@ async def test_an_append_only_or_unread_policy_keeps_every_restatement(
     world = _StoredWorld(monkeypatch, [_row("m1", "The list now has an entry.", [])], policy=policy)
     client = _Scripted({**_answer(n=3), "stored": [{"i": 0, "s": 0}]})
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
-    st = await mp._REGISTRY["loom.verify_durable"](_state(["source:claude-code"], _RESTATED), {})
+    st = await mp._REGISTRY["loom.verify_durable"](_state(["from_observation"], _RESTATED), {})
     assert len(st.extracted_facts) == 3
     assert not world.batches and not world.searches and not world.events
     assert "<<memory" not in client.calls[0]
@@ -476,7 +488,7 @@ async def test_a_failed_stored_memory_read_keeps_every_fact(
     world = _StoredWorld(monkeypatch, RuntimeError("store down"))
     client = _Scripted({**_answer(n=3), "stored": [{"i": 0, "s": 0}]})
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [client])
-    st = await mp._REGISTRY["loom.verify_durable"](_state(["source:claude-code"], _RESTATED), {})
+    st = await mp._REGISTRY["loom.verify_durable"](_state(["from_observation"], _RESTATED), {})
     assert len(st.extracted_facts) == 3 and world.searches and not world.events
     assert "<<memory" not in client.calls[0]
 

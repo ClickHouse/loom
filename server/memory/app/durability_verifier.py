@@ -1,4 +1,4 @@
-"""A last look at a coding capture before it is stored.
+"""A last look at a trajectory replay before it is stored.
 
 The rules in `durable_facts` catch the shapes a session's junk takes by
 construction: a status line, a tool's answer restated, a housekeeping step.
@@ -32,9 +32,6 @@ from server.memory.domain.extraction_prompts import (
     DURABILITY_VERIFIER_PROMPT_VERSION as VERIFIER_PROMPT_VERSION,
 )
 from server.memory.domain.extraction_prompts import (
-    DURABILITY_VERIFIER_SESSION_PROMPT as VERIFIER_SESSION_PROMPT,
-)
-from server.memory.domain.extraction_prompts import (
     DURABILITY_VERIFIER_SYSTEM_PROMPT as VERIFIER_SYSTEM_PROMPT,
 )
 from server.memory.domain.prompt_fence import FENCE_NOTE, fence, new_nonce
@@ -43,7 +40,6 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 __all__ = [
     "VERIFIER_PROMPT_VERSION",
-    "VERIFIER_SESSION_PROMPT",
     "VERIFIER_SYSTEM_PROMPT",
     "decide",
     "parse_verdicts",
@@ -282,19 +278,17 @@ async def verify(
     *,
     timeout_s: float = 45.0,
     context: CaptureContext | None = None,
-    session_capture: bool = False,
     stored: list[list[tuple[str, str]]] | None = None,
 ) -> VerifyResult:
     """Judge `facts` with every client in `clients` (the first is primary).
     A dropped fact carries `_verify` (the reason) and, when folded,
-    `_duplicate_of` (the key of the fact that carries its claim). A plugin's
-    `session_capture` is also judged by the codebase rules. `stored` holds,
+    `_duplicate_of` (the key of the fact that carries its claim). `stored` holds,
     for each fact, the `(memory id, text)` of the stored memories nearest it; a fact
     the primary lists against one of them is dropped with `_stored`, that memory's id,
     unless an earlier kept fact has its key."""
     if len(facts) < 1 or not clients:
         return VerifyResult(kept=list(facts), dropped=[])
-    system = VERIFIER_SESSION_PROMPT if session_capture else VERIFIER_SYSTEM_PROMPT
+    system = VERIFIER_SYSTEM_PROMPT
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     t_in = t_out = 0

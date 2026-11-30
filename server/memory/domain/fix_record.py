@@ -13,7 +13,10 @@ changed in the checkout when the session ended, each with the time it was last w
 whatever wrote them; a client that reports none is read by its edit tool's calls, without
 the ones on a file it created once its last test run was over (`_edits`). A test
 run is a command that names a runner, or one that does more than show text and whose
-output closes with a runner's summary. The extractor is then asked for one fact that
+output closes with a runner's summary. A client that reads the checkout also names the
+definitions the change is in, beside each changed file: `written` then states the record
+from them, the session's first request and the commands that passed, and no model is
+asked. For a client that names none, the extractor is asked for one fact that
 states the cause and names the changed definitions beside their files, which is what the
 code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
 keys it by its session and the definitions it names and ends it with the commands that
@@ -47,6 +50,15 @@ _SLUG_CHARS = 44
 # the test commands a record carries, the latest ones, and how much of each
 _MAX_COMMANDS = 3  # not a setting: a record's stored text is built from it
 _COMMAND_CHARS = 240
+# What a record written without a model quotes of the session's first request, and the
+# files and definitions it names.
+_TASK_CHARS = 300  # not a setting: a record's stored text is built from it
+_MAX_PLACES = 6
+_MAX_NAMES = 4
+# A definition's name and a path as a record can state them: a name the code link pass
+# reads between backticks, a path with no character that ends one.
+_NAME = re.compile(r"[A-Za-z_$][\w$.]{0,119}")
+_PATH = re.compile(r"[\w@+.-]+(?:/[\w@+.-]+)*")
 
 # One string of a JSON array, and the comma before it.
 _ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
@@ -142,6 +154,8 @@ class Change:
     path: str
     # when it was last written, naive UTC
     at: datetime
+    # the definitions its changed lines are in, as the client read them from the diff
+    definitions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -155,6 +169,8 @@ class Activity:
     commands: tuple[str, ...]
     # the files it created after its last test run, which no run loaded
     created: tuple[str, ...] = ()
+    # the edited files whose changed definitions the client named, each with them
+    named: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _unescaped(text: str) -> str:
@@ -353,10 +369,12 @@ def session_activity(
     by a file the test run itself wrote (`.coverage`, a report). Which tool wrote
     a file does not matter, and neither does an edit that left no file changed (a test
     file put back as it was). A run seen in the second of the last write counts as
-    after it. Without `changed` (None: the client reported nothing) the session's
-    changes are its edit tool's calls, but for the ones on a file it created after its
-    last test run (`_edits`), and its runs the ones after the last of them."""
+    after it. The definitions the client named in an edited file are kept beside it
+    (`Activity.named`). Without `changed` (None: the client reported nothing) the
+    session's changes are its edit tool's calls, but for the ones on a file it created
+    after its last test run (`_edits`), and its runs the ones after the last of them."""
     created: dict[str, None] = {}
+    named: dict[str, tuple[str, ...]] = {}
     if changed is None:
         tested = [_test_run(step) for step in steps]
         ran = max((i for i, run in enumerate(tested) if run), default=-1)
@@ -364,6 +382,7 @@ def session_activity(
         runs = [run for run in tested[last_edit + 1 :] if run]
     else:
         edited = dict.fromkeys(c.path for c in changed if not is_test_path(c.path))
+        named = {c.path: c.definitions for c in changed if c.path in edited and c.definitions}
         last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
         after = [step for step in steps if (at := step.get("at")) and at >= last]
         runs = [run for step in after if (run := _test_run(step))]
@@ -372,7 +391,8 @@ def session_activity(
     passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok and command)
     if not passed:
         return None
-    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
+    commands = tuple(passed)[-_MAX_COMMANDS:]
+    return Activity(tuple(edited), commands, tuple(created), tuple(named.items()))
 
 
 def is_fix_record(fact: Mapping[str, Any]) -> bool:
@@ -471,7 +491,6 @@ def settle(
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     chosen = False
-    ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in activity.commands) if activity else ""
     for fact in reversed(facts):
         if not is_fix_record(fact):
             kept.append(dict(fact))
@@ -485,13 +504,68 @@ def settle(
                 kept.append(cause)
             continue
         chosen = True
-        ending = "" if value.endswith((".", "!", "?")) else "."
         kept.append(
             {
                 **fact,
                 "key": record_key(value, repository, session),
-                "value": f"{value}{ending} Tests passed after the change: {ran}.",
+                "value": _closed(value, activity),
                 "files": files,
             }
         )
     return kept[::-1], dropped[::-1]
+
+
+def _closed(value: str, activity: Activity | None) -> str:
+    """`value` as a record ends: with the test commands that passed."""
+    commands = activity.commands if activity else ()
+    ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in commands)
+    ending = "" if value.endswith((".", "!", "?")) else "."
+    return f"{value}{ending} Tests passed after the change: {ran}."
+
+
+def _places(activity: Activity) -> list[tuple[str, list[str]]]:
+    """The edited files of `activity` whose definitions the client named, each with the
+    names a record can state (`_NAME`), at most `_MAX_PLACES` files and `_MAX_NAMES`
+    names of each. A path a record cannot state (`_PATH`) is left out with its names."""
+    places: list[tuple[str, list[str]]] = []
+    for path, names in activity.named:
+        stated = [n for n in dict.fromkeys(names) if _NAME.fullmatch(n)][:_MAX_NAMES]
+        if stated and _PATH.fullmatch(path) and len(places) < _MAX_PLACES:
+            places.append((path, stated))
+    return places
+
+
+def written(
+    activity: Activity | None,
+    task: str = "",
+    repository: Sequence[str] = (),
+    session: str = "",
+) -> dict[str, Any] | None:
+    """The record of a session whose client named the definitions its change is in,
+    stated without a model: the session's first request (`task`: what it says before
+    any patch text, on one line, its first `_TASK_CHARS` characters), "Fixed in"
+    with those definitions beside their files, and the test commands that passed. Its
+    files are the ones it names after "Fixed in", and it cites the first message when
+    it quotes the request. None when `activity` names no definition, and when the
+    record fails a check a model's record is held to (`_refused`)."""
+    places = _places(activity) if activity else []
+    if not activity or not places:
+        return None
+    patch = _PATCH_TEXT.search(task)
+    asked = " ".join((task[: patch.start()] if patch else task).split())
+    cut = "…" if len(asked) > _TASK_CHARS else ""
+    quoted = asked[:_TASK_CHARS].rstrip().replace('"', "'") + cut
+    lead = f'The session was asked: "{quoted}". ' if asked else ""
+    stated = [" and ".join(f"`{n}`" for n in names) + f" in {path}" for path, names in places]
+    value = f"{lead}Fixed in {', '.join(stated)}."
+    files = [path for path, _ in places]
+    if _refused(value, files, activity):
+        return None
+    return {
+        "key": record_key(value, repository, session),
+        "value": _closed(value, activity),
+        "tags": [FIX_RECORD_TAG, "code"],
+        "entities": [e.lower() for path, names in places for e in (*names, path)][:6],
+        "files": files,
+        "source_message_indices": [0] if lead else [],
+    }

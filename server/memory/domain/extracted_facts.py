@@ -135,11 +135,21 @@ def _merge_extractions(parts: list[tuple[int, Any]]) -> Any:
     """Combine per-segment extractions into one: facts concatenated in
     segment order with source_message_indices shifted back to whole-
     conversation indices and a `segment:<k>` tag, token counts and drop
-    counters summed. Provider/model come from the first part."""
+    counters summed. Provider/model come from the first part. A single part is the
+    whole extraction, untagged: read from the first message it is returned as it is,
+    and read from a later one (a session capture's latest turns) only its indices are
+    shifted."""
     from dataclasses import replace
 
     if len(parts) == 1:
-        return parts[0][1]
+        offset, only = parts[0]
+        if not offset:
+            return only
+        shifted = [
+            replace(f, source_message_indices=[int(i) + offset for i in f.source_message_indices])
+            for f in only.facts
+        ]
+        return replace(only, facts=shifted)
     parts = sorted(parts, key=lambda p: p[0])
     facts: list[Any] = []
     tin = tout = tcached = dparse = djudge = 0

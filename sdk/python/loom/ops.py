@@ -16367,6 +16367,7 @@ class Message(TypedDict, total=False):
 class ChangedFile(TypedDict, total=False):
     path: Required[str]
     modified_at: Required[str]
+    definitions: NotRequired[list[str]]
 
 
 class MemorySetFromMessagesBody(TypedDict, total=False):

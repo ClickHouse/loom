@@ -45,7 +45,9 @@ const ASK_FIELDS = new Set([
  *  user prompts (string content, or an array when an image was pasted — it
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
- *  turns start with "<"), assistant text blocks joined. Sidechains skipped. */
+ *  turns start with "<"), assistant text blocks joined. Sidechains skipped, and
+ *  the rows the client wrote itself (`isMeta`: a hook's feedback), which are
+ *  not something the user said. */
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -62,6 +64,57 @@ import {
 import { sessionRunId } from "./run-hook.mjs";
 
 const MAX_CHANGED_FILES = 50; // a session that changed more reports none
+const MAX_DEFINITIONS = 8; // per changed file
+const MAX_DEFINITION_CHARS = 120;
+// A line that opens a definition, and its name: the keyword after any modifiers, a
+// Go receiver, the name, then what a definition goes on with: nothing, a bracket,
+// `:`, `=` or a word such as `extends` (`class Request:`, `export async function
+// load(`, `func (s *Server) Handle(`, `pub(crate) fn parse(`, `type Row struct {`).
+// A line without such a keyword names none (an import list, an assignment, a C
+// function), and neither does a sentence that starts with one ("class of 2020").
+const DEFINITION_RE =
+  /^\s*(?:(?:export|default|public|private|protected|internal|static|final|abstract|async|unsafe|const|inline|virtual|override|open|sealed|partial|data|pub(?:\([^)]*\))?)\s+)*(?:class|def|function\*?|func|fun|fn|interface|struct|trait|impl|enum|module|object|type|namespace)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_$][\w$]*)\s*(?:$|[(:{<=[]|(?:extends|implements|where|for|struct|interface)\b)/;
+
+/** The definitions a unified diff shows changed, by path as the diff names it
+ *  (`+++ b/<path>`): for each hunk the definition git prints after its second
+ *  `@@` (the nearest line above the change that opens one), and each definition
+ *  line among the hunk's own added and removed lines. A hunk whose first changed
+ *  line opens a definition is not inside the one above it, so that one is left
+ *  out. Names only, at most MAX_DEFINITIONS per file. Exported for tests. */
+export function changedDefinitions(diff) {
+  const out = {};
+  let names = null;
+  let header = true; // between `diff --git` and the file's first hunk
+  let pending = "";
+  const add = (line) => {
+    const found = DEFINITION_RE.exec(line);
+    if (found && names && names.size < MAX_DEFINITIONS) names.add(found[1].slice(0, MAX_DEFINITION_CHARS));
+    return Boolean(found);
+  };
+  for (const line of String(diff || "").split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      header = true;
+      names = null;
+      continue;
+    }
+    if (header) {
+      // The file as it is now. A deleted one (`+++ /dev/null`) and a path git
+      // quotes name nothing.
+      if (line.startsWith("+++ b/")) names = out[line.slice(6)] ??= new Set();
+      if (!line.startsWith("@@ ")) continue;
+      header = false;
+    }
+    const hunk = /^@@ [^@]*@@ ?(.*)$/.exec(line);
+    if (hunk) {
+      pending = hunk[1];
+    } else if (/^[+-]/.test(line)) {
+      // The first changed line of the hunk settles whether the one above holds it.
+      if (!add(line.slice(1)) && pending) add(pending);
+      pending = "";
+    }
+  }
+  return Object.fromEntries(Object.entries(out).map(([path, set]) => [path, [...set]]));
+}
 
 /** The files of the checkout at `cwd` that differ from their state when the
  *  session began (`since`, epoch ms), each with the time it was last written:
@@ -97,6 +150,9 @@ export function changedFiles(cwd, since, edited = []) {
   const tracked = base ? ask(["diff", "--name-only", "-z", base]) : null;
   const untracked = tracked === null ? null : ask(["ls-files", "-z", "--others", "--exclude-standard"]);
   if (untracked === null) return null;
+  // Where the change is, when git can say: a diff that fails or runs out of time
+  // leaves the files named without their definitions.
+  const named = changedDefinitions(tracked ? ask(["diff", "-U0", "--no-color", "--no-ext-diff", base]) : "");
   const token = resolveToken();
   const out = [];
   for (const rel of new Set(`${tracked}\0${untracked}`.split("\0").filter(Boolean))) {
@@ -108,7 +164,12 @@ export function changedFiles(cwd, since, edited = []) {
     }
     if (file.mtimeMs < since) continue;
     if (file.isDirectory() || out.length >= MAX_CHANGED_FILES) return null;
-    out.push({ path: redactHead(rel, 1024, token), modified_at: new Date(file.mtimeMs).toISOString() });
+    const definitions = (named[rel] || []).map((name) => redactHead(name, MAX_DEFINITION_CHARS, token));
+    out.push({
+      path: redactHead(rel, 1024, token),
+      modified_at: new Date(file.mtimeMs).toISOString(),
+      ...(definitions.length ? { definitions } : {}),
+    });
   }
   return out;
 }
@@ -116,7 +177,7 @@ export function changedFiles(cwd, since, edited = []) {
 export function transcriptTurns(objs) {
   const out = [];
   for (const o of objs || []) {
-    if (!o || o.isSidechain) continue;
+    if (!o || o.isSidechain || o.isMeta) continue;
     const msg = o.message;
     if (!msg) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : "";

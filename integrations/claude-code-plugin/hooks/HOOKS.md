@@ -676,16 +676,25 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
 - **loom-session-memory.** Hands the session's user prompts and assistant
   text (the last 8 MB of the transcript, else the turn journal) to
   memory.set_from_messages(defer=true) once, through the flusher; the server
-  extracts the facts and the summary. A session with fewer than two turns, no
+  extracts the facts and the summary. A row the client wrote into the
+  transcript itself (a hook's feedback) is not a turn: the user did not say
+  it. A session with fewer than two turns, no
   user prompt or under 40 bytes of user and assistant text is not sent. The
   body also names the files the session changed in its checkout
-  (`changed_files`: the path and the time each was last written, never its
-  content), from which the server decides the session's fix record whatever
+  (`changed_files`: the path, the time each was last written and the names of
+  the definitions its changed lines are in, never its content), from which the
+  server decides the session's fix record whatever
   tool wrote them: what `git diff --name-only` lists against the newest
   commit made before the session began and the untracked files git does not
   ignore, without the ones last written before the session. A file that a
   pull, a merge, a rebase or a branch switch rewrote during the session is
-  among them. That is at most four git calls of at most a second each. The
+  among them. The definitions are read from `git diff -U0` against that
+  commit: the definition git prints in each hunk header, and each line among
+  the changed ones that opens a definition (`class`, `def`, `function`,
+  `func`, `fn` and the like). With them the server writes the fix record
+  without a model call; a file with none (an untracked file, a language whose
+  definitions git or that pattern does not name) is listed without. That is at
+  most five git calls of at most a second each. The
   list is left out, and the server reads the session's edit-tool calls
   instead, when the transcript is longer than the 8 MB the hook reads (its
   tail shows neither when the session began nor every edit-tool call), the

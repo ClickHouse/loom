@@ -314,7 +314,7 @@ settings:
   # escalates to strong once. [restart]
   # memory_ask_mid_model: ""
 
-  # The durability check on a coding capture: one batched call per capture per listed
+  # The durability check on a trajectory replay: one batched call per capture per listed
   # model (CSV) judges each fact durable or not, folds same-claim paraphrases and
   # replaced states, and names the facts a stored memory already states. A fact is
   # dropped as non-durable only when every model says drop; folds and stored
@@ -2607,6 +2607,13 @@ settings:
   # request can only turn it off. Turn on once every replica's build erases
   # loom.learnings_supporters. [live]
   # memory_extract_agent_learnings: false
+
+  # Whether a coding plugin's session capture (a `source:` tag) is read by a model: one
+  # extraction call at most. false is the lowest-cost mode: a session capture then makes
+  # no model call and leaves what needs none: its fix record when the client named the
+  # changed definitions, a user fact an assistant turn states as its premise, what the
+  # turns ask to forget, and the turns as evidence. [live]
+  # memory_extract_session_captures: true
 
   # Current messages totalling at most this many characters are extracted with the
   # compact system prompt (every rule, the schema anchors a short statement can match,

@@ -43,7 +43,7 @@ flowchart LR
    | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`). |
    | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                  |
    | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.  |
-   | `loom.verify_durable`             | Coding captures only: a model pass drops non-durable facts and facts already stored. Fails open.   |
+   | `loom.verify_durable`             | Trajectory replays: a model pass drops non-durable facts and facts already stored. Fails open.     |
    | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                        |
    | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.             |
 
@@ -65,7 +65,7 @@ session that states the same attribute lands on the same key and revises the row
 the user asks to forget something, the matching rows are retired and named in
 `forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content).
 
-**A stored fact said again** by a later coding capture is dropped when the verifier
+**A stored fact said again** by a later trajectory replay is dropped when the verifier
 finds the memory that states it. `loom.verify_durable` reads the stored memories nearest
 each remaining fact: the writer's agent and user, any session, the capture's repository
 (its `repo:` tag, or its `project:` tag when it has none; a capture with neither is not
@@ -80,11 +80,37 @@ with no stored memory, and an `append_only` namespace skips this read.
 
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
-from the observe plane. Only these run `loom.drop_non_durable` and `loom.verify_durable`.
+from the observe plane. Only these run `loom.drop_non_durable`, and only a trajectory
+replay runs `loom.verify_durable`.
 The rules in `server/memory/domain/durable_facts.py` match sentence shape, not topic words: what
 a release changed is kept; whether its CI was green at the time is dropped.
 
-A plugin's session capture (a `source:` tag) is extracted with a prompt of its own, at
+A plugin's session capture (a `source:` tag) spends one model call at most, the
+extraction, and none when its [fix record](#the-fix-record) already states what the
+session did:
+
+- **One call.** The extraction reads the capture's latest turns that fit
+  `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_CHARS` (60,000 characters), with the two turns before
+  them as prior turns; a single turn longer than that is read whole. The turns before
+  the window are still stored as the capture's evidence. No relation backfill follows:
+  the prompt asks for the triples, and a fact the reply leaves without one is written
+  without. No verifier call follows either: the extraction is shown the stored memories
+  nearest the capture and told to restate none, and `loom.drop_non_durable` still drops
+  the shapes it knows. A reply the provider cut, or one that does not parse, is asked
+  for once more.
+- **No call** when the fix record was written without a model (the client named the
+  changed definitions) and the user said nothing after the first request. The record
+  states that request, where the change is and that its tests passed. What is left of
+  such a session is the assistant's account of the change, which the rules below leave
+  out. A user turn after the first request is read: it can hold a rule, a preference or
+  a decision.
+- **No call at all** with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false`, the lowest-cost
+  mode: a session capture then leaves what needs no model: its fix record when the
+  client named the changed definitions, a user fact an assistant turn states as its
+  premise, what its turns ask to forget, and its turns as evidence and verbatim chunks.
+  Other captures (a conversation, a trajectory replay) are extracted as before.
+
+It is extracted with a prompt of its own, at
 every capture size. It holds no conversation rule or example, and is under 9,000
 characters, less than a sixth of the conversation prompt for an input of either size,
 because most captures hold nothing to keep and the prompt is then what the call costs. A
@@ -116,14 +142,35 @@ tree, and the commit history records it afterwards. The task, test results and a
 one lookup answers (where a single name is defined, what one function's text says) are
 left out too. An empty fact list from a session capture is an answer: the extractor is not
 asked again, and the coverage sweep reads the capture only when the namespace or the call
-turns it on. `loom.verify_durable` judges what remains by the same rules. A trajectory
-replay is extracted under its own instructions and verified without the codebase rules.
+turns it on (one more call, which the owner then asked for). A trajectory
+replay is extracted under its own instructions and judged by `loom.verify_durable`.
 
 ### The fix record
 
 A session that changed code and saw its tests pass leaves one more memory, the fix record:
-the cause, the definitions it changed beside their files, and the test commands that
+what was wrong, the definitions it changed beside their files, and the test commands that
 passed.
+
+**Without a model call**, when the capture's client names the definitions the change is
+in (the plugins do, see below). The record is then stated from the session's first
+request (what it says before any code fence or patch line, on one line, its first 300
+characters), those definitions beside their files (at most six files, four names of
+each), and the commands that passed:
+
+```text
+The session was asked: "An empty header value crashes request construction.". Fixed in
+`parse_header` and `Parser` in http/parse.py. Tests passed after the change: `pytest
+tests/test_parse.py -q`.
+```
+
+It cites the first user turn, carries the tags `fix-record` and `code`, and is checked
+and keyed like the record a model writes. A name or a path that cannot stand in such a
+sentence (a space, a backtick) is left out, and a record left with no definition is not
+written this way.
+
+**With the extraction call**, when the client named no definition (another client, an
+untracked file, a language whose definitions git does not name). The extractor is then
+asked for the cause and the definitions:
 
 ```text
 `Request.__init__` in http/request.py indexed the result of `parse_header` in
@@ -142,7 +189,12 @@ the files of the checkout that differ from their state when the session began, e
 the time it was last written. They are the files `git diff --name-only` lists against the
 newest commit made before the session began (so what the session committed counts) and
 the untracked files git does not ignore, without the ones last written before the
-session. Paths and times are sent, never content. From that list:
+session. A tracked file also carries `definitions`: the names of the definitions its
+changed lines are in, read from `git diff -U0` against that commit (the definition git
+prints in each hunk header, and each changed line that opens one). Git names the nearest
+line above the change that starts in the first column, so a change inside a method is
+named by its class unless the repository sets a diff driver for the language. Paths,
+times and names are sent, never content. From that list:
 
 - one of the files must not be a test (a `tests/` or `spec/` directory, a test-named
   file), and the record must name one of those. A file a test run itself wrote and git
@@ -290,10 +342,9 @@ among the capture's facts as an ordinary one, since the extractor was told to st
 nowhere else. A cause that holds a code fence or a line that starts with `-` or `+` is
 not kept either.
 
-`loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
-session's tool calls are what vouch for this one. A capture whose only fact is the record
-makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
-trajectory replay, is judged like every fact. The record is written through
+No model judges the record: the session's tool calls are what vouch for it. A fact
+tagged `fix-record` in any other capture, such as a trajectory replay, is judged by
+`loom.verify_durable` like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
 
 #### The record and the code on trunk
@@ -339,8 +390,7 @@ the stored rows by text, as it does any memory
 | `append_only`              | Each is written with no verdict.                                                                                                                                                                   |
 
 Two sessions that record the same fix leave two rows unless that check finds the later
-one a merge or a duplicate: `loom.verify_durable`, whose restatement check reinforces a
-stored memory in place of a new row, never sees a record. A later capture of the same
+one a merge or a duplicate: no model compares a record with the stored memories. A later capture of the same
 session has the same key and identity, so it writes no second row: another wording
 revises the session's row.
 
@@ -725,6 +775,7 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 | Setting                                                   | Effect                                                                                         |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                               |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.       |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                 |
 | `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                               |

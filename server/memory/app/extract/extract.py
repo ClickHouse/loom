@@ -551,7 +551,8 @@ async def extract_from_messages(
     itself, returned as facts with `about="agent"` (`_split_agent_rules`).
 
     `coding_session` marks a coding plugin's session capture: its system prompt is the
-    coding-session prompt alone, under which zero facts is an answer, not a misfire.
+    coding-session prompt alone, under which zero facts is an answer, not a misfire, and
+    this call is the only one it makes (no relation backfill).
     `fix_record` adds that prompt's rules for the record of a change its tests passed on.
     """
     if not messages:
@@ -653,7 +654,9 @@ async def extract_from_messages(
     # queue, never keyed by a relation.
     facts, rules = _split_agent_rules(facts, agent_learnings)
     relations_backfilled = 0
-    if facts:
+    # Not for a session capture, which spends one model call: its prompt asks for the
+    # triples, and a fact the reply left without one is written without.
+    if facts and not coding_session:
         facts, _bf_result, relations_backfilled = await _backfill_relations(facts, client=client)
         if _bf_result is not None:
             accumulated = _merge_llm_results(accumulated, _bf_result)

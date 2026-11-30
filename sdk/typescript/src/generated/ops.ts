@@ -7429,6 +7429,7 @@ export interface Message {
 export interface ChangedFile {
   path: string;
   modified_at: string;
+  definitions?: string[];
 }
 
 export interface MemorySetFromMessagesInput {

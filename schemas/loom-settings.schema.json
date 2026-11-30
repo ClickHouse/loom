@@ -4839,6 +4839,11 @@
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
         },
+        "memory_extract_session_captures": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether a coding plugin's session capture (a `source:` tag) is read by a model: one extraction call at most. false is the lowest-cost mode: a session capture then makes no model call and leaves what needs none: its fix record when the client named the changed definitions, a user fact an assistant turn states as its premise, what the turns ask to forget, and the turns as evidence."
+        },
         "memory_extract_size_segment_chars": {
           "default": 60000,
           "type": "integer",
@@ -4876,7 +4881,7 @@
         "memory_extract_verify_models": {
           "default": "claude-opus-5-5",
           "type": "string",
-          "description": "The durability check on a coding capture: one batched call per capture per listed model (CSV) judges each fact durable or not, folds same-claim paraphrases and replaced states, and names the facts a stored memory already states. A fact is dropped as non-durable only when every model says drop; folds and stored restatements come from the first. Fails open. \"\" turns it off."
+          "description": "The durability check on a trajectory replay: one batched call per capture per listed model (CSV) judges each fact durable or not, folds same-claim paraphrases and replaced states, and names the facts a stored memory already states. A fact is dropped as non-durable only when every model says drop; folds and stored restatements come from the first. Fails open. \"\" turns it off."
         },
         "memory_extract_verify_timeout_s": {
           "default": 45.0,

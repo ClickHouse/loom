@@ -153,6 +153,11 @@ class _ChangedFile(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
     # When the file was last written, ISO 8601 with its offset.
     modified_at: str = Field(max_length=64)
+    # The definitions its changed lines are in, by name (the plugin reads them from
+    # `git diff`). With them the fix record is stated without a model call.
+    definitions: list[Annotated[str, Field(max_length=256)]] = Field(
+        default_factory=list, max_length=16
+    )
 
 
 class MemorySetFromMessagesInput(_Identity):
@@ -185,7 +190,8 @@ class MemorySetFromMessagesInput(_Identity):
     # The files of the checkout that differ from their state when the session began,
     # with the time each was last written (the plugin reads them from git at
     # SessionEnd). A session capture's fix record takes the session's changes from
-    # them. None = not known: the changes are then read from the session's edit-tool
+    # them, and is stated from them alone when they name the changed definitions.
+    # None = not known: the changes are then read from the session's edit-tool
     # observations.
     changed_files: list[_ChangedFile] | None = Field(
         default=None, max_length=200, json_schema_extra=MCP_HIDDEN
