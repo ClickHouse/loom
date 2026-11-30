@@ -496,20 +496,26 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
-  is left out, never cut. When none fits, the hook adds nothing. The pack
+  is left out. When none fits, the first is added cut to the cap and ends
+  with `...[truncated]`, so a record longer than the cap still reaches the
+  model under its citation; a cap with no room for that record's labels
+  adds nothing. The pack
   lists the records that state code as it was before a change their own
   session made (the cause of a bug it fixed, its fix record), each with the
   commit that holds that change when its capture sent one
   (`section_meta.memories.session_changes`). For each commit listed the hook
   asks the checkout once whether `HEAD` has it in its history
-  (`git merge-base --is-ancestor`, at most a second): a record of code as
+  (`git merge-base --is-ancestor`). The calls run together and beside the
+  event's other scripts, a second at most for all of them, and a commit not
+  answered by then counts as one `HEAD` does not have: a record of code as
   it was before a commit `HEAD` has is left out, a fix record whose commit
   `HEAD` has is added as one line (`fixed_in=<commit>, which this checkout
 holds`, then what was fixed and the test commands), and a record whose
   commit is not known, or not in this clone, follows the records the pack
   does not list, with its `changed_in` label. A record the pack does not
   list is added as written, whatever its session changed. A sentence that
-  explains a label stays only while a record that carries the label does.
+  explains a label (`unlinked`, `code_state`, `changed_in`) stays only while
+  a line that carries the label does.
 - **loom-prompt-pack.** Off by default: `LOOM_PROMPT_PACK=on` or the install
   option `prompt_pack` turns it on, and `LOOM_PROMPT_CONTEXT=off` (the option
   `prompt_context`) keeps it off (**What a prompt gets**, above). Off, it

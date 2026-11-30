@@ -11,6 +11,8 @@ import {
   blockId,
   blockItems,
   clearStrayLinks,
+  DEFAULT_MAX_CHARS,
+  heldCommits,
   loadRecallKey,
   neutraliseTagName,
   recalledDataBlock,
@@ -84,7 +86,7 @@ test("renderRecall keeps whole records under the cap and caps the seen list", ()
   assert.doesNotMatch(out.text, /truncated|decisions|procedures/, "a record that does not fit is left out, not cut");
   // Only what was shown is remembered: the decision is still new at the next prompt.
   assert.deepEqual(out.seen, ["memory:ns/m1"]);
-  assert.equal(renderRecall(PACK, [], { cap: 3, maxChars: 300 }).text, "", "no record fits: nothing is said");
+  assert.equal(renderRecall(PACK, [], { cap: 3, maxChars: 300 }).text, "", "no room for a record: nothing is said");
   const many = Array.from({ length: SEEN_CAP + 5 }, (_, i) => `memory:ns/old${i}`);
   const capped = renderRecall(PACK, many, { cap: 3 });
   assert.equal(capped.seen.length, SEEN_CAP);
@@ -156,6 +158,55 @@ test("a record of code as it was before a change the checkout holds is not recal
     "memory:ns/x": { commit: "HEAD; rm -rf", fixed: "" },
   });
   assert.match(renderRecall(odd, [], { holds: () => assert.fail("asked") }).text, /memory:ns\/x/);
+});
+
+test("a record longer than the cap is cut to it when no record fits whole", () => {
+  const unlinked = "Loom shows no code comparison for memories marked unlinked.";
+  const label = "- [memory:ns/long source=fact code_state=unlinked] ";
+  const long = memories([
+    ["", unlinked],
+    ["memory:ns/long", `${label}${"x".repeat(2000)}`],
+    ["memory:ns/longer", `- [memory:ns/longer source=fact] ${"y".repeat(3000)}`],
+  ]);
+  const { text, seen } = renderRecall(long, []);
+  assert.equal(text.length, DEFAULT_MAX_CHARS, "the cut record fills the cap and stays within it");
+  assert.ok(text.includes(`${unlinked}\n${label}xxx`), "its labels and their sentence are whole");
+  assert.match(noIds(text), /x\n\.\.\.\[truncated\]\n<\/recall\.memories>\n<\/loom-recalled-data>$/);
+  assert.doesNotMatch(text, /longer|yyy/, "only the first record is cut");
+  // The model was given the citation: the record is not offered again.
+  assert.deepEqual(seen, ["memory:ns/long"]);
+  // A cap with no room for the record's labels: a citation cut short names no record.
+  assert.deepEqual(renderRecall(long, [], { maxChars: 480 }), { text: "", seen: [] });
+});
+
+test("a decision's label sentence stays while a decision line carries the label", () => {
+  const indexed = "code_state and rev describe the repository as indexed, not your checkout.";
+  const decisions = (line) => ({
+    section_meta: { memories: { retrieval_confidence: 0.8 } },
+    blocks: [
+      {
+        section: "decisions",
+        label: "governance.decisions",
+        rendered: `${indexed}\n${line}`,
+        citations: ["decision:ns/d1"],
+      },
+    ],
+  });
+  // A decision carries its code state after its brackets.
+  const linked = "- [ns/d1 by=alice] 2026-01-02 (code_state=changed rev=abcdefabcdef) Batches of 512 rows";
+  assert.ok(renderRecall(decisions(linked), []).text.includes(`${indexed}\n${linked}`));
+  const plain = renderRecall(decisions("- [ns/d1 by=alice] 2026-01-02 Batches of 512 rows"), []).text;
+  assert.match(plain, /Batches of 512 rows/);
+  assert.doesNotMatch(plain, /code_state/);
+});
+
+test("heldCommits asks git about commit ids only, and no checkout holds none", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pack = memories([], { a: { commit: HELD }, b: { commit: "HEAD" }, c: { fixed: "" }, d: null });
+  assert.deepEqual([...(await heldCommits(pack, dir))], []);
+  assert.deepEqual([...(await heldCommits(pack, path.join(dir, "gone")))], [], "a missing directory");
+  assert.deepEqual([...(await heldCommits({}, dir))], [], "a pack that lists none");
 });
 
 test("a record the pack cut is left out, and a label's sentence goes with its last record", () => {

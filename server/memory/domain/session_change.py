@@ -12,9 +12,9 @@ Which kind a fact is lies in what it claims, and the extractor is the one step t
 the claim beside the session's change: it tags a claim the session's edits made untrue
 `session-change` (the change rule of the coding-session prompt), and the cause of a fix
 record that is not written keeps the tag (`fix_record.settle`). `mark` leaves the tag
-where the session's tool calls bear it out, on a fact that names a file the session
-changed, puts it on the fix record, and adds `change:<commit>` when the capture's client
-said which commit holds the session's change. A fact about a changed file that the
+where the session's tool calls bear it out, on a fact whose own text names a file the
+session changed, puts it on the fix record, and adds `change:<commit>` when the capture's
+client said which commit holds the session's change. A fact about a changed file that the
 extractor did not tag is not marked. No read drops the row: a checkout is the caller's,
 and only the caller can tell whether it holds a commit. `context.pack` labels the line
 (`label`), says once what the label means (`NOTE`) and lists each such record's commit
@@ -31,6 +31,7 @@ from typing import Any
 
 from server.memory.domain import fix_record
 from server.memory.domain.context_layout import escape_data
+from server.memory.domain.files import detect_value_files
 
 # On a fact that states code as it was before a change its own session made to it.
 TAG = fix_record.SESSION_CHANGE_TAG
@@ -77,19 +78,20 @@ def mark(
     facts: Sequence[Mapping[str, Any]], changed: Sequence[str], commit: str = ""
 ) -> list[dict[str, Any]]:
     """`facts` with the `session-change` tag where it holds: on a fact the extractor
-    tagged so, and on the fix record, when it names one of the files its session `changed`
-    (as `fix_record.session_changes` lists them), with `change:<commit>` beside it when
-    the capture named the `commit` that holds the change. The tag is taken off a fact
-    that names no such file: no tool call shows the change it claims. A fact about a
-    changed file that the extractor did not tag stays as it is, since it holds after the
-    change too."""
+    tagged so, and on the fix record, when its text names one of the files its session
+    `changed` (as `fix_record.session_changes` lists them), with `change:<commit>` beside
+    it when the capture named the `commit` that holds the change. The tag is taken off a
+    fact whose text names no such file: no tool call shows the change it claims. The
+    fact's `files` are not read, since they also hold the paths of the turns it cites,
+    which may name a changed file the claim is not about. A fact about a changed file
+    that the extractor did not tag stays as it is, since it holds after the change too."""
     out: list[dict[str, Any]] = []
     for fact in facts:
-        files = [str(f) for f in fact.get("files") or []]
+        named = detect_value_files(str(fact.get("value") or ""))
         given = [str(t) for t in fact.get("tags") or []]
         tags = [t for t in given if t != TAG and not commit_of([t])]
         claimed = TAG in given or fix_record.is_fix_record(fact)
-        if claimed and fix_record.names_edit(files, changed):
+        if claimed and fix_record.names_edit(named, changed):
             tags += [TAG, f"{COMMIT_PREFIX}{commit}"] if commit else [TAG]
         out.append({**fact, "tags": tags})
     return out

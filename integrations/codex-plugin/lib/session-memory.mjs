@@ -117,7 +117,7 @@ export function changedFiles(cwd, since, edited = []) {
 /** One git call's stdout, asked without holding the process: the event's
  *  other scripts run in it, and one of them closes the run within a second.
  *  null when git fails or does not answer within `timeoutMs`. */
-const gitBeside = (args, cwd, timeoutMs = 1000) =>
+export const gitBeside = (args, cwd, timeoutMs = 1000) =>
   new Promise((done) => {
     const opts = { cwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true };
     execFile("git", args, opts, (failed, stdout) => done(failed ? null : stdout));

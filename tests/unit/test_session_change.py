@@ -54,16 +54,25 @@ def test_a_sessions_changes_are_its_edited_files_that_are_no_test_passing_run_or
 
 def test_a_fact_is_marked_by_what_it_claims_where_its_session_changed_the_file() -> None:
     changed = ("/work/repo/src/schema/operations.py",)
-    files = ["src/schema/operations.py", "notes.yaml"]
     facts = [
         # The extractor tagged the cause: the session's edits made it untrue.
-        {"key": "cause", "tags": ["code", session_change.TAG, "bug"], "files": files},
+        {"key": "cause", "value": _CAUSE, "tags": ["code", session_change.TAG, "bug"]},
         # What has to change together holds after the change too, in the same file.
-        {"key": "relation", "tags": ["code"], "files": files},
-        {"key": "fix", "tags": ["fix-record", "code"], "files": files},
-        # Tagged, and no tool call shows a change to the file it names.
-        {"key": "elsewhere", "tags": [session_change.TAG], "files": ["src/other.py"]},
-        {"key": "rule", "tags": ["preference"], "files": []},
+        {"key": "relation", "value": _CAUSE, "tags": ["code"]},
+        {"key": "fix", "value": _CAUSE, "tags": ["fix-record", "code"]},
+        # Tagged, and no tool call shows a change to the file its text names. A turn it
+        # cites names the changed file, so its `files` hold that one too.
+        {
+            "key": "elsewhere",
+            "value": "`save` in src/other.py never flushes.",
+            "tags": [session_change.TAG],
+            "files": ["src/other.py", "src/schema/operations.py"],
+        },
+        {
+            "key": "rule",
+            "value": "Changelog entries only for visible changes.",
+            "tags": ["preference"],
+        },
     ]
     marked = session_change.mark(facts, changed)
     assert [f["tags"] for f in marked] == [
@@ -174,9 +183,20 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
     state = _capture()
     tagged = ["code", session_change.TAG]
     state.extracted_facts = [
-        {"key": "cause", "value": "x", "tags": tagged, "files": ["src/reader.py"]},
-        {"key": "invariant", "value": "z", "tags": ["code"], "files": ["src/reader.py"]},
-        {"key": "other", "value": "y", "tags": tagged, "files": ["src/writer.py"]},
+        {"key": "cause", "value": "`load` in src/reader.py drops the last row.", "tags": tagged},
+        {
+            "key": "invariant",
+            "value": "`load` in src/reader.py reads in batches.",
+            "tags": ["code"],
+        },
+        # As the pipeline hands it over: `files` hold the paths of the turns the fact
+        # cites, the changed file among them, and its own text names another.
+        {
+            "key": "other",
+            "value": "`save` in src/writer.py never flushes.",
+            "tags": tagged,
+            "files": ["src/writer.py", "src/reader.py"],
+        },
     ]
     # No run passed: no fix record is asked for, and the changed file is still known.
     assert await fix_records.activity_of(state) is None
@@ -186,8 +206,8 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
     fix_records.settle(state, None, [])
     assert [f["tags"] for f in state.extracted_facts] == [
         ["code", session_change.TAG, f"change:{_COMMIT}"],
-        # A fact about the changed file that still holds, and one about a file the
-        # session did not change: neither is marked.
+        # A fact about the changed file that still holds, and one whose text names a
+        # file the session did not change: neither is marked.
         ["code"],
         ["code"],
     ]

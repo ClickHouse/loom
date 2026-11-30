@@ -95,7 +95,7 @@ def settle(
     its writer holds: the same bytes reinforce the stored row, and another value
     revises it. The record, and each fact kept that the extractor tagged as untrue once
     the session's edits are applied, is marked as holding for the code before that
-    change when it names a file the session changed (`session_change.mark`), with the
+    change when its text names a file the session changed (`session_change.mark`), with the
     commit the capture's `change:<commit>` tag names: the tag is taken off the capture's
     tags, so that only those facts carry it."""
     kept, dropped = fix_record.settle(

@@ -334,12 +334,15 @@ no longer there.
 The extractor reads the claim beside the session's change, so it decides: the
 coding-session prompt asks it to tag a claim that the session's edits made untrue with
 `session-change`, and no claim that still holds with them applied. The tag stays on a
-fact that names a file the session changed (a file that is no test), which is the
-evidence of a change that the session's tool calls give, and is taken off any other. The
-fix record gets it too, and so does the cause of a record that is not written. The
-changed files are the ones the fix record reads, `changed_files` or the session's
-edit-tool calls, whether or not a test run passed after them. A fact about a changed
-file that the extractor did not tag is not marked.
+fact whose own text names a file the session changed (a file that is no test), which is
+the evidence of a change that the session's tool calls give, and is taken off any other.
+A file that only a turn the fact cites names does not count: the claim may be about
+another file. The fix record gets the tag too, and so does the cause of a record that is
+not written, each when its own text names such a file. A record that names only a test
+file among the session's edits, which a capture without `changed_files` can write, is
+not marked. The changed files are the ones the fix record reads, `changed_files` or the
+session's edit-tool calls, whether or not a test run passed after them. A fact about a
+changed file that the extractor did not tag is not marked.
 
 A capture's client that knows which commit holds the session's change sends it as the
 tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none), and
@@ -361,7 +364,9 @@ No read leaves such a memory out: a checkout is the caller's, and Loom does not 
 
 A client that holds the checkout decides with them. Before a prompt, the plugins ask git
 whether `HEAD` has the commit in its history (`git merge-base --is-ancestor`, once for
-each commit): a marked fact whose commit it has is not added to the prompt, a fix record
+each commit, a second at most for all of them; a commit git does not answer for in that
+time counts as one `HEAD` does not have): a marked fact whose commit it has is not added
+to the prompt, a fix record
 whose commit it has is added as its `fixed` text in one line (`fixed_in=<commit>, which
 this checkout holds`), and a marked record with no commit, or one the checkout does not
 have, is added after the records that are not marked. `memory.search` and `loom_search`
@@ -371,6 +376,10 @@ What the mark does not cover:
 
 - The tag is the extractor's reading of the session. A cause it does not tag is served
   as written in every checkout.
+- No test run has to pass for the mark. A session whose last test run after its change
+  failed is marked like any other: a claim the extractor tagged there carries the mark,
+  and the commit when the session committed its work, so a prompt in a checkout with
+  that commit does not get it, although no run shows the defect gone.
 - A session that ends with a modified or untracked file names no commit, and its marked
   facts read `changed_in=unknown`. A later capture of the same session that states a
   fact in the same words reinforces the stored row and leaves its tags as they are, so

@@ -5,8 +5,9 @@
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the plane-tagged blocks the session has not seen, only when
 // memory is not abstaining and its retrieval_confidence clears the bar. Whole
-// records only, and none that states code as it was before a change the
-// checkout's HEAD already holds (lib/prompt-recall.mjs).
+// records (the first one cut to the cap when none fits), and none that states
+// code as it was before a change the checkout's HEAD already holds
+// (lib/prompt-recall.mjs).
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -17,12 +18,12 @@
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
-//   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left out
+//   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
+//                                      out, and the first is cut to the cap when none fits
 
 import fs from "node:fs";
 import {
   envNumber,
-  git,
   planeEnabled,
   postBounded,
   promptRecallMode,
@@ -34,7 +35,14 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
-import { acceptPack, DEFAULT_MAX_CHARS, recallBody, recallPayload, renderRecall } from "../lib/prompt-recall.mjs";
+import {
+  acceptPack,
+  DEFAULT_MAX_CHARS,
+  heldCommits,
+  recallBody,
+  recallPayload,
+  renderRecall,
+} from "../lib/prompt-recall.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -98,12 +106,10 @@ async function main() {
   }
 
   const sp = sessionStatePath("prompt-recall", payload.session_id);
-  // Exit 0 with no output: the commit is in HEAD's history. A commit this clone
-  // does not have, and a directory that is no checkout, are not held. Asked at
-  // most once for each commit the pack lists (renderRecall).
-  const checkout = payload.cwd || process.cwd();
-  const holds = (commit) =>
-    git(["merge-base", "--is-ancestor", commit, "HEAD"], checkout, { timeoutMs: 1000, fallback: null }) === "";
+  // The commits the pack lists that HEAD has, asked of git together and beside
+  // the event's other scripts: the prompt waits a second for them at most.
+  const held = await heldCommits(res, payload.cwd || process.cwd());
+  const holds = (commit) => held.has(commit);
   const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS, holds });
   writeJsonFile(sp, nextSeen);
   scheduleExit(0);

@@ -5,8 +5,9 @@
 // one context.pack per PROMPT, restricted to the planes a prompt can use
 // mid-session (memories, decisions, procedures — the session primer already
 // carried working memory, profile and the memory stack), gated on memory's
-// own abstain and confidence, whole records chosen under a character cap, and
-// never the same citation twice in a session. Per prompt, never per tool turn.
+// own abstain and confidence, whole records chosen under a character cap (the
+// first one cut to it when none fits), and never the same citation twice in a
+// session. Per prompt, never per tool turn.
 //
 // The hook is the reader that holds the checkout, so it is where a record is
 // compared with it: the pack lists each record that states code as it was
@@ -28,6 +29,7 @@ import path from "node:path";
 
 import { redactHead } from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
+import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 export const RECALL_SECTIONS = ["memories", "decisions", "procedures"];
 export const SEEN_CAP = 60;
@@ -285,6 +287,22 @@ export function acceptPack(res, minConfidence = 0.5) {
 
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
+/** The commits the pack lists (section_meta.memories.session_changes) that
+ *  HEAD of the checkout at `cwd` has in its history: one `git merge-base
+ *  --is-ancestor <commit> HEAD` for each distinct commit, all asked at once
+ *  and without holding the process (gitBeside), so `timeoutMs` bounds them
+ *  together. A commit not answered by then, one this clone does not have, and
+ *  a directory that is no checkout are not held. */
+export async function heldCommits(res, cwd, timeoutMs = 1000) {
+  const listed = Object.values(res?.section_meta?.memories?.session_changes || {});
+  const commits = [...new Set(listed.map((change) => String(change?.commit || "")))].filter((c) => COMMIT_ID.test(c));
+  const answers = await Promise.all(
+    commits.map((commit) => gitBeside(["merge-base", "--is-ancestor", commit, "HEAD"], cwd, timeoutMs)),
+  );
+  // Exit 0 with no output: the commit is in HEAD's history.
+  return new Set(commits.filter((_, i) => answers[i] === ""));
+}
+
 /** A block's text as the lines before its first item and its items. An item
  *  opens with "- " and holds the lines that follow it (the server indents a
  *  continuation). A block the server cut ends inside its last item, which is
@@ -336,30 +354,44 @@ function promptRecord(item, change, holds) {
 const EXPLAINED = /\b(?:unlinked|changed_in|code_state)\b/g;
 
 /** The opening sentences of a block that still apply to the `lines` kept: one
- *  that explains a label stays only while a kept record carries that label. */
+ *  that explains a label stays only while a kept line carries that label. A
+ *  memory's line carries it in its brackets and a decision's after them
+ *  (`(code_state=changed rev=…)`), so the whole line is read. */
 function leadFor(lead, lines) {
-  const labels = lines.map((line) => line.slice(0, line.indexOf("] ") + 1));
   return lead.filter((sentence) => {
     const words = sentence.match(EXPLAINED);
-    return !words || words.some((w) => labels.some((label) => label.includes(w)));
+    return !words || words.some((w) => lines.some((line) => line.includes(w)));
   });
 }
 
 const partText = (parts) =>
   parts.map((p) => `<${p.tag}>\n${[...leadFor(p.lead, p.lines), ...p.lines].join("\n")}\n</${p.tag}>`).join("\n");
 
+// What a record cut to the room ends with.
+const CUT = "\n...[truncated]";
+
 /**
  * Render the recall records the session has not seen, in pack order, tagged by
  * plane label, inside the recalled-data block: at most `cap` blocks, and whole
- * records only, each added while the text stays within `maxChars` (a record
- * that does not fit is left out, never cut). `holds(commit)` says whether the
- * checkout holds a commit, and is asked once for each commit; see promptRecord
- * for what that leaves out.
- * Returns {text, seen}; "" when no record is new or none fits.
+ * records, each added while the text stays within `maxChars` (a record that
+ * does not fit is left out). When none fits, the first is added cut to the
+ * room (CUT), so that a record longer than the cap still reaches the model
+ * under its citation. `holds(commit)` says whether the checkout holds a
+ * commit, and is asked once for each commit; see promptRecord for what that
+ * leaves out.
+ * Returns {text, seen}; "" when no record is new, or the room is too small
+ * for the first one's labels.
  */
 export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false } = {}) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
+  const shown = (cites) => {
+    for (const c of cites) {
+      if (seenSet.has(c)) continue;
+      seenSet.add(c);
+      next.push(c);
+    }
+  };
   const conf = Number(res.section_meta?.memories?.retrieval_confidence ?? 0).toFixed(2);
   const header =
     `Loom recall for this prompt (confidence ${conf}; blocks are tagged by plane, ` +
@@ -369,27 +401,35 @@ export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS,
   const held = new Map();
   const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
   const parts = [];
+  let first = null; // the first record a prompt would get, for when none fits
   for (const b of res.blocks || []) {
     if (!RECALL_SECTIONS.includes(b.section)) continue;
     const { lead, cites, items } = blockItems(b);
-    const shown = cites.length && cites.every((c) => seenSet.has(c));
+    const seenBlock = cites.length && cites.every((c) => seenSet.has(c));
     const records = items
-      .filter((item) => (item.cite ? !seenSet.has(item.cite) : !shown))
+      .filter((item) => (item.cite ? !seenSet.has(item.cite) : !seenBlock))
       .map((item) => promptRecord(item, b.section === "memories" ? changes[item.cite] : null, holdsOnce))
       .filter(Boolean);
     const part = { tag: b.label || b.section, lead, lines: [] };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
+      const own = record.cite ? [record.cite] : cites;
+      first ??= { tag: part.tag, lead, text: record.text, cites: own };
       const added = { ...part, lines: [...part.lines, record.text] };
       if (partText([...parts, added]).length > room) continue;
       part.lines.push(record.text);
-      for (const c of record.cite ? [record.cite] : cites) {
-        if (seenSet.has(c)) continue;
-        seenSet.add(c);
-        next.push(c);
-      }
+      shown(own);
     }
     if (part.lines.length) parts.push(part);
     if (parts.length >= cap) break;
+  }
+  if (!parts.length && first) {
+    const { tag, lead, text, cites } = first;
+    const kept = text.length - (partText([{ tag, lead, lines: [text] }]).length - room) - CUT.length;
+    // The line's labels stay whole: a citation cut short names no record.
+    if (kept > text.indexOf("] ") + 1) {
+      parts.push({ tag, lead, lines: [`${text.slice(0, kept).trimEnd()}${CUT}`] });
+      shown(cites);
+    }
   }
   while (next.length > SEEN_CAP) next.shift();
   if (!parts.length) return { text: "", seen: next };
