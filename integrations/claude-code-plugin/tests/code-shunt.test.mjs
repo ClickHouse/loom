@@ -34,6 +34,7 @@ import {
   gitBashPath,
   isCompoundCommand,
   parseBashBulkSegments,
+  readsOnly,
   splitOutsideQuotes,
 } from "../lib/shell-command.mjs";
 
@@ -1107,6 +1108,68 @@ test("local-first is off by default; the option or the env turns it on", () => {
   assert.equal(localFirstOn({ LOOM_CODE_LOCAL_FIRST: "off" }), false);
   assert.equal(localFirstOn({ LOOM_CODE_LOCAL_FIRST: "on" }), true);
   assert.equal(localFirstOn({ CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: "true" }), true);
+});
+
+test("readsOnly: a command certain to have written no file, and nothing it cannot be sure of", () => {
+  // The shapes sessions read with: one program or several, piped or in a list.
+  for (const command of [
+    'grep -n "DeconstructibleInstances" tests/migrations/test_writer.py',
+    "sed -n '120,160p' django/db/models/base.py",
+    'cd /work/testbed && grep -rn "foo" django | head -20',
+    "cat a.py; echo ---; sed -n 1,5p b.py",
+    "ls -la | wc -l",
+    'find . -name "*.py" | head',
+    "git diff --stat",
+    "git --no-pager log --oneline -5 2>&1 | tail -3",
+    "git -C /repo status --short",
+    "git -c core.pager=cat show HEAD --stat",
+    // Quoted text is the program's own: a comparison, a pattern with a bracket.
+    "awk 'NR>=10 && NR<=20' f.py",
+    'grep -n "a > b" f.py 2>/dev/null',
+    'grep -c "f(x)" f.py >/dev/null 2>&1',
+    // A variable set for the program is not the program.
+    "LC_ALL=C grep -n x f.py",
+  ]) {
+    assert.equal(readsOnly(command), true, command);
+  }
+  for (const command of [
+    // An editor in place, a redirect to a file, a heredoc into one.
+    "sed -i s/a/b/ f.py",
+    "sed --in-place=.bak s/a/b/ f.py",
+    "sed -ni s/a/b/p f.py",
+    "echo x > f.py",
+    "echo x >> f.py",
+    "cat f.py 2>err.log",
+    "cat > f.py <<EOF\nx = 1\nEOF",
+    // A program that may write anything: an interpreter, a test run, one this list does not hold.
+    "python - <<EOF\nopen('f.py','w').write('x')\nEOF",
+    "python -m pytest tests -q",
+    "LC_ALL=C python fix.py",
+    "make format",
+    "grep -rl x . | xargs sed -i s/a/b/",
+    "grep x f.py | tee out.txt",
+    // git, unless the subcommand reads.
+    "git",
+    "git stash -q",
+    "git checkout -- f.py",
+    "git -C /repo apply fix.patch",
+    // find that removes or runs.
+    "find . -name '*.pyc' -delete",
+    "find . -name x -exec rm {} +",
+    // What the shell runs inside another command, beside it or after it.
+    "echo $(sed -i s/a/b/ f.py)",
+    'echo "$(touch f.py)"',
+    "echo `touch f.py`",
+    "(cd src; touch f.py)",
+    "{ touch f.py; }",
+    "grep x f.py & touch g.py",
+    // Nothing to read at all.
+    "",
+    "   ",
+    undefined,
+  ]) {
+    assert.equal(readsOnly(command), false, String(command));
+  }
 });
 
 test("isCompoundCommand: a list or a pipeline outside quotes", () => {
