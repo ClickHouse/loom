@@ -43,6 +43,9 @@ const snapshotFields = new Set([
   "loom_version",
   "clickhouse_version",
   "domain_activity",
+  "auth_required",
+  "successful_requests",
+  "active_accounts",
   ...databaseFields,
 ]);
 const reportFields = new Set([
@@ -53,6 +56,7 @@ const reportFields = new Set([
   "window_end",
   "loom_version",
   "clickhouse_version",
+  "auth_required",
   ...databaseFields,
   "user_domains",
   ...dailyActivityFields,
@@ -114,12 +118,21 @@ function isDomainSnapshot(report, now) {
     report.day !== report.observed_at.slice(0, 10)
   )
     return false;
-  const rows = report.domain_activity;
+  const { domain_activity: rows, successful_requests: requests, active_accounts: accounts } = report;
+  if (
+    !Array.isArray(rows) ||
+    rows.length > 2000 ||
+    !rows.every(isDomainActivity) ||
+    new Set(rows.map(({ domain }) => domain)).size !== rows.length
+  )
+    return false;
+  if (requests === undefined && accounts === undefined) return true;
   return (
-    Array.isArray(rows) &&
-    rows.length <= 2000 &&
-    rows.every(isDomainActivity) &&
-    new Set(rows.map(({ domain }) => domain)).size === rows.length
+    isCount(requests) &&
+    isCount(accounts) &&
+    accounts <= requests &&
+    rows.reduce((total, row) => total + row.successful_requests, 0) <= requests &&
+    rows.every((row) => row.active_accounts <= accounts)
   );
 }
 
@@ -275,6 +288,8 @@ export async function handleAdoption(request, { env = process.env, fetcher = fet
     return reply({ error: "invalid_report" }, 400);
   }
   if (!hasValidDatabaseMetadata(report)) return reply({ error: "invalid_report" }, 400);
+  if (Object.hasOwn(report, "auth_required") && typeof report.auth_required !== "boolean")
+    return reply({ error: "invalid_report" }, 400);
 
   try {
     if (await storeReport(report, env, fetcher)) {

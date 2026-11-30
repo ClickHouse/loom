@@ -187,15 +187,15 @@ export function domainOverviewStats(names, metrics = {}) {
   const number = new Intl.NumberFormat("en-US");
   const rows = (names ?? []).map((domain) => (Object.hasOwn(metrics, domain) ? metrics[domain] : undefined));
   const counts = [
-    ["Active users", "active_accounts", "Latest measured day for each domain"],
-    ["Active installations", "active_installations", "Counted per domain"],
+    ["Active users", "active_accounts", "Latest measured day for each row"],
+    ["Active installations", "active_installations", "Each installation counts once"],
     ["Successful requests", "successful_requests", "Includes live activity reported today"],
   ];
   return [
     {
       label: "Active domains",
-      value: names?.length ?? null,
-      note: names === null ? "Directory unavailable" : "With attributed successful requests",
+      value: names?.filter((domain) => domain !== "-").length ?? null,
+      note: names === null ? "Directory unavailable" : "With successful requests",
     },
     ...counts.map(([label, key, note]) => {
       const values = rows.map((row) => row?.[key]).filter(Number.isFinite);
@@ -208,7 +208,7 @@ export function domainOverviewStats(names, metrics = {}) {
         note:
           values.length === rows.length
             ? note
-            : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} domains`,
+            : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
       };
     }),
   ];
@@ -220,6 +220,29 @@ export function adoptionGrowthForRange(rows, filters, today) {
     .filter(({ period, period_end, grain }) => grain === filters.grain && period_end > start && period < today)
     .sort((left, right) => left.period.localeCompare(right.period))
     .map((row) => ({ ...row, current: row.period_end > today }));
+}
+
+/**
+ * @param {ReadonlyArray<{ grain: string, period: string, period_end: string, companies: number, days_reported?: number, complete_days_reported?: number }> | null | undefined} rows
+ * @param {string} grain
+ * @param {string} start
+ * @param {string} today
+ */
+export function domainActivityForRange(rows, grain, start, today) {
+  return (rows ?? [])
+    .filter(
+      ({ grain: bucketGrain, period, period_end }) => grain === bucketGrain && period_end > start && period < today,
+    )
+    .map(({ period, period_end, companies, days_reported, complete_days_reported }) => ({
+      day: period,
+      value: companies,
+      days: days_reported,
+      current: period_end > today,
+      partial:
+        period < start ||
+        complete_days_reported == null ||
+        complete_days_reported < periodOffset(period, period_end, "day"),
+    }));
 }
 
 export function summarizeOss(metrics, range, today) {
