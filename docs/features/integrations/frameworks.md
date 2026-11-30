@@ -1261,9 +1261,9 @@ the ranked-search cap and an optional `SessionCapture`.
 ## Strands Agents
 
 `LoomMemoryStore` implements the `MemoryStore` protocol (`add` / `search`) that the
-Strands Memory Manager uses to recall memories before each model call. The adapters
-can import without Strands, but these examples use its Memory Manager. Pass your
-configured Strands `model` to the agent.
+Strands Memory Manager uses to recall memories on fresh user turns by default. The
+adapters can import without Strands, but these examples use its Memory Manager. Pass
+your configured Strands `model` to the agent.
 
 For Python, install both SDKs:
 
