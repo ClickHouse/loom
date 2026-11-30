@@ -883,6 +883,10 @@ class CodeSettings(BaseModel):
     # {parent}. A path no recipe matches is reported run_unknown, never guessed.
     code_test_gate_run_templates: Annotated[str, JsonArray] = ""
 
+    # Maximum neighboring test files examined for links to changed definitions.
+    # At least 1; larger values consider more files before ranking the results.
+    code_test_neighbor_rows: int = Field(default=200, ge=1)
+
     # Retrieval context (tokens) code.ask hands to synthesis when the caller
     # passes no token_budget; 0 means unlimited.
     code_ask_token_budget: int = Field(default=0, ge=0)

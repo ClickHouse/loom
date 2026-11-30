@@ -1015,6 +1015,10 @@ settings:
   # no recipe matches is reported run_unknown, never guessed. [restart]
   # code_test_gate_run_templates: ""
 
+  # Maximum neighboring test files examined for links to changed definitions. At least
+  # 1; larger values consider more files before ranking the results. [restart]
+  # code_test_neighbor_rows: 200
+
   # Retrieval context (tokens) code.ask hands to synthesis when the caller passes no
   # token_budget; 0 means unlimited. [restart]
   # code_ask_token_budget: 0

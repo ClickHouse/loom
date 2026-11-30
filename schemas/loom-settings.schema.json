@@ -2433,6 +2433,12 @@
           "type": "string",
           "description": "code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {\"pattern\": <regex over the repo-relative test path>, \"run\": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed."
         },
+        "code_test_neighbor_rows": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum neighboring test files examined for links to changed definitions. At least 1; larger values consider more files before ranking the results."
+        },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
           "minimum": 1,
