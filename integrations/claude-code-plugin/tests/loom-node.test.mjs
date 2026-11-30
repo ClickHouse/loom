@@ -341,7 +341,8 @@ test("every Claude Code hook runs its script with node in the exec form", () => 
   // One hook for each of the eight events at least: the loop below has them to check.
   assert.ok(all.length >= 8, String(all.length));
   for (const h of all) {
-    const { timeout, ...hook } = h;
+    // `timeout` and `if` say how long and for which calls the host runs a hook, not how.
+    const { timeout, if: when, ...hook } = h;
     const [, script] = hook.args[0].match(/^\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/([a-z-]+\.mjs)$/);
     assert.deepEqual(hook, claudeHook(script, hook.args[1]));
   }

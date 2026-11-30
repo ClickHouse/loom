@@ -14,7 +14,8 @@
 // request. The same request reads the repository's primary code namespace
 // (team file rules and design decisions, marked "Team rule (by …)" or
 // "Decision (by …)") when the checkout's cached repo entry names one (a
-// fresh cache: the primer and the shunt write it).
+// fresh cache: the primer and the shunt write it, and a read or an edit
+// renews one that has lapsed).
 //
 // One lookup per session, agent context and file. Seen files are kept in
 // $TMPDIR (sessionStatePath "file-context") by their path on disk, keyed
@@ -73,15 +74,17 @@ import {
   targetPath,
   teamRulesNamespace,
 } from "../lib/file-context.mjs";
-import { readCache } from "../lib/repo-scope.mjs";
+import { readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 
 const EVENT = process.argv[2] || "";
 const ENABLED = planeEnabled("memory") && envSwitch("LOOM_FILE_CONTEXT", true);
+const CODE = planeEnabled("code");
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
-// A read's result is held for its lookups: stdin, git and the request each
-// have a bound of their own. Started as a hook of its own, the script ends
+// A read's result is held for its lookups: stdin, git, the renewal of a
+// lapsed repository entry and the request each have a bound of their own,
+// which together can pass this. Started as a hook of its own, the script ends
 // its process by this whatever hangs; in the launcher its answer is waited
 // for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
@@ -121,6 +124,20 @@ function diskPath(abs) {
   return link ? path.join(realPath(path.dirname(abs)), path.basename(abs)) : realPath(abs);
 }
 
+/** Renew the checkout's repository entry when it has lapsed, where the mode
+ *  runs the code index it comes from. Under Claude Code nothing looks the
+ *  checkout up before a shell command, so a session that reads through the
+ *  shell lets the shared entry lapse, and with it the team namespace of this
+ *  request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
+ *  what is left of it, half a second at least, for its second, ahead of the
+ *  request's own bound: a read whose lookup and request together pass
+ *  READ_EXIT_MS leaves its file unseen, and the next read asks with the
+ *  renewed entry. */
+async function renewRepoEntry(root) {
+  if (!CODE || !root || readCache(root)) return;
+  await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS });
+}
+
 /** After a read: the block of each file of the checkout the call read that
  *  this agent context has not been shown, as the hook's answer. A call that
  *  read only seen files costs no git call and no request. `wait` is the
@@ -146,6 +163,7 @@ async function afterRead(payload, token, wait) {
   if (!unseen.length) return;
 
   const scope = resolveScope(cwd);
+  await renewRepoEntry(root);
   // An empty answer is also an answer for this session, unless the request
   // may have lacked a repository id (repoLookupUnanswered). Read where the
   // request's ids are: another hook's repository lookup can be answered while
@@ -190,10 +208,10 @@ async function beforeEdit(payload, token) {
   const root = gitToplevel(cwd);
   const rel = relativeForLookup(root, file, cwd);
   const scope = resolveScope(cwd);
+  await renewRepoEntry(root);
   // Read where the request's ids are, not after the answer (as in afterRead).
   const emptyCounts = !repoLookupUnanswered(root);
-  // The checkout's cached repo entry (the shunt's and the
-  // primer's, never a lookup here) names the repository's primary code
+  // The checkout's cached repo entry names the repository's primary code
   // namespace; its team file rules ride the same one request.
   const entry = root ? readCache(root) : null;
   const rendered = await lookupFileContext({

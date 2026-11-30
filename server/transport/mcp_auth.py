@@ -206,15 +206,19 @@ async def _plane_namespace(
         nr.RESOLVED.set({"from": ns, "to": to})
         return to, False
     # The same name with a longer or shorter commit hash. Only what the caller reads
-    # counts (a check that could not run counts as unreadable), so a namespace it
-    # cannot read neither resolves nor changes the answer.
-    near = [c for c in nr.revision_matches(ns, known) if (await _may_read(auth, org, c))[0]]
-    if len(near) == 1:
+    # counts, so a namespace it cannot read neither resolves nor changes the answer.
+    checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
+    near = [c for c, (allowed, _) in checks.items() if allowed]
+    # A check that could not run leaves the matches unknown: the call resolves to none,
+    # and the refusal, the one an unconfigured name gets, names no unchecked match.
+    unchecked = {c for c, (_, unverified) in checks.items() if unverified}
+    if len(near) == 1 and not unchecked:
         nr.RESOLVED.set({"from": ns, "to": near[0]})
         return near[0], False
     if registry_unread():
         return None, False  # a code name not listed yet is no unknown name: refuse as before
-    return nr.unknown_result(ns, nr.suggest(ns, nr.suggestable(org, auth.can_access))), False
+    names = [s for s in nr.suggestable(org, auth.can_access) if s not in unchecked]
+    return nr.unknown_result(ns, nr.suggest(ns, names)), bool(unchecked)
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:

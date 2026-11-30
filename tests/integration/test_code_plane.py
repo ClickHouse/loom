@@ -932,6 +932,38 @@ async def test_edit_context_reads_tests_through_a_verified_caller(code_env, monk
         assert "context" not in batch.definitions[0].examples[0]["via"]
 
 
+async def test_gate_names_the_test_file_named_after_the_edited_module(
+    code_env, monkeypatch
+) -> None:
+    """`tests/test_sample.py` calls nothing of `src/sample.py` and `tests/test_views.py`
+    calls its function: the file named after the module is still the first row, read from
+    the file table, and the call chain's file follows."""
+    from server.code.api.models_testing import CodeTestGateInput
+    from server.code.app.symbol.gate import handle_code_test_gate
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    await _ingest(repo, org, ns, source=b"def value():\n    return 7\n", path="src/sample.py")
+    await _ingest(
+        repo, org, ns, source=b"def test_nothing():\n    assert True\n", path="tests/test_sample.py"
+    )
+    views = b"from src.sample import value\n\ndef test_page():\n    assert value() == 7\n"
+    await _ingest(repo, org, ns, source=views, path="tests/test_views.py")
+
+    out = await handle_code_test_gate(
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"])
+    )
+    assert [(t["test_path"], t["why"], t.get("named_for", "")) for t in out.tests] == [
+        ("tests/test_sample.py", "stem_partner", "src/sample.py"),
+        ("tests/test_views.py", "static_call", ""),
+    ]
+    assert out.tests[0]["evidence"] == "named after src/sample.py"
+    assert (out.tests_total, out.tests_unnamed, out.unlinked) == (2, 0, [])
+
+
 @pytest.mark.parametrize(
     "case", ["current", "stale", "compiled_other_receiver", "compiled_other_pair"]
 )

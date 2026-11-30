@@ -7,6 +7,8 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
+import path from "node:path";
+
 import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -96,9 +98,9 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
 }
 
 /**
- * The SessionStart output, "" when no part has text (the hook's code block
- * always has, so its session is silent only with LOOM_CODE_MAP off or
- * without the code plane):
+ * The SessionStart output, "" when no part has text (as for the plugin's
+ * session in an indexed checkout whose connection carries the checkout,
+ * with no memory to prime):
  * first-session, server-version and duplicate-mount notices, the checkout's
  * line (its code namespace, then its memory tag), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
@@ -176,6 +178,27 @@ export function notIndexedLine(remotes = []) {
  *  mounts an entry these hooks cannot read, so its primer says all of it. */
 export function ownsMcpEntry(env = process.env, client = hookClient(process.argv, env)) {
   return Boolean(env.CLAUDE_PLUGIN_ROOT) && client === "claude-code";
+}
+
+// The plugin's entry binds a connection to the checkout's repository with a
+// header its helper sends (bin/loom-mcp-headers.mjs): the server then applies
+// the namespace to every loom_code_* call that names none and adds the
+// repository's tag to a save. A session on such a connection is told neither.
+// The hook cannot see the connection: the helper notes what it sent
+// (`headerCarries` in lib/repo-scope.mjs), and without that note the session
+// is told both.
+
+/** Whether this event's connection may carry the checkout's header, so that
+ *  the helper's note is worth reading: the plugin's own entry, the header not
+ *  switched off, an event the client starts the helper at (a new or resumed
+ *  process; a cleared or compacted session keeps the connection it has,
+ *  whatever that carries), and a helper that reads the directory the hook
+ *  reads (the client's project directory). */
+export function headerMay(payload, env = process.env) {
+  if (!ownsMcpEntry(env) || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return false;
+  if (payload.source !== "startup" && payload.source !== "resume") return false;
+  const project = String(env.CLAUDE_PROJECT_DIR || "");
+  return Boolean(project) && path.resolve(project) === path.resolve(checkoutDir(payload));
 }
 
 /** One line for the primer naming the code namespace every loom_code_* call

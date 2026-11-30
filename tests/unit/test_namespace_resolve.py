@@ -8,6 +8,7 @@ index that does not exist (which sends the model off to `gh`).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
 
@@ -102,16 +103,24 @@ class _Auth:
         return ns in self.readable
 
 
+def _claim_gate(monkeypatch: pytest.MonkeyPatch, unchecked: Iterable[str] = ()) -> None:
+    """The gate's read check, reduced to the token's claim. The check of a namespace in
+    `unchecked` could not run."""
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        if ns in unchecked:
+            return False, True
+        return bool(auth.can_access(org, ns)), False
+
+    monkeypatch.setattr("server.transport.mcp_auth._may_read", may_read)
+
+
 @pytest.fixture
 def _known(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(nr, "known_namespaces", lambda org: dict(KNOWN))
     monkeypatch.setattr(nr, "default_branches", lambda org: {"code-clickhouse", "code-loom"})
     monkeypatch.setattr(nr, "suggestable", lambda org, can: ["code-clickhouse", "qa-clickhouse"])
-
-    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
-        return bool(auth.can_access(org, ns)), False  # the gate, reduced to the claim
-
-    monkeypatch.setattr("server.transport.mcp_auth._may_read", may_read)
+    _claim_gate(monkeypatch)
 
 
 def test_the_gate_resolves_a_repository_name(_known: None) -> None:
@@ -189,6 +198,32 @@ def test_a_batch_entry_does_not_inherit_the_previous_entrys_resolution(_known: N
     assert second is None
 
 
+def test_the_tool_result_carries_the_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, mcp_call, mcp_outcome, post_rows
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+    op = OPERATIONS_BY_NAME["code.reindex"]
+    org, ns = "clickhouse", "code-clickhouse"
+    inp = op.input_model(org=org, namespace=ns, git_head="a" * 40)
+    target = gates.authz_target(op, org=org, namespace=ns, auth=None)
+    call = mcp_call._AdmittedCall(1, op, inp, {}, None, "r", "", ns, org, target)
+    out = op.output_model(previous_head="", new_head="a" * 40)
+
+    async def answered(note: dict[str, str] | None) -> dict[str, Any]:
+        nr.RESOLVED.set(note)
+        reply = await mcp_outcome._success_response(call, out, 0, (None, None), None)
+        body: dict[str, Any] = reply["result"]["structuredContent"]
+        return body
+
+    note = {"from": "clickhouse", "to": "code-clickhouse"}
+    assert asyncio.run(answered(note))["namespace_resolved"] == note
+    assert "namespace_resolved" not in asyncio.run(answered(None))
+
+
 # ---- a code namespace named with a longer or shorter commit hash -------------------
 
 INDEXED = "code-acme-app-c559a8421ac4"
@@ -241,12 +276,9 @@ def _gate(
     noted, for a caller that reads `readable` of the configured `repos`."""
     from server.transport import mcp_auth
 
-    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
-        return bool(auth.can_access(org, ns)), False
-
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
-    monkeypatch.setattr(mcp_auth, "_may_read", may_read)
+    _claim_gate(monkeypatch)
 
     async def one_request() -> tuple[Any, Any]:
         nr.RESOLVED.set(None)
@@ -267,19 +299,23 @@ def test_the_gate_answers_a_commit_hash_near_miss_from_the_one_readable_index(
 
 
 @pytest.mark.parametrize(
-    "tool", ["loom_code_search", "loom_code_grep", "loom_code_symbol", "loom_code_edit_context"]
+    "tool",
+    [
+        "loom_code_search",
+        "loom_code_grep",
+        "loom_code_symbol",
+        "loom_code_edit_context",
+        "loom_tracker_duplicate_check",
+    ],
 )
-def test_every_code_tool_runs_on_the_resolved_namespace(
+def test_code_and_tracker_tools_run_on_the_resolved_namespace(
     monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
     from server.transport import mcp_auth
 
-    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
-        return bool(auth.can_access(org, ns)), False
-
     monkeypatch.setattr(nr, "known_namespaces", lambda org: {INDEXED: "acme/app"})
     monkeypatch.setattr(nr, "default_branches", lambda org: set())
-    monkeypatch.setattr(mcp_auth, "_may_read", may_read)
+    _claim_gate(monkeypatch)
     args = {"namespace": FULL}
     params = {"name": tool, "arguments": args}
     req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
@@ -325,3 +361,112 @@ def test_an_index_the_caller_cannot_read_does_not_change_which_one_resolves(
     # the same two indexes read by a caller that holds both: ambiguous, so refused
     got, _ = _gate(monkeypatch, [_index(INDEXED), hidden], {INDEXED, SHORTER}, FULL)
     assert got["structuredContent"]["code"] == nr.UNKNOWN_NAMESPACE
+
+
+# ---- a near miss whose read check could not run -------------------------------------
+
+
+def _screened(
+    monkeypatch: pytest.MonkeyPatch, namespaces: list[str], unchecked: Iterable[str] = ()
+) -> tuple[Any, str, Any, list[tuple[str, str]]]:
+    """How the MCP screen answers `loom_code_search` naming FULL, for a caller whose
+    claim names every one of the configured `namespaces`: the refusal's body (None when
+    the call is dispatched), the namespace the call would run on, the resolution noted
+    and the refusal's ledger rows as (code, status class)."""
+    from server.observability import events
+    from server.transport import mcp_auth
+    from tests.unit.principals import principal
+
+    emitted: list[Any] = []
+    emitter = SimpleNamespace(emit=emitted.append)
+    monkeypatch.setattr(events, "get_emitter", lambda: emitter)
+    monkeypatch.setattr("server.observability.ledger.get_emitter", lambda: emitter)
+    repos = [_index(ns) for ns in namespaces]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    _claim_gate(monkeypatch, unchecked)
+    auth = principal("viewer", org="clickhouse", namespaces=namespaces)
+    args = {"namespace": FULL, "query": "q"}
+    params = {"name": "loom_code_search", "arguments": args}
+    req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+
+    async def one_request() -> tuple[Any, Any]:
+        return await mcp_auth._screen_tool_call(req, auth), nr.RESOLVED.get()
+
+    refusal, note = asyncio.run(one_request())
+    body = refusal["result"]["structuredContent"] if refusal else None
+    return body, args["namespace"], note, [(e.error_code, e.status_class) for e in emitted]
+
+
+def test_a_near_miss_whose_read_check_could_not_run_is_refused_as_the_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller gets the answer of a name no index has, which does not name the
+    unchecked index; the ledger row counts against the server."""
+    assert _screened(monkeypatch, [INDEXED, OTHER_COMMIT]) == (
+        None,
+        INDEXED,
+        {"from": FULL, "to": INDEXED},
+        [],
+    )
+    body, ran_on, note, rows = _screened(monkeypatch, [INDEXED, OTHER_COMMIT], unchecked={INDEXED})
+    absent, _, _, absent_rows = _screened(monkeypatch, [OTHER_COMMIT])
+    assert body == absent and body["did_you_mean"] == [OTHER_COMMIT]
+    assert (ran_on, note) == (FULL, None)
+    assert rows == [(nr.UNKNOWN_NAMESPACE, "server")]
+    assert absent_rows == [(nr.UNKNOWN_NAMESPACE, "client")]
+
+
+def test_one_unchecked_match_keeps_the_call_off_the_other_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body, ran_on, note, rows = _screened(monkeypatch, [SHORTER, INDEXED], unchecked={SHORTER})
+    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == [INDEXED]
+    assert (ran_on, note) == (FULL, None)
+    assert rows == [(nr.UNKNOWN_NAMESPACE, "server")]
+    # both checks ran: the same refusal, the caller's
+    body, _, _, rows = _screened(monkeypatch, [SHORTER, INDEXED])
+    assert set(body["did_you_mean"]) == {SHORTER, INDEXED}
+    assert rows == [(nr.UNKNOWN_NAMESPACE, "client")]
+
+
+def test_the_gates_own_read_check_decides_which_near_miss_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No stub for the read check: a restricted index the token does not name is not
+    counted, and while no classification can be read the one match is not resolved to."""
+    from unittest.mock import AsyncMock
+
+    from server.auth.directory import ClassificationUnavailable, directory
+    from server.code.domain.index import repos
+    from server.identity.app import namespace_classification as classification
+    from server.transport import mcp_auth
+    from tests.unit.code_fixtures import repo_config
+    from tests.unit.principals import principal
+
+    org = "clickhouse"
+    entries = {
+        INDEXED: repo_config(org=org, namespace=INDEXED, repo="acme/app", org_readable=True),
+        SHORTER: repo_config(
+            org=org, namespace=SHORTER, repo="acme/app", classification="restricted"
+        ),
+    }
+    monkeypatch.setattr(repos, "config_entry", lambda o, ns: entries.get(ns) if o == org else None)
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries.values()))
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
+    auth = principal("viewer", org=org, namespaces=("personal",))
+
+    async def gate() -> tuple[Any, bool, Any]:
+        nr.RESOLVED.set(None)
+        got, unverified = await mcp_auth._plane_namespace("loom_code_search", auth, FULL)
+        return got, unverified, nr.RESOLVED.get()
+
+    assert asyncio.run(gate()) == (INDEXED, False, {"from": FULL, "to": INDEXED})
+    monkeypatch.setattr(
+        directory(), "is_restricted", AsyncMock(side_effect=ClassificationUnavailable())
+    )
+    got, unverified, note = asyncio.run(gate())
+    assert unverified and note is None
+    body = got["structuredContent"]
+    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == []
