@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     env, fmt,
+    future::Future,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -31,6 +32,16 @@ const ADVICE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn advice_options() -> CallOptions {
     CallOptions::default().timeout(ADVICE_TIMEOUT)
+}
+
+async fn advice<T>(
+    call: impl Future<Output = Result<CallResult<T>, CallFailure>>,
+) -> Result<T, Error> {
+    tokio::time::timeout(ADVICE_TIMEOUT, call)
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
 }
 
 macro_rules! typed_call {
@@ -198,10 +209,12 @@ impl Client {
     /// operations; `All` is both. Put it in the system prompt of an agent that
     /// has no plugin to carry it.
     pub async fn guide(&self, part: crate::MentorGuideInputPart) -> Result<String, Error> {
-        self.mentor_guide_with_options(crate::MentorGuideInput::new().part(part), advice_options())
-            .await
-            .map(|result| result.data.text)
-            .map_err(|failure| failure.error)
+        let guide = advice(self.mentor_guide_with_options(
+            crate::MentorGuideInput::new().part(part),
+            advice_options(),
+        ))
+        .await?;
+        Ok(guide.text)
     }
 
     /// Request `mentor.brief` for this agent using the server's default lookback.
@@ -226,10 +239,7 @@ impl Client {
             Some(seconds) => request.window_seconds(seconds),
             None => request,
         };
-        self.mentor_brief_with_options(request, advice_options())
-            .await
-            .map(|result| result.data)
-            .map_err(|failure| failure.error)
+        advice(self.mentor_brief_with_options(request, advice_options())).await
     }
 
     pub async fn set(&self, request: SetRequest) -> Result<SetResponse, Error> {

@@ -25,6 +25,7 @@ pub struct TokenClaims {
     /// Flat roles of unscoped and wildcard tokens, lowercased.
     pub roles: Vec<String>,
     /// Per-namespace role of a scoped token, authoritative where present.
+    /// Non-string values have an empty role and retain the map's authority.
     pub ns_roles: Vec<(String, String)>,
     pub exp: Option<i64>,
 }
@@ -56,8 +57,11 @@ pub(crate) fn decode_token_claims(token: Option<&str>) -> Option<TokenClaims> {
     };
     let mut ns_roles = Vec::new();
     match payload.get("ns_roles") {
-        Some(Value::Object(map)) => ns_roles.extend(map.iter().filter_map(|(namespace, role)| {
-            Some((namespace.clone(), role.as_str()?.to_ascii_lowercase()))
+        Some(Value::Object(map)) => ns_roles.extend(map.iter().map(|(namespace, role)| {
+            (
+                namespace.clone(),
+                role.as_str().unwrap_or_default().to_ascii_lowercase(),
+            )
         })),
         None | Some(Value::Null) => {}
         _ => return None,
@@ -161,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_map_lists_its_roles_and_only_strings_are_kept() {
+    fn a_map_lists_its_roles() {
         let claims = decode_token_claims(Some(
             "h.eyJuc19yb2xlcyI6eyJlbmciOiJ3cml0ZXIiLCJvcHMiOiJ2aWV3ZXIifSwicm9sZXMiOltdfQ.s",
         ))
@@ -173,6 +177,25 @@ mod tests {
                 ("ops".to_owned(), "viewer".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn non_string_scoped_roles_keep_the_map_authoritative() {
+        for role in [
+            serde_json::json!(20),
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            let payload = serde_json::json!({
+                "namespaces": ["eng"], "roles": ["writer"], "ns_roles": {"eng": role}
+            });
+            let token = format!("h.{}.s", URL_SAFE_NO_PAD.encode(payload.to_string()));
+            let claims = decode_token_claims(Some(&token)).unwrap();
+            assert_eq!(claims.ns_roles, [("eng".to_owned(), String::new())]);
+            assert_eq!(claim_allows(&claims, "eng", "writer"), None);
+        }
     }
 
     #[test]

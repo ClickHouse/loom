@@ -42,6 +42,9 @@ mod update_filters;
 #[path = "review_regressions/mod.rs"]
 mod review_regressions;
 
+#[path = "onboarding_review/mod.rs"]
+mod onboarding_review;
+
 #[path = "routes/mod.rs"]
 mod routes;
 
