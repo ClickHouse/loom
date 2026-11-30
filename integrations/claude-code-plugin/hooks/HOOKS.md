@@ -751,14 +751,18 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
     failing test and the totals, which the line says.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
-    for that only when there is a line to send.
+    for that only when there is a line to send. The file then stays
+    unasked, so its next change after a prompt that takes that back gets
+    the line.
 
   A file is asked about at its first change only, so a function
   changed later in it is not named; one the server gave no answer for is
   asked about once more. A test is named once per session, at edit time or
   with a prompt (**loom-prompt-pack**, above), and not when
-  the call's own command runs it in this checkout as a whole command
-  (`runsHere`). The line costs no model request.
+  the call's own command runs it in this checkout as a whole command,
+  with or without options before the path (`runsHere`: `pytest -q -rf
+<path>` runs `pytest <path>`; `pytest -k name <path>` runs a part of
+  it). The line costs no model request.
   A shell command that only reads wrote no file, so it starts no git
   process and asks nothing (`readsOnly` in lib/shell-command.mjs: every
   part of it, across `;`, `&&`, `||`, `|` and line ends, starts a program

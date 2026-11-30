@@ -285,10 +285,13 @@ function trackedNamed(root, rel, timeoutMs = 2000) {
     .filter(Boolean);
 }
 
+// The command the index derives from a test file's name: pytest and one path.
+const PLAIN_PYTEST = /^pytest ([^\s-]\S*)$/;
+
 /** `pytest <path>` with the flags that end its output in what the line says:
  *  `pytest -q -rf <path>`. Any other command is returned as it is. */
 export function quietRun(run) {
-  const plain = /^pytest ([^\s-]\S*)$/.exec(String(run || ""));
+  const plain = PLAIN_PYTEST.exec(String(run || ""));
   return plain ? `pytest -q -rf ${plain[1]}` : String(run || "");
 }
 
@@ -639,7 +642,9 @@ export function remember(sessionId, field, keys) {
  * result of that run. No line is sent where no interpreter was found for a
  * pytest command, or when the person's latest prompt ends by ruling a test
  * run out; the transcript is read for that only when there is a line to
- * send. Only the diff's paths, hunk ranges and function names are sent
+ * send, and the file then stays unasked, so it gets its line at its next
+ * change after a prompt that takes that back. Only the diff's paths, hunk
+ * ranges and function names are sent
  * (`diffHeaders`).
  */
 export async function adviceLines(payload, files, { root, repo, token, depth = gateDepth() } = {}) {
@@ -671,13 +676,6 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
   // No answer (a timeout, a 5xx): the file stays unasked for one more call that names it.
   const again = rels.filter((rel, i) => !gates[i] && !(state.retried || {})[rel]);
   if (again.length) remember(payload.session_id, "retried", again);
-  if (again.length < rels.length) {
-    remember(
-      payload.session_id,
-      "seen",
-      rels.filter((rel) => !again.includes(rel)),
-    );
-  }
   const named = { ...state.named };
   const command = commandText(payload.tool_input);
   const testExists = testsIn(root);
@@ -699,12 +697,19 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
     named[test.test_path] = Date.now();
     lines.push({ rel, text, test: test.test_path });
   }
-  if (!lines.length || declinesTests(payload.transcript_path ? readAllLines(payload.transcript_path) : [])) return [];
-  remember(
-    payload.session_id,
-    "named",
-    lines.map((l) => l.test),
-  );
+  const declined =
+    lines.length > 0 && declinesTests(payload.transcript_path ? readAllLines(payload.transcript_path) : []);
+  // A file whose line the prompt ruled out stays unasked: a later prompt may take that back.
+  const asking = rels.filter((rel) => !again.includes(rel) && !(declined && lines.some((l) => l.rel === rel)));
+  if (asking.length) remember(payload.session_id, "seen", asking);
+  if (declined) return [];
+  if (lines.length) {
+    remember(
+      payload.session_id,
+      "named",
+      lines.map((l) => l.test),
+    );
+  }
   return lines;
 }
 
@@ -767,10 +772,18 @@ const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&
 /** True when `command` runs `run`, a test's whole command, in this checkout:
  *  `pytest tests/test_a.py::test_one` runs one test of the file, and `echo
  *  "pytest tests/test_a.py"` and `docker exec app pytest tests/test_a.py` run
- *  nothing here. */
+ *  nothing here. A plain `pytest <path>` is also run by a command with
+ *  options before the path (`pytest -q -rf <path>`, the form the line itself
+ *  gives); an option followed by a value of its own (`-k name`) selects a part
+ *  of the file and is not read as one. */
 function runsHere(command, run) {
-  const at = command.indexOf(run);
-  return at >= 0 && /^(?:[\s;|&)]|$)/.test(command.slice(at + run.length)) && ranHere(command.slice(0, at));
+  const plain = PLAIN_PYTEST.exec(run);
+  const found = plain
+    ? new RegExp(`pytest(?:[ \\t]+-[^\\s;|&]+){0,8}[ \\t]+${escapeRe(plain[1])}(?=[\\s;|&)]|$)`).exec(command)
+    : null;
+  const at = found ? found.index : plain ? -1 : command.indexOf(run);
+  const end = at + (found ? found[0].length : run.length);
+  return at >= 0 && /^(?:[\s;|&)]|$)/.test(command.slice(end)) && ranHere(command.slice(0, at));
 }
 
 // A shell command that starts a test runner, wrapped or piped in any way: a

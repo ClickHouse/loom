@@ -1628,7 +1628,7 @@ test("a changed file's own test rides the tool call that changed it, once", asyn
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-")));
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-tmp-")));
   const sources = [..."abdfjkm"].map((n) => `src/mod_${n}.py`).concat("src/old.py");
-  const tests = [..."abceghim"].map((n) => `tests/test_mod_${n}.py`);
+  const tests = [..."abceghimqr"].map((n) => `tests/test_mod_${n}.py`);
   for (const f of [...sources, ...tests]) {
     fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
     fs.writeFileSync(path.join(dir, f), "def f():\n    return 1\n");
@@ -1815,16 +1815,36 @@ test("a changed file's own test rides the tool call that changed it, once", asyn
       context(await shell("sed -i s/1/2/ src/mod_m.py")),
       line("src/mod_m.py", "tests/test_mod_m.py", NAMED),
     );
+    // The declined session's file stayed unasked: after a prompt that takes the ruling back,
+    // its next change gets the line.
+    const allowed = { type: "user", timestamp: new Date().toISOString(), message: { content: "Now run them." } };
+    fs.appendFileSync(declined, JSON.stringify(allowed) + "\n");
+    assert.match(
+      context(
+        await run("loom-test-gate", "PostToolUse", {
+          session_id: "declined",
+          transcript_path: declined,
+          tool_name: "Bash",
+          tool_input: { command: "sed -i s/2/3/ src/mod_m.py" },
+        }),
+      ),
+      line("src/mod_m.py", "tests/test_mod_m.py", NAMED),
+    );
     // A test the command itself runs is not named on the result of that run, nor later.
     write("tests/test_mod_e.py", "def test_g():\n    assert True\n");
     assert.equal(await shell("python -m pytest tests/test_mod_e.py -q"), null);
     assert.ok(asked.includes("/v1/code.test_gate tests/test_mod_e.py"), asked.join(", "));
     assert.equal(await shell("sed -i s/1/2/ tests/test_mod_e.py"), null);
+    // So is the command as the line itself gives it, with its options before the path.
+    write("tests/test_mod_q.py", "def test_g():\n    assert True\n");
+    assert.equal(await shell("sed -i s/1/2/ tests/test_mod_q.py && python -m pytest -q -rf tests/test_mod_q.py"), null);
+    assert.ok(asked.includes("/v1/code.test_gate tests/test_mod_q.py"), asked.join(", "));
     // A command that runs one test of the file, runs it elsewhere or only prints its command did not run it here.
     for (const [n, command] of [
       ["g", "sed -i s/1/2/ tests/test_mod_g.py && pytest tests/test_mod_g.py::test_g"],
       ["h", "docker exec app pytest tests/test_mod_h.py"],
       ["i", 'sed -i s/1/2/ tests/test_mod_i.py; echo "pytest tests/test_mod_i.py"'],
+      ["r", "sed -i s/1/2/ tests/test_mod_r.py && pytest -k test_g tests/test_mod_r.py"],
     ]) {
       write(`tests/test_mod_${n}.py`, "def test_g():\n    assert True\n");
       assert.match(
