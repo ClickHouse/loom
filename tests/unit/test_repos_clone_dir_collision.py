@@ -163,12 +163,15 @@ def test_a_missing_spelling_of_a_held_clone_is_the_same_clone(
     assert "code-widgets-fork" in repos._config_errors["git_dir:code-widgets-upstream"]
 
 
-def test_two_spellings_that_differ_only_in_case_are_one_clone_before_either_exists(
+def test_clone_dirs_that_differ_only_in_case_stay_distinct_on_a_case_sensitive_volume(
     cfg, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    # A fresh volume: neither directory exists, so no identity can tell them apart.
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "Widget.git").mkdir()
+    (tmp_path / "widget.git").mkdir(exist_ok=True)
+    if len(list(tmp_path.iterdir())) != 2:
+        pytest.skip("the volume is case-insensitive: both spellings are one directory")
     got = cfg(_two_repositories("Widget.git", "widget.git"))
     assert "code-widgets-fork" in got
-    assert "code-widgets-upstream" not in got
-    assert "code-widgets-fork" in repos._config_errors["git_dir:code-widgets-upstream"]
+    assert "code-widgets-upstream" in got
+    assert repos.config_error_count() == 0

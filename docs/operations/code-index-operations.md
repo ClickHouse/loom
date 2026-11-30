@@ -225,8 +225,10 @@ checkouts and lock files of removed repositories stay until the error is fixed. 
 that share a `git_dir` share its clone only when their `git_remote` values, after the
 defaults, are the same string: branches of one repository use one spelling of the
 remote, and a fork beside its upstream sets its own `git_dir`. Name one clone with one
-spelling of its `git_dir` in every entry that shares it. Validate the JSON before a
-restart with
+spelling of its `git_dir` in every entry that shares it. On a case-insensitive volume,
+two `git_dir` values that differ only in case are one directory; the check sees that
+once the directory exists, and before the first clone both spellings pass. Use clone
+paths that differ by more than capitalization. Validate the JSON before a restart with
 `docker compose --env-file .env -f dev/docker-compose.cloud.yml config`.
 
 Who can read an index is governed by the namespace's join policy and grants
