@@ -287,3 +287,23 @@ test("LOOM_PROMPT_CONTEXT on outranks the option that turned the prompt's contex
   assert.match((await run(QUESTIONS[0])).out, /use the unit suite/);
   assert.equal(requests.length, 1);
 });
+
+for (const [name, switches, deadline] of [
+  ["the default bound", {}, 3000],
+  ["LOOM_HOOK_TIMEOUT_MS", { LOOM_HOOK_TIMEOUT_MS: "4200" }, 4200],
+  ["a bound past the field's ceiling", { LOOM_HOOK_TIMEOUT_MS: "90000" }, 60000],
+]) {
+  test(`the recall sends its request bound as the pack's deadline: ${name}`, async (t) => {
+    const { requests, run } = await fixture(t, PACK, "first", switches);
+    assert.match((await run(QUESTIONS[0])).out, /use the unit suite/);
+    assert.equal(requests[0].body.deadline_ms, deadline);
+  });
+}
+
+test("a pack cut at the deadline adds the sections that finished", async (t) => {
+  const cut = { ...PACK, partial: true, partial_reason: "deadline 3000 ms: procedures not finished" };
+  const { run } = await fixture(t, cut);
+  const first = await run(QUESTIONS[0]);
+  assert.equal(first.err, "");
+  assert.match(JSON.parse(first.out).hookSpecificOutput.additionalContext, /use the unit suite/);
+});

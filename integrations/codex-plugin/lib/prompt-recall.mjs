@@ -477,7 +477,7 @@ export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS,
  * run id the run hook uses (sessionRunId) so the pack's exposure row and
  * its out_procedure_keys can be joined to the session's judged outcome;
  * without them no pack names its session. */
-export function recallBody(scope, payload, prompt, { budget = 600, topK = 3 } = {}) {
+export function recallBody(scope, payload, prompt, { budget = 600, topK = 3, deadlineMs = 0 } = {}) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
   const body = {
     org: scope.org,
@@ -494,6 +494,9 @@ export function recallBody(scope, payload, prompt, { budget = 600, topK = 3 } = 
     body.session_id = sessionId;
     body.run_id = sessionRunId(sessionId);
   }
+  // How long the hook waits: the server answers with the sections that finished
+  // by three quarters of it, where a slower pack would be dropped whole.
+  if (deadlineMs > 0) body.deadline_ms = deadlineMs;
   return body;
 }
 

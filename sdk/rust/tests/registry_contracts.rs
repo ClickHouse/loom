@@ -5031,6 +5031,16 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "context.pack:procedure_keys_withheld"
     );
+    assert_eq!(
+        encoded["partial"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "context.pack:partial"
+    );
+    assert_eq!(
+        encoded["partial_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "context.pack:partial_reason"
+    );
 }
 #[test]
 fn context_offload() {

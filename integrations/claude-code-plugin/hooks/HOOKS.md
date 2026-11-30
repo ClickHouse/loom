@@ -541,7 +541,15 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   Read of a returned path or a grep reports `code.outcome`. After a Loom
   memory read it stashes the keys served, for the run's `recalled_keys`.
   PreCompact, Stop and SessionEnd post `observe.crystallize`.
-- **loom-prompt-recall.** Default `first`: one bounded `context.pack`
+- **loom-prompt-recall.** The hook sends its request bound (`LOOM_HOOK_TIMEOUT_MS`,
+  else five round trips, 3,000 to 8,000 ms) as the pack's `deadline_ms`: the
+  server leaves out a section still running three quarters of it after the
+  request arrived and answers with the ones that finished, so a slow section
+  costs its own records and not the whole recall. The answer is inside the
+  bound when the round trip and the pack's assembly fit in the last quarter;
+  past it the hook adds nothing, as before. A server that does not know the
+  field ignores it.
+  Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
   qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
   option `prompt_recall`) for every prompt, `off` for none, and
