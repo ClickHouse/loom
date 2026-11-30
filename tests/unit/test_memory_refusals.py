@@ -290,6 +290,14 @@ def test_every_extraction_field_has_an_explicit_content_classification():
     [
         ("extraction_instructions", "retired copper lark"),
         ("session_values", ["retired copper lark"]),
+        (
+            "changed_files",
+            [{"path": "retired copper lark", "modified_at": "2025-01-01T12:00:00Z"}],
+        ),
+        (
+            "changed_files",
+            [{"path": "source/module.py", "modified_at": "retired copper lark"}],
+        ),
         ("extra_tags", ["retired copper lark"]),
         ("recalled_keys", ["retired copper lark"]),
         ("record_schema", {"choice": ["retired copper lark"]}),
