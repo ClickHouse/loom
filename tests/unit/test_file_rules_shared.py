@@ -544,6 +544,128 @@ async def test_merged_rows_keep_top_k_and_budget(monkeypatch: pytest.MonkeyPatch
     assert "memory.delete" in out.rendered.splitlines()[-1]  # the footer survives the cut
 
 
+def _fan_out(monkeypatch: pytest.MonkeyPatch, scope: str, others: list[str]) -> list[str | None]:
+    """The deployment's default scope set to `scope`, the caller's other namespaces being
+    `others`; returns the scopes the fan-out was asked with."""
+    from server.auth import fanout
+
+    asked: list[str | None] = []
+
+    async def fake(org: str, namespace: str, namespace_scope: str | None, **_: Any) -> fanout.Split:
+        asked.append(namespace_scope)
+        return fanout.Split([namespace, *(others if namespace_scope == "all_mine" else [])], [])
+
+    monkeypatch.setattr(fanout, "namespaces_to_search", fake)
+    monkeypatch.setattr(mff.settings, "memory_search_default_namespace_scope", scope)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_all_mine_reads_the_callers_other_namespaces_as_own_rows(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    from server.auth import authz
+
+    ch = _NsCH(
+        {
+            "session": [],
+            "records": [_row("lesson", "`run` retries on code 115.", actor="process:sa:ci")],
+            "code-x": [_row("rule", "Keep the bucket count.", tags=["constraint"])],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"code-x"}))
+    asked = _fan_out(monkeypatch, "all_mine", ["records", "code-x"])
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(
+            org="o",
+            namespace="session",
+            path="src/a.cpp",
+            tags=["repo:x"],
+            extra_namespaces=["code-x"],
+        )
+    )
+    assert asked == ["all_mine"]
+    # the caller's other namespace is read under the tag filter; a namespace named as an
+    # extra is read once, as the team's
+    assert [(c["ns"], c["tags"]) for c in ch.calls] == [
+        ("session", ["repo:x"]),
+        ("records", ["repo:x"]),
+        ("code-x", []),
+    ]
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [
+        ("code-x", "rule"),
+        ("records", "lesson"),
+    ]
+    lines = out.rendered.splitlines()
+    # a row of the caller's own namespace prints as the caller's: no author, no team label
+    assert "- lesson: `run` retries on code 115." in lines
+    assert lines[1].startswith("- Team rule (by alice, 3 hours ago) [constraint]: Keep the")
+    # the removal footer names the team namespace alone
+    assert 'memory.delete(namespace="code-x"' in lines[-1]
+    assert out._served_rows == [("code-x", "rule"), ("records", "lesson")]
+
+
+@pytest.mark.asyncio
+async def test_all_mine_alone_prints_no_removal_footer(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    ch = _NsCH({"records": [_row("lesson", "v")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="session", path="src/a.cpp")
+    )
+    assert out.rendered.splitlines()[1:] == ["- lesson: v"]
+
+
+@pytest.mark.asyncio
+async def test_the_shipped_scope_reads_the_addressed_namespace_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _NsCH({"records": [_row("lesson", "v")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    asked = _fan_out(monkeypatch, "this", ["records"])
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="session", path="src/a.cpp")
+    )
+    assert asked == ["this"] and [c["ns"] for c in ch.calls] == ["session"]
+    assert out.total == 0
+
+
+@pytest.mark.asyncio
+async def test_unresolved_own_namespaces_leave_the_addressed_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import fanout
+
+    async def broken(*_: Any, **__: Any) -> fanout.Split:
+        raise RuntimeError("the directory did not answer")
+
+    ch = _NsCH({"session": [_row("mine", "v")], "records": [_row("lesson", "v")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(fanout, "namespaces_to_search", broken)
+    monkeypatch.setattr(mff.settings, "memory_search_default_namespace_scope", "all_mine")
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="session", path="src/a.cpp")
+    )
+    assert [h.memory_key for h in out.hits] == ["mine"]
+    assert [c["ns"] for c in ch.calls] == ["session"]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_for_another_reader_never_fans_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _NsCH({"records": [_row("lesson", "v")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    asked = _fan_out(monkeypatch, "all_mine", ["records"])
+    rows, _ = await mff.listing_rows(
+        MemoryForFileInput(org="o", namespace="session", path="src/a.cpp")
+    )
+    assert rows == [] and asked == [] and [c["ns"] for c in ch.calls] == ["session"]
+
+
 def test_extra_namespaces_is_bounded() -> None:
     with pytest.raises(ValueError):
         MemoryForFileInput(org="o", namespace="n", path="a", extra_namespaces=["a", "b", "c"])

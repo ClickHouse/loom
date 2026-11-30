@@ -3718,6 +3718,8 @@ class MemorySearchSettings(BaseModel):
     # the addressed namespace only; "all_mine" also reads the caller's own
     # namespaces (the MCP loom_search asks for it by name), see
     # docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+    # memory.for_file follows it: under "all_mine" a file's memories are read from
+    # the same namespaces as a prompt's.
     memory_search_default_namespace_scope: Annotated[Literal["this", "all_mine"], LIVE] = "this"
     # Namespace kinds an all_mine fan-out spans (memory.search,
     # conversation.search, MCP loom_search; knowledge.search reads

@@ -666,7 +666,10 @@ The links are read where the code is:
   live link check, or a configured lesson budget use file-level selection. Use
   `memory.for_file` to read the broader file history.
 - `memory.for_file` serves memories linked to code in the file beside those whose
-  `files` name it. A line whose code changed, was not found again or went says so and
+  `files` name it, from the addressed namespace, the namespaces the call names and,
+  where the deployment's default scope is `all_mine`, the caller's other own
+  namespaces ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
   `context.pack` decision lines carry the same note, and its memory lines a

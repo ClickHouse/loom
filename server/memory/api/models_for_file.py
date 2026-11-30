@@ -19,9 +19,12 @@ named on a closing line); the other rows are cut at `token_budget` (its header
 and removal footer always print, and its "… more" line whenever a row is left
 out). `extra_namespaces` (a repository's primary code namespace, where its team
 file rules and design decisions live) runs the same query per readable
-namespace, merged in the same order, team rows marked with their author. Each
-hit carries its `source_resource_id` and its `verification` state; a decision's
-rendered line carries the source after its value.
+namespace, merged in the same order, team rows marked with their author. Where
+the deployment's default scope is `all_mine`
+(`memory_search_default_namespace_scope`), the caller's other own namespaces
+are read as well, under the tag filter, and their rows print as the caller's.
+Each hit carries its `source_resource_id` and its `verification` state; a
+decision's rendered line carries the source after its value.
 """
 
 from __future__ import annotations

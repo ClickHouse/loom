@@ -5130,7 +5130,7 @@
             "all_mine"
           ],
           "type": "string",
-          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces."
+          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it: under \"all_mine\" a file's memories are read from the same namespaces as a prompt's."
         },
         "memory_search_digest_descent_k": {
           "default": 5,
