@@ -264,7 +264,11 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
             checked = await asyncio.gather(
                 *(_guidance_coverage(org, cns) for cns in namespaces), return_exceptions=True
             )
-            coverage = dict(zip(namespaces, checked, strict=True))
+            proofs: dict[str, tuple[str, set[str]]] = {
+                cns: proof
+                for cns, proof in zip(namespaces, checked, strict=True)
+                if isinstance(proof, tuple)
+            }
             links = await store.for_memories(org, mids)
     except Exception as error:  # noqa: BLE001 — unavailable links leave guidance uncertain
         log.debug("Guidance code links unavailable: %s", type(error).__name__)
@@ -283,7 +287,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         index: key
         for index, key in candidates.items()
         if states_by_index[index] in {"fresh", "moved"}
-        and isinstance(proof := coverage.get(key[2]), tuple)
+        and (proof := proofs.get(key[2])) is not None
         and proof[0]
     }
     with sequential_reads():
@@ -291,18 +295,18 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
     eligible = [
         a
         for key in served.values()
-        if indexed.get(key[2]) == coverage[key[2]][0]
-        and not any(a["path"] in coverage[key[2]][1] for a in by_revision.get(key, []))
+        if indexed.get(key[2]) == proofs[key[2]][0]
+        and not any(a["path"] in proofs[key[2]][1] for a in by_revision.get(key, []))
         for a in by_revision.get(key, [])
     ]
-    kept = await _on_history(org, coverage, eligible)
+    kept = await _on_history(org, proofs, eligible)
     for index, key in candidates.items():
         state = states_by_index[index]
         if index not in served:
             if state not in {"fresh", "moved"}:
                 states[index] = state
             continue
-        proof = coverage[key[2]]
+        proof = proofs[key[2]]
         if indexed.get(key[2]) == proof[0] and all(
             _current(a, proof, kept) for a in by_revision.get(key, [])
         ):
