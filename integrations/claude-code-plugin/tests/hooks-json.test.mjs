@@ -107,12 +107,30 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(at("Stop", "both"), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
   assert.deepEqual(at("Stop", "code"), ["loom-test-gate"]);
   assert.deepEqual(at("Stop", "memory"), ["loom-validate-gate", "loom-namespace-health"]);
-  assert.deepEqual(at("UserPromptSubmit", "both"), ["loom-prompt-pack", "loom-prompt-recall"]);
-  assert.deepEqual(at("UserPromptSubmit", "code"), ["loom-prompt-pack"]);
-  assert.deepEqual(at("UserPromptSubmit", "memory"), ["loom-prompt-recall"]);
   // A payload that names no tool starts no script wired for one.
   assert.deepEqual(waitedScripts("PostToolUse", parsePayload("not json"), { LOOM_MODE: "both" }), []);
   assert.deepEqual(at("SessionEnd", "both"), []);
+});
+
+test("at a prompt the launcher loads a lookup's script only where its option turns the lookup on", () => {
+  const at = (env) => waitedScripts("UserPromptSubmit", {}, env);
+  const PACK = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
+  // The default install: the recall, and no code pointers.
+  assert.deepEqual(at({}), ["loom-prompt-recall"]);
+  assert.deepEqual(at({ LOOM_MODE: "code" }), []);
+  assert.deepEqual(at({ LOOM_MODE: "memory" }), ["loom-prompt-recall"]);
+  // The pointers turned on, by the option or the variable, in a mode with the code plane.
+  assert.deepEqual(at(PACK), ["loom-prompt-pack", "loom-prompt-recall"]);
+  assert.deepEqual(at({ LOOM_PROMPT_PACK: "on", LOOM_MODE: "code" }), ["loom-prompt-pack"]);
+  assert.deepEqual(at({ ...PACK, LOOM_MODE: "memory" }), ["loom-prompt-recall"]);
+  // The recall turned off, or set to a value that names no mode.
+  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), []);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), []);
+  assert.deepEqual(at({ ...PACK, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), ["loom-prompt-pack"]);
+  // Everything a prompt gets turned off: no script is loaded, whatever the others say.
+  for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
+    assert.deepEqual(at({ ...PACK, LOOM_PROMPT_RECALL: "on", ...silenced }), []);
+  }
 });
 
 test("the file context is wired before an edit and forgets its files at a compaction", () => {

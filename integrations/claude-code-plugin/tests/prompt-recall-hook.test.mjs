@@ -110,19 +110,38 @@ test("recall on attempts each qualifying prompt after an empty answer", async (t
   assert.equal(requests.length, 2);
 });
 
-for (const prompt of [
+/** Prompts that name a definition and ask memory nothing. */
+const NAMED_CODE_ONLY = [
   "Where is Parser.parse_record defined, and what arguments does it take?",
   "Which callers of Parser.parse_record can you establish from this checkout?",
   "What code could be affected if I change how Parser.parse_record validates names?",
-]) {
-  test(`default recall skips a named code-only question: ${prompt}`, async (t) => {
+];
+
+for (const prompt of NAMED_CODE_ONLY) {
+  test(`with the code pointers on, default recall skips a named code-only question: ${prompt}`, async (t) => {
     const response = { blocks: [] };
-    const { requests, run } = await fixture(t, response);
+    const { requests, run } = await fixture(t, response, "first", { LOOM_PROMPT_PACK: "on" });
     assert.deepEqual(await run(prompt), { code: 0, out: "", err: "" });
     assert.equal(requests.length, 0);
     Object.assign(response, PACK);
     assert.match((await run("What did we decide about record prefixes?")).out, /use the unit suite/);
     assert.equal(requests.length, 1, "skipping code leaves the first recall attempt available");
+  });
+}
+
+for (const [name, switches] of [
+  ["the default install", {}],
+  ["the pointers asked for in a memory install", { LOOM_PROMPT_PACK: "on", LOOM_MODE: "memory" }],
+]) {
+  test(`with no code pointers, a named code-only first prompt is recalled like any other: ${name}`, async (t) => {
+    // Nothing else answers the prompt: the pointers hook sends no request.
+    const { requests, run } = await fixture(t, PACK, null, switches);
+    assert.match((await run(NAMED_CODE_ONLY[0])).out, /use the unit suite/);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "/v1/context.pack");
+    // It was the session's first qualifying prompt.
+    assert.deepEqual(await run("why did this test fail?"), { code: 0, out: "", err: "" });
+    assert.equal(requests.length, 1);
   });
 }
 
@@ -134,8 +153,8 @@ for (const memory of [
   "Recall our rationale.",
   "What did we decide about record prefixes?",
 ]) {
-  test(`default recall keeps a mixed code question with ${memory}`, async (t) => {
-    const { requests, run } = await fixture(t, PACK);
+  test(`with the code pointers on, default recall keeps a mixed code question with ${memory}`, async (t) => {
+    const { requests, run } = await fixture(t, PACK, "first", { LOOM_PROMPT_PACK: "on" });
     const result = await run(`Where is Parser.parse_record defined? ${memory}`);
     assert.equal(result.code, 0);
     assert.match(result.out, /use the unit suite/);
@@ -143,8 +162,8 @@ for (const memory of [
   });
 }
 
-test("explicit on still recalls for each named code question", async (t) => {
-  const { requests, run } = await fixture(t, { blocks: [] }, "on");
+test("explicit on still recalls for each named code question, with the code pointers on too", async (t) => {
+  const { requests, run } = await fixture(t, { blocks: [] }, "on", { LOOM_PROMPT_PACK: "on" });
   for (const prompt of ["Where is Parser.parse_record defined?", "Who calls Parser.parse_record?"])
     assert.deepEqual(await run(prompt), { code: 0, out: "", err: "" });
   assert.equal(requests.length, 2);
@@ -193,6 +212,17 @@ test("the prompt_recall option picks the mode, and the variable outranks it", as
   const variable = await fixture(t, PACK, "first", { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" });
   assert.match((await variable.run(QUESTIONS[0])).out, /use the unit suite/);
   assert.equal(variable.requests.length, 1);
+});
+
+test("the prompt_recall option reads the on-words of the other switches as on, and any other value as off", async (t) => {
+  for (const word of ["true", "yes", "1"]) {
+    const every = await fixture(t, { blocks: [] }, null, { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: word });
+    for (const prompt of QUESTIONS) assert.deepEqual(await every.run(prompt), SILENT);
+    assert.equal(every.requests.length, 2, word);
+  }
+  const unknown = await fixture(t, PACK, null, { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" });
+  for (const prompt of QUESTIONS) assert.deepEqual(await unknown.run(prompt), SILENT);
+  assert.equal(unknown.requests.length, 0);
 });
 
 for (const [name, mode, switches] of [

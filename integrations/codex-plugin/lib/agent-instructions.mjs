@@ -12,7 +12,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersOn } from "./loom-client.mjs";
+import { planeEnabled, pluginMode, promptPointersAsked } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -28,9 +28,9 @@ const MARKER_RE = /<!-- loom:(?:start|end)/;
 
 const CHECK = "- The index holds committed code: check what it returns against the files.";
 // The block has one text for each setting of the prompt's code pointers
-// (`promptPointersOn`). Off, which is the default, nothing has searched the
-// index for the agent: the block says when a search of its own is worth a
-// request.
+// (`promptPointersAsked`, the `prompt_pack` option alone). Off, which is the
+// default, nothing has searched the index for the agent: the block says when
+// a search of its own is worth a request.
 const SEARCH_LINES = [
   "- When a task does not say where its code is, call `loom_code_search` with the task as " +
     "`query` before searching the files: it returns the matching definitions with paths and line ranges.",
@@ -139,12 +139,12 @@ export function setupMode(env = process.env, saved = "") {
   return pluginMode({ LOOM_MODE: env.CLAUDE_PLUGIN_OPTION_MODE || saved || env.LOOM_MODE });
 }
 
-/** Whether the prompt's code pointers are on, as a script in the agent's
- *  shell knows it: what the last SessionStart saved from the options Claude
- *  Code gives hooks alone (`saved`), else the environment (Codex, a
- *  hand-wired client). */
+/** Whether the install asks for the prompt's code pointers, as a script in
+ *  the agent's shell knows it: what the last SessionStart saved from the
+ *  options Claude Code gives hooks alone (`saved`), else the environment
+ *  (Codex, a hand-wired client). */
 export function setupPointers(env = process.env, saved = undefined) {
-  return saved ?? promptPointersOn(env);
+  return saved ?? promptPointersAsked(env);
 }
 
 /** Why a checkout gets no block, "" when it gets one. The block names a code

@@ -29,7 +29,7 @@ import {
   planeEnabled,
   probeHealth,
   postBounded,
-  promptPointersOn,
+  promptPointersAsked,
   readStdinJson,
   recordRoundTrip,
   requestTimeoutMs,
@@ -154,7 +154,7 @@ async function main() {
   // remote or in no index, a lookup the server did not answer.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
-      ? setupNotice(gitToplevel(checkoutDir(payload)), { client, pointers: promptPointersOn() })
+      ? setupNotice(gitToplevel(checkoutDir(payload)), { client, pointers: promptPointersAsked() })
       : "";
   process.stdout.write(
     renderPrimer({

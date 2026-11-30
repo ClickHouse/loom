@@ -11,6 +11,7 @@ import {
   applyPluginOptions,
   helperEnvHidden,
   installPointers,
+  installRecall,
   installServerUrl,
   installTokenNotice,
   mcpServerUrl,
@@ -295,7 +296,7 @@ test("sameServer compares origins and folds the loopback spellings", () => {
   assert.equal(sameServer("", "http://localhost:7777"), false);
 });
 
-test("the hook saves whether the options turn the prompt's code pointers on, for the setup script", () => {
+test("the hook saves whether the install asks for the prompt's code pointers, for the setup script", () => {
   const state = { tmp: tmp() };
   try {
     assert.equal(installPointers(state), undefined, "no session saved an install");
@@ -303,10 +304,12 @@ test("the hook saves whether the options turn the prompt's code pointers on, for
     assert.equal(installPointers(state), false, "off by default");
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, state);
     assert.equal(installPointers(state), true);
-    // the option that turns off everything a prompt gets outranks it
-    const off = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" };
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", ...off }, state);
-    assert.equal(installPointers(state), false);
+    // Turning off everything a prompt gets, by the option or for one session, is not a
+    // change of the pointers setting: the answer the committed block follows stays.
+    for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
+      saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", ...silenced }, state);
+      assert.equal(installPointers(state), true);
+    }
     // the environment outranks the option, as for the hooks
     saveInstall(
       { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", LOOM_PROMPT_PACK: "off" },
@@ -316,6 +319,22 @@ test("the hook saves whether the options turn the prompt's code pointers on, for
     // a hand-wired hook saves nothing: the setup script reads the environment itself
     saveInstall({ LOOM_PROMPT_PACK: "on" }, state);
     assert.equal(installPointers(state), undefined);
+  } finally {
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  }
+});
+
+test("the hook saves the prompt_recall option as written, for the status script", () => {
+  const state = { tmp: tmp() };
+  try {
+    assert.equal(installRecall(state), "", "no session saved an install");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    assert.equal(installRecall(state), "");
+    // The option, not the variable: the status script's shell has the variable itself.
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }, state);
+    assert.equal(installRecall(state), "always");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", LOOM_PROMPT_RECALL: "on" }, state);
+    assert.equal(installRecall(state), "");
   } finally {
     fs.rmSync(state.tmp, { recursive: true, force: true });
   }

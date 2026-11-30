@@ -268,15 +268,17 @@ one more request, for pointers the session already holds. The first line
 says where those pointers come from. The second names the tool for the two cases the
 hook leaves open: it sent nothing, or what it sent does not cover the task.
 
-Setup picks the text from the options of the last session that started with the plugin
-(`prompt_pack`, and `prompt_context`, which turns the pointers off), since Claude Code
-gives a skill's shell no install option. Codex and a hand-wired client have no option:
-there setup reads `LOOM_PROMPT_PACK` and `LOOM_PROMPT_CONTEXT`. A block written for the
-other setting counts as outdated: the SessionStart line and `/loom:loom-status` say so,
-and `/loom:loom-setup` replaces it in place. That is also how a repository set up while
-the pointers came with every prompt gets the block above: start a session, then run
-setup. The block is a file of the repository, so teammates share one text: commit the
-one for the setting most of them use.
+Setup picks the text from the `prompt_pack` option of the last session that started
+with the plugin, since Claude Code gives a skill's shell no install option. Codex and a
+hand-wired client have no option: there setup reads `LOOM_PROMPT_PACK`. A block written
+for the other setting counts as outdated: the SessionStart line and `/loom:loom-status`
+say so, and `/loom:loom-setup` replaces it in place. The block is a file of the
+repository, so teammates share one text: commit the one for the setting most of them
+use.
+
+[`prompt_context`](#what-a-prompt-gets) does not change the block. A session that turns
+its prompt context off reads the block the repository holds, hears nothing about it at
+SessionStart, and leaves the setting setup reads as the install's `prompt_pack` has it.
 
 Either block is the same for the `code` and `both` [modes](#modes) and names a code tool
 only. Memory needs no line: the hooks put the session primer and the first prompt's
@@ -290,8 +292,8 @@ context again. Setup therefore writes nothing, and says why, in two cases:
 What a run of setup does and leaves alone:
 
 - **Idempotent.** A second run changes nothing. After a plugin update changes the
-  wording, or the `prompt_pack` or `prompt_context` option changes, the same command
-  replaces the block in place.
+  wording, or the `prompt_pack` option changes, the same command replaces the block in
+  place.
 - **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
   leaves empty.
 - **A file it cannot change safely stops it.** Setup names the file, exits with an
@@ -311,15 +313,18 @@ What a run of setup does and leaves alone:
 - **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
   The mode is the install's `mode` option as the last session saved it, else `LOOM_MODE`.
 
-The block leaves the agent its own tools: it reads the lines a pointer names and
-working-copy changes locally, and checks what Loom returns against the files. An
-instruction guides the agent's choice; it does not prove a lookup occurred.
+The block leaves the agent its own tools: it reads working-copy changes locally, and
+with `prompt_pack` on the lines a pointer names, and checks what Loom returns against
+the files. An instruction guides the agent's choice; it does not prove a lookup
+occurred.
 
 ## Claude does not call Loom tools
 
-Count agent tool calls and hook requests separately. Before Claude chooses a tool,
-the prompt hook can search the code index and supply matching symbols and line ranges.
-Claude can use those pointers through a targeted `Read` with no explicit Loom tool call.
+Count agent tool calls and hook requests separately. Where the install turns the
+prompt's code pointers on ([`prompt_pack`](#what-a-prompt-gets); off by default), the
+prompt hook searches the code index before Claude chooses a tool and supplies matching
+symbols and line ranges, and Claude can use those pointers through a targeted `Read`
+with no explicit Loom tool call.
 The test gate also calls `code.test_gate` itself; it names the tests linked to a changed
 file and does not execute them. Zero explicit calls alone does not establish that Loom was unused.
 
@@ -327,7 +332,9 @@ Check the setup in this order:
 
 1. Check that the repository's `CLAUDE.md` holds [the instruction block](#the-instruction-block);
    `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
-   it the agent calls one only for a task the prompt's pointers do not cover.
+   it the agent calls `loom_code_search` for a task that does not say where its code is.
+   With `prompt_pack` on the block is the pointers one, and the agent calls the search
+   only for a task the prompt's pointers do not cover.
 2. Run `claude plugin list` and check that `loom@loom` is enabled. The plugin and server
    have separate versions; updating the server does not update the plugin.
 3. Open `/mcp` in Claude Code. Check that Loom is connected and lists `loom_code_symbol`,
@@ -375,12 +382,13 @@ use, so the entry's header helper asks the server to load none up front
 (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed for tool search,
 the first Loom call of a session costs one tool-search request, and the startup
 instructions say nothing about the code tools (in code mode there are none).
-Measured on a scripted session whose prompt carried three pointers, in a
-project that holds the block, the plugin adds about 2,400 bytes to the first
-request in code mode: the three skill descriptions, the tool names, the
-pointers, the block and the checkout's line. The three schemas would be about
-4,100 bytes more. A server that does not read the header keeps its own loading
-and its own startup instructions.
+Measured in the opt-in configuration, with `prompt_pack` on, on a scripted
+session whose prompt carried three pointers, in a project that holds the
+pointers block, the plugin adds about 2,400 bytes to the first request in code
+mode: the three skill descriptions, the tool names, the pointers, the block and
+the checkout's line. A default install adds no pointers to that request. The
+three schemas would be about 4,100 bytes more. A server that does not read the
+header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
 list of operations such as `code.symbol` or synthetic tool names such as `loom_op`
@@ -461,10 +469,12 @@ send none
 the existing query helper extracts that block.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
-even if the answer is empty or abstains. A clear named definition, caller or impact
-question skips default recall and leaves that attempt available. Mixed requests for
-saved memory, decisions, conventions or lessons still qualify, as do conceptual tasks.
-Use `on` when recall on each qualifying prompt, including named code questions, is wanted.
+even if the answer is empty or abstains. Where the prompt's code pointers are on, a
+clear named definition, caller or impact question skips default recall and leaves that
+attempt available: the pointers answer it. With the pointers off nothing else answers
+such a prompt, and it is recalled like any other. Mixed requests for saved memory,
+decisions, conventions or lessons still qualify, as do conceptual tasks. Use `on` when
+recall on each qualifying prompt, including named code questions, is wanted.
 
 The plugin's startup instructions name no tool to call first, and its `loom-code`
 skill can load automatically. The agent follows the repository's own instruction file
@@ -777,22 +787,22 @@ and set the variable.
 - **The code pointers are opt-in.** With `prompt_pack` off the hook sends no request at
   all, the repository lookup included, so an install that does not use the code index
   sends it no prompt text. The agent still has the code tools, and
-  [the instruction block](#the-instruction-block) says when to search. Turn the pointers
-  on for a repository where they name the code a task needs. On measured bug-fix tasks
-  they held a definition the fix changed for a minority of the tasks and saved no model
-  request, and no rule the hook can apply tells a list that holds one from a list that
-  does not.
-- **A plugin update changes what an install without the option gets.** Plugin versions
-  before 1.2.95 sent the pointers to every `both` and `code` install. From 1.2.95 an
-  install gets none until it turns the `prompt_pack` option on (or sets
-  `LOOM_PROMPT_PACK=on`), and a repository's instruction block reads as outdated until
-  `/loom:loom-setup` replaces it.
+  [the instruction block](#the-instruction-block) says when to search. The hook has only
+  the prompt's text to search with, and no rule it can apply tells a list that names the
+  code a task changes from one that does not. Turn the pointers on for a repository
+  where they do name it.
+- **`prompt_recall` is free text at install.** `true`, `yes` and `1` read as `on`, like
+  every other switch. Any other value that is not `first` or an off word (`off`,
+  `false`, `no`, `0`) turns the recall off, and `/loom:loom-status` names it in a
+  `prompt recall` warning.
 - **A session whose prompt already carries Loom's answer** turns both lookups off with
   `LOOM_PROMPT_CONTEXT=off`: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the task prompt and then starts the agent would otherwise
   have the plugin search for them and add them a second time
   ([the recipe](../../guides/issue-code-pointers.md#with-a-coding-agent-plugin-installed)).
   `--config prompt_context=false` does the same for an install only such sessions use.
+  Neither changes [the instruction block](#the-instruction-block), which follows
+  `prompt_pack` alone.
 - **What it does not cover.** The SessionStart primer is not a prompt's context:
   `LOOM_INJECT_CONTEXT=false` turns it off. What a tool call gets (a file's memories,
   the blast radius, the tests line) keeps its own switches.

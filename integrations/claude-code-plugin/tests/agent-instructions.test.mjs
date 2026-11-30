@@ -164,10 +164,12 @@ test("the block follows the prompt's pointers: the other setting's text is one t
   assert.equal(applyInstructions(root, { client: "claude-code", pointers: true, remove: true }).action, "removed");
 });
 
-test("setupPointers: what the last session saved, else the environment's switches, else off", () => {
+test("setupPointers: what the last session saved, else the environment's pointers switch, else off", () => {
   assert.equal(setupPointers({}), false);
   assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }), true);
-  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }), false);
+  // The switch that silences a prompt's context is not the block's: the block is a committed file.
+  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }), true);
+  assert.equal(setupPointers({ LOOM_PROMPT_CONTEXT: "off" }), false);
   // The options reach a hook, never the shell setup runs in: the saved answer stands.
   assert.equal(setupPointers({}, true), true);
   assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, false), false);
@@ -484,23 +486,26 @@ test("loom-setup writes the block for the prompt's pointers as the last session 
   assert.match(setup(root, [], {}, home).stdout, /wrote the Loom block to/);
   assert.equal(written(), `${POINTED}\n`);
   assert.match(setup(root, [], {}, home).stdout, /already current/);
-  // The option turned off again, or everything a prompt gets: the next run replaces the block.
-  for (const options of [
-    {},
-    { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
-  ]) {
-    fs.writeFileSync(file, `${POINTED}\n`);
-    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", ...options }, { tmp: home });
-    assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }, home).stdout, /updated the Loom block in/);
-    assert.equal(written(), `${BLOCK}\n`);
+  // A session that turned off everything a prompt gets, by the option or for itself
+  // alone, saved the same answer: the committed block stays.
+  for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
+    saveInstall(
+      { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", ...silenced },
+      { tmp: home },
+    );
+    assert.match(setup(root, [], silenced, home).stdout, /already current/);
+    assert.equal(written(), `${POINTED}\n`);
   }
-  // A wiring with no install option (Codex, a hand-wired client): the environment.
+  // The pointers option turned off again: the next run replaces the block.
+  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, { tmp: home });
+  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }, home).stdout, /updated the Loom block in/);
+  assert.equal(written(), `${BLOCK}\n`);
+  // A wiring with no install option (Codex, a hand-wired client): the environment's
+  // pointers switch, and LOOM_PROMPT_CONTEXT changes nothing.
   assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }).stdout, /updated the Loom block in/);
   assert.equal(written(), `${POINTED}\n`);
-  assert.match(
-    setup(root, [], { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }).stdout,
-    /updated the Loom block in/,
-  );
+  assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }).stdout, /already current/);
+  assert.match(setup(root, [], { LOOM_PROMPT_CONTEXT: "off" }).stdout, /updated the Loom block in/);
   assert.equal(written(), `${BLOCK}\n`);
 });
 

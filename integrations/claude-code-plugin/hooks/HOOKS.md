@@ -61,7 +61,8 @@ is JSON on stdin.
   line of its own, in the order of the events table: the code pointers, then
   the recall; a file's memory, then its tests line; the reasons of the gates
   that hold a stop as one block. Of those it loads only the scripts for the
-  call's tool whose plane the install's mode runs (**Modes**, below), and
+  call's tool whose plane the install's mode runs (**Modes**, below), of a
+  prompt's two lookups only the ones the options turn on, and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
@@ -175,7 +176,8 @@ record: the run and its usage counters.
   nothing; a script of one plane returns before it reads its payload. The
   wiring is the same in every mode: an event starts its one process, and
   `loom-record` loads the scripts the host waits for only where the mode
-  runs their plane. In code mode a shell command starts the shunt before it
+  runs their plane and, for a prompt's two lookups, the options turn them
+  on. In code mode a shell command starts the shunt before it
   and `loom-record` after it, which runs the tests line alone; a Stop runs
   the test gate alone; a compaction has nothing to record.
 - **The ledger runs in every mode.** `run.begin` carries the first prompt
@@ -234,6 +236,11 @@ install option (Codex, a hand-wired client) sets the variable.
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never. Needs the memory plane. |
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. The plugin adds nothing to a prompt and sends its text to no lookup.                         |
 
+`prompt_recall` is free text at install. `true`, `yes` and `1` read as `on`,
+as for every other switch; any other value that is not `first` or an off
+word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
+(`bin/loom-client-status.mjs`, the `prompt recall` line) names it.
+
 - **The code pointers are opt-in.** With `prompt_pack` off the hook returns
   before it reads the payload: it sends no request, the repository lookup
   (`code.repos`) included, so a session that never uses the code index sends
@@ -248,10 +255,14 @@ install option (Codex, a hand-wired client) sets the variable.
   prompt's context and has its own switch (`LOOM_INJECT_CONTEXT=false`); the
   context a tool call gets (a file's memories, the blast radius, the tests
   line) keeps its switches too.
-- **The instruction block follows the pointers.** SessionStart saves whether
-  the options turn them on, for the setup and status scripts, whose shell
-  gets no option. A block written for the other setting reads as outdated:
-  the setup line and `loom-status` say so, and `loom-setup` replaces it.
+- **The instruction block follows `prompt_pack` alone.** SessionStart saves
+  whether the install asks for the pointers (the option, or
+  `LOOM_PROMPT_PACK`), for the setup and status scripts, whose shell gets no
+  option. A block written for the other setting reads as outdated: the setup
+  line and `loom-status` say so, and `loom-setup` replaces it. `prompt_context`
+  off changes neither the saved answer nor the block: the block is a
+  committed file, and a session that silences its prompts leaves it as the
+  repository holds it.
 
 ## Hooks
 
@@ -277,10 +288,11 @@ install option (Codex, a hand-wired client) sets the variable.
   from LOOM_API_KEY or the named file, or the helper will find none, the
   primer says to save the hooks' token in the config. There too,
   when that helper will send the config's token and the config names another
-  server than the MCP entry's, the primer says so. The `server_url` option
+  server than the MCP entry's, the primer says so. The `server_url` option,
+  the `prompt_recall` option as written
   and whether the hook ran for the plugin are saved to a tmp state file
   (`loom-install-<hash>.json`, one per plugin install) for the status script,
-  whose shell carries neither.
+  whose shell carries none of them.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
@@ -343,7 +355,8 @@ install option (Codex, a hand-wired client) sets the variable.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
   where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes
-  for this session's setting of the prompt's code pointers, or holds the one
+  for the install's setting of the prompt's code pointers (`prompt_pack`,
+  whatever `prompt_context` says), or holds the one
   for the other setting, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
   sweep removes). The block names a code tool, so the line is printed only
@@ -478,7 +491,11 @@ install option (Codex, a hand-wired client) sets the variable.
   qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
-  the mode (**What a prompt gets**, above).
+  the mode (**What a prompt gets**, above). Where the prompt's code pointers
+  run, `first` leaves a prompt that names a definition and asks memory
+  nothing to them, and that prompt does not use up the one attempt; where
+  they do not run, which is the default, such a prompt is recalled like any
+  other.
   Injects only unseen blocks, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), capped at
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1200).
@@ -488,9 +505,9 @@ install option (Codex, a hand-wired client) sets the variable.
   sends no request. On, it sends a prompt of an indexed checkout to the index
   and a prompt of a checkout no hook has looked up in the last ten minutes to
   the repository lookup first (`code.repos`, which carries the remotes' owner
-  and name and no prompt text). The pointers held a definition the change
-  needed for part of the measured tasks only, and no rule the hook can apply
-  tells such a list from one that does not, which is why they are opt-in.
+  and name and no prompt text). They are opt-in because the hook has only the
+  prompt's text to search with: no rule it can apply tells a list that names
+  the code a task changes from one that does not.
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
@@ -763,7 +780,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
-| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off                                                                                |
+| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off                                                |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (off), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                         | prompt-pack                   | per-prompt code pointers, opt-in; their confidence gate and count                               |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
