@@ -1156,13 +1156,13 @@ returning or refusing. Namespace, thread and user ids supply no protection autho
 Install the Python SDK and LangGraph to use `LoomStore` as a native `BaseStore`:
 
 ```bash
-pip install 'clickhouse-loom==1.3.0' 'langgraph==1.2.24'
+pip install clickhouse-loom langgraph
 ```
 
 In this example, `builder` is the application's `StateGraph`, `input_state` is the
-state to pass to the graph, `user_id` is the user's identifier string, and `protection`
-is the application's `SessionProtection` for this conversation. Pass the store to
-`compile` so nodes can reach it through `get_store()`.
+state to pass to the graph, and `protection` is the application's `SessionProtection`
+for this conversation. Use a stable non-empty `user_id` without `/` or `.`, such as a
+UUID string. Pass the store to `compile` so nodes can reach it through `get_store()`.
 
 ```python
 from loom import Agent
