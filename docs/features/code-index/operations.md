@@ -14,6 +14,11 @@ runs on the named namespace either way: a header naming a namespace the token ca
 read is refused, never widened. With no default set, a call that names no namespace is
 refused with a validation error.
 
+Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
+name, or an indexed namespace's name with a longer or shorter commit hash, when the
+caller can read exactly one match. The result says so in `namespace_resolved`
+([MCP reference](../../reference/mcp.md#sessions-and-identity)).
+
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
