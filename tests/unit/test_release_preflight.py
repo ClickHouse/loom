@@ -205,7 +205,7 @@ def test_the_image_and_the_release_ask_for_latest_when_they_apply_it() -> None:
     """Asked in the job that applies it, so a re-run after a newer tag shipped
     does not take Latest back, and of the tags, which exist from the push on."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    for name in ("docker-tag", "github-release"):
+    for name in ("docker-tag", "github-release", "npm"):
         (answer,) = [s for s in jobs[name]["steps"] if s.get("id") == "latest"]
         # An assignment, which fails the step under `bash -e` when the listing fails.
         assert answer["run"].startswith(
@@ -550,9 +550,8 @@ def test_npm_latest_follows_the_github_releases_latest(
     tmp_path: Path, version: str, prerelease: str, latest: str, tag: str
 ) -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    assert jobs["github-release"]["outputs"]["latest"] == "${{ steps.latest.outputs.latest }}"
-    assert jobs["npm"]["env"]["LATEST"] == "${{ needs.github-release.outputs.latest }}"
     (step,) = [s for s in jobs["npm"]["steps"] if s.get("id") == "publish"]
+    assert step["env"]["LATEST"] == "${{ steps.latest.outputs.latest }}"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     # npm view finds nothing published; npm publish logs its arguments.

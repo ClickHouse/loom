@@ -802,10 +802,9 @@ jobs:
     concurrency:
       group: release-publish
       cancel-in-progress: false
-    outputs:
-      latest: ${{ steps.latest.outputs.latest }}
     permissions:
       contents: write # Create the release and attach its artifacts.
+      pull-requests: read # Read the merged release pull request's notes.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -886,7 +885,7 @@ jobs:
             jq -r '.body // ""' <<<"$pull" | awk -v heading="## Release notes for v$final" '
               { sub(/\r$/, "") }
               $0 == heading { found = 1; next }
-              found && /^## / { exit }
+              found && (/^## / || /^<!-- /) { exit }
               found { print }
             ' >"$notes"
           fi
@@ -1016,19 +1015,22 @@ jobs:
     name: npm (@clickhouse/loom)
     # !cancelled(): as in the pypi job.
     if: ${{ !cancelled() && needs.release-check.result == 'success' }}
-    needs: [version, github-release, release-check]
+    needs: [version, release-check]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
       name: npm
       url: https://www.npmjs.com/package/@clickhouse/loom
     permissions:
+      contents: read
       id-token: write # npm trusted publishing (OIDC) and provenance
     env:
       VERSION: ${{ needs.version.outputs.version }}
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
-      LATEST: ${{ needs.github-release.outputs.latest }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Trusted publishing needs npm 11.5.1 or later, which current Node 24
       # ships; the tarball itself is built on NODE_VERSION.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -1040,11 +1042,20 @@ jobs:
         with:
           name: release-files
           path: release
+      - name: Is this the highest final version
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(python3 scripts/release/make_latest.py "$VERSION")
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
       # `latest` follows the GitHub Release's Latest: a prerelease goes to `next`
       # and a patch to an older line to its own `release-X.Y`, so `npm install`
       # keeps the highest final.
       - name: Publish the verified tarball (provenance)
         id: publish
+        env:
+          LATEST: ${{ steps.latest.outputs.latest }}
         run: |
           if npm view "@clickhouse/loom@$VERSION" version >/dev/null 2>&1; then
             echo "@clickhouse/loom@$VERSION is already published"
@@ -1073,6 +1084,7 @@ jobs:
       id-token: write # trusted publishing (OIDC)
     env:
       CRATE_VERSION: ${{ needs.rust-package.outputs.version }}
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - name: Check whether the independent crate version is published
         id: existing
