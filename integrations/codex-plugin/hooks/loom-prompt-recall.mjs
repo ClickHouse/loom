@@ -24,10 +24,7 @@
 
 import fs from "node:fs";
 import {
-  envNumber,
-  planeEnabled,
   postBounded,
-  promptRecallMode,
   readStdinJson,
   requestTimeoutMs,
   resolveScope,
@@ -36,6 +33,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { envNumber, planeEnabled, promptRecallMode } from "../lib/switches.mjs";
 import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
 import {
   acceptPack,

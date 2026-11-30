@@ -71,7 +71,10 @@ export function followsCodeAnswer(tool, toolInput) {
  * session holds such a trace. False where the mode runs neither plane's part:
  * a meta tool, and in code mode every call of a session that asked the index
  * nothing. A stash whose traces have all lapsed still reads as held, so the
- * answer errs towards recording.
+ * answer errs towards recording. The stash is written by the detached copy of
+ * the code answer's hook, after that hook has returned: a read whose hook
+ * starts before the file is there is not handed off. The model request
+ * between an answer and the call that follows it gives the copy that time.
  */
 export function recordsToolCall(payload, env = process.env, tmp = os.tmpdir()) {
   const tool = normalizeToolName(payload.tool_name || "");

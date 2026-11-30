@@ -2,7 +2,7 @@
 // payload, tool-shape normalization, and the one bounded transport. The
 // switches (lib/switches.mjs) and the payload's reading (lib/hook-input.mjs)
 // are files of their own that import nothing, for the launcher to read before
-// it loads this one; every other script gets them from here.
+// it loads this one.
 //
 // Zero dependencies, Node >= 18 (global fetch, AbortSignal.timeout): this
 // runs inside the user's coding-agent environment and must start at once.
@@ -37,9 +37,6 @@ import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
 import { normalizeToolName, parsePayload, readStdinText } from "./hook-input.mjs";
 import { envSwitch } from "./switches.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
-
-export * from "./hook-input.mjs";
-export * from "./switches.mjs";
 
 let _rttCache;
 function readRttCache() {

@@ -21,9 +21,7 @@
 import os from "node:os";
 
 import {
-  envNumber,
   git,
-  planeEnabled,
   readStdinJson,
   resolveScope,
   resolveServerUrl,
@@ -31,6 +29,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { envNumber, planeEnabled } from "../lib/switches.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { readCursor, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";

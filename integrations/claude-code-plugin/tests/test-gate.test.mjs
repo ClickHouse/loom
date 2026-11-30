@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gateAdvises, gateHoldsStop, gateMode } from "../lib/loom-client.mjs";
+import { gateAdvises, gateHoldsStop, gateMode } from "../lib/switches.mjs";
 import {
   advicePayload,
   adviceTests,

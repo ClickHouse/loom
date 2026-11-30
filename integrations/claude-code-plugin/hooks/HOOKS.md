@@ -148,7 +148,7 @@ receives on stdout.
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response           | JSON additionalContext                              | none                                                                                                                                                                                                                                     | `LOOM_MENTOR_HINTS=off`            |
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript        | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                     | `LOOM_BLAST_RADIUS=off`            |
 | PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript        | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                          | `LOOM_TEST_GATE=off` or `block`    |
-| PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | after a tool call, at Stop and at SessionEnd, starts one detached process, which runs the event's `detached` rows, and runs the event's `in loom-record` rows itself; before a compaction, runs the event's `in loom-record` rows itself | each script's own                  |
+| PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself | each script's own                  |
 | PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash; started only for a call it records something of                                                                                                                                   | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                      | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                       | `LOOM_WORKING_MEMORY=off`          |
@@ -564,9 +564,13 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   result and, while the session's stash file exists, a Read of a file, the
   Grep tool and a shell command that runs `rg` or `grep`; in code mode
   nothing else is handed off, so a session that asked the index nothing
-  starts no detached process after a tool call. A call the script records
-  something of is always handed to it: the launcher's answer errs towards
-  the hand-off (a stash file whose traces have all lapsed still counts).
+  starts no detached process after a tool call. The launcher's answer errs
+  towards the hand-off (a stash file whose traces have all lapsed still
+  counts), with one bound: the stash file is written by the detached
+  process of the loom_code_* result's hook, after that hook has returned,
+  so a read or grep whose hook starts before the file is there is not
+  handed off. A model request sits between an answer and the call that
+  follows it.
 - **loom-prompt-recall.** The hook sends its request bound (`LOOM_HOOK_TIMEOUT_MS`,
   else five round trips, 3,000 to 8,000 ms) as the pack's `deadline_ms`: the
   server leaves out a section still running three quarters of it after the

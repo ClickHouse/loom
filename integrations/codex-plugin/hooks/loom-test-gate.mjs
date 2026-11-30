@@ -52,13 +52,10 @@
 // LOOM_TEST_GATE=off disables both; LOOM_TEST_GATE_DEPTH (1-3) sets the hops.
 
 import crypto from "node:crypto";
+import { commandText, normalizeToolName } from "../lib/hook-input.mjs";
 import {
-  commandText,
-  gateMode,
   git,
   gitToplevel,
-  normalizeToolName,
-  planeEnabled,
   postBounded,
   readStdinJson,
   DIFF_ARGS,
@@ -68,6 +65,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { gateMode, planeEnabled } from "../lib/switches.mjs";
 import { cachedUnindexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";

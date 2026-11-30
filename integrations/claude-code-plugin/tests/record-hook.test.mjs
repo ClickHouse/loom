@@ -385,6 +385,36 @@ test("in code mode a session that holds a code answer still reports the read and
   }
 });
 
+test("in code mode a read whose hook starts before the answer's copy has kept the trace is not handed off", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  const held = heldCopy(box);
+  const fire = (name) =>
+    runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { ...held.env, LOOM_MODE: "code" }),
+      payload("PostToolUse", box, callOf(name, box)),
+    );
+  const outcomes = () => loom.ops.filter((op) => op === "code.outcome").length;
+  try {
+    await fire("codeAnswer");
+    assert.equal(handedOff(box).length, 1);
+    // The answer's copy has not run: the session holds no trace, and the read leaves nothing to record.
+    await fire("read");
+    assert.equal(handedOff(box).length, 1);
+    assert.ok(!fs.existsSync(codeStashPath(SESSION, box.tmp)));
+    held.go();
+    assert.ok(await recorded(box));
+    await fire("read");
+    assert.ok(await until(() => outcomes() === 1), "a read after the trace is kept is reported");
+    assert.ok(await recorded(box));
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 /** Environment in which a detached copy of the launcher notes that it started. */
 function notedCopy(box) {
   const preload = path.join(box.dir, "note-copy.cjs");

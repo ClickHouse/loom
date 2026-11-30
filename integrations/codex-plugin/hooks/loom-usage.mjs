@@ -10,8 +10,6 @@
 // recorded. LOOM_USAGE=off disables.
 
 import {
-  envSwitch,
-  planeEnabled,
   postFireAndForget,
   readStdinJson,
   resolveScope,
@@ -20,6 +18,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { envSwitch, planeEnabled } from "../lib/switches.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { extractTurns, recordBody } from "../lib/usage.mjs";

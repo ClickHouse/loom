@@ -43,16 +43,14 @@ import { isAbsolute } from "node:path";
 import { ensureCredential } from "../lib/first-session.mjs";
 import {
   agentMode,
-  envNumber,
-  envSwitch,
   gitToplevel,
   hookClient,
   loomConfigPath,
-  pluginMode,
   readConfigFile,
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
+import { envNumber, envSwitch, pluginMode } from "../lib/switches.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code

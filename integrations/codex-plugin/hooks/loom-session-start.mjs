@@ -22,15 +22,11 @@
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
 import {
-  envNumber,
-  envSwitch,
   git,
   gitToplevel,
   hookClient,
-  planeEnabled,
   probeHealth,
   postBounded,
-  promptPointersAsked,
   readStdinJson,
   recordRoundTrip,
   requestTimeoutMs,
@@ -40,6 +36,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { envNumber, envSwitch, planeEnabled, promptPointersAsked } from "../lib/switches.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";

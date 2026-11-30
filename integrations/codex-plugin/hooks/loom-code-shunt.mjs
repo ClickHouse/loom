@@ -36,11 +36,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { commandText, normalizeToolName } from "../lib/hook-input.mjs";
 import {
   git,
   gitToplevel,
   pathUnder,
-  planeEnabled,
   postBounded,
   postFireAndForget,
   readStdinJson,
@@ -48,10 +48,8 @@ import {
   resolveToken,
   redactSecrets,
   scheduleExit,
-  commandText,
-  normalizeToolName,
-  envSwitch,
 } from "../lib/loom-client.mjs";
+import { planeEnabled, envSwitch } from "../lib/switches.mjs";
 import {
   DEFAULT_MAX_LINES,
   DEFAULT_OUTLINE_BUDGET,

@@ -19,9 +19,7 @@
 import crypto from "node:crypto";
 
 import {
-  envSwitch,
   git,
-  planeEnabled,
   postFireAndForget,
   readStdinJson,
   resolveScope,
@@ -30,6 +28,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { envSwitch, planeEnabled } from "../lib/switches.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { TAIL_BYTES, parseLines, readHeadTail } from "../lib/transcript.mjs";

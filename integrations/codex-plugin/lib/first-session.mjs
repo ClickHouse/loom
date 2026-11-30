@@ -17,13 +17,13 @@ import { dirname, join } from "node:path";
 
 import {
   agentMode,
-  envSwitch,
   loomConfigPath,
   readConfigFile,
   requestJson,
   writeConfigMerged,
   writePrivateFile,
 } from "./loom-client.mjs";
+import { envSwitch } from "./switches.mjs";
 
 export const SIGNUP_TIMEOUT_MS = 8000;
 /** A lock older than this is a crashed signer's; the next caller takes it. */

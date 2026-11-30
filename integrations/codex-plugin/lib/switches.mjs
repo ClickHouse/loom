@@ -2,8 +2,7 @@
 // numbers every script reads, the mode and its planes, a prompt's lookups and
 // the test gate. Pure readers of `env`, with no import: the launcher
 // (hooks/loom-record.mjs) reads them to tell whether a tool call leaves it
-// anything to do before it loads the client, and lib/loom-client.mjs exports
-// them to every other script.
+// anything to do before it loads the client.
 
 // --- switches and numbers from the environment ------------------------------
 const ON_WORDS = new Set(["on", "true", "1", "yes"]);

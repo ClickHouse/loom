@@ -3,7 +3,8 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { sampleCpuPair } from "./cpu-linearity.mjs";
-import { envNumber, envSwitch, normalizePayload } from "../lib/loom-client.mjs";
+import { normalizePayload } from "../lib/hook-input.mjs";
+import { envNumber, envSwitch } from "../lib/switches.mjs";
 
 test("a Claude Code payload passes through unchanged", () => {
   const p = {
@@ -205,4 +206,17 @@ test("readStdinJson reads a large payload whole, and drops one over its cap as {
   assert.deepEqual(over, {});
   assert.deepEqual(await readStdinIn("{not json"), {});
   assert.deepEqual(await readStdinIn(""), {});
+});
+
+test("the switches and the payload's reading have one import path: the client exports none of them", async () => {
+  const client = await import("../lib/loom-client.mjs");
+  const moved = [
+    ...Object.keys(await import("../lib/hook-input.mjs")),
+    ...Object.keys(await import("../lib/switches.mjs")),
+  ];
+  assert.ok(moved.length > 0);
+  assert.deepEqual(
+    moved.filter((name) => name in client),
+    [],
+  );
 });

@@ -11,7 +11,8 @@
 import os from "node:os";
 import path from "node:path";
 
-import { contentText, envSwitch, hookClient, redactHead, runPrefixFor } from "./loom-client.mjs";
+import { contentText, hookClient, redactHead, runPrefixFor } from "./loom-client.mjs";
+import { envSwitch } from "./switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;

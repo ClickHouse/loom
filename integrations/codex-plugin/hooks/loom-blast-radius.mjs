@@ -29,10 +29,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  gateAdvises,
   git,
   gitToplevel,
-  planeEnabled,
   postBounded,
   readStdinJson,
   DIFF_ARGS,
@@ -41,8 +39,8 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
-  envSwitch,
 } from "../lib/loom-client.mjs";
+import { gateAdvises, planeEnabled, envSwitch } from "../lib/switches.mjs";
 import { relativeForLookup, targetPath } from "../lib/file-context.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";

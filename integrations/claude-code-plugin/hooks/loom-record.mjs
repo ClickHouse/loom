@@ -221,8 +221,8 @@ async function hook(script, event, client) {
   const payload = parsePayload(raw);
   const rows = waitedRows(event, payload);
   const recorded = records(event, payload);
-  // A tool call with nothing to add to and nothing to record of: no library
-  // is loaded and no process started.
+  // A tool call with nothing to add to and nothing to record of: the client
+  // is not loaded and no process started.
   if (!rows.length && !recorded) process.exit(0);
   await load();
   // Started first: they share what the hook looks up about the checkout below.

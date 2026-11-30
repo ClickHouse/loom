@@ -13,7 +13,6 @@
 
 import { runFlushJob } from "../lib/flush-job.mjs";
 import {
-  planeEnabled,
   postBounded,
   requestTimeoutMs,
   resolveServerUrl,
@@ -21,6 +20,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { planeEnabled } from "../lib/switches.mjs";
 import { recordingFromAppends, writeRecording } from "../lib/recording.mjs";
 import { readPrivateFile, removeFile, writeCursor } from "../lib/tmp-state.mjs";
 

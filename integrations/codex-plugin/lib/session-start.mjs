@@ -9,7 +9,8 @@
 
 import path from "node:path";
 
-import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
+import { hookClient } from "./loom-client.mjs";
+import { envNumber, envSwitch } from "./switches.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { blockKeyFor, noteBranch } from "./working-memory.mjs";

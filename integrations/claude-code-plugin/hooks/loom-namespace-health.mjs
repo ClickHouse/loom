@@ -21,8 +21,6 @@
 // stops as normal and nothing is printed. LOOM_NAMESPACE_HEALTH=off disables.
 
 import {
-  envSwitch,
-  planeEnabled,
   postBounded,
   readStdinJson,
   requestTimeoutMs,
@@ -32,6 +30,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { envSwitch, planeEnabled } from "../lib/switches.mjs";
 import { auditBody, decideAsk, decideAudit, healthPayload, renderHealth } from "../lib/namespace-health.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 

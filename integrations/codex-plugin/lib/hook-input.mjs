@@ -1,8 +1,7 @@
 // The host's hook payload: read from stdin, normalized to Claude Code's field
 // names, and the tool name and command text every client's shell call folds
 // onto. No I/O but stdin and no import beyond `node:path`: the launcher
-// (hooks/loom-record.mjs) reads a payload with this file alone, and
-// lib/loom-client.mjs exports it to every other script.
+// (hooks/loom-record.mjs) reads a payload with this file alone.
 
 import { basename } from "node:path";
 

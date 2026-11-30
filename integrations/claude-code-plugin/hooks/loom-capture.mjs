@@ -32,13 +32,10 @@ import {
   followsCodeAnswer,
   shouldObserve,
 } from "../lib/after-tool.mjs";
+import { commandText, normalizeToolName } from "../lib/hook-input.mjs";
 import {
-  commandText,
-  envNumber,
   extractFiles,
   inferActionType,
-  normalizeToolName,
-  planeEnabled,
   postFireAndForget,
   readStdinJson,
   redactHead,
@@ -50,6 +47,7 @@ import {
   scheduleExit,
   truncate,
 } from "../lib/loom-client.mjs";
+import { envNumber, planeEnabled } from "../lib/switches.mjs";
 import { appendRecalledStash, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
