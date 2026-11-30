@@ -291,6 +291,10 @@ than `namespace`:
   search](#governed-definitions-in-search)).
 - A `context.pack` leg the scope cannot bound (conversations, which carry no user, and
   the runs manifest, which reads every session of a user) answers nothing.
+- `context.pack` keeps its memories, decisions and procedures sections to the request's
+  `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
+  session names the reader (its working memory and the pack's ledger rows), and those
+  sections read the rows of every session.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)

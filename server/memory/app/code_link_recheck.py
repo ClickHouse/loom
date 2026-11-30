@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import itertools
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from time import time_ns
 from typing import Any
@@ -25,7 +25,15 @@ from server.code.domain.anchor import (
 )
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import repo_for_namespace
-from server.code.domain.successor import Side, Successor, close_to, successor
+from server.code.domain.successor import (
+    Side,
+    Successor,
+    close_to,
+    elsewhere,
+    own_lines,
+    retaken,
+    successor,
+)
 from server.core.datetimes import naive_utc_now
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
@@ -33,6 +41,7 @@ from server.memory.app import code_link_reads
 from server.memory.app import code_link_rehash as rehash
 from server.memory.app import code_links as links
 from server.memory.app.code_link_reads import SERVED, memory_inputs
+from server.memory.domain import fix_record
 from server.memory.store import code_links as store
 from server.memory.store.code_links import Former, LinkRow, PendingLink
 from server.memory.store.key_write_lock import LeaseBusy
@@ -103,15 +112,16 @@ async def recheck_all(result: link_pass.PassResult) -> None:
 
 async def recheck_repository(org: str, cns: str) -> link_pass.PassResult | None:
     """Follow one configured repository's links to its indexed head now, for the caller
-    that moved it: `recheck_all`'s work for that repository, with no judgement, so a
-    `revise` claim the change left due stays due for the link worker. None where that
-    worker would recheck nothing: links are off, or no memory links to the repository.
-    LeaseBusy while another pass checks it."""
+    that moved it: `recheck_all`'s work for that repository, with no judgement and no
+    revised text, so a `revise` claim and a memory whose link followed a rename stay due
+    for the link worker. None where that worker would recheck nothing: links are off,
+    or no memory links to the repository. LeaseBusy while another pass checks it."""
     if not settings.memory_code_links_enabled or (org, cns) not in await store.code_namespaces():
         return None
     result = link_pass.PassResult()
     async with link_pass.repository_locks.lease(_lock_name(org, cns)):
-        await _recheck_repository(org, cns, link_pass.Budget(judgements=0), result)
+        budget = link_pass.Budget(judgements=0, revises=False)
+        await _recheck_repository(org, cns, budget, result)
     return result
 
 
@@ -145,6 +155,7 @@ async def _recheck_repository(
             checked = cut_at
         await _follow(org, cns, checked, head, files, result)
         await code.set_checked_head(org, cns, head)
+    result.wide_ranges += files.wide_ranges
     await policy.apply_policies(org, cns, head, files, budget, result)
 
 
@@ -161,7 +172,9 @@ _PATHS_PER_WRITE = 50
 _LOST_SEARCHED_DAYS = 30
 
 
-# files of namesakes a lost link is weighed against: past it, the answer is unsure
+# files of namesakes a lost link is weighed against: past it, the answer is unsure; and
+# files a range may change to be read whole for a definition renamed as it moved: past
+# it, that one is looked for in the files that hold its lines, as many of them at most
 _MAX_ELSEWHERE = 32
 
 
@@ -368,17 +381,7 @@ async def _recheck(
             if new is None and r.before.state != "missing":
                 renamed = Successor(None, uncertain=True)  # cannot tell: a live link is unsure
             far = new or []
-        # moved to another module with an edit: never for a link already missing, nor
-        # one the same-file search left unsure
-        moved_and_edited = (
-            bool(far)
-            and renamed.definition is None
-            and not renamed.uncertain
-            and r.before.state != "missing"
-            and locate(r.before, r.now, r.defs, elsewhere=far) is None
-        )
-        if moved_and_edited:
-            renamed = await _moved_and_edited(files, r.before, r.row, far, head)
+        renamed = await _moved(files, r, renamed, far, mirror_unsure, head)
         after = recheck(
             r.before,
             path_now=r.now,
@@ -394,6 +397,49 @@ async def _recheck(
         if after != r.before:
             moves.append(Move(r.row, after))
     return moves
+
+
+async def _moved(
+    files: link_pass.RepoReads,
+    r: _Read,
+    renamed: Successor,
+    far: list[Definition],
+    mirror_unsure: bool,
+    head: str,
+) -> Successor:
+    """What a link found under no name it had became where it may have moved; `renamed`
+    as it is for any other link, and for one already missing: only its own name finds
+    that one again. First with its tokens under another name, in any file or scope: the
+    only one is it, whatever the searches of its own file and name left unsure, and
+    several, or one another removed definition had too, leave it unsure: no edited
+    definition outweighs its tokens. Then edited, unless the same-file search left it
+    unsure for more than new definitions there that were each compared with it, none
+    close: in another module under its name (`far`), or under another name. Not found
+    there either, it is as unsure as any of the searches left it."""
+    if (
+        not r.lost
+        or renamed.definition is not None
+        or r.before.state == "missing"
+        or locate(r.before, r.now, r.defs, elsewhere=far) is not None
+    ):
+        return renamed
+    unsure, whole = renamed.uncertain, Successor(None)
+    edits = not unsure or renamed.unmatched
+    # its tokens alone, where the edited search does not look for them first: before a
+    # namesake with an edit (`far`), and where the edited rules are withheld
+    if not mirror_unsure and (far or not edits):
+        whole = await _renamed_elsewhere(files, r, head, edited=False)
+    if whole.definition is not None or whole.exact:
+        return whole
+    if edits:
+        if far:
+            renamed = await _moved_and_edited(files, r.before, r.row, far, head)
+        if not mirror_unsure and renamed.definition is None:
+            if not renamed.uncertain or renamed.unmatched:
+                renamed = await _renamed_elsewhere(files, r, head, edited=True)
+    if renamed.definition is not None:
+        return renamed
+    return replace(renamed, uncertain=unsure or whole.uncertain or renamed.uncertain)
 
 
 async def _in_mirror(files: link_pass.RepoReads, r: _Read, head: str) -> list[Definition] | None:
@@ -546,6 +592,65 @@ async def _moved_and_edited(
     return files.successors[key]
 
 
+async def _renamed_elsewhere(
+    files: link_pass.RepoReads, r: _Read, head: str, *, edited: bool
+) -> Successor:
+    """What the lost link's definition became in another file or scope
+    (`successor.elsewhere`), among the definitions new since `_searched_from` in the
+    files changed since: the one with its tokens, also under a name its file had for
+    another text (`successor.retaken`), or with `edited` one with a close text. A range
+    of more than `_MAX_ELSEWHERE` files is read only where a line of the definition is
+    held, in as many files at most. No successor when the range brought no definition
+    in or cannot be read, or the link's last-read text cannot. A
+    link already unresolved is unsure over a range not read whole, unless that read
+    names its successor: its range starts at its own commit and only grows, and the
+    candidates that left it unresolved may still be there, in a file that holds none of
+    its lines as written."""
+    checked, path = r.row["checked_commit"], r.before.read_path
+    base = _searched_from(r.before, r.row, r.range)
+    how = "edited" if edited else "whole"
+    key = ("renamed", how, checked, path, r.before.qualified_name, base, head)
+    if (known := files.successors.get(key)) is not None:
+        return known
+    turnover = await files.turnover(base, head, limit=_MAX_ELSEWHERE)
+    try:
+        old = await files.at(checked, path) if checked and await files.has(checked) else None
+    except code.ParseFailed:
+        old = None
+    was = [d for d in old.defs if d.qualified_name == r.before.qualified_name] if old else []
+    then = Side(path, old.defs, old.lines) if old else None
+    # what a range not read whole leaves of a link already unresolved
+    unread = Successor(None, uncertain=r.before.state == "unresolved")
+    narrowed = turnover is None
+    if narrowed and then is not None and was:
+        # too wide to read whole: where its lines are
+        turnover = await files.turnover_holding(
+            base, head, own_lines(was[0], then), path, limit=_MAX_ELSEWHERE
+        )
+    if turnover is None:
+        return unread
+    if then is None or not was:
+        return Successor(None)
+    replaced = await files.replaced(base, head, retaken(was[0], then, turnover.kept))
+    if not replaced and not any(side.defs for side in turnover.new):
+        return unread if narrowed else Successor(None)
+    # comparing texts is CPU work: off the loop, once per definition and pass
+    found = await asyncio.to_thread(
+        elsewhere,
+        was[0],
+        then,
+        turnover.new,
+        turnover.gone,
+        turnover.kept,
+        edited=edited,
+        replaced=replaced,
+    )
+    if narrowed and found.definition is None and unread.uncertain:
+        found = replace(found, uncertain=True)
+    files.successors[key] = found
+    return found
+
+
 async def _renamed(
     files: link_pass.RepoReads, before: Link, a: LinkRow, now: str, head: str
 ) -> Successor:
@@ -651,7 +756,9 @@ async def _resolve_pending(
     rows: list[PendingLink],
 ) -> list[Move]:
     """Drop expired names and what waits for a raw tool observation, and resolve the
-    rest whose definitions exist at the head."""
+    rest whose definitions exist at the head. A name a fix record holds back
+    (`fix_record.waiting_names`) resolves only once the head's text of its definition
+    is not the one it was first read against (`_as_first_read`)."""
     waiting: list[PendingLink] = []
     dropped: list[PendingLink] = []
     for r in rows:
@@ -672,6 +779,10 @@ async def _resolve_pending(
     # the files each memory names pick between namesakes, as when it was first linked
     heads = await store.memory_heads(org, sorted({r["memory_id"] for r in names}))
     named = {h["mid"]: [str(f) for f in h.get("files") or []] for h in heads}
+    held = {
+        h["mid"]: fix_record.waiting_names(h.get("tags") or [], link_pass.text_of(h["value"]))
+        for h in heads
+    }
     # A common name can have thousands of definitions. Keep the pure matching
     # work off the event loop so lease renewal can run even during a large page.
     targets = await asyncio.to_thread(_pending_definitions, names, defs, named)
@@ -679,11 +790,25 @@ async def _resolve_pending(
     for r, target in zip(names, targets, strict=True):
         try:
             here = await links.at_head(files, head, target) if target is not None else None
+            held_back = r["qualified_name"] in held.get(r["memory_id"], ())
+            if here is not None and held_back and await _as_first_read(files, r, here):
+                continue  # trunk still has the code from before the record's change
         except code.ParseFailed:
             continue  # Keep the row pending for the next scan.
         if here is not None:
             moves.append(_anchored(r, here, head))
     return moves
+
+
+async def _as_first_read(files: link_pass.RepoReads, r: PendingLink, here: Definition) -> bool:
+    """Whether `here` has the text it had at the head the waiting name `r` was made
+    at: the change its fix record reports is not on trunk yet. Not when that head went
+    with a rewrite: the name is then linked like any other."""
+    made_at = r["anchored_commit"]
+    if not made_at or not await files.has(made_at):
+        return False
+    was = await files.defs(made_at, here.path, here.qualified_name)
+    return bool(was) and was[0].body_hash == here.body_hash
 
 
 def _anchored(r: LinkRow, here: Definition, head: str) -> Move:
@@ -842,12 +967,21 @@ async def _write_moves(moves: list[Move], head: str) -> None:
                 **_baseline_moved(a, link, head),
                 suggestion=a["suggestion"] if corrected else "",
                 judged_hash=a["judged_hash"] if corrected else "",
-                # a file link is never due: `revise` judges definitions
+                # due for the judge (never a file link: `revise` judges definitions), or
+                # for its memory's text to be brought up to where the link now is: a
+                # `moved` link, and a definition's that lands elsewhere with its text
+                # changed, which stays due until a pass that revises has read it
                 policy_due=int(
-                    link.state == "changed"
-                    and bool(link.qualified_name)
-                    and (a["org"], a["namespace"]) in revised
-                    and (_edited(a, link) or bool(a["policy_due"]))
+                    link.state == "moved"
+                    or (
+                        link.state == "changed"
+                        and bool(link.qualified_name)
+                        and (
+                            relinked
+                            or bool(a["policy_due"])
+                            or ((a["org"], a["namespace"]) in revised and _edited(a, link))
+                        )
+                    )
                 ),
             )
         )

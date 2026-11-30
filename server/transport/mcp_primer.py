@@ -40,7 +40,12 @@ from server.transport.mcp_identity import (
 )
 from server.transport.mcp_op import keep_first_marks
 from server.transport.mcp_op import reachable as loom_op_reachable
-from server.transport.mcp_schemas import resolve_schema_profile
+from server.transport.mcp_schemas import (
+    PLUGIN_SCHEMA_PROFILES,
+    loads_on_demand,
+    plugin_plane,
+    resolve_schema_profile,
+)
 from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
@@ -48,6 +53,7 @@ from server.transport.mcp_tools import (
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
+    upfront_ops,
 )
 
 log = logging.getLogger("server.transport.mcp")
@@ -553,10 +559,12 @@ async def _initialize_instructions(
     wording for implicit scopes and read usage hints during the session. Other
     connections also get their current mentor hint. A connection that lists the
     code tools alone (`code_only_listing`) carries no memory, workspace or
-    `loom_op` text. Clients control display and
+    `loom_op` text, and a coding-agent plugin's (`_plugin_instructions`) one
+    paragraph, since its hooks carry the routing. Clients control display and
     context limits. The profile comes only with a verified
     bearer: an anonymous probe (discovery_only / open modes) must not read
-    profile content.
+    profile content. A plugin's connection in code mode reads no memory at
+    `initialize`, so its paragraph is the whole text (`inlines_profile`).
     """
     from server.settings import settings
 
@@ -565,6 +573,10 @@ async def _initialize_instructions(
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
     defaults = await _caller_defaults(auth)
     coding = "coding" in toolset_parts(toolset)
+    if coding and _plugin_connection(schema_profile):
+        inlined = auth is not None and inlines_profile(toolset, schema_profile)
+        profile = await _profile_section(auth, defaults) if inlined else ""
+        return _plugin_instructions(toolset, defaults, schema_profile) + profile
     rules = (
         _coding_instructions(toolset, defaults, schema_profile=schema_profile)
         if coding
@@ -591,6 +603,66 @@ async def _initialize_instructions(
     mentor = "" if coding else await _mentor_line(auth, defaults, toolset)
     # the rules and the mentor line are rendered apart: mark each op once across both
     return keep_first_marks(rules + scope_line + workspace + mentor) + profile
+
+
+def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether a verified caller's `initialize` ends with their authored profile: not
+    the assistant's, and not a coding-agent plugin's in code mode, which reads no
+    memory at `initialize`."""
+    if assistant_connection(toolset):
+        return False
+    return not (_plugin_connection(schema_profile) and code_only_listing(toolset, schema_profile))
+
+
+def _plugin_connection(schema_profile: str | None) -> bool:
+    """Whether the URL names the plugin profile: a coding-agent plugin's connection."""
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+
+
+# What a plugin connection's code tools are for. It names no tool to call first.
+_PLUGIN_CODE_SENTENCE = (
+    "Loom's code tools search and read unchanged indexed code and tests; use local tools "
+    "for edits, tests, Git and working-copy changes."
+)
+
+
+def _plugin_instructions(
+    toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
+) -> str:
+    """The startup text of a coding-agent plugin's connection: what the tool families
+    are for, in one paragraph. The upfront tools' own descriptions say when to call
+    them, the client's tool search names the deferred ones, and the plugin's hooks say
+    the rest when it applies: the checkout's code namespace at session start, the Loom
+    call in place of a local read they refuse, a file's memories before an edit and
+    recalled memories beside the prompt. The text asks for no first call: the
+    plugin's prompt hook has searched the index with the prompt and put its pointers
+    beside it, so a call asked for here is one more request for what the session
+    holds. A connection that lists one plane (``schema_profile``, the URL's own
+    value) gets that plane's sentence alone. A connection that asks for its schemas
+    on demand and is given none upfront (`loads_on_demand`) gets no sentence about
+    the code tools, so in code mode it gets no text: the plugin's skill listing and
+    the tool names already say what the index is for."""
+    tool = _tool_refs(toolset)
+    plane = plugin_plane(schema_profile)
+    quiet = loads_on_demand(schema_profile) and not upfront_ops(toolset, schema_profile)
+    code = "" if quiet else _PLUGIN_CODE_SENTENCE
+    if plane == "code":
+        return name_ops_for_toolset(code, toolset, schema_profile)
+    save = tool["memory.set"]
+    text = (
+        (code + " " if code and plane != "memory" else "")
+        + "`loom_search` recalls saved memory, "
+        + (f"{save} saves a fact when the user asks, and " if save else "and ")
+        + '`loom_op` (`op="help"`) finds other operations.'
+    )
+    if defaults and not defaults["namespace"]:
+        names = ", ".join(f"`{ns}`" for ns in defaults.get("readable") or [])
+        text += (
+            f" No default namespace: pass `namespace` ({names}) on memory and tracker calls."
+            if names
+            else " This token can read no namespace."
+        )
+    return name_ops_for_toolset(text, toolset, schema_profile)
 
 
 def _coding_workspace_line(defaults: dict[str, Any] | None) -> str:
@@ -632,8 +704,9 @@ def _coding_instructions(
         and (not compact or name in {"code.search", "code.grep", "code.read", "code.callers"})
     ]
     definition_hint = (
-        f"Before editing, use {tool['code.edit_context']} with a definition or literal clues. "
-        "If the editor needs a local read first, start with one line near the edit. "
+        f"Before editing, use {tool['code.edit_context']} with a definition or literal clues; "
+        "read a definition if replies omit its signature, docstring or edit lines, "
+        "else one line near the edit if the editor needs a read. "
         if tool["code.edit_context"]
         else ""
     )

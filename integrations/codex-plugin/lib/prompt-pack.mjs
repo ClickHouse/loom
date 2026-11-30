@@ -100,8 +100,8 @@ export function codeLookup(prompt, token) {
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
-export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
+export function lookupBody(repo, lookup, { topK = 3, token, pick = false } = {}) {
+  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token, pick });
   const name = String(lookup.name || "");
   if (
     !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
@@ -172,9 +172,10 @@ function wrappedBlock(p) {
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. */
-export function searchBody(repo, prompt, { topK = 3, token } = {}) {
-  return {
+ *  keeps it in loom.code_search_trace. With the install's pick option (`pick`)
+ *  a query that reads as a bug report asks for the listwise pick. */
+export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
+  const body = {
     org: repo.org,
     namespace: repo.namespace,
     query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
@@ -186,13 +187,174 @@ export function searchBody(repo, prompt, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (pick && issueShaped(body.query)) body.rerank = PICK;
+  return body;
 }
 
-/** Gate on the index's own verdict, not on the caller's optimism. */
-export function accept(res, minConfidence = 0.4) {
+// The listwise pick: the server's pick model chooses the pointers among its ranked
+// results and says how sure it is (`pick_confidence`).
+export const PICK = "builtin:pick";
+// The most pointers a picked answer sends: the gate's precision was measured on three.
+export const PICK_CAP = 3;
+// The server's reading of a bug report, the only query it runs the pick for: twelve
+// words or more, or a word that starts like one of these
+// (tests/fixtures/search-intent.json holds both sides to one rule).
+export const ISSUE_MIN_WORDS = 12;
+export const ISSUE_WORD_PREFIXES = [
+  "error",
+  "exception",
+  "stack",
+  "trace",
+  "backtrace",
+  "segfault",
+  "sigsegv",
+  "crash",
+  "abort",
+  "assert",
+  "fail",
+  "bug",
+  "wrong",
+  "incorrect",
+  "unexpected",
+  "regression",
+  "hang",
+  "leak",
+  "timeout",
+  "corrupt",
+  "logical_error",
+  "cannot",
+  "panic",
+  "broken",
+];
+
+/** Whether the server reads `query` as a bug report. */
+export function issueShaped(query) {
+  const q = String(query || "").trim();
+  if (!q.includes(" ")) return false;
+  if (q.split(/\s+/).length >= ISSUE_MIN_WORDS) return true;
+  return (q.toLowerCase().match(/[a-z_]+/g) || []).some((word) =>
+    ISSUE_WORD_PREFIXES.some((prefix) => word.startsWith(prefix)),
+  );
+}
+
+/** Whether an answer the pick was asked for may be sent: only when the model
+ *  said it is confident its first pick is a definition the fix changes. A
+ *  server that made no pick (no pick model, a failed call, an older release)
+ *  and a `medium` or `low` answer send none. An answer the pick was not asked
+ *  for is not held to it. */
+export function pickHolds(body, res) {
+  return body?.rerank !== PICK || res?.pick_confidence === "high";
+}
+
+/** Gate on the index's own verdict, not on the caller's optimism: the answer
+ *  it labels low-risk (`retrieval_risk`, banded by the deployment's own
+ *  settings), or `minConfidence` when the caller names one. Low risk says the
+ *  index probably holds code about the prompt: a prompt about another
+ *  repository usually reads medium or high, and about one in five still read
+ *  low. It does not say the pointers are the right ones: a file to change was
+ *  among the first three for about two prompts in three. A search with no
+ *  semantic leg (no embedding model, a failed leg) reads medium. The model
+ *  re-reads the pointers on every later request, so a medium or high risk
+ *  sends none. */
+export function accept(res, minConfidence = null) {
   if (!res || res.abstain) return false;
   if (!Array.isArray(res.results) || !res.results.length) return false;
+  if (minConfidence === null) return res.retrieval_risk === "low";
   return Number(res.retrieval_confidence || 0) >= minConfidence;
+}
+
+// Source the hook holds to definitions: the general-purpose languages whose
+// functions and classes the index chunks one by one. There a `function`, a
+// `class_skeleton` and the `symbol` an exact-name search returns name a place
+// to edit; the `file_header` (leading comments and imports) and `other`
+// (module-level code) do not. For a query that asks for tests `other` counts
+// too: the index chunks a pytest fixture and a CI definition written as
+// assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
+// paths, and its ranking applies no kind prior to such a query for that
+// reason. A unit of any other file is that file's content and counts whatever
+// its kind: a section of a document (`comment_block`), a line window of a file
+// the index reads as text, a notebook's cells, a component's template, a
+// schema, a shell script, configuration.
+const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
+const DEFINITION_SOURCE_RE =
+  /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// The hook's own reading of a test path: a test, tests, __tests__, spec or
+// specs directory, or a test-named file in any language. The index's ranking
+// demotes test directories and C++ test files only, and examples, fuzzers and
+// benchmarks with them.
+const TEST_PATH_RE =
+  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+
+// The index ranks tests first for a query that holds one of these words. The
+// hook reads the query the same way, so it keeps the tests the index ranked on
+// purpose (tests/fixtures/search-intent.json holds both sides to one rule).
+export const TEST_WORDS = new Set([
+  "test",
+  "tests",
+  "testing",
+  "pytest",
+  "fixture",
+  "fixtures",
+  "integration",
+  "stateless",
+  "regression",
+  "flaky",
+  "harness",
+  "suite",
+  "ci",
+  "workflow",
+  "workflows",
+  "praktika",
+  "runner",
+  "pipeline",
+]);
+// A query of more lexemes than this is an issue body, and only its opening
+// can ask for tests: the server's `code_search_query_max_tokens` default and
+// its intent head.
+export const LONG_QUERY_LEXEMES = 48;
+export const INTENT_HEAD_LEXEMES = 16;
+const CAMEL_RE = /[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
+
+/** The index's lexemes of a query: each identifier, then its snake_case,
+ *  camelCase and letter-digit parts when it has several, lowercased, two
+ *  characters or more, in first-seen order. */
+function lexemes(query) {
+  const seen = new Set();
+  const add = (token) => token.length >= 2 && seen.add(token.toLowerCase());
+  for (const ident of String(query || "").match(/[A-Za-z0-9_]+/g) || []) {
+    add(ident);
+    const parts = ident
+      .split("_")
+      .flatMap((piece) => piece.match(CAMEL_RE) || [])
+      .flatMap((token) => token.match(/[A-Za-z]+|[0-9]+/g) || []);
+    if (parts.length > 1) parts.forEach(add);
+  }
+  return [...seen];
+}
+
+/** Whether the index reads `query` as asking for tests. */
+export function asksForTests(query) {
+  const all = lexemes(query);
+  const read = all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  return read.some((word) => TEST_WORDS.has(word));
+}
+
+/** Whether a search answer to `query` holds a pointer worth carrying. `accept`
+ *  says the index holds code about the query; the model re-reads the pointers
+ *  on every later request, so an answer of only these sends none: tests the
+ *  query did not ask for, and in source the hook holds to definitions a file's
+ *  preamble and, unless the query asks for tests, its module-level code.
+ *  Documentation counts: the index ranks it below source for a query that does
+ *  not ask for it, so documentation among the first three is what the index
+ *  holds on the query. */
+export function worthSending(res, query) {
+  const tests = asksForTests(query);
+  return (res?.results || []).some((unit) => {
+    const path = String(unit.path || "");
+    if (TEST_PATH_RE.test(path)) return tests;
+    if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+    return tests && unit.kind === "other";
+  });
 }
 
 export function pointerOf(unit) {
@@ -204,6 +366,7 @@ export function pointerOf(unit) {
 /**
  * Render at most `cap` distinct pointers from this response.
  * Later prompts may need fresh evidence at the same indexed span.
+ * The pointers are candidates: the text never tells the model to stop looking.
  */
 export function renderPack(res, { cap = 3, header } = {}) {
   const seenSet = new Set();
@@ -218,14 +381,12 @@ export function renderPack(res, { cap = 3, header } = {}) {
     if (lines.length >= cap) break;
   }
   if (!lines.length) return { text: "" };
-  const conf = Number(res.retrieval_confidence || 0).toFixed(2);
-  const text =
-    (header || `Loom's code index, asked this prompt (confidence ${conf}), ranks these units first:`) +
-    "\n" +
-    `${lines.join("\n")}\n` +
-    `This is the index's answer for this prompt: do not run the search again. To check one, ` +
-    `Read only its line range; call another code tool only for what these leave open.`;
-  return { text };
+  // The default lead opens with a prefix the server knows as Loom's own words. It
+  // carries no confidence: that number says the index holds an answer, not that
+  // these pointers are it.
+  const lead =
+    header || "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
+  return { text: `${lead}\n${lines.join("\n")}` };
 }
 
 export function packPayload(text) {

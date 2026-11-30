@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -14,8 +14,10 @@ from server.code.app import memory_links as code
 from server.code.domain.anchor import (
     Definition,
     Link,
+    local_name,
+    unnumbered,
 )
-from server.code.domain.successor import Successor
+from server.code.domain.successor import Side, Successor
 from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import KeyWriteLocks
 from server.settings import settings
@@ -34,6 +36,11 @@ class PassResult:
     unlinked: int = 0
     rechecked: int = 0
     suggested: int = 0
+    # memories whose text was brought up to a rename their links followed
+    renamed: int = 0
+    # ranges that changed too many files to read whole for a definition renamed as it
+    # moved: it is looked for in the files that hold its lines
+    wide_ranges: int = 0
     errors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -43,6 +50,8 @@ class PassResult:
             "unlinked": self.unlinked,
             "rechecked": self.rechecked,
             "suggested": self.suggested,
+            "renamed": self.renamed,
+            "wide_ranges": self.wide_ranges,
             "errors": len(self.errors),
         }
 
@@ -57,6 +66,9 @@ class PassResult:
 @dataclass
 class Budget:
     judgements: int
+    # False for a recheck made in a caller's request: a memory's text is revised by the
+    # link worker, as itself, and stays due until then
+    revises: bool = True
 
 
 @dataclass(frozen=True)
@@ -66,6 +78,18 @@ class Range:
 
     base: str
     paths: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Turnover:
+    """The definitions a range brought in, took out and left, file by file: `new` the
+    files at its head, each with the definitions whose name it did not define at the
+    base, and `kept` with those whose name it did; `gone` the files at the base, each
+    with the definitions whose name it no longer defines."""
+
+    new: list[Side]
+    gone: list[Side]
+    kept: list[Side]
 
 
 # parsed files a pass keeps: a full recheck reads every linked file of a repository
@@ -99,8 +123,11 @@ class RepoReads:
         self.org, self.cns = org, cns
         self._parsed: Recent[tuple[str, str], code.FileAt | None] = Recent(_FILES_CACHED)
         self._read: dict[tuple[Any, ...], Any] = {}
-        # ("here" | "elsewhere", …): the same-file search and the one in another module
+        # ("here" | "elsewhere" | "renamed", …): the same-file search, the one for its
+        # name in another module and the one for it under another name
         self.successors: dict[tuple[str, ...], Successor] = {}
+        # ranges `turnover` did not read whole: they changed more files than its limit
+        self.wide_ranges = 0
 
     async def _once[T](self, key: tuple[Any, ...], read: Callable[[], Awaitable[T]]) -> T:
         if key not in self._read:
@@ -245,6 +272,209 @@ class RepoReads:
         return await self._once(
             ("touched", base, head), lambda: code.touched_paths(self.org, self.cns, base, head)
         )
+
+    async def turnover(self, base: str, head: str, *, limit: int) -> Turnover | None:
+        """The definitions `base..head` brought in and took out of the files it changed,
+        those the ingest would not index left out, a renamed file read as one. None when
+        the range cannot be read (a force-push, a diff git fails on), when no repository
+        indexes the namespace, or when the range changed more than `limit` files under
+        the entry's prefixes: only that last case is counted in `wide_ranges`, and it is
+        read only where a definition's lines are (`turnover_holding`)."""
+
+        async def read() -> Turnover | None:
+            paths = await self._changed(base, head)
+            if paths is None:
+                return None
+            if len(paths[1]) > limit:
+                self.wide_ranges += 1
+                return None
+            return await self._read_turnover(paths[0], base, head, paths[1])
+
+        return await self._once(("turnover", base, head, limit), read)
+
+    async def turnover_holding(
+        self, base: str, head: str, lines: Sequence[str], path: str, *, limit: int
+    ) -> Turnover | None:
+        """`turnover` of a range too wide to read whole, over `path` and the files that
+        hold one of `lines` at either end: parsing thousands of files takes longer than
+        a pass may run, and a definition that moved whole took its lines with it. None
+        when the range cannot be read, those files cannot be told (`_holding`) or they
+        are more than `limit` with `path`: no more is parsed than of a range read whole.
+        A definition in a file that holds none of `lines` is not read: a removed or kept
+        one that differs from the lost one in exactly those lines, or was rewrapped,
+        contests nothing here, where in a range read whole it would leave the link
+        unsure."""
+
+        async def read() -> Turnover | None:
+            paths = await self._changed(base, head)
+            held = (
+                await self._holding(paths[0], base, head, paths[1], lines, limit) if paths else None
+            )
+            if paths is None or held is None:
+                return None
+            some = {
+                old: now
+                for old, now in paths[1].items()
+                if old in held or now in held or path in (old, now)
+            }
+            if len(some) > limit:
+                self._unsearched(base, head, len(paths[1]), "its lines are in too many")
+                return None
+            return await self._read_turnover(paths[0], base, head, some)
+
+        return await self._once(("turnover", base, head, path, *lines), read)
+
+    async def replaced(self, base: str, head: str, kept: Sequence[Definition]) -> list[Definition]:
+        """Those of `kept` (definitions at `head` under a name their file had at `base`)
+        whose name held another text at `base`: the range put this text under it. One
+        whose file at `base` does not parse stays a kept name."""
+        changed = await self.range(base, head) if kept else None
+        was_at = {now: old for old, now in changed.paths.items()} if changed else {}
+        found = []
+        for d in kept:
+            try:
+                there = await self.at(base, was_at.get(d.path, d.path))
+            except code.ParseFailed:
+                continue
+            name = unnumbered(local_name(d.qualified_name, d.path))
+            held = {
+                x.shape.exact
+                for x in (there.defs if there else ())
+                if unnumbered(local_name(x.qualified_name, x.path)) == name
+            }
+            if held and d.shape.exact not in held:
+                found.append(d)
+        return found
+
+    async def _changed(
+        self, base: str, head: str
+    ) -> tuple[code.IngestScope, dict[str, str]] | None:
+        """The entry's ingest scope at `head` and the paths `base..head` changed under
+        its prefixes (old -> its path at `head`, '' = deleted); None when the range
+        cannot be read."""
+        changed = await self.range(base, head)
+        scope = await self._once(
+            ("scope", head), lambda: code.ingest_scope(self.org, self.cns, head)
+        )
+        if changed is None or scope is None:
+            return None
+        # by prefix first: the denylist is matched only on the files read
+        return scope, {o: n for o, n in changed.paths.items() if scope.under(n or o)}
+
+    async def _read_turnover(
+        self, scope: code.IngestScope, base: str, head: str, paths: dict[str, str]
+    ) -> Turnover:
+        """What each of `paths` (old -> its path at `head`, '' = deleted) gained, lost
+        and kept."""
+        found = Turnover([], [], [])
+        for old, now in sorted(paths.items()):
+            if not scope.takes(now or old):
+                continue
+            try:
+                await self._file_turnover(scope, base, old, head, now, found)
+            except code.ParseFailed:
+                pass  # the index holds nothing of a file that does not parse
+        return found
+
+    async def _holding(
+        self,
+        scope: code.IngestScope,
+        base: str,
+        head: str,
+        paths: dict[str, str],
+        lines: Sequence[str],
+        limit: int,
+    ) -> set[str] | None:
+        """The paths of a wide range (`paths`: old -> its path at `head`) whose text
+        holds one of `lines`: at `head` under its path there, at `base` under its old
+        one. None when that cannot be told, each case logged:
+
+        - no line to look for: info, for each definition;
+        - more than `memory_code_links_mirror_changed_files` paths (each is an argument
+          to git): a warning, once a range;
+        - more than `limit` files holding a line at either end (a line any file has):
+          info, for each definition;
+        - a search git cannot run: info, for each definition, and a warning from
+          `memory_links._grep` when its arguments were too long;
+        - a search git does not finish in its time, or cannot run for the paths alone:
+          that warning and the info line, once a range, as the search is not made again
+          over this range."""
+        if len(paths) > settings.memory_code_links_mirror_changed_files:
+            if ("too wide", base, head) not in self._read:
+                self._read["too wide", base, head] = True
+                # a warning: `code.refresh` rechecks too and keeps no count
+                log.warning(
+                    "memory links: no renamed definition searched for across files: %d "
+                    "files changed in %s..%s of %s, past memory_code_links_mirror_changed_files",
+                    len(paths),
+                    base[:12],
+                    head[:12],
+                    self.cns,
+                )
+            return None
+        if ("unsearchable", base, head) in self._read:
+            return None  # found out, and logged, for another definition: not again
+        held: set[str] = set()
+        why = "" if lines else "it has no line of its own"
+        ends = ((head, set(paths.values()) - {""}), (base, set(paths))) if not why else ()
+        for commit, some in ends:
+            takes = sorted(filter(scope.takes, some))
+            # one past the bound: a cut list is never taken as whole
+            try:
+                found = await code.grep_lines(scope, commit, lines, takes, limit=limit + 1)
+            except (code.GrepTimedOut, code.PathsTooLong):
+                # the paths are the same for every definition of the range: the next
+                # one's search would wait as long, or fail as this one did. Any other
+                # search git cannot run may fail on these lines alone (each is an
+                # argument), so the next one's is made
+                self._read["unsearchable", base, head] = True
+                found = None
+            if found is None or len(found) > limit:
+                why = "git cannot search them" if found is None else "its lines are in too many"
+                break
+            held.update(found)
+        if why:
+            self._unsearched(base, head, len(paths), why)
+            return None
+        return held
+
+    def _unsearched(self, base: str, head: str, changed: int, why: str) -> None:
+        log.info(
+            "memory links: a definition not searched for across the %d files changed in "
+            "%s..%s of %s: %s",
+            changed,
+            base[:12],
+            head[:12],
+            self.cns,
+            why,
+        )
+
+    async def _file_turnover(
+        self, scope: code.IngestScope, base: str, old: str, head: str, now: str, found: Turnover
+    ) -> None:
+        """Add to `found` what the file `old` at `base`, `now` at `head` ('' = deleted),
+        gained, lost and kept, by the name inside its module. Its text at `base` is
+        fingerprinted only when it lost a name. A file still there that the ingest does
+        not index adds nothing: none of its names is known to have left it."""
+
+        def local(qualified_name: str, path: str) -> str:
+            return unnumbered(local_name(qualified_name, path))
+
+        names = await self._indexed_names(scope, head, now) if now else set()
+        if names is None:
+            return
+        before = {local(name, old) for name in await self.names(base, old) or ()}
+        after = {local(name, now) for name in names}
+        here = await self.at(head, now) if after else None
+        there = await self.at(base, old) if before - after else None
+        if here is not None:
+            new = [d for d in here.defs if local(d.qualified_name, now) not in before]
+            kept = [d for d in here.defs if local(d.qualified_name, now) in before]
+            found.new.append(Side(now, new, here.lines))
+            found.kept.append(Side(now, kept, here.lines))
+        if there is not None:
+            gone = [d for d in there.defs if local(d.qualified_name, old) not in after]
+            found.gone.append(Side(old, gone, there.lines))
 
     async def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """Whether `ancestor` is in `descendant`'s history."""

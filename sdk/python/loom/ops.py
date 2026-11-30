@@ -5947,6 +5947,7 @@ class CodeCalibrateBody(TypedDict, total=False):
 class CodeCalibrateOutput(TypedDict, total=False):
     noise_floor: Required[float]
     abstain_threshold: Required[float]
+    rerank_skip_above: Required[float]
     embedder_model: Required[str]
     positives: Required[int]
     distractors: Required[int]
@@ -6437,8 +6438,9 @@ class CodeSymbolOutput(TypedDict, total=False):
     candidates: NotRequired[list[dict[str, Any]]]
     tokens_returned: NotRequired[int]
     trace_run_id: NotRequired[str]
-    uses: NotRequired[Union[list[dict[str, Any]], dict[str, Any]]]
+    uses: NotRequired[Union[list[dict[str, Any]], dict[str, Any], None]]
     uses_truncated: NotRequired[bool]
+    uses_skipped: NotRequired[str]
     uses_tokens: NotRequired[int]
     picked_by: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -6470,6 +6472,8 @@ class CodeUnit(TypedDict, total=False):
     score: NotRequired[float]
     recent_prs: NotRequired[list[dict[str, Any]]]
     examples: NotRequired[list[dict[str, Any]]]
+    tests: NotRequired[list[dict[str, Any]]]
+    test_link_state: NotRequired[str]
     lessons: NotRequired[list[dict[str, Any]]]
     lessons_unread: NotRequired[bool]
     churn: NotRequired[int]
@@ -7849,7 +7853,9 @@ class CodeSearchInput(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7888,7 +7894,9 @@ class CodeSearchBody(TypedDict, total=False):
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
     bodies: NotRequired[Optional[Literal["auto", "none"]]]
-    kind_prior: NotRequired[Optional[Literal["off", "default", "flat", "structural"]]]
+    kind_prior: NotRequired[
+        Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
+    ]
     pr_leg_before: NotRequired[Optional[str]]
     embedding_model: NotRequired[str]
     fresh: NotRequired[bool]
@@ -7933,6 +7941,7 @@ class CodeSearchOutput(TypedDict, total=False):
     abstain_reason: NotRequired[str]
     retrieval_risk: NotRequired[Literal["low", "medium", "high", "abstain"]]
     retrieval_confidence: NotRequired[float]
+    pick_confidence: NotRequired[Literal["", "high", "medium", "low"]]
     route_agreement: NotRequired[float]
     calibration_explanation: NotRequired[str]
     tokens_returned: NotRequired[int]
@@ -8090,7 +8099,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
 
 
 class CodeTestGateInput(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8104,7 +8113,7 @@ class CodeTestGateInput(TypedDict, total=False):
 
 
 class CodeTestGateBody(TypedDict, total=False):
-    "The pre-PR question in one call: for THIS change, which tests must"
+    "The pre-PR question in one call: for THIS change, which tests must run, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8120,13 +8129,16 @@ class CodeTestGateBody(TypedDict, total=False):
 class CodeTestGateOutput(TypedDict, total=False):
     tests: NotRequired[list[dict[str, Any]]]
     untested: NotRequired[list[dict[str, Any]]]
+    unlinked: NotRequired[list[dict[str, Any]]]
     changed_files: NotRequired[list[str]]
     touched_symbols: NotRequired[list[dict[str, Any]]]
     obligations: NotRequired[bool]
     tests_total: NotRequired[int]
     untested_total: NotRequired[int]
+    unlinked_total: NotRequired[int]
     tests_capped: NotRequired[bool]
     untested_capped: NotRequired[bool]
+    unlinked_capped: NotRequired[bool]
     counts_floor: NotRequired[bool]
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
@@ -8521,6 +8533,7 @@ class ConflictsListOutput(TypedDict, total=False):
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
+    proposals: NotRequired[Optional[int]]
     keys: NotRequired[Optional[list[str]]]
 
 
@@ -12080,6 +12093,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     sources: NotRequired[list["KnowledgeSourceEntry"]]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
+    self_service: NotRequired[bool]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -13041,9 +13055,13 @@ class MemorySearchHit(TypedDict, total=False):
     created_at: NotRequired[str]
     namespace: NotRequired[str]
     code_state: NotRequired[
-        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+        Union[
+            Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal["unlinked", ""]
+        ]
     ]
     code_changed_since: NotRequired[str]
+    code_rev: NotRequired[str]
+    code_moved: NotRequired[list["CodeLink"]]
     body_truncated: NotRequired[bool]
     next: NotRequired[str]
     source_resource_id: NotRequired[str]
@@ -13056,6 +13074,21 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+
+
+class CodeLink(TypedDict, total=False):
+    "A memory's link to code."
+
+    code_namespace: Required[str]
+    path: Required[str]
+    symbol: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    state: Required[Literal["fresh", "moved", "changed", "unresolved", "missing"]]
+    changed_since: NotRequired[str]
+    suggestion: NotRequired[str]
+    was_path: NotRequired[str]
+    was_symbol: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):
@@ -13316,17 +13349,6 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
-
-
-class CodeLink(TypedDict, total=False):
-    "A memory's link to code."
-
-    code_namespace: Required[str]
-    path: Required[str]
-    symbol: NotRequired[str]
-    state: Required[Literal["fresh", "moved", "changed", "unresolved", "missing"]]
-    changed_since: NotRequired[str]
-    suggestion: NotRequired[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -14163,6 +14185,7 @@ class MemoryForFileHit(TypedDict, total=False):
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
+    code_moved: NotRequired[list["CodeLink"]]
 
 
 class MemoryGetInput(TypedDict, total=False):
@@ -15326,6 +15349,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    count_only: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -15335,6 +15359,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
+    count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -16008,6 +16033,7 @@ class MemorySearchBody(TypedDict, total=False):
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    code_note: NotRequired[str]
     reader_block: NotRequired[str]
     reader_instructions: NotRequired[str]
     bodies_returned: NotRequired[int]
@@ -16314,6 +16340,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     recalled_keys: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
+    changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -16337,6 +16364,11 @@ class Message(TypedDict, total=False):
     name: NotRequired[str]
 
 
+class ChangedFile(TypedDict, total=False):
+    path: Required[str]
+    modified_at: Required[str]
+
+
 class MemorySetFromMessagesBody(TypedDict, total=False):
     "Run LLM extraction on `messages` and write the extracted facts."
 
@@ -16350,6 +16382,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     recalled_keys: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
+    changed_files: NotRequired[Optional[list["ChangedFile"]]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -18183,6 +18216,7 @@ class NamespaceValidateFinding(TypedDict, total=False):
     count: Required[int]
     samples: NotRequired[list[dict[str, Any]]]
     detail: Required[str]
+    totals: NotRequired[dict[str, int]]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):

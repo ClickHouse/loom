@@ -38,6 +38,7 @@ export default defineConfig({
     },
   },
   lastModified: "frontmatter",
+  export: { pdf: true },
   agents: {
     llmsTxt: {
       details:
@@ -117,12 +118,6 @@ export default defineConfig({
     sidebar: {
       display: "page",
     },
-  },
-  footer: {
-    links: [
-      { label: "Glossary", href: "/glossary" },
-      { label: "Benchmark results", href: "/benchmarks/results" },
-    ],
   },
   github: {
     owner: "ClickHouse",

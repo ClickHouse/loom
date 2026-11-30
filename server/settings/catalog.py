@@ -1024,6 +1024,12 @@ class CodeSettings(BaseModel):
     # Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without
     # it the gc waits another interval.
     code_mirror_gc_margin_gb: float = 5.0
+    # Packs a mirror or compiler-tier checkout may hold between gcs before a geometric
+    # repack merges the small ones, under the same room check. Every mirror fetch
+    # writes a pack and a shared checkout's sandboxed job mounts each one it links (a
+    # few thousand overflow its argv); each repack makes every shared checkout run a
+    # full gc, so it stays far above git's own limit of 50.
+    code_mirror_gc_pack_limit: int = 500
     # Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its
     # working tree, not a second copy. An older build's git jobs could write the shared
     # packs: turn it on only once no older replica serves, and off before a rollback.
@@ -1622,7 +1628,8 @@ class CodeSettings(BaseModel):
     code_ingest_round_model_concurrency: int = Field(default=16, ge=1, le=128)
     # Buffered rows at which an ingest round writes a table early. A round writes one
     # INSERT per table, flushed when a read could see the rows, at this row count, or
-    # at round end.
+    # at round end. Also the most vectors a backfill round reads at once from the
+    # namespace it copies them from; a round with more reads them per file.
     code_ingest_round_write_rows: int = Field(default=2000, ge=1, le=100_000)
     # --- bot authors -----------------------------------------------------------
     # Comma-separated GitHub logins of autonomous agents that author pull requests
@@ -1639,7 +1646,9 @@ class CodeSettings(BaseModel):
     code_fusion_signals: bool = True
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
-    # first 512 cleaned words embed). Under the cap nothing changes. 0 = off.
+    # first 512 cleaned words embed, a test or documentation word asks for
+    # tests or docs only among the first 16 lexemes, and the functions_first
+    # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
     # decay^excess before the cut; a file's best unit never decays. 0 = off.
@@ -1742,8 +1751,11 @@ class CodeSettings(BaseModel):
     # 1.0 = off.
     code_search_prose_penalty: float = 0.25
     # Chunk-kind ranking prior when the request names none: structural boosts the
-    # kind named by the question; flat/default apply fixed tables; off disables it.
-    code_search_kind_prior: Literal["off", "default", "flat", "structural"] = "flat"
+    # kind named by the question; flat/default apply fixed tables; functions_first
+    # applies flat's and ranks an issue body functions first; off disables it.
+    code_search_kind_prior: Literal["off", "default", "flat", "structural", "functions_first"] = (
+        "flat"
+    )
     # The question kinds `code_search_catalogue_penalty` applies to.
     code_search_catalogue_kinds: str = "responsibility"
     # Cap of code.search's fan-in rank prior:
@@ -1757,18 +1769,21 @@ class CodeSettings(BaseModel):
     # A prose question whose nearest file card's cosine is below this
     # abstains `off_domain`; independent of the card leg. 0 = off.
     code_search_abstain_card_below: float = 0.0
-    # Calibrated confidence below which a result is flagged
-    # `low_calibrated_confidence` (still returned). The deployment sets 0.30.
+    # The abstain score below which a code.search result is flagged
+    # `low_calibrated_confidence` (still returned). The score is not
+    # `retrieval_confidence`: it blends the top cosine, its margin over the second
+    # hit, route agreement and the pool size. The deployment sets 0.30.
     code_search_abstain_confidence_below: float = 0.35
-    # The calibrated confidence from which a code.search result reads
-    # `retrieval_risk` "medium"; below it the result reads "high".
-    # Code embeddings score a right hit lower than memory text does: on the
-    # conceptual question set every right top 3 scored 0.40–0.63, so the
-    # memory plane's 0.55 / 0.75 labelled three in four right answers "high".
-    code_search_medium_risk_from: float = 0.40
-    # The calibrated confidence from which a code.search result reads `retrieval_risk`
-    # "low" (see code_search_medium_risk_from).
-    code_search_low_risk_from: float = 0.55
+    # The `retrieval_confidence` from which a code.search result reads
+    # `retrieval_risk` "medium"; below it the result reads "high". In the measurement
+    # behind the default about half of the prompts sent to another repository's index
+    # scored under it.
+    code_search_medium_risk_from: float = 0.35
+    # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
+    # "low": the best cosine is close to that of a confident hit. A prompt about other
+    # code usually scores lower, but about one in five sent to another repository's
+    # index still read low. The coding-agent plugins send their prompt pointers from it.
+    code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
     # Cap on the hypothetical-answer (HyDE) leg's candidate list, as a multiple of the
@@ -2500,6 +2515,9 @@ class KnowledgeSettings(BaseModel):
     # credential, spends embedding calls on every changed document and model calls
     # mining it for decisions.
     knowledge_source_sync_enabled: bool = False
+    # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
+    # is separate: it stays on for each provider whose connect_*_client_id is set.
+    knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
@@ -2736,6 +2754,11 @@ class McpSettings(BaseModel):
     # hides both when off. On, an upload is accepted, on every transport, only for a
     # namespace that has a repository entry.
     mcp_code_upload_tools: bool = False
+    # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`
+    # extension) to a client that declares it, each on a connection that lists the tool
+    # the skill routes to; never on the Claude Code plugin's connection. Off: the
+    # extension is not declared and `skills/list` and `skills/get` are unknown methods.
+    mcp_skills_enabled: bool = True
 
 
 # ===== Memory =================================================================
@@ -3252,8 +3275,9 @@ class MemorySettings(BaseModel):
     # answer to be used; from this many on, the code index alone decides.
     memory_code_links_mirror_naming_files: int = Field(default=200, ge=1)
     # Files under the entry's prefixes a lost link's commit range may change for the
-    # mirror to be searched (at most 20,000: each is an argument to git); past it, the
-    # code index alone decides.
+    # mirror to be searched, for its name and, in a range of more than 32 files, for
+    # its lines (at most 20,000: each is an argument to git); past it, the code index
+    # alone decides.
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
     # ---- memory chunks ----
@@ -4199,6 +4223,11 @@ class ModelSettings(BaseModel):
     # code identifiers — via this model, or `cards` / `cards:<n>` (symbols of the n
     # nearest file cards) — fused as a capped lexical list. "" = off.
     code_search_concept_expand_model: str = ""
+    # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
+    # issue-shaped query it reads one line for each of the first 100 ranked units and
+    # names the definitions a fix changes, with how sure it is. The provider's smallest
+    # model is the one measured. "" = off: such a request keeps the plain ranking.
+    code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
     # File and module summary cards.
@@ -4453,12 +4482,12 @@ class ObservabilitySettings(BaseModel):
     # every pass.
     worker_ledger_rows: bool = True
 
-    # Self-hosted adoption reports. Set false to stop all adoption reporting.
+    # Self-hosted adoption reports, including public aggregate activity for contact domains.
+    # Set false to stop adoption reporting.
     adoption_telemetry_enabled: bool = True
-    # Share namespace contact domains and counts in adoption reports. Set false to omit them.
-    adoption_telemetry_share_domains: bool = True
-    # Seconds between adoption checks and retries. A report covers 12 hours.
-    adoption_telemetry_interval_seconds: int = Field(default=3600, ge=60)
+    # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+    # Set cloud or oss to classify a custom endpoint.
+    adoption_telemetry_postgres_hosting: Literal["auto", "cloud", "oss"] = "auto"
 
     # Master switch for OTel emission. `init_otel()` also refuses under pytest
     # regardless: server/main.py calls it at import, and a test run must never
@@ -5339,7 +5368,9 @@ class ProviderSettings(ModelSettings):
 
     # Skip the rerank when the vector top hit's cosine is ≥ this (strong
     # matches rank reliably; the rerank costs ~500 ms). Fallback when the
-    # adaptive gate has no probe.
+    # adaptive gate has no probe. Also the fallback for the cosine at which
+    # code.search's `retrieval_confidence` reads 1.0, so raising it lowers that
+    # confidence and its risk band where no calibration exists.
     llm_rerank_skip_above: float = 0.62
 
     # Recovery worker: retries failed embeds and reconciles orphan
@@ -6878,6 +6909,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "code_answer_identifiers": 60,
     # code.bisect_candidates: the rerank over the fused top candidates.
     "code_bisect_rerank": 700,
+    # code.search's listwise pick: at most 8 candidate numbers and a confidence word, with
+    # room for a small model's reasoning before its reserve is learned.
+    "code_pick": 800,
     # code.ask: the concept leg's expansion of the question into code vocabulary.
     "code_query_expand": 160,
     # the code-summary worker: one file's summary.

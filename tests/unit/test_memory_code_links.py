@@ -7,7 +7,9 @@ from __future__ import annotations
 import contextlib
 import errno
 import json
+import logging
 import re
+import struct
 import subprocess
 from collections.abc import Callable
 from datetime import datetime
@@ -32,8 +34,12 @@ from server.settings import settings
 
 # the policy's own texts and judge, which the `world` fixture stubs
 _TEXTS, _JUDGE = code_link_policy._texts, code_link_policy._judge
-# the mirror search, which an autouse fixture stubs
+# the mirror search and the read of a range's new and removed definitions, which autouse
+# fixtures stub
 _REAL_CONTAINING = code_link_pass.RepoReads.containing
+_REAL_TURNOVER = code_link_pass.RepoReads.turnover
+# the mirror's line search, which `_renaming_world` answers from its fake history
+_REAL_GREP_LINES = code_links.code.grep_lines
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +75,16 @@ def _mirror_names_nothing_else(monkeypatch):
         return []
 
     monkeypatch.setattr(code_link_pass.RepoReads, "containing", containing)
+
+
+@pytest.fixture(autouse=True)
+def _ranges_rename_nothing_across_files(monkeypatch):
+    # likewise: a lost name is looked for under another name only where a test says so.
+    # Searched, with nothing brought in: a range not searched keeps an unresolved link
+    async def turnover(self, base, head, *, limit):
+        return code_link_pass.Turnover([], [], [])
+
+    monkeypatch.setattr(code_link_pass.RepoReads, "turnover", turnover)
 
 
 def _full(link: dict[str, Any]) -> dict[str, Any]:
@@ -227,6 +243,236 @@ async def test_only_revise_judges_and_every_other_policy_just_clears_the_mark(wo
     for mid in ("older", "deleted"):
         dropped = [r for r in world.cleared if r["memory_id"] == mid]
         assert dropped and all(r["tombstoned_at"] is not None for r in dropped)
+
+
+@pytest.mark.asyncio
+async def test_links_of_a_head_committed_and_not_yet_published_wait_for_it(
+    world, monkeypatch
+) -> None:
+    """Under the Postgres authority a revision of the link pass's own is linked once it
+    is committed, before ClickHouse holds its row. A pass in that window reads the old
+    head: the links are of the memory as it is and stay as written, `changed` and due.
+    Dropped, the queue would make them again, and they would read `fresh`."""
+    committed = _row("pending", sha="s2")
+    reads = code_links.store.for_memories
+    asked: list[str] = []
+
+    async def for_memories(org, ids):
+        ahead = {"inputs_hash": _inputs(committed)}
+        return [a | (ahead if a["memory_id"] == "pending" else {}) for a in await reads(org, ids)]
+
+    async def get_by_id(memory_id, **kw):
+        asked.append(memory_id)
+        head = {"memory_id": memory_id, "content_sha256": "s2", "tags": [], "files": []}
+        return SimpleNamespace(namespace=kw["namespace"], user_id="-", **head)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_link_policy.pg, "enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    world.rows.update(pending=_row("pending"), older=_row("older"), current=_row("current"))
+    world.states.update(pending=["changed"], older=["changed"], current=["changed"])
+    world.stale.add("older")  # links made for a text neither store holds any more
+    world.policy["agent-a"] = code_change.REVISE
+    await _apply()
+    # the authority is read only for links of another text than ClickHouse's head
+    assert asked == ["pending", "older"]
+    assert [r for r in world.cleared if r["memory_id"] == "pending"] == []
+    dropped = [r for r in world.cleared if r["memory_id"] == "older"]
+    assert dropped and all(r["tombstoned_at"] is not None for r in dropped)
+    assert world.judged == ["current"]
+    # published: the links are of the head read, and the judge reads the revised claim
+    world.rows["pending"] = committed
+    world.judged.clear()
+    await _apply()
+    assert world.judged == ["pending", "current"]
+    (kept,) = [r for r in world.cleared if r["memory_id"] == "pending"]
+    assert (kept["state"], kept["tombstoned_at"]) == ("changed", None)
+
+
+@pytest.mark.asyncio
+async def test_a_memory_due_for_a_followed_rename_has_its_text_revised_under_every_policy(
+    world, monkeypatch
+) -> None:
+    asked: list[tuple[str, list[str]]] = []
+
+    async def revise(org, head, links, files):
+        assert (files.org, files.cns) == ("o", "code-a")  # the pass's own reads
+        assert all(a["inputs_hash"] == _inputs(head) for a in links)
+        asked.append((head["mid"], sorted(a["state"] for a in links)))
+        return head["mid"] != "prose"  # its plan withholds
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    world.rows.update(
+        renamed=_row("renamed"),
+        prose=_row("prose"),
+        flagged=_row("flagged", namespace="agent-f"),
+        still=_row("still"),
+        older=_row("older"),
+    )
+    world.states.update(
+        renamed=["moved", "pending"],
+        prose=["moved"],
+        flagged=["fresh", "moved"],
+        still=["fresh"],
+        older=["moved"],
+    )
+    world.stale.add("older")  # links made for an older value: relinking comes first
+    world.policy["agent-f"] = code_change.FLAG
+    result = await _apply()
+    # planned over every link made from the memory as it is, a waiting name included;
+    # never for a memory with no moved link
+    assert asked == [
+        ("renamed", ["moved", "pending"]),
+        ("prose", ["moved"]),
+        ("flagged", ["fresh", "moved"]),
+    ]
+    assert result.renamed == 2 and result.as_dict()["renamed"] == 2
+    # withheld, the mark goes: its text is the report's to list. Written, the links are
+    # of the text it replaced: none is written again, the link pass makes them anew
+    assert _cleared(world) == ["prose", "still"]
+    assert {r["memory_id"] for r in world.cleared} == {"prose", "still", "older"}
+    assert all(r["state"] != "pending" for r in world.cleared)  # no link of the policy's
+    assert world.judged == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_link_elsewhere_than_its_text_says_has_the_text_revised_first(
+    world, monkeypatch
+) -> None:
+    asked: list[str] = []
+
+    async def revise(org, head, links, files):
+        asked.append(head["mid"])
+        return head["mid"] == "followed"
+
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        # each written against `a.old`, but `edited`: against the name it is at
+        return [
+            a
+            | {"anchored_path": "a.py"}
+            | {"anchored_name": a["qualified_name"] if a["memory_id"] == "edited" else "a.old"}
+            for a in await reads(org, ids)
+        ]
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    for m in ("followed", "prose", "edited", "lost"):
+        world.rows[m] = _row(m)
+    world.states.update(followed=["changed"], prose=["changed"], edited=["changed"])
+    world.states["lost"] = ["unresolved"]
+    result = await _apply()
+    # never for a link edited where it is, nor for one not found
+    assert asked == ["followed", "prose"] and result.renamed == 1
+    # written: its links were made again by the revision, none is written here. Withheld,
+    # or nothing to revise: the mark goes, as under any policy but `revise`
+    assert _cleared(world) == ["edited", "lost", "prose"]
+    assert {r["memory_id"] for r in world.cleared} == {"edited", "lost", "prose"}
+    assert world.judged == []
+
+
+@pytest.mark.asyncio
+async def test_a_link_judged_against_the_code_it_is_at_is_not_judged_again(
+    world, monkeypatch
+) -> None:
+    """A judged link that moved is due for its memory's text alone: where the text is
+    withheld, the claim and the code are those the judge has read."""
+
+    async def revise(org, head, links, files):
+        return False
+
+    reads = code_links.store.for_memories
+
+    async def for_memories(org, ids):
+        judged = {"judged_hash": "h2", "suggestion": "the fix"}
+        return [
+            a
+            | {"checked_hash": "h2", "anchored_path": "a.py", "anchored_name": "a.old"}
+            | (judged if a["memory_id"] == "judged" else {})
+            for a in await reads(org, ids)
+        ]
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    for m in ("judged", "unjudged"):
+        world.rows[m] = _row(m)
+        world.policy["agent-a"] = code_change.REVISE
+    world.states.update(judged=["changed"], unjudged=["changed"])
+    await _apply()
+    assert world.judged == ["unjudged"]
+    kept = [r for r in world.cleared if r["memory_id"] == "judged"]
+    assert [(r["policy_due"], r["suggestion"]) for r in kept] == [(0, "the fix")]
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_in_a_callers_request_revises_no_text_and_leaves_it_due(
+    world, monkeypatch
+) -> None:
+    async def revise(org, head, links, files):
+        raise AssertionError("the link worker revises, as itself")
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    world.rows.update(renamed=_row("renamed"), gone=_row("gone"))
+    world.states.update(renamed=["moved", "fresh"], gone=["missing"])
+    result = code_link_pass.PassResult()
+    files = code_link_pass.RepoReads("o", "code-a")
+    budget = code_link_pass.Budget(judgements=0, revises=False)
+    await code_link_policy.apply_policies("o", "code-a", "c2", files, budget, result)
+    assert _cleared(world) == ["gone"] and result.renamed == 0
+    assert [r for r in world.cleared if r["memory_id"] == "renamed"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_revision_that_fails_leaves_its_memory_due_and_the_pass_goes_on(
+    world, monkeypatch
+) -> None:
+    from server.core.errors import ModelCallRefused
+
+    failures = {
+        "a": RuntimeError("the embedder is away"),
+        "held": ModelCallRefused("the writer's model calls are refused"),
+    }
+
+    async def revise(org, head, links, files):
+        if head["mid"] in failures:
+            raise failures[head["mid"]]
+        return head["mid"] == "b"
+
+    monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
+    then = _checked_long_ago(monkeypatch)
+    for m in ("a", "held", "b", "prose"):
+        world.rows[m] = _row(m)
+        world.states[m] = ["moved", "changed"]
+    result = await _apply()
+    assert _cleared(world) == ["prose"] and result.renamed == 1
+    # a held model call is no error: the writer's calls are refused, nothing failed
+    assert result.errors == ["policy o/a: the embedder is away"]
+    # failed or held, every mark stays, stamped now: `policy_due` reads the memories
+    # still due before these, so they never fill the head of its page
+    for m in ("a", "held"):
+        stamped = [r for r in world.cleared if r["memory_id"] == m]
+        assert [(r["state"], r["policy_due"]) for r in stamped] == [("moved", 1), ("changed", 1)]
+        assert all(r["checked_at"] > then and r["version"] == 2 for r in stamped)
+    assert all(r["checked_at"] == then for r in world.cleared if r["memory_id"] == "prose")
+
+
+@pytest.mark.asyncio
+async def test_a_callers_recheck_asks_for_no_judgement_and_no_revision(monkeypatch) -> None:
+    asked: list[code_link_pass.Budget] = []
+
+    async def recheck(org, cns, budget, result):
+        asked.append(budget)
+
+    async def namespaces(*_a, **_kw):
+        return [("o", "code-a")]
+
+    monkeypatch.setattr(code_link_recheck, "_recheck_repository", recheck)
+    monkeypatch.setattr(code_links.store, "code_namespaces", namespaces)
+    monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+    assert await code_link_recheck.recheck_repository("o", "code-a") is not None
+    assert asked == [code_link_pass.Budget(judgements=0, revises=False)]
+    assert code_link_pass.Budget(judgements=3).revises  # the worker's own pass
 
 
 @pytest.mark.asyncio
@@ -1109,7 +1355,11 @@ async def _startup_lines(monkeypatch, served, *, pinned=(), recent=(), top_k=2) 
 
     rows = {
         h["mid"]: SimpleNamespace(
-            **h, confidence=1.0, valid_at=None, created_at=datetime(2026, 1, 1)
+            **h,
+            confidence=1.0,
+            valid_at=datetime(2026, 1, 1),  # what the text is about
+            created_at=datetime(2026, 1, 9),  # its first write
+            updated_at=datetime(2026, 2, 3),  # an unpin or a lock since
         )
         for h in served.heads
     }
@@ -1144,10 +1394,22 @@ async def _startup_lines(monkeypatch, served, *, pinned=(), recent=(), top_k=2) 
     ("held", "state", "policy", "kept_current", "label"),
     [
         ({}, "missing", "", True, None),  # the code is gone and nobody holds the memory
-        ({"pinned": 1}, "missing", "", True, "code_state=missing@c0ffeec0ffee]"),
-        ({}, "changed", "", True, "code_state=changed@c0ffeec0ffee]"),
-        ({}, "missing", code_change.FLAG, True, "code_state=missing@c0ffeec0ffee]"),
-        ({}, "missing", "", False, "code_state=missing@c0ffeec0ffee]"),
+        (
+            {"pinned": 1},
+            "missing",
+            "",
+            True,
+            "code_state=missing@c0ffeec0ffee first_written=2026-01-09]",
+        ),
+        ({}, "changed", "", True, "code_state=changed@c0ffeec0ffee first_written=2026-01-09]"),
+        (
+            {},
+            "missing",
+            code_change.FLAG,
+            True,
+            "code_state=missing@c0ffeec0ffee first_written=2026-01-09]",
+        ),
+        ({}, "missing", "", False, "code_state=missing@c0ffeec0ffee first_written=2026-01-09]"),
     ],
 )
 async def test_a_startup_pack_with_no_query_reads_code_state_as_a_search_does(
@@ -1168,6 +1430,23 @@ async def test_a_startup_pack_with_no_query_reads_code_state_as_a_search_does(
         assert len(mine) == 1 and label in mine[0]
     # a memory with no link reads as it did
     assert [ln for ln in lines if "memory:agent-a/other " in ln and "code_state" not in ln]
+
+
+@pytest.mark.asyncio
+async def test_a_startup_pack_names_where_a_memorys_moved_code_is_now(served, monkeypatch) -> None:
+    served.heads += [_row("m"), _row("edited"), _row("other")]
+    served.links["m"] = [_moved_link("m")]
+    served.links["edited"] = [_moved_link("edited", "changed", changed_since="c0ffee" * 7)]
+    lines = await _startup_lines(monkeypatch, served, recent=["m", "edited", "other"], top_k=3)
+    by_key = {ln.split()[1]: ln.split("] ", 1) for ln in lines}
+    label, text = by_key["[memory:agent-a/m"]
+    # the day beside the state is the row's first write, which no later unpin or lock
+    # moves; the `date=` label is the day the text is about
+    assert label.endswith(" date=2026-01-01 code_state=moved first_written=2026-01-09")
+    assert text == f"(code moved: {_NOW}) claim"
+    label, text = by_key["[memory:agent-a/edited"]
+    assert "code_state=changed@c0ffeec0ffee" in label and text == f"(code moved: {_NOW}) claim"
+    assert by_key["[memory:agent-a/other"][1] == "claim"
 
 
 @pytest.mark.asyncio
@@ -1751,6 +2030,9 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     assert asked["states"] == ["changed", "unresolved", "missing"] and asked["keys"] == ["k"]
     assert asked["trunk"] == "" and asked["readable"] == ["code-a"] and asked["limit"] == 3
     assert asked["tag_namespaces"] == [("repo:acme/a", "code-a"), ("repo:acme/s", "code-secret")]
+    # the states asked for, under the same scope
+    await code_link_reads.stale_links("o", "ns", limit=3, states=("moved",))
+    assert asked["states"] == ["moved"] and asked["readable"] == ["code-a"]
     monkeypatch.setattr(code_link_reads, "readable_namespaces", lambda org, nss: _async(set()))
     assert await code_link_reads.stale_links("o", "ns", limit=3) == []  # nothing readable
 
@@ -2717,6 +2999,157 @@ async def test_a_function_moved_into_another_module_and_edited(
     assert [m.link.state for m in moves] == [state]
 
 
+_EXPORTS = '__all__ = ["keep"]\n'
+_EDITED = _ROWS.replace("append(i)", "append(i * 2)")
+# two new definitions in the old file, each close to the old text
+_TWO_CLOSE = (
+    _ROWS.replace("fetch_rows", "load_rows").replace("append(i)", "append(i + 1)")
+    + "\n\n"
+    + _ROWS.replace("fetch_rows", "read_rows").replace("append(i)", "append(i + 2)")
+)
+
+
+@pytest.mark.parametrize(
+    ("added", "moved_to", "was", "ends"),
+    [
+        # an export list is new where it was: not it, so the move is still followed
+        (_EXPORTS, {"pkg/b.py": _EDITED}, "fresh", [("changed", "pkg/b.py", "pkg.b::fetch_rows")]),
+        # new definitions close to it stay in its file: it may be one of them
+        (
+            _TWO_CLOSE,
+            {"pkg/b.py": _EDITED},
+            "fresh",
+            [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")],
+        ),
+        # one new definition there has a close text under an unrelated name: it may be it
+        (
+            _ROWS.replace("fetch_rows", "warm_up").replace("append(i)", "append(i + 1)"),
+            {"pkg/b.py": _EDITED},
+            "fresh",
+            [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")],
+        ),
+        # the close text is the second declaration of a new name, after a stub
+        (
+            "def warm_up(n):\n    raise NotImplementedError\n\n\n"
+            + _ROWS.replace("fetch_rows", "warm_up").replace("append(i)", "append(i + 1)"),
+            {"pkg/b.py": _EDITED},
+            "fresh",
+            [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")],
+        ),
+        # deleted beside an added export list, its name nowhere else: unsure, not removed
+        (_EXPORTS, {}, "fresh", [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]),
+        # its name is new in another module over an unrelated text: unsure
+        (
+            _EXPORTS,
+            {"pkg/b.py": "def fetch_rows(n):\n    return {'unrelated': n}\n"},
+            "fresh",
+            [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")],
+        ),
+        # a link already missing is not handed to it
+        (_EXPORTS, {"pkg/b.py": _EDITED}, "missing", []),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_moved_and_edited_function_is_followed_past_unrelated_new_definitions(
+    monkeypatch, added, moved_to, was, ends
+) -> None:
+    from server.code.domain.anchor import Definition
+
+    keep = "def keep():\n    return 0\n"
+    commits = {
+        ("c1", "pkg/a.py"): _ROWS + "\n\n" + keep,
+        ("c2", "pkg/a.py"): keep + "\n\n" + added,
+    }
+    commits |= {("c2", p): src for p, src in moved_to.items()}
+    files = code_link_pass.RepoReads("o", "code-a")
+
+    async def at(commit, path):
+        src = commits.get((commit, path))
+        return _file(path, src) if src is not None else None
+
+    async def candidates(org, cns, *, names=None, qualified_names=None):
+        return [
+            Definition(p, p[:-3].replace("/", ".") + "::fetch_rows", "fetch_rows") for p in moved_to
+        ]
+
+    _reads(monkeypatch, files, at)
+    _history(monkeypatch, files, commits)
+    monkeypatch.setattr(code_links.code, "candidates", candidates)
+    row = _full(
+        {
+            "org": "o",
+            "code_namespace": "code-a",
+            "path": "pkg/a.py",
+            "qualified_name": "pkg.a::fetch_rows",
+            "body_hash": "h",
+            "checked_hash": "h",
+            "state": was,
+            "changed_since": "" if was == "fresh" else "c2",
+            "checked_commit": "c1",
+            "memory_id": "m1",
+            "version": 1,
+        }
+    )
+    changed = code_link_pass.Range("c1", {"pkg/a.py": "pkg/a.py"} | {p: p for p in moved_to})
+    moves = await code_link_recheck._recheck("o", "code-a", [row], changed, "c2", files)
+    assert [(m.link.state, m.link.path, m.link.qualified_name) for m in moves] == ends
+
+
+@pytest.mark.asyncio
+async def test_a_link_an_earlier_pass_left_unresolved_is_followed_by_a_later_one(
+    monkeypatch,
+) -> None:
+    from server.code.domain.anchor import Definition
+
+    # c2 moved it to pkg/b.py with an edit and left an export list where it was; the
+    # pass at c2 read it unresolved. c3 edits another file.
+    left = "def keep():\n    return 0\n\n\n" + _EXPORTS
+    commits = {
+        ("c1", "pkg/a.py"): _ROWS + "\n\ndef keep():\n    return 0\n",
+        ("c2", "pkg/a.py"): left,
+        ("c2", "pkg/b.py"): _EDITED,
+        ("c3", "pkg/a.py"): left,
+        ("c3", "pkg/b.py"): _EDITED,
+        ("c3", "pkg/c.py"): "c = 1\n",
+    }
+    files = code_link_pass.RepoReads("o", "code-a")
+
+    async def at(commit, path):
+        src = commits.get((commit, path))
+        return _file(path, src) if src is not None else None
+
+    async def candidates(org, cns, *, names=None, qualified_names=None):
+        return [Definition("pkg/b.py", "pkg.b::fetch_rows", "fetch_rows")]
+
+    async def is_ancestor(ancestor, descendant):
+        return ancestor <= descendant  # one line of history
+
+    _reads(monkeypatch, files, at)
+    _history(monkeypatch, files, commits)
+    monkeypatch.setattr(files, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(code_links.code, "candidates", candidates)
+    row = _full(
+        {
+            "org": "o",
+            "code_namespace": "code-a",
+            "path": "pkg/a.py",
+            "qualified_name": "pkg.a::fetch_rows",
+            "body_hash": "h",
+            "checked_hash": "h",
+            "state": "unresolved",
+            "changed_since": "c2",
+            "checked_commit": "c1",  # a lost link keeps the commit its code was last read at
+            "memory_id": "m1",
+            "version": 2,
+        }
+    )
+    changed = code_link_pass.Range("c2", {"pkg/c.py": "pkg/c.py"})
+    moves = await code_link_recheck._recheck("o", "code-a", [row], changed, "c3", files)
+    assert [(m.link.state, m.link.path, m.link.qualified_name) for m in moves] == [
+        ("changed", "pkg/b.py", "pkg.b::fetch_rows")
+    ]
+
+
 @pytest.mark.parametrize(
     "theirs",
     [
@@ -3193,10 +3626,11 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     ]
 
     async def heads(org, ids):
+        text = {"value": '"`Reader.get` returns one"', "tags": []}
         return [
-            {"mid": "m1", "files": ["src/reader.py"]},
-            {"mid": "m2", "files": ["src/reader.py"]},
-            {"mid": "m3", "files": ["tests/fake.py"]},
+            {"mid": "m1", "files": ["src/reader.py"], **text},
+            {"mid": "m2", "files": ["src/reader.py"], **text},
+            {"mid": "m3", "files": ["tests/fake.py"], **text},
         ]
 
     main_thread = get_ident()
@@ -3224,6 +3658,47 @@ async def test_a_pending_name_resolves_by_the_files_its_memory_names(monkeypatch
     )
     assert [m.link.path for m in moves] == ["src/reader.py", "src/reader.py", "tests/fake.py"]
     assert resolved == [("src/reader.py",), ("tests/fake.py",)]
+
+
+def test_the_definitions_a_fix_record_changed_wait_whatever_trunk_defines() -> None:
+    from server.code.domain.anchor import mentions
+
+    text = (
+        "`Request.__init__` in http/request.py indexed the result of `parse_header` in "
+        "http/parse.py without a None check. Fixed in `parse_header` in http/parse.py and "
+        "`test_empty_header`."
+    )
+    memory = {"value": json.dumps(text), "tags": ["fix-record", "code", "repo:r1"]}
+    by_name = {
+        "parse_header": [Definition("http/parse.py", "http.parse::parse_header", "parse_header")],
+        "__init__": [Definition("http/request.py", "http.request::Request::__init__", "__init__")],
+    }
+    files = ["http/request.py", "http/parse.py"]
+
+    def plan(memory: dict[str, Any], linked: list[Any]) -> tuple[list[tuple[str, str]], list[str]]:
+        links, waiting, complete = code_links._plan(
+            mentions(text),
+            by_name,
+            files,
+            dict(zip(files, files, strict=True)),
+            waits=code_links._waits(memory, linked),
+        )
+        assert complete
+        return [(d.path, d.qualified_name) for d in links], waiting
+
+    # Trunk defines `parse_header`, as it was before the session's change: it waits, a
+    # name trunk lacks waits though it is not qualified, and the file gets a link.
+    cause = ("http/request.py", "http.request::Request::__init__")
+    assert plan(memory, []) == (
+        [cause, ("http/parse.py", "")],
+        ["parse_header", "test_empty_header"],
+    )
+    # A record rewritten after its change landed is linked like any memory.
+    fixed = ("http/parse.py", "http.parse::parse_header")
+    linked = [_full({"path": fixed[0], "qualified_name": fixed[1]})]
+    assert plan(memory, linked) == ([cause, fixed], ["test_empty_header"])
+    # The same text without the record's tag links what trunk defines.
+    assert plan({**memory, "tags": ["code", "repo:r1"]}, []) == ([cause, fixed], [])
 
 
 _JSON_TESTS = (
@@ -3398,6 +3873,85 @@ async def _moves_written(monkeypatch, moves, revise=()) -> list[dict[str, Any]]:
     monkeypatch.setattr(code_link_policy, "revised_namespaces", revised)
     await code_link_recheck._write_moves(moves, "c2")
     return written
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_reads_moved_is_due_for_its_memorys_text(monkeypatch) -> None:
+    """Under any policy: the pass that follows a rename or a file's move leaves the link
+    due, so its memory's text is planned once, by this pass or the one that resumes it."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4}
+    at |= {"body_hash": "h1", "checked_hash": "h1", "anchored_path": "m.py"}
+    symbol = _full(at | {"path": "m.py", "qualified_name": "m::f", "anchored_name": "m::f"})
+    file = _full(at | {"path": "m.py", "qualified_name": ""})
+    moves = [
+        code_link_recheck.Move(symbol, Link("m.py", "m::g", "h1", "moved", checked_hash="h1")),
+        code_link_recheck.Move(file, Link("n.py", "", "h1", "moved", checked_hash="h1")),
+        # its lines shifted: it is where its memory says
+        code_link_recheck.Move(symbol, Link("m.py", "m::f", "h1", start_line=3, end_line=9)),
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    live = [r for r in written if r["tombstoned_at"] is None]
+    assert [(r["path"], r["qualified_name"], r["state"], r["policy_due"]) for r in live] == [
+        ("m.py", "m::g", "moved", 1),
+        ("n.py", "", "moved", 1),
+        ("m.py", "m::f", "fresh", 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_definition_followed_with_its_text_changed_is_due_for_its_memorys_text(
+    monkeypatch,
+) -> None:
+    """Under any policy, as a `moved` link is: its memory's text names the old place
+    whatever the body did. One edited where it is stays the `revise` policy's alone, and
+    a file link is never kept under a revised text."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4, "path": "m.py"}
+    at |= {"body_hash": "h1", "checked_hash": "h1", "anchored_path": "m.py"}
+    symbol = _full(at | {"qualified_name": "m::f", "anchored_name": "m::f"})
+    file = _full(at | {"qualified_name": ""})
+
+    def changed(path: str, name: str, **kw: Any) -> Link:
+        return Link(path, name, "h1", "changed", changed_since="c2", checked_hash="h2", **kw)
+
+    moves = [
+        code_link_recheck.Move(symbol, changed("m.py", "m::g")),  # renamed with an edit
+        code_link_recheck.Move(symbol, changed("n.py", "n::f")),  # moved with an edit
+        code_link_recheck.Move(symbol, changed("m.py", "m::K::f", carried=True)),
+        code_link_recheck.Move(symbol, changed("m.py", "m::f")),  # edited where it is
+        code_link_recheck.Move(file, changed("n.py", "")),
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    live = [r for r in written if r["tombstoned_at"] is None]
+    assert [(r["path"], r["qualified_name"], r["policy_due"]) for r in live] == [
+        ("m.py", "m::g", 1),
+        ("n.py", "n::f", 1),
+        ("m.py", "m::K::f", 1),
+        ("m.py", "m::f", 0),
+        ("n.py", "", 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_changed_link_due_for_its_memorys_text_stays_due_when_rewritten(
+    monkeypatch,
+) -> None:
+    """A recheck in a caller's request leaves the mark to the link worker: the next one,
+    which rewrites the link where it is, keeps it under any policy."""
+    from server.code.domain.anchor import Link
+
+    at = {"org": "o", "namespace": "ns", "memory_id": "m1", "version": 4, "path": "m.py"}
+    at |= {"qualified_name": "m::g", "state": "changed", "body_hash": "h1", "checked_hash": "h2"}
+    shifted = Link("m.py", "m::g", "h1", "changed", changed_since="c1", checked_hash="h2")
+    moves = [
+        code_link_recheck.Move(_full(at | {"policy_due": 1}), shifted),
+        code_link_recheck.Move(_full(at | {"policy_due": 0}), shifted),  # read, and left
+    ]
+    written = await _moves_written(monkeypatch, moves)
+    assert [r["policy_due"] for r in written] == [1, 0]
 
 
 @pytest.mark.asyncio
@@ -4976,6 +5530,28 @@ async def test_a_mirror_grep_names_files_as_written(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_mirror_grep_for_lines_finds_a_file_holding_any_of_them(tmp_path) -> None:
+    from server.code.app import memory_links
+
+    git, commit = _repo(tmp_path)
+    head = commit(
+        {
+            "a.py": "def f(n):\n        for i in range(start, n):\n            pass\n",
+            "b.py": "def g(rows):\n    return sorted(rows, key=len)\n",
+            "c.py": "def h():\n    return 0\n",
+            "-e.py": "x = sorted(rows, key=len)\n",  # a path git must not read as an option
+        }
+    )
+    scope = SimpleNamespace(cfg=SimpleNamespace(git_dir=str(tmp_path / ".git"), namespace="n"))
+    # as written, wherever it is indented; a line that starts as an option is a line
+    lines = ["for i in range(start, n):", "sorted(rows, key=len)", "--not-there"]
+    paths = ["a.py", "b.py", "c.py", "-e.py"]
+    found = await memory_links.grep_lines(scope, head, lines, paths, limit=10)
+    assert sorted(found) == ["-e.py", "a.py", "b.py"]
+    assert await memory_links.grep_lines(scope, head, [], paths, limit=10) == []
+
+
+@pytest.mark.asyncio
 async def test_an_edited_move_the_index_settles_is_followed_when_the_mirror_cannot_answer(
     monkeypatch,
 ) -> None:
@@ -5076,8 +5652,21 @@ async def test_a_grep_that_cannot_start_is_a_git_error(monkeypatch, errno_) -> N
     monkeypatch.setattr(gitrepo.asyncio, "create_subprocess_exec", cannot_start)
     with pytest.raises(gitrepo.GitError) as raised:
         await gitrepo.grep_paths("/nowhere", "a" * 40, "f", ("x.py",))
-    # E2BIG is the paths being too many, which leaves the index's verdict
-    assert isinstance(raised.value, gitrepo.ArgumentsTooLong) == (errno_ == errno.E2BIG)
+    # E2BIG is the arguments being too long, which leaves the index's verdict; one
+    # short path is not what made them so
+    assert (type(raised.value) is gitrepo.ArgumentsTooLong) == (errno_ == errno.E2BIG)
+    # paths that alone are past the system's limit are: each counts its four bytes, its
+    # NUL and its pointer
+    alone = 2 * (4 + 1 + struct.calcsize("P"))
+    for limit, kind in ((alone, gitrepo.ArgumentsTooLong), (alone - 1, gitrepo.PathsTooLong)):
+        monkeypatch.setattr(gitrepo.os, "sysconf", lambda name, n=limit: {"SC_ARG_MAX": n}[name])
+        with pytest.raises(gitrepo.GitError) as raised:
+            await gitrepo.grep_paths("/nowhere", "a" * 40, "f", ("x.py", "y.py"))
+        assert (type(raised.value) is kind) == (errno_ == errno.E2BIG)
+    # lines of source are counted, never quoted: one may hold a literal
+    with pytest.raises(gitrepo.GitError) as raised:
+        await gitrepo.grep_paths("/nowhere", "a" * 40, ['key = "s3cret"', "x = 1"], ("x.py",))
+    assert "s3cret" not in str(raised.value) and "2 literals" in str(raised.value)
 
 
 @pytest.mark.asyncio
@@ -5092,19 +5681,31 @@ async def test_the_mirror_is_searched_for_a_name_without_its_ordinal(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["too-many-arguments", "timed-out"])
+@pytest.mark.parametrize("why", ["too-many-arguments", "paths-too-long", "timed-out"])
 async def test_paths_too_many_for_git_leave_the_index_verdict(monkeypatch, why) -> None:
     from server.code.app import memory_links
     from server.code.app.index import gitrepo
 
+    cut = {
+        "too-many-arguments": gitrepo.ArgumentsTooLong,
+        "paths-too-long": gitrepo.PathsTooLong,
+        "timed-out": gitrepo.GrepTimedOut,
+    }[why]
+
     async def too_many(*a, **k):
-        raise (gitrepo.ArgumentsTooLong if why == "too-many-arguments" else gitrepo.GrepTimedOut)(
-            "many paths"
-        )
+        raise cut("many paths")
 
     monkeypatch.setattr(gitrepo, "grep_paths", too_many)
     scope = SimpleNamespace(cfg=SimpleNamespace(git_dir="/nowhere", namespace="code-a"))
     assert await memory_links.grep_words(scope, "c1", "f", ["a.py"], limit=5) == []
+    # no index answers for a line: a search cut short found nothing out. A timeout is
+    # the paths', as are paths too long alone, and each is raised for the caller to stop
+    # searching them
+    if why != "too-many-arguments":
+        with pytest.raises(cut):
+            await memory_links.grep_lines(scope, "c1", ["f(x)"], ["a.py"], limit=5)
+    else:
+        assert await memory_links.grep_lines(scope, "c1", ["f(x)"], ["a.py"], limit=5) is None
 
 
 @pytest.mark.asyncio
@@ -5169,6 +5770,1099 @@ async def test_a_found_definition_that_cannot_be_fingerprinted_leaves_a_live_lin
     monkeypatch.setattr(files, "defs", no_fingerprints)
     moves = await code_link_recheck._recheck("o", "code-a", [row], _MOVED, "c1", files)
     assert [m.link.state for m in moves] == ["unresolved"]
+
+
+# ---- a definition renamed as it moved to another file or scope -----------------------
+
+_LONG_ROWS = (
+    "def fetch_rows(n, start=0):\n    out = []\n    for i in range(start, n):\n"
+    "        if i % 2:\n            out.append(i)\n        else:\n            out.append(-i)\n"
+    "    return sorted(out)\n"
+)
+_KEEP = "def keep():\n    return 0\n"
+
+
+def _renaming_world(
+    monkeypatch, commits: dict[tuple[str, str], str], *, renames: dict[str, str] | None = None
+) -> tuple[Any, dict[str, Any]]:
+    """A repository whose history is `commits` ((commit, path) -> text, the commits in
+    name order, `renames` old path -> new) read through the real `RepoReads.turnover`,
+    with nothing in the index; and the fresh link on pkg/a.py's `fetch_rows` read at c0."""
+    monkeypatch.setattr(code_link_pass.RepoReads, "turnover", _REAL_TURNOVER)
+    files = code_link_pass.RepoReads("o", "code-a")
+    renames = renames or {}
+
+    async def at(commit, path):
+        src = commits.get((commit, path))
+        return _file(path, src) if src is not None else None
+
+    async def range_of(base, head):
+        paths = {p for c, p in commits if c in (base, head)} - set(renames.values())
+        changed = {p for p in paths if commits.get((base, p)) != commits.get((head, p))}
+        kept = {p: renames.get(p, p if (head, p) in commits else "") for p in changed}
+        return code_link_pass.Range(base, kept)
+
+    async def is_ancestor(ancestor, descendant):
+        return ancestor <= descendant
+
+    async def nothing(org, cns, **kw):
+        return []
+
+    async def ingest_scope(org, cns, commit):
+        return SimpleNamespace(under=lambda path: True, takes=lambda path: True)
+
+    async def indexed_names(scope, commit, path):
+        return await files.names(commit, path)
+
+    async def grep_lines(scope, commit, lines, paths, *, limit):
+        held = [p for p in paths if any(x in commits.get((commit, p), "") for x in lines)]
+        return held[:limit]
+
+    _reads(monkeypatch, files, at)
+    monkeypatch.setattr(files, "range", range_of)
+    monkeypatch.setattr(files, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(code_links.code, "candidates", nothing)
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    monkeypatch.setattr(code_links.code, "indexed_names", indexed_names)
+    monkeypatch.setattr(code_links.code, "grep_lines", grep_lines)
+    (d,) = [
+        x for x in _file("pkg/a.py", commits[("c0", "pkg/a.py")]).defs if x.name == "fetch_rows"
+    ]
+    row = _full(
+        {
+            "org": "o",
+            "code_namespace": "code-a",
+            "path": "pkg/a.py",
+            "qualified_name": d.qualified_name,
+            "anchored_path": "pkg/a.py",
+            "anchored_name": d.qualified_name,
+            "anchored_commit": "c0",
+            "body_hash": d.body_hash,
+            "checked_hash": d.body_hash,
+            "state": "fresh",
+            "changed_since": "",
+            "checked_commit": "c0",
+            "memory_id": "m1",
+            "version": 1,
+        }
+    )
+    return files, row
+
+
+async def _followed(files: Any, row: dict[str, Any], base: str = "c0", head: str = "c1") -> list:
+    changed = await files.range(base, head)
+    moves = await code_link_recheck._recheck("o", "code-a", [row], changed, head, files)
+    return [(m.link.state, m.link.path, m.link.qualified_name) for m in moves]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", [True, False], ids=["file-kept", "file-deleted"])
+async def test_a_definition_renamed_as_it_moved_to_another_file_is_followed(
+    monkeypatch, kept: bool
+) -> None:
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    } | ({("c1", "pkg/a.py"): _KEEP} if kept else {})
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+    assert files.wide_ranges == 0
+
+
+@pytest.mark.asyncio
+async def test_a_definition_renamed_as_it_moved_into_a_renamed_file_is_followed(
+    monkeypatch,
+) -> None:
+    # c.py became b.py and took the definition under a new name: nothing b.py had as
+    # c.py is new, the definition is
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c0", "pkg/c.py"): "def other():\n    return 1\n",
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): "def other():\n    return 1\n\n\n"
+        + _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    files, row = _renaming_world(monkeypatch, commits, renames={"pkg/c.py": "pkg/b.py"})
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_other_file_already_defined_is_not_the_renamed_one(monkeypatch) -> None:
+    # warm_up was in b.py before fetch_rows went: another definition, however alike
+    theirs = _LONG_ROWS.replace("fetch_rows", "warm_up")
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c0", "pkg/b.py"): theirs,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): theirs + "\n\nX = 1\n",
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("missing", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("renamed", [False, True], ids=["file-kept", "file-renamed"])
+async def test_its_tokens_under_a_name_the_other_file_had_for_another_text_are_followed(
+    monkeypatch, renamed: bool
+) -> None:
+    # b.py had a `warm_up` of its own, which now holds the removed definition's tokens:
+    # the commit put it under that name, where a copy that was already there is another
+    # definition. What the name held is read at the file's old path
+    was = "pkg/c.py" if renamed else "pkg/b.py"
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c0", was): "def warm_up(host):\n    return connect(host).ping()\n",
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    files, row = _renaming_world(monkeypatch, commits, renames={was: "pkg/b.py"} if renamed else {})
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+
+
+@pytest.mark.asyncio
+async def test_a_name_whose_old_text_cannot_be_read_is_not_the_renamed_one(monkeypatch) -> None:
+    # b.py at c0 does not parse: what `warm_up` held there is unknown, so it stays a name
+    # the file had
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c0", "pkg/b.py"): "def warm_up(host):\n    return connect(host).ping()\n",
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    at = files.at
+
+    async def unparsed(commit, path):
+        if (commit, path) == ("c0", "pkg/b.py"):
+            raise code_links.code.ParseFailed(path, "syntax")
+        return await at(commit, path)
+
+    monkeypatch.setattr(files, "at", unparsed)
+    assert await _followed(files, row) == [("missing", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_link_is_not_handed_to_a_definition_renamed_elsewhere(monkeypatch) -> None:
+    # deleted at c1 and read missing then; a definition of its shape added at c2 is new code
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c2", "pkg/a.py"): _KEEP + "\n\nX = 1\n",
+        ("c2", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    lost = row | {"state": "missing", "changed_since": "c1"}
+    assert await _followed(files, lost, "c1", "c2") == []
+
+
+def _reads_counted(monkeypatch, files: Any) -> list[tuple[str, str]]:
+    """The (commit, path) of every file `files` parses from here on."""
+    read: list[tuple[str, str]] = []
+    at = files.at
+
+    async def counted(commit, path):
+        read.append((commit, path))
+        return await at(commit, path)
+
+    monkeypatch.setattr(files, "at", counted)
+    return read
+
+
+def _wide(commits: dict[tuple[str, str], str], n: int = 3) -> dict[tuple[str, str], str]:
+    """`commits` with `n` more files changed at c1, none holding a line of `_LONG_ROWS`."""
+    return commits | {("c1", f"pkg/n{i}.py"): f"def n{i}():\n    return {i}\n" for i in range(n)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [False, True], ids=["its-tokens", "nearly-its-text"])
+async def test_a_range_past_the_file_cap_is_read_where_the_definitions_lines_are(
+    monkeypatch, caplog, edited: bool
+) -> None:
+    theirs = _LONG_ROWS.replace("fetch_rows", "warm_up")
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): theirs.replace("(n, start=0)", "(n, start=0, step=1)")
+            if edited
+            else theirs,
+        }
+    )
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)  # five changed
+    read = _reads_counted(monkeypatch, files)
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        state = "changed" if edited else "moved"
+        assert await _followed(files, row) == [(state, "pkg/b.py", "pkg.b::warm_up")]
+    # read whole it is not: only the link's file and the one holding its lines are parsed
+    assert await files.turnover("c0", "c1", limit=2) is None
+    assert {path for _, path in read} == {"pkg/a.py", "pkg/b.py"}
+    # counted once a range, however many links are lost over it
+    assert files.wide_ranges == 1
+    assert not caplog.records
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "why", ["too-many-hold-them", "git-cannot-search", "git-cannot-finish", "past-the-setting"]
+)
+async def test_a_wide_range_whose_files_cannot_be_told_is_not_searched(
+    monkeypatch, caplog, why: str
+) -> None:
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        }
+    )
+    if why == "too-many-hold-them":  # b.py and two more: past the two a whole read may parse
+        commits |= {
+            ("c1", f"pkg/h{i}.py"): f"def h{i}(out):\n    return sorted(out)\n" for i in (0, 1)
+        }
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)
+    if why in ("git-cannot-search", "git-cannot-finish"):
+
+        async def no_search(scope, commit, lines, paths, *, limit):
+            if why == "git-cannot-finish":
+                raise code_links.code.GrepTimedOut("git grep 1 literals timed out")
+            return None
+
+        monkeypatch.setattr(code_links.code, "grep_lines", no_search)
+    if why == "past-the-setting":
+        monkeypatch.setattr(settings, "memory_code_links_mirror_changed_files", 4)
+    read = _reads_counted(monkeypatch, files)
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        assert await _followed(files, row) == [("missing", "pkg/a.py", "pkg.a::fetch_rows")]
+        # a second link lost over the range: the warning is logged once a range
+        lines = ["return sorted(out)"]
+        assert await files.turnover_holding("c0", "c1", lines, "pkg/z.py", limit=2) is None
+    # no file is parsed for a range that is not searched, but the link's own
+    assert {path for _, path in read} == {"pkg/a.py"}
+    assert files.wide_ranges == 1
+    logged = [(r.levelname, r.getMessage()) for r in caplog.records]
+    changed = 7 if why == "too-many-hold-them" else 5
+    if why == "past-the-setting":
+        # a warning, the only trace when `code.refresh` rechecks: it keeps no pass outcome
+        assert logged == [
+            (
+                "WARNING",
+                "memory links: no renamed definition searched for across files: 5 files "
+                "changed in c0..c1 of code-a, past memory_code_links_mirror_changed_files",
+            )
+        ]
+    else:
+        reason = (
+            "its lines are in too many" if why == "too-many-hold-them" else "git cannot search them"
+        )
+        # what git cannot finish is the range's, said once; what it cannot run, or whose
+        # lines are in too many files, is each definition's
+        assert logged == [
+            (
+                "INFO",
+                f"memory links: a definition not searched for across the {changed} files "
+                f"changed in c0..c1 of code-a: {reason}",
+            )
+        ] * (1 if why == "git-cannot-finish" else 2)
+
+
+@pytest.mark.asyncio
+async def test_a_wide_range_parses_no_more_files_than_a_range_read_whole(monkeypatch) -> None:
+    # the link's file, b.py and h0.py hold its lines: three files, where a whole read may
+    # parse three and no more
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+            ("c1", "pkg/h0.py"): "def h0(out):\n    return sorted(out)\n",
+        },
+        n=6,
+    )
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 3)  # nine changed
+    read = _reads_counted(monkeypatch, files)
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+    assert {path for _, path in read} == {"pkg/a.py", "pkg/b.py", "pkg/h0.py"}
+    # one file more holds a line: with the link's own, more than a whole read may parse
+    commits |= {("c1", "pkg/h1.py"): "def h1(out):\n    return sorted(out)\n"}
+    files, row = _renaming_world(monkeypatch, commits)
+    read = _reads_counted(monkeypatch, files)
+    assert await _followed(files, row) == [("missing", "pkg/a.py", "pkg.a::fetch_rows")]
+    assert {path for _, path in read} == {"pkg/a.py"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["timed-out", "too-many-arguments"])
+async def test_an_unresolved_link_stays_unresolved_when_the_line_search_is_cut_short(
+    monkeypatch, caplog, why: str
+) -> None:
+    # c2 changes 33 other files and git does not finish the search for the lines: no
+    # file was shown to hold none of them, so the two candidates may still be there
+    from server.code.app.index import gitrepo
+
+    two = {p: src for (c, p), src in _two_that_may_be_it({}).items() if c == "c1"}
+    others = {f"pkg/n{i}.py": f"N{i} = 1\n" for i in range(33)}
+    files, row = _renaming_world(monkeypatch, _two_that_may_be_it(two | others))
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+
+    async def cut_short(*a, **k):
+        raise (gitrepo.GrepTimedOut if why == "timed-out" else gitrepo.ArgumentsTooLong)("lines")
+
+    async def ingest_scope(org, cns, commit):
+        cfg = SimpleNamespace(git_dir="/nowhere", namespace="code-a")
+        return SimpleNamespace(under=lambda path: True, takes=lambda path: True, cfg=cfg)
+
+    monkeypatch.setattr(gitrepo, "grep_paths", cut_short)
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    monkeypatch.setattr(code_links.code, "grep_lines", _REAL_GREP_LINES)
+    lost = row | {"state": "unresolved", "changed_since": "c1"}
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        assert await _followed(files, lost, "c1", "c2") == []
+    cut = "GrepTimedOut" if why == "timed-out" else "ArgumentsTooLong"
+    # the warning counts the lines searched for: a line of source may hold a literal
+    assert [r.getMessage() for r in caplog.records] == [
+        f"memory links: mirror search for 3 of its lines over 36 paths of code-a cut short: {cut}",
+        "memory links: a definition not searched for across the 36 files changed in "
+        "c0..c2 of code-a: git cannot search them",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_line_search_git_cannot_finish_is_not_made_again_over_the_range(
+    monkeypatch,
+) -> None:
+    # the paths are the same for every lost definition of a range: the second one's
+    # search would wait as long as the first
+    commits = _wide({("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS, ("c1", "pkg/a.py"): _KEEP})
+    files, _ = _renaming_world(monkeypatch, commits)
+    searched = []
+
+    async def no_search(scope, commit, lines, paths, *, limit):
+        searched.append(list(lines))
+        raise code_links.code.GrepTimedOut("git grep 1 literals timed out")
+
+    monkeypatch.setattr(code_links.code, "grep_lines", no_search)
+    for line in ("a line of one definition", "a line of another"):
+        assert await files.turnover_holding("c0", "c1", [line], "pkg/a.py", limit=2) is None
+    assert searched == [["a line of one definition"]]
+
+
+@pytest.mark.asyncio
+async def test_a_line_search_that_fails_on_one_definitions_lines_is_made_for_the_next(
+    monkeypatch, caplog
+) -> None:
+    # git takes each line as an argument, and one definition lost over the range holds a
+    # line past what an argument may be: that search fails on its lines, not on the range
+    from server.code.app.index import gitrepo
+
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        }
+    )
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)  # five changed
+    blob = "BLOB = '" + "9" * 131_072 + "'"
+
+    async def grep_paths(git_dir, rev, literals, paths, **kw):
+        if any(len(one) >= 131_072 for one in literals):
+            raise gitrepo.ArgumentsTooLong("git grep 1 literals: 5 paths")
+        return [p for p in paths if any(one in commits.get((rev, p), "") for one in literals)]
+
+    async def ingest_scope(org, cns, commit):
+        cfg = SimpleNamespace(git_dir="/nowhere", namespace="code-a")
+        return SimpleNamespace(under=lambda path: True, takes=lambda path: True, cfg=cfg)
+
+    monkeypatch.setattr(gitrepo, "grep_paths", grep_paths)
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    monkeypatch.setattr(code_links.code, "grep_lines", _REAL_GREP_LINES)
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        assert await files.turnover_holding("c0", "c1", [blob], "pkg/z.py", limit=2) is None
+        assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+    # the failed search is said for its definition alone
+    assert [r.getMessage() for r in caplog.records] == [
+        "memory links: mirror search for 1 of its lines over 5 paths of code-a cut short: "
+        "ArgumentsTooLong",
+        "memory links: a definition not searched for across the 5 files changed in "
+        "c0..c1 of code-a: git cannot search them",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_line_search_git_cannot_run_for_the_paths_alone_is_made_once_over_the_range(
+    monkeypatch, caplog
+) -> None:
+    # the paths are the same for every lost definition of a range: where they alone are
+    # past what the system takes as arguments, the second one's search fails as the first
+    from server.code.app.index import gitrepo
+
+    commits = _wide({("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS, ("c1", "pkg/a.py"): _KEEP})
+    files, _ = _renaming_world(monkeypatch, commits)
+    started = []
+
+    async def cannot_start(*argv, **kw):
+        started.append(argv[argv.index("-e") + 1])
+        raise OSError(errno.E2BIG, "Argument list too long")
+
+    async def ingest_scope(org, cns, commit):
+        cfg = SimpleNamespace(git_dir="/nowhere", namespace="code-a")
+        return SimpleNamespace(under=lambda path: True, takes=lambda path: True, cfg=cfg)
+
+    monkeypatch.setattr(gitrepo.asyncio, "create_subprocess_exec", cannot_start)
+    monkeypatch.setattr(gitrepo.os, "sysconf", lambda name: {"SC_ARG_MAX": 64}[name])
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    monkeypatch.setattr(code_links.code, "grep_lines", _REAL_GREP_LINES)
+    with caplog.at_level(logging.INFO, logger=code_link_pass.log.name):
+        for line in ("a line of one definition", "a line of another"):
+            assert await files.turnover_holding("c0", "c1", [line], "pkg/a.py", limit=2) is None
+    assert started == ["a line of one definition"]
+    # said once for the range, not for each definition
+    assert [r.getMessage() for r in caplog.records] == [
+        "memory links: mirror search for 1 of its lines over 4 paths of code-a cut short: "
+        "PathsTooLong",
+        "memory links: a definition not searched for across the 4 files changed in "
+        "c0..c1 of code-a: git cannot search them",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_range_is_read_whole_or_not_by_the_limit_it_is_asked_with(monkeypatch) -> None:
+    # five files changed: too wide under a limit of two, read whole under a limit of
+    # five, and the first answer is not kept for the second
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        }
+    )
+    files, _ = _renaming_world(monkeypatch, commits)
+    assert await files.turnover("c0", "c1", limit=2) is None
+    whole = await files.turnover("c0", "c1", limit=5)
+    assert whole is not None
+    assert [d.name for side in whole.new for d in side.defs if side.path == "pkg/b.py"] == [
+        "warm_up"
+    ]
+    # asked again under each limit, the range is neither read nor counted again
+    assert await files.turnover("c0", "c1", limit=2) is None
+    assert await files.turnover("c0", "c1", limit=5) is whole
+    assert files.wide_ranges == 1
+
+
+# `_LONG_ROWS` under another name with each of its three longest lines edited: nearly
+# its text, and no line a search for them finds
+_REWRITTEN_ROWS = (
+    _LONG_ROWS.replace("range(start, n)", "range(start, n, 1)")
+    .replace("out.append(-i)", "out.append(-i * 1)")
+    .replace("sorted(out)", "sorted(out, key=abs)")
+)
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_link_stays_unresolved_when_its_candidates_hold_none_of_its_lines(
+    monkeypatch,
+) -> None:
+    # b.py and c.py each gain nearly its text at c1, every long line of it edited, and c2
+    # changes 33 other files: the range is read only in the link's own file, which
+    # cannot show the two candidates gone
+    two = {
+        "pkg/b.py": _REWRITTEN_ROWS.replace("fetch_rows", "warm_up"),
+        "pkg/c.py": _REWRITTEN_ROWS.replace("fetch_rows", "cool_down"),
+    }
+    commits = {("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS}
+    commits |= {("c1", path): src for path, src in ({"pkg/a.py": _KEEP} | two).items()}
+    others = {f"pkg/n{i}.py": f"N{i} = 1\n" for i in range(33)}
+    commits |= {("c2", path): src for path, src in ({"pkg/a.py": _KEEP} | two | others).items()}
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+    read = _reads_counted(monkeypatch, files)
+    lost = row | {"state": "unresolved", "changed_since": "c1"}
+    assert await _followed(files, lost, "c1", "c2") == []
+    assert {path for _, path in read} == {"pkg/a.py"}
+    assert files.wide_ranges == 1
+
+
+@pytest.mark.asyncio
+async def test_a_definition_with_no_line_of_its_own_is_not_searched_for_in_a_wide_range(
+    monkeypatch,
+) -> None:
+    # every line of it holds its name or is a word any file has
+    stub = "def fetch_rows():\n    pass\n"
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + stub,
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): stub.replace("fetch_rows", "_fetch_rows"),
+        }
+    )
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::_fetch_rows")]
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)
+    assert await _followed(files, row) == [("missing", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+async def test_a_wide_range_is_read_at_its_base_for_another_removed_definition(
+    monkeypatch,
+) -> None:
+    # z.py, deleted, had the same text under another name: b.py's may be either's, as
+    # in a range read whole
+    commits = _wide(
+        {
+            ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+            ("c0", "pkg/z.py"): _LONG_ROWS.replace("fetch_rows", "drain_rows"),
+            ("c1", "pkg/a.py"): _KEEP,
+            ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        }
+    )
+    files, row = _renaming_world(monkeypatch, commits)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 3)  # six changed, three read
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+async def test_the_file_cap_counts_only_paths_under_the_prefixes(monkeypatch) -> None:
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        ("c1", "docs/x.py"): "X = 1\n",
+        ("c1", "tools/y.py"): "Y = 1\n",
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+
+    async def ingest_scope(org, cns, commit):
+        return SimpleNamespace(under=lambda p: p.startswith("pkg/"), takes=lambda p: True)
+
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    monkeypatch.setattr(code_link_recheck, "_MAX_ELSEWHERE", 2)  # four changed, two under it
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+    assert files.wide_ranges == 0
+
+
+@pytest.mark.asyncio
+async def test_a_range_git_cannot_read_is_not_searched(monkeypatch) -> None:
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    files, _ = _renaming_world(monkeypatch, commits)
+
+    async def unread(base, head):
+        return None  # a force-push
+
+    monkeypatch.setattr(files, "range", unread)
+    assert await files.turnover("c0", "c1", limit=32) is None
+    assert files.wide_ranges == 0
+
+
+def _two_that_may_be_it(c2: dict[str, str]) -> dict[tuple[str, str], str]:
+    """A history where c1 moves `fetch_rows` out of pkg/a.py and b.py and c.py each gain
+    its text under another name; `c2` is what c2 holds beside pkg/a.py."""
+    two = {
+        "pkg/b.py": _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        "pkg/c.py": _LONG_ROWS.replace("fetch_rows", "cool_down"),
+    }
+    commits = {("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS}
+    commits |= {("c1", path): src for path, src in ({"pkg/a.py": _KEEP} | two).items()}
+    return commits | {("c2", path): src for path, src in ({"pkg/a.py": _KEEP} | c2).items()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unread", [False, True], ids=["unsearchable", "unreadable"])
+async def test_an_unresolved_link_stays_unresolved_over_a_range_not_searched(
+    monkeypatch, unread: bool
+) -> None:
+    # an unresolved link is looked for from its own commit, c0, so its range only grows:
+    # c2 changes 33 other files and git cannot search them, or c0..c2 cannot be read,
+    # and both candidates are there
+    two = {p: src for (c, p), src in _two_that_may_be_it({}).items() if c == "c1"}
+    others = {} if unread else {f"pkg/n{i}.py": f"N{i} = 1\n" for i in range(33)}
+    files, row = _renaming_world(monkeypatch, _two_that_may_be_it(two | others))
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+    range_of = files.range
+
+    async def since_c1(base, head):
+        return None if unread and base == "c0" else await range_of(base, head)
+
+    async def no_search(scope, commit, lines, paths, *, limit):
+        return None
+
+    monkeypatch.setattr(files, "range", since_c1)
+    monkeypatch.setattr(code_links.code, "grep_lines", no_search)
+    lost = row | {"state": "unresolved", "changed_since": "c1"}
+    assert await _followed(files, lost, "c1", "c2") == []
+    assert files.wide_ranges == (0 if unread else 1)
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_link_is_weighed_again_over_a_wide_range(monkeypatch) -> None:
+    # c2 changes 33 other files and removes c.py: read where the lines are, the range
+    # leaves b.py's the only one
+    one = {"pkg/b.py": _LONG_ROWS.replace("fetch_rows", "warm_up")}
+    others = {f"pkg/n{i}.py": f"N{i} = 1\n" for i in range(33)}
+    files, row = _renaming_world(monkeypatch, _two_that_may_be_it(one | others))
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+    lost = row | {"state": "unresolved", "changed_since": "c1"}
+    assert await _followed(files, lost, "c1", "c2") == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+    assert files.wide_ranges == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_link_is_followed_once_one_candidate_is_left(monkeypatch) -> None:
+    # c2 removes c.py: of the two that might be it at c1, b.py's is the only one left
+    commits = _two_that_may_be_it({"pkg/b.py": _LONG_ROWS.replace("fetch_rows", "warm_up")})
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+    lost = row | {"state": "unresolved", "changed_since": "c1"}
+    assert await _followed(files, lost, "c1", "c2") == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+
+
+@pytest.mark.asyncio
+async def test_a_changed_file_that_does_not_parse_adds_no_definition(monkeypatch) -> None:
+    # z.py does not parse: the index holds nothing of it, and b.py's definition is
+    # followed as if z.py were not there
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+        ("c1", "pkg/z.py"): "def broken(:\n",
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    names = files.names
+
+    async def unparsed(commit, path):
+        if path == "pkg/z.py":
+            raise code_links.code.ParseFailed(path, "syntax")
+        return await names(commit, path)
+
+    monkeypatch.setattr(files, "names", unparsed)
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::warm_up")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_head", ["not-indexed", "unparsed", "deleted"])
+async def test_a_file_loses_its_definitions_only_when_it_is_deleted(
+    monkeypatch, at_head: str
+) -> None:
+    # z.py had a definition of the removed one's shape. Deleted with z.py, it may be what
+    # b.py's is; in a z.py still there that the ingest does not index, it is not known
+    # to have left, and b.py's is followed
+    twin = _LONG_ROWS.replace("fetch_rows", "drain_rows")
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c0", "pkg/z.py"): twin,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    } | ({} if at_head == "deleted" else {("c1", "pkg/z.py"): twin + "\n\nX = 1\n"})
+    files, row = _renaming_world(monkeypatch, commits)
+    indexed = code_links.code.indexed_names
+
+    async def indexed_names(scope, commit, path):
+        if (commit, path) == ("c1", "pkg/z.py"):
+            if at_head == "unparsed":
+                raise code_links.code.ParseFailed(path, "syntax")
+            return None  # over the byte cap, or binary
+        return await indexed(scope, commit, path)
+
+    monkeypatch.setattr(code_links.code, "indexed_names", indexed_names)
+    followed = ("moved", "pkg/b.py", "pkg.b::warm_up")
+    unsure = ("unresolved", "pkg/a.py", "pkg.a::fetch_rows")
+    assert await _followed(files, row) == [unsure if at_head == "deleted" else followed]
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_ingest_refuses_adds_no_renamed_definition(monkeypatch) -> None:
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "gen/b.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+
+    async def ingest_scope(org, cns, commit):
+        refused = lambda path: not path.startswith("gen/")  # noqa: E731
+        return SimpleNamespace(under=lambda path: True, takes=refused)
+
+    monkeypatch.setattr(code_links.code, "ingest_scope", ingest_scope)
+    assert await _followed(files, row) == [("missing", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copied", [True, False], ids=["its-tokens-elsewhere", "edited-elsewhere"])
+async def test_its_tokens_under_another_name_are_weighed_before_a_namesake_with_an_edit(
+    monkeypatch, copied: bool
+) -> None:
+    # b.py takes its name with an edit. Where c.py gains its tokens under another name,
+    # that one is the code the memory was written against; where c.py's is edited too,
+    # the name is followed
+    edited = _LONG_ROWS.replace("out.append(-i)", "out.append(-i * 2)")
+    theirs = _LONG_ROWS if copied else _LONG_ROWS.replace("(n, start=0)", "(n, start=0, step=1)")
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): edited,
+        ("c1", "pkg/c.py"): theirs.replace("fetch_rows", "warm_up"),
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    _history(monkeypatch, files, commits)
+
+    async def candidates(org, cns, *, names=None, qualified_names=None):
+        return [Definition("pkg/b.py", "pkg.b::fetch_rows", "fetch_rows")]
+
+    monkeypatch.setattr(code_links.code, "candidates", candidates)
+    assert await _followed(files, row) == [
+        ("moved", "pkg/c.py", "pkg.c::warm_up")
+        if copied
+        else ("changed", "pkg/b.py", "pkg.b::fetch_rows")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contested", ["under-two-names", "a-removed-twin-had-them"])
+async def test_its_tokens_held_twice_are_not_outweighed_by_a_namesake_with_an_edit(
+    monkeypatch, contested: str
+) -> None:
+    # b.py takes its name with an edit, and its tokens are under another name in c.py
+    # and d.py, or in c.py alone where a.py lost a twin too: one of those holds the code
+    # the memory was written against, and the edited name is not followed past them
+    twin = "\n\n" + _LONG_ROWS.replace("fetch_rows", "drain_rows")
+    lost_twin = contested == "a-removed-twin-had-them"
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS + (twin if lost_twin else ""),
+        ("c1", "pkg/a.py"): _KEEP,
+        ("c1", "pkg/b.py"): _LONG_ROWS.replace("out.append(-i)", "out.append(-i * 2)"),
+        ("c1", "pkg/c.py"): _LONG_ROWS.replace("fetch_rows", "warm_up"),
+    }
+    if not lost_twin:
+        commits["c1", "pkg/d.py"] = _LONG_ROWS.replace("fetch_rows", "prime_rows")
+    files, row = _renaming_world(monkeypatch, commits)
+    _history(monkeypatch, files, commits)
+
+    async def candidates(org, cns, *, names=None, qualified_names=None):
+        return [Definition("pkg/b.py", "pkg.b::fetch_rows", "fetch_rows")]
+
+    monkeypatch.setattr(code_links.code, "candidates", candidates)
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [False, True], ids=["its-tokens", "nearly-its-text"])
+async def test_a_definition_renamed_as_it_moved_is_followed_past_new_ones_in_its_own_scope(
+    monkeypatch, edited: bool
+) -> None:
+    # a.py gains a definition that is nothing like it: the search of its own file is
+    # unsure of that one alone, and the other files are still read
+    theirs = _LONG_ROWS.replace("fetch_rows", "warm_up")
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + _LONG_ROWS,
+        ("c1", "pkg/a.py"): _KEEP + "\n\ndef count_rows(rows):\n    return {'n': len(rows)}\n",
+        ("c1", "pkg/b.py"): theirs.replace("(n, start=0)", "(n, start=0, step=1)")
+        if edited
+        else theirs,
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    state = "changed" if edited else "moved"
+    assert await _followed(files, row) == [(state, "pkg/b.py", "pkg.b::warm_up")]
+    # with nothing brought in elsewhere it is as unsure as its own file left it
+    del commits["c1", "pkg/b.py"]
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]
+
+
+@pytest.mark.asyncio
+async def test_a_method_is_followed_into_its_class_renamed_with_one_member(monkeypatch) -> None:
+    # a class of one method shares no member names with its successor, so the search of
+    # its file is unsure of the class; the method's tokens, the only ones, tell it
+    method = _LONG_ROWS.replace("def fetch_rows(n,", "def fetch_rows(self, n,").replace(
+        "\n", "\n    "
+    )
+    probe = "class Probe:\n    " + method.rstrip() + "\n"
+    commits = {
+        ("c0", "pkg/a.py"): _KEEP + "\n\n" + probe,
+        ("c1", "pkg/a.py"): _KEEP + "\n\n" + probe.replace("Probe", "Check"),
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("moved", "pkg/a.py", "pkg.a::Check::fetch_rows")]
+
+
+_ROWS_METHOD = _LONG_ROWS.replace("def fetch_rows(n,", "def fetch_rows(self, n,").replace(
+    "\n", "\n    "
+)
+_SYNC = "class Sync:\n    " + _ROWS_METHOD.rstrip() + "\n"
+
+
+@pytest.mark.asyncio
+async def test_a_class_moved_onto_the_name_another_gave_up_takes_its_method_along(
+    monkeypatch,
+) -> None:
+    # b.py's Client keeps its name and takes the removed text, and its old text arrives
+    # as Async: `Client.fetch_rows` held another text, so it is the removed definition
+    # under a name the file had, not a copy that was there
+    other = _ROWS_METHOD.replace("sorted(out)", "list(out)").rstrip() + "\n"
+    commits = {
+        ("c0", "pkg/a.py"): _SYNC,
+        ("c0", "pkg/b.py"): "class Client:\n    " + other,
+        ("c1", "pkg/b.py"): _SYNC.replace("Sync", "Client") + "\n\nclass Async:\n    " + other,
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("moved", "pkg/b.py", "pkg.b::Client::fetch_rows")]
+    turnover = await files.turnover("c0", "c1", limit=32)
+    assert [[x.qualified_name for x in side.defs] for side in turnover.kept] == [
+        ["pkg.b::Client", "pkg.b::Client::fetch_rows"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_close_namesake_the_changed_files_kept_leaves_the_link_unresolved(
+    monkeypatch,
+) -> None:
+    # b.py's Client keeps its method as it was, close to the removed one, and Async
+    # arrives with a close text too: the new definition is not the only close one of
+    # that name
+    other = _ROWS_METHOD.replace("sorted(out)", "list(out)").rstrip() + "\n"
+    third = _ROWS_METHOD.replace("sorted(out)", "tuple(out)").rstrip() + "\n"
+    commits = {
+        ("c0", "pkg/a.py"): _SYNC,
+        ("c0", "pkg/b.py"): "class Client:\n    " + other,
+        ("c1", "pkg/b.py"): "class Client:\n    " + other + "\n\nclass Async:\n    " + third,
+    }
+    files, row = _renaming_world(monkeypatch, commits)
+    assert await _followed(files, row) == [("unresolved", "pkg/a.py", row["qualified_name"])]
+
+
+@pytest.mark.asyncio
+async def test_the_recheck_reports_the_ranges_it_did_not_search(monkeypatch) -> None:
+    files = code_link_pass.RepoReads("o", "code-a")
+    files.wide_ranges = 2
+
+    async def nothing(*a, **k):
+        return None
+
+    async def head(org, cns):
+        return "c1"
+
+    monkeypatch.setattr(code_link_pass, "RepoReads", lambda org, cns: files)
+    monkeypatch.setattr(code_link_recheck.code, "indexed_head", head)
+    monkeypatch.setattr(code_link_recheck.code, "checked_head", head)
+    for name in ("_recheck_pending", "_retry_unparsed"):
+        monkeypatch.setattr(code_link_recheck, name, nothing)
+    monkeypatch.setattr(code_link_recheck.rehash, "refingerprint", nothing)
+    monkeypatch.setattr(code_link_recheck.policy, "apply_policies", nothing)
+    result = code_link_pass.PassResult()
+    await code_link_recheck._recheck_repository(
+        "o", "code-a", code_link_pass.Budget(judgements=0), result
+    )
+    assert result.as_dict()["wide_ranges"] == 2
+
+
+# ---- a memory whose code moved is served with where the code is now -----------------
+
+
+def _moved_link(mid: str = "m", state: str = "moved", **over: Any) -> dict[str, Any]:
+    """A link written against `reader::fetch_rows` in src/reader.py, now `load_rows`."""
+    was = {"path": "src/reader.py", "name": "reader::fetch_rows"}
+    return {
+        **_link(mid, state),
+        "path": "src/reader.py",
+        "qualified_name": "reader::load_rows",
+        "start_line": 12,
+        "end_line": 40,
+        "anchored_path": was["path"],
+        "anchored_name": was["name"],
+        "former": [was],
+        **over,
+    }
+
+
+_NOW = "`reader::fetch_rows` is now `reader::load_rows` at src/reader.py:12-40"
+
+
+def test_a_relocation_is_what_the_memory_was_written_as_when_the_code_is_elsewhere() -> None:
+    assert code_change.relocation(_moved_link()) == ("src/reader.py", "reader::fetch_rows")
+    # an edit beside the rename, and a claim the judge found to hold (re-anchored where the
+    # code is, read fresh): the text still says the old name
+    assert code_change.relocation(_moved_link(state="changed")) is not None
+    held = _moved_link(state="fresh", anchored_name="reader::load_rows")
+    assert code_change.relocation(held) == ("src/reader.py", "reader::fetch_rows")
+    # renamed back: the link is where the memory says it is
+    back = _moved_link(qualified_name="reader::fetch_rows")
+    back["former"].append({"path": "src/reader.py", "name": "reader::load_rows"})
+    assert code_change.relocation(back) is None
+    # the oldest identity the link keeps, not the one it left last
+    twice = _moved_link(qualified_name="reader::read_rows")
+    twice["former"].append({"path": "src/reader.py", "name": "reader::load_rows"})
+    assert code_change.relocation(twice) == ("src/reader.py", "reader::fetch_rows")
+
+
+def test_a_link_where_it_was_written_or_not_found_has_no_relocation() -> None:
+    fresh = {**_link("m", "fresh"), "path": "a.py", "qualified_name": "a::f"}
+    fresh |= {"anchored_path": "a.py", "anchored_name": "a::f"}
+    assert code_change.relocation(fresh) is None
+    assert code_change.relocation(_full(fresh)) is None
+    # a definition link that replaced a file link is anchored at the definition: the file
+    # identity a row may still keep is not what the memory called it
+    defined = fresh | {"former": [{"path": "old/a.py", "name": ""}]}
+    assert code_change.relocation(defined) is None
+    # a name not resolved yet has no place; a lost link's last place is not where the code is
+    pending = _full({**_link("m", "pending"), "qualified_name": "a::f"})
+    assert code_change.relocation(pending) is None
+    for state in ("unresolved", "missing"):
+        assert code_change.relocation(_moved_link(state=state)) is None
+
+
+def test_a_file_link_names_its_paths_and_a_move_that_kept_the_name_names_it_once() -> None:
+    # a file link keeps no former identity: it is written against its anchor
+    file = _moved_link(path="docs/new.md", qualified_name="", start_line=0, end_line=0)
+    file |= {"anchored_path": "docs/old.md", "anchored_name": "", "former": []}
+    (link,) = code_link_reads.relocated([_full(file)])
+    assert (link.was_path, link.was_symbol, link.symbol) == ("docs/old.md", "", "")
+    assert code_change.note("moved", moved=[link]) == (
+        " (code moved: `docs/old.md` is now `docs/new.md`)"
+    )
+    kept = _moved_link(path="src/io.py", qualified_name="reader::fetch_rows")
+    (link,) = code_link_reads.relocated([_full(kept)])
+    assert code_change.note("moved", moved=[link]) == (
+        " (code moved: `reader::fetch_rows` is now at src/io.py:12-40)"
+    )
+
+
+def test_a_note_names_two_relocated_links_counts_the_rest_and_keeps_a_warning() -> None:
+    one = code_link_reads.relocated([_full(_moved_link())])
+    assert code_change.note("moved", moved=one) == f" (code moved: {_NOW})"
+    assert code_change.note("fresh", moved=one) == f" (code moved: {_NOW})"
+    assert code_change.note("changed", "c0ffee" * 7, one) == (
+        " (its code changed since it was written, commit c0ffeec0ffee:"
+        f" check before relying on it; {_NOW})"
+    )
+    # a wire dict reads as the model does
+    assert code_change.note("moved", moved=[one[0].model_dump()]) == f" (code moved: {_NOW})"
+    names = ("b", "c", "d", "e")
+    four = [_full(_moved_link(qualified_name=f"reader::{n}")) for n in names]
+    note = code_change.note("moved", moved=code_link_reads.relocated(four))
+    assert note.count(" is now ") == 2 and note.endswith("; +2 more)")
+    # nothing relocated: the notes read as they did, and `moved` alone needs none
+    assert code_change.note("moved") == "" and code_change.label("moved") == ""
+    assert code_change.note("changed") == (
+        " (its code changed since it was written: check before relying on it)"
+    )
+    assert "moved" not in code_change.DEMOTED
+
+
+def test_a_note_is_one_bounded_line_whatever_the_repository_names() -> None:
+    long = _moved_link(path="src/" + "d/" * 300 + "a.py", qualified_name="m::" + "x" * 500)
+    long["former"] = [{"path": "old.py", "name": "m::`y`\nz" + "y" * 500}]
+    links = code_link_reads.relocated([_full(long | {"qualified_name": q}) for q in "abc"])
+    note = code_change.note("changed", "c0ffee" * 7, links)
+    assert "\n" not in note and note.count("`") == 4 * 2  # two links, two code spans each
+    assert len(note) < 1000
+
+
+@pytest.mark.asyncio
+async def test_a_hit_names_where_its_moved_code_is_now_and_keeps_its_rank(served) -> None:
+    served.heads += [_row(mid, memory_key=mid) for mid in ("moved", "edited", "back", "fresh")]
+    served.links.update(
+        moved=[_moved_link("moved")],
+        edited=[_moved_link("edited", "changed", changed_since="c1"), _link("edited", "fresh")],
+        back=[_moved_link("back", qualified_name="reader::fetch_rows")],
+        fresh=[{**_link("fresh", "fresh"), "path": "a.py", "qualified_name": "a::f"}],
+    )
+    hits = [_hit(mid) for mid in ("moved", "edited", "back", "fresh", "unlinked")]
+    await code_link_reads.annotate_hits(_search(), hits)
+    moved, edited, back, fresh, unlinked = hits
+    (link,) = moved.code_moved
+    assert link.model_dump() == {
+        "code_namespace": "code-a",
+        "path": "src/reader.py",
+        "symbol": "reader::load_rows",
+        "start_line": 12,
+        "end_line": 40,
+        "state": "moved",
+        "changed_since": "",
+        "suggestion": "",
+        "was_path": "src/reader.py",
+        "was_symbol": "reader::fetch_rows",
+    }
+    # naming the place moves nothing: only the edited one ranks down, as before
+    assert [(h.code_state, h._code_ranked_down) for h in hits] == [
+        ("moved", False),
+        ("changed", True),
+        ("moved", False),
+        ("fresh", False),
+        ("", False),
+    ]
+    assert [(m.state, m.changed_since) for m in edited.code_moved] == [("changed", "c1")]
+    assert back.code_moved == [] and fresh.code_moved == [] and unlinked.code_moved == []
+    # the field is on the wire, and a hit with nothing relocated carries it empty
+    assert moved.model_dump()["code_moved"][0]["was_symbol"] == "reader::fetch_rows"
+    assert fresh.model_dump()["code_moved"] == []
+
+
+@pytest.mark.asyncio
+async def test_only_current_links_into_readable_code_are_named(served, monkeypatch) -> None:
+    served.heads += [
+        _row("rewritten", memory_key="rewritten", sha="rewritten"),
+        _row("secret", memory_key="secret"),
+        _row("suggested", memory_key="suggested"),
+    ]
+    correction = {"suggestion": "it is load_rows now", "judged_hash": "h", "checked_hash": "h"}
+    served.links.update(
+        # made from the memory's earlier text: about something else until it is relinked
+        rewritten=[{**_moved_link("rewritten"), "inputs_hash": _inputs(_row("rewritten"))}],
+        secret=[_moved_link("secret", code_namespace="code-secret")],
+        suggested=[_moved_link("suggested", "changed", **correction)],
+    )
+
+    async def readable(org, nss):
+        return set(nss) - {"code-secret"}
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    hits = [_hit(mid) for mid in ("rewritten", "secret", "suggested")]
+    await code_link_reads.annotate_hits(_search(), hits)
+    rewritten, secret, suggested = hits
+    assert (rewritten.code_state, rewritten.code_moved) == ("", [])
+    assert (secret.code_state, secret.code_moved) == ("", [])
+    # the `revise` policy's correction stays on memory.get
+    assert [m.suggestion for m in suggested.code_moved] == [""]
+
+
+@pytest.mark.asyncio
+async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkeypatch) -> None:
+    head = _row("m")
+    stamp = {"memory_id": "m", "inputs_hash": _inputs(head)}
+    rows = [
+        _full(_moved_link() | stamp),
+        _full(_moved_link(state="missing", path="src/gone.py") | stamp),
+        _full(_moved_link(code_namespace="code-secret", path="src/z.py") | stamp),
+        _full(_moved_link(path="src/stale.py") | {"memory_id": "m", "inputs_hash": "older"}),
+    ]
+
+    async def for_memories(org, ids):
+        return rows
+
+    async def readable(org, nss):
+        return set(nss) - {"code-secret"}
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
+    gone, moved = await code_link_reads.links_of("o", head)
+    assert (moved.path, moved.symbol, moved.start_line, moved.end_line) == (
+        "src/reader.py",
+        "reader::load_rows",
+        12,
+        40,
+    )
+    assert (moved.was_path, moved.was_symbol) == ("src/reader.py", "reader::fetch_rows")
+    # code that was not found keeps its last place, with no lines and no former name
+    assert (gone.state, gone.start_line, gone.end_line) == ("missing", 0, 0)
+    assert (gone.was_path, gone.was_symbol) == ("", "")
 
 
 # ---- a memory whose code changed ranks below its match ------------------------------
