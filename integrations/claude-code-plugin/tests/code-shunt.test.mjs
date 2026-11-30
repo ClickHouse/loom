@@ -1133,6 +1133,7 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     "sed -n '/def f/,/^$/p' a.py",
     "sed -n -e 1p -e '5,$p' a.py",
     "sort -u names.txt | uniq -c",
+    "sort names.txt | uniq -",
     "tree -L 2 src",
     // A variable set for the program is not the program.
     "LC_ALL=C grep -n x f.py",
@@ -1153,6 +1154,7 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     "sort -uo f.py f.py",
     "sort --output=f.py f.py",
     "uniq a.txt b.txt",
+    "sort a.txt | uniq - b.txt",
     "tree -o out.txt",
     "git diff --output=fix.patch",
     "sed -n 'w out.txt' f.py",

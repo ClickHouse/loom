@@ -549,8 +549,8 @@ const READS_WITH = {
   // `-o <file>` is where the result goes.
   sort: (rest) => !rest.some((w) => /^-[A-Za-z]*o|^--output/.test(w)),
   tree: (rest) => !rest.some((w) => /^-o|^--output/.test(w)),
-  // So is a second operand.
-  uniq: (rest) => rest.filter((w) => !w.startsWith("-")).length < 2,
+  // So is a second operand; a bare `-`, the standard input, is an operand.
+  uniq: (rest) => rest.filter((w) => w === "-" || !w.startsWith("-")).length < 2,
 };
 // What a redirect that writes no file looks like: to the null device, or one
 // stream into another.
