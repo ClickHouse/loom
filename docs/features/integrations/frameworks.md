@@ -307,16 +307,13 @@ line per hit. With a `SyncAgent` the tool is sync; with an `Agent` it is async, 
 ## OpenAI Agents SDK
 
 `loom_tools` returns Loom's agent verbs as the OpenAI Agents SDK's `FunctionTool`s, so the
-model keeps and reads long-term memory in Loom during a run. For the Python examples,
-install the SDK from the root of the Loom checkout that supplies this guide:
+model keeps and reads long-term memory in Loom during a run. To use the tools without
+`LoomSession`, install the published Python SDK with its `openai-agents` extra. The
+extra installs `openai-agents` 0.24.
 
 ```bash
-pip install './sdk/python[openai-agents]'
+pip install 'clickhouse-loom[openai-agents]==1.3.0'
 ```
-
-The extra installs `openai-agents` 0.24. Native sessions also require a server built
-from that same checkout with the Postgres memory authority; see
-[running the server from source](../../development/local-development.md#running-the-server-from-source).
 
 ```python
 from agents import Agent as OpenAIAgent, Runner
@@ -349,6 +346,13 @@ extends the conversation history of one session there. Every process whose Loom 
 the same name reads the same Python history for the same session id and user, and a
 handoff between agents of one run keeps it. Python and TypeScript histories are separate
 because the frameworks use different item formats.
+
+The native session examples below use batch writes and require the Loom SDK and server
+from the same source checkout as this guide. From that checkout, install the Python SDK
+with `pip install './sdk/python[openai-agents]'` and
+[run the server from source](../../development/local-development.md#running-the-server-from-source)
+with the Postgres memory authority. The published 1.3.0 SDKs do not make the batch writes
+described here.
 
 Bind the application's existing protection family before constructing either
 native session. The instance retains constructor and callback client families,
@@ -413,12 +417,11 @@ established beyond its history, give the model `loom_remember`, or send the turn
 | `key_prefix`           | `openai-agents` | the items' key prefix                                           |
 | `session_settings`     | the SDK's       | `limit`: the default number of latest items `get_items` returns |
 
-Build and install the TypeScript SDK from that same checkout using the
-[SDK source instructions](../../../sdk/typescript/README.md). In your application,
-install its supported native peer:
+For the TypeScript tools without `LoomSession`, install the published SDK and its
+supported peer in your application:
 
 ```bash
-npm install '@openai/agents@>=0.22.0 <0.23.0'
+npm install @clickhouse/loom@1.3.0 '@openai/agents@>=0.22.0 <0.23.0'
 ```
 
 In TypeScript, `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents`
@@ -436,10 +439,12 @@ const assistant = new OpenAIAgent({
 const result = await run(assistant, "Book my usual seat to Lisbon");
 ```
 
-`new LoomSession(agent, sessionId, { userId, keyPrefix })` is the TypeScript `Session`, over
-its native item format and separate session rows. The user is fixed when the session is
-constructed. Binary image and file tool results keep their bytes and media information
-when stored and read back:
+For the TypeScript session example, build and install the SDK from the same checkout as
+the server using the [SDK source instructions](../../../sdk/typescript/README.md), with
+the same `@openai/agents` peer. `new LoomSession(agent, sessionId, { userId, keyPrefix })`
+is the TypeScript `Session`, over its native item format and separate session rows. The
+user is fixed when the session is constructed. Binary image and file tool results keep
+their bytes and media information when stored and read back:
 
 ```ts
 import { LoomSession } from "@clickhouse/loom/integrations/openai-agents";
