@@ -25,7 +25,8 @@ export function namesWriter(r: { agent?: string; user_id?: string; session_id?: 
 
 /** The pages of one list read, until the list ends or `MAX_PAGES` are read. The server may
  *  cap a page below `limit` and drop rows it no longer serves, so the next offset is the rows
- *  it read, and a page that read none ends the read, `done` only if it is not truncated. The last page yielded says whether
+ *  it read, and a page that read none ends the read. A truncated page is never `done`, even at
+ *  `total`, so the read goes on while rows come back. The last page yielded says whether
  *  the list was read to its end (`done`). */
 const MAX_PAGES = 10;
 export async function* listPages(
@@ -37,8 +38,9 @@ export async function* listPages(
     const page = await listMemories(id, limit, { ...opts, offset });
     const read = page.rows_read || page.entries.length;
     offset += read;
-    // A page that read nothing ends the list only when it is not truncated.
-    const done = offset >= page.total || (!read && !page.truncated);
+    // A truncated page never completes the list (its total is cached apart from the page, so
+    // it can lag): paging goes on while rows are read, and an empty truncated page ends it incomplete.
+    const done = !page.truncated && (offset >= page.total || !read);
     yield { ...page, done };
     if (done || !read) return;
   }
