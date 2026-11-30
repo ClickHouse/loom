@@ -30,6 +30,7 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
+from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -224,6 +225,8 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
+    # Whether the client asks for no tool schema loaded upfront (a plugin connection).
+    set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
     from server.auth.gateway import is_end_user
     from server.auth.jwt import authenticate_token

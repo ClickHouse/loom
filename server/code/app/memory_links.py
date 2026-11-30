@@ -10,6 +10,8 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import batched
+from typing import Any
 
 from server.code.app.index import gitrepo, mirrors
 from server.code.app.index.bootstrap import holds
@@ -35,6 +37,10 @@ from server.code.store.index import CodeRepo
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# what `grep_lines` raises, for its caller to catch
+GrepTimedOut = gitrepo.GrepTimedOut
+PathsTooLong = gitrepo.PathsTooLong
 
 
 def trunk_namespace(org: str, namespace: str) -> str:
@@ -172,7 +178,30 @@ async def grep_words(
     """Up to `limit` of `paths` whose text at `commit` holds the word `literal`, read
     from the mirror; an empty list for paths too many to pass to git or to search in its
     time (the index decides, as for a range too wide); None when git cannot tell."""
-    if not paths:
+    return await _grep(scope, commit, literal, paths, limit=limit, word=True)
+
+
+async def grep_lines(
+    scope: IngestScope, commit: str, lines: Sequence[str], paths: list[str], *, limit: int
+) -> list[str] | None:
+    """Up to `limit` of `paths` whose text at `commit` holds one of `lines` as written.
+    None when git cannot tell, and for arguments too long to pass to git: no index
+    answers for a line, so a search cut short found nothing out. One git does not finish
+    in its time raises `GrepTimedOut`, and one whose `paths` alone are too long to pass
+    raises `PathsTooLong`: the same paths fail the same way for any lines."""
+    return await _grep(scope, commit, list(lines), paths, limit=limit, word=False)
+
+
+async def _grep(
+    scope: IngestScope,
+    commit: str,
+    literal: str | list[str],
+    paths: list[str],
+    *,
+    limit: int,
+    word: bool,
+) -> list[str] | None:
+    if not paths or not literal:
         return []
     try:
         return await gitrepo.grep_paths(
@@ -182,17 +211,20 @@ async def grep_words(
             tuple(paths),
             limit=limit,
             literal_paths=True,
-            word=True,
+            word=word,
         )
     except (gitrepo.ArgumentsTooLong, gitrepo.GrepTimedOut) as e:
         log.warning(  # a missing link the mirror could have followed reads as the index says
             "memory links: mirror search for %s over %d paths of %s cut short: %s",
-            literal,
+            # a line of source may hold a literal: only how many were searched for
+            literal if isinstance(literal, str) else f"{len(literal)} of its lines",
             len(paths),
             scope.cfg.namespace,
             type(e).__name__,
         )
-        return []
+        if not word and isinstance(e, (GrepTimedOut, PathsTooLong)):
+            raise
+        return [] if word else None
     except gitrepo.GitError:
         return None
 
@@ -408,11 +440,14 @@ async def live_paths(org: str, namespace: str, refs: list[str]) -> dict[str, str
     """ref -> the live path it names: itself when indexed, else the one live path whose
     basename it is. Unresolved or ambiguous refs are absent."""
     repo = CodeRepo()
-    present = await repo.live_paths_present(org, namespace, refs)
-    out = {r: r for r in refs if r in present}
-    bare = [r for r in refs if r not in out and "/" not in r]
-    named = await repo.live_paths_by_basename(org, namespace, bare) if bare else {}
-    out.update((r, paths[0]) for r, paths in named.items() if len(paths) == 1)
+    out: dict[str, str] = {}
+    # the store answers for at most 500 paths of one read
+    for some in batched(sorted(set(refs)), 500):
+        present = await repo.live_paths_present(org, namespace, list(some))
+        out.update((r, r) for r in some if r in present)
+        bare = [r for r in some if r not in present and "/" not in r]
+        named = await repo.live_paths_by_basename(org, namespace, bare) if bare else {}
+        out.update((r, paths[0]) for r, paths in named.items() if len(paths) == 1)
     return out
 
 
@@ -433,6 +468,19 @@ async def checked_head(org: str, namespace: str) -> str:
 
 async def set_checked_head(org: str, namespace: str, head: str) -> None:
     await CodeRepo().set_state(org, namespace, _MARK, head)
+
+
+async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
+    """(org, trunk namespace) -> the head its memory links were last checked at ('' =
+    never) for each configured repository whose indexed head is another commit, in one
+    read. Links live in a repository's trunk namespace, so no other is listed."""
+    marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
+    checked = marks[_MARK]
+    return {
+        entry: checked.get(entry, "")
+        for entry, head in marks["git_head"].items()
+        if head and head != checked.get(entry, "") and trunk_namespace(*entry) == entry[1]
+    }
 
 
 _CURSOR_NS = "memory_code_links"

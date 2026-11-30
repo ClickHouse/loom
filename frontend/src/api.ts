@@ -616,10 +616,16 @@ export interface CodeLink {
   code_namespace: string;
   path: string;
   symbol: string;
+  /** The definition's lines at the link's last check; 0 for a file link and for code not found. */
+  start_line?: number;
+  end_line?: number;
   state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
   changed_since: string;
   /** The `revise` policy's corrected claim for the code as it is now; "" when none. */
   suggestion?: string;
+  /** The path and symbol the memory was written against, when the code is now at another; "" otherwise. */
+  was_path?: string;
+  was_symbol?: string;
 }
 
 export async function getMemory(
@@ -1031,18 +1037,24 @@ export async function listConflicts(
   return post("/v1/conflicts.list", body, opts.signal);
 }
 
-/** The namespace's conflicted count. `fresh` counts now instead of answering from the
- *  replica's minute-long cache (the review queue; the sidebar badge takes the cache). */
-export async function countConflicts(
+/** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
+ *  pending (absent from a server that does not count them). `fresh` counts now instead of
+ *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
+ *  after a decision; its minute polls take the cache). */
+export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
-): Promise<number> {
-  const r = await post<{ total?: number | null }>(
+): Promise<ReviewCounts> {
+  return post(
     "/v1/conflicts.list",
-    { org: id.org, namespace: id.namespace, count_only: true, ...(opts.fresh ? { fresh: true } : {}) },
+    { org: id.org, namespace: id.namespace, count_only: true, fresh: opts.fresh },
     opts.signal,
   );
-  return r.total ?? 0;
+}
+
+export interface ReviewCounts {
+  total?: number | null;
+  proposals?: number | null;
 }
 
 /** The conflicted memory keys of a namespace, for the cards' chips

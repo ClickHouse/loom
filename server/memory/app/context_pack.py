@@ -14,6 +14,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from server.core.background import gather_or_cancel
@@ -21,6 +22,7 @@ from server.core.diagnostics import private_work
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import effective_read_scope
 from server.memory.api.models_context import ContextBlock, ContextPackInput, ContextPackOutput
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
@@ -76,6 +78,18 @@ def _without_transcript_rows(hits: list[Any]) -> list[Any]:
     for h in kept:
         h.tags = None
     return kept
+
+
+def _own_session(input: ContextPackInput) -> str | None:
+    """The session the memories, decisions and procedures sections are bounded to: the
+    request's under an `own_session` read scope (the request's own, or the token's
+    ceiling), else none. Under a wider scope `session_id` names the session that reads,
+    and what it reads here is what every earlier session wrote."""
+    from server.auth.context import current_auth
+
+    if effective_read_scope(input.read_scope, current_auth()) != "own_session":
+        return None
+    return named(input.session_id)
 
 
 def _explore_this_pack(input: ContextPackInput, situation: str) -> bool:
@@ -354,14 +368,16 @@ async def _pack_profile(st: _PackState) -> None:
 async def _pack_startup_recall(st: _PackState) -> None:
     """Zero-query startup recall: at session start an agent wants cheap
     pins + recency, not a paid semantic search. Pull pinned memories first,
-    then the most-recent active ones (recency-ordered), dedup, and render
-    the memories block — no embedding round-trip. Fires only for
-    mode='startup' with no query; real queries still go through search."""
+    then the most-recent active ones (recency-ordered), read their code links
+    as a search does, dedup, and render the memories block — no embedding
+    round-trip. Fires only for mode='startup' with no query; real queries still
+    go through search."""
     input = st.input
     default_section_tokens = st.default_section_tokens
     import json as _json
 
     import server.memory.store as memory_repo
+    from server.memory.app.code_link_reads import annotate_hits
 
     def _vtext(v: Any) -> str:
         # Stored values are often JSON-encoded strings ('"…"'); decode those
@@ -374,13 +390,14 @@ async def _pack_startup_recall(st: _PackState) -> None:
                 return v
         return _json.dumps(v, default=str)
 
-    # The identity SENTINEL ("-") means unset, as on the query path; "*" drops the axis.
+    # The user SENTINEL ("-") means unset, as on the query path; "*" drops the axis. The
+    # session axis is bound only under an own_session read scope (`_own_session`).
     ident = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
         agent="*",
         user_id=named(input.user_id) or "*",
-        session_id=named(input.session_id) or "*",
+        session_id=_own_session(input) or "*",
     )
     k = input.top_k
     # Transcripts leave in the statement, before the limit: every session's tool calls
@@ -402,22 +419,27 @@ async def _pack_startup_recall(st: _PackState) -> None:
         log.warning("context.pack startup recall failed: %s", e)
         return
 
-    seen: set[str] = set()
-    rows: list[Any] = []
-    for r in [*pinned, *recent]:  # pins first, then recency; dedup by key
-        if r.memory_key in seen or r.status not in ("active", "conflicted"):
-            continue
-        seen.add(r.memory_key)
-        rows.append(r)
-        if len(rows) >= k:
-            break
-    if not rows:
+    hits = [
+        SimpleNamespace(
+            row=r, memory_key=r.memory_key, _row_identity=(r.agent, r.user_id, r.session_id)
+        )
+        for r in [*pinned, *recent]  # pins first, then recency
+        if r.status in ("active", "conflicted")
+    ]
+    # Before the dedup by key and the cut to k, so a memory left out for gone code gives its
+    # place to the next listed row; the recent listing is 2k rows and is not read again.
+    await annotate_hits(input, hits)
+    by_key: dict[str, Any] = {}
+    for h in hits:
+        by_key.setdefault(h.memory_key, h)
+    hits = list(by_key.values())[:k]
+    if not hits:
         return
 
     evidence = [
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
-            text=_vtext(r.value),
+            text=_code_now(h) + _vtext(r.value),
             source="fact",
             group=f"fact:{input.namespace}",
             score=float(r.confidence or 0.0),
@@ -430,8 +452,14 @@ async def _pack_startup_recall(st: _PackState) -> None:
             ),
             conflict=(r.status == "conflicted"),
             author=author_label([getattr(r, "actor", "")]),
+            code_state=_code_label(h),
+            code_rev=str(getattr(h, "code_rev", "") or ""),
+            # the row's first write: a pin, a lock or a write of the text moves
+            # `updated_at`, never this
+            code_first_written=r.created_at.isoformat() if r.created_at else "",
         )
-        for r in rows
+        for h in hits
+        for r in [h.row]
     ]
     packed = pack_evidence(
         evidence,
@@ -441,7 +469,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             default_section_tokens.get("memories", 300),
         ),
     )
-    row_of = {f"memory:{input.namespace}/{r.memory_key}": r.memory_key for r in rows}
+    row_of = {f"memory:{input.namespace}/{h.memory_key}": h.memory_key for h in hits}
     st.put(
         "memories",
         packed.rendered,
@@ -506,11 +534,27 @@ async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
         return {}
 
 
+def _code_label(hit: Any) -> str:
+    """The hit's code state as a line's label: `<state>@<commit>` when a commit put it
+    there (`code_change.label`), the state alone otherwise; '' when it names no code."""
+    state, commit = _code_state_and_commit(hit)
+    return code_change.label(state, commit) or state
+
+
 def _code_state_and_commit(hit: Any) -> tuple[str, str]:
-    """The hit's code state and the commit of its worst link (`worst_commit`: '' for a
-    state no note names)."""
-    state = str(getattr(hit, "code_state", "") or "")
-    return state, code_change.worst_commit(getattr(hit, "_code_links", None) or [])
+    """The hit's `code_state` and `code_changed_since`."""
+    return (
+        str(getattr(hit, "code_state", "") or ""),
+        str(getattr(hit, "code_changed_since", "") or ""),
+    )
+
+
+def _code_now(hit: Any) -> str:
+    """`(code moved: …) ` ahead of the text of a hit whose code is now at another name or
+    path than it was written against (`code_moved`); '' otherwise. The line's label
+    carries the state."""
+    moved = code_change.note("", moved=getattr(hit, "code_moved", None) or [])
+    return f"{moved.lstrip()} " if moved else ""
 
 
 async def _pack_decisions_from_hits(
@@ -553,7 +597,7 @@ async def _pack_decisions_from_hits(
         made = str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}]"
-        line += (f" {made}" if made else "") + code_change.note(*_code_state_and_commit(h))
+        line += (f" {made}" if made else "") + code_change.hit_note(h)
         line += f" {scenario}"
         if outcome:
             line += f" → {rec['stage']}: {outcome}"
@@ -565,6 +609,8 @@ async def _pack_decisions_from_hits(
             line += f"; realized: {realized}{verdict}"
         lines.append(one_item(line))
         citations.append(f"decision:{ns}/{h.memory_key}")
+    if compared := code_change.compared(_code_state_and_commit(h)[0] for h in decision_hits):
+        lines.insert(0, compared)
     st.put(
         "decisions",
         "\n".join(lines),
@@ -596,14 +642,15 @@ async def _pack_memories(st: _PackState) -> None:
     _memories_token_budget = (
         _section_budget(input, "memories", default_section_tokens.get("memories", 300)) // 4
     )
-    # The identity SENTINEL ("-") means unset; memory.search reads None as
-    # "no filter", so map it rather than filtering on a literal "-".
+    # The user SENTINEL ("-") means unset; memory.search reads None as "no filter", so
+    # map it rather than filtering on a literal "-". The session filters only under an
+    # own_session read scope; otherwise it rides as the reader's, for the ledgers.
     search_input = MemorySearchInput(
         org=input.org,
         namespace=input.namespace,
         agent="*",
         user_id=named(input.user_id),
-        session_id=named(input.session_id),
+        session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
         top_k=input.top_k,
@@ -621,6 +668,7 @@ async def _pack_memories(st: _PackState) -> None:
         include_tags=True,
     )
     search_input._context_pack_block_tokens = int(_memories_token_budget)
+    search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
     # and no LLM call in any mode, while the recipe keeps its recall width. A caller
     # that wants the recipe's LLM legs calls memory.search.
@@ -655,7 +703,7 @@ async def _pack_memories(st: _PackState) -> None:
             evidence.append(
                 EvidenceItem(
                     citation=cite,
-                    text=h.content_excerpt,
+                    text=_code_now(h) + h.content_excerpt,
                     source=source,
                     group=group,
                     score=float(getattr(h, "rank_score", 0.0) or 0.0),
@@ -670,7 +718,9 @@ async def _pack_memories(st: _PackState) -> None:
                     conflict=getattr(h, "status", "") == "conflicted",
                     author=_hit_author(actors, input, h),
                     derived_from=tuple(getattr(h, "derived_from", None) or ()),
-                    code_state=code_change.label(*_code_state_and_commit(h)),
+                    code_state=_code_label(h),
+                    code_rev=str(getattr(h, "code_rev", "") or ""),
+                    code_written=str(getattr(h, "created_at", "") or ""),
                 )
             )
         packed = pack_evidence(
@@ -725,7 +775,7 @@ async def _pack_procedures(st: _PackState) -> None:
             namespace=input.namespace,
             agent="*",
             user_id=input.user_id,
-            session_id=input.session_id,
+            session_id=_own_session(input) or _WM_SENTINEL,
             situation=situation,
             goal=goal,
             top_k=min(input.top_k, 5),

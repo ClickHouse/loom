@@ -1,0 +1,497 @@
+"""The fix record: the one memory a coding session leaves of a change its tests passed on.
+
+A later session in the same code saves most when a memory says where an earlier fix
+was (the file and the definition), what the cause was, and which command ran the tests
+that cover it. A session capture cannot say all of that: it holds what the user and the
+assistant said and no tool call, so neither the files the session edited nor the command
+that ran its tests is in it. Both are in the session's tool observations
+(`observe.record`), and `session_activity` reads them there.
+
+The record is written only for a session that changed a file other than a test and, after
+its last change, saw a test run pass. The changed files are the ones the client found
+changed in the checkout when the session ended, each with the time it was last written,
+whatever wrote them; a client that reports none is read by its edit tool's calls, without
+the ones on a file it created once its last test run was over (`_edits`). A test
+run is a command that names a runner, or one that does more than show text and whose
+output closes with a runner's summary. The extractor is then asked for one fact that
+states the cause and names the changed definitions beside their files, which is what the
+code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
+keys it by its session and the definitions it names and ends it with the commands that
+passed (nothing checks that those tests exercise the changed definitions). A record it
+leaves out stays as its cause, an ordinary fact. A run whose result the observation does
+not show (its summary lies in the part of the output that was not stored, or the
+command ran the tests more than once and only the end of its output was stored) counts as
+no pass: a record that claims a pass nobody saw costs the next session more than a
+missing one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from itertools import pairwise
+from typing import Any
+
+from server.code.domain.anchor import mentions
+from server.code.domain.index.test_gate import is_test_path
+from server.memory.domain.files import detect_value_files
+
+FIX_RECORD_TAG = "fix-record"
+KEY_PREFIX = "fix_record_"
+# a key is at most 64 characters: the prefix, the names, an underscore and eight of hash
+_SLUG_CHARS = 44
+# the test commands a record carries, the latest ones, and how much of each
+_MAX_COMMANDS = 3  # not a setting: a record's stored text is built from it
+_COMMAND_CHARS = 240
+
+# One string of a JSON array, and the comma before it.
+_ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
+_SHELL = re.compile(r"(?:^|/)(?:ba|z|da)?sh$")
+# Where a line opens a here-document, and the word that ends it.
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?(\w+)")
+_INPUT = re.compile(r"\ninput: (.*?)(?=\n(?:error|output): |\Z)", re.S)
+_ERROR = re.compile(r"\nerror: (.*?)(?=\noutput: |\Z)", re.S)
+_OUTPUT = re.compile(r"\noutput: (.*)\Z", re.S)
+# The colour a runner prints its summary in, as the terminal gets it and as JSON escapes it.
+_COLOUR = re.compile(r"(?:\x1b|\\u001b)\[[0-9;]*m")
+# A command that runs tests: a runner by name, or a build tool's test target, also as
+# the first word of a quoted script (`bash -lc "pytest -q"`).
+_TEST_RUNNER = re.compile(
+    r"(?:^|[\s;&|(/.\"'])(?:"
+    r"pytest|py\.test|tox|nox|unittest|runtests(?:\.py)?|manage\.py\s+test"
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|jest|vitest|mocha|node\s+--test"
+    r"|go\s+test|cargo\s+(?:nextest|test)|ctest|make\s+(?:check|test)[\w-]*"
+    r"|(?:mvn|mvnw|gradle|gradlew)\s[^|;&\n]*\btest|rspec|phpunit|dotnet\s+test"
+    r")(?=$|[\s;&|)\"'])"
+)
+# The summary a runner closes a run with, which makes a command a test run whatever it
+# is called (a project's own script, `python -c "import pkg; pkg.test()"`): unittest's
+# `Ran 3 tests in 0.2s`, counts beside the time the run took (pytest's `2 passed in
+# 0.03s`, also behind a runner's own words and broken over two lines: `tests finished: 61
+# passed, 2 expected to fail, in 2.73 seconds`), and `3 tests, 0 failures`. A script that
+# prints `All tests passed` shows none: what it ran is not known.
+_COUNTS = r"\b\d+ (?:passed|failed|errors?)\b[^\n]*\n?[^\n]*\bin [\d.]+ ?s(?:econds?)?\b"
+_SUMMARY = re.compile(
+    rf"^Ran \d+ tests? in [\d.]+s\s*$|{_COUNTS}"
+    r"|^\s*\d+ (?:examples?|tests?|runs?), (?:\d+ assertions, )?\d+ failures?\b",
+    re.M,
+)
+# A command that runs nothing: each of its parts only shows text or waits. What it prints
+# may hold a summary (the log of an earlier run, a test file, a diff) of a run that was
+# not made by it, nor after the session's last change. A quoted word is no part of its
+# own (`grep -E "passed|failed" t.log`), and the braces of a group are no command (`{ cat
+# t.log; } 2>&1 | tail -5`).
+_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+_PART = re.compile(r"&&|\|\||[;|\n]")
+_SHOWS = re.compile(
+    r"\s*(?:\{\s+)?(?:cat|tail|head|less|more|grep|rg|wc|ls|git|sed\s+-n|echo|cd|sleep|wait|\})"
+    r"(?:\s|$)"
+)
+# Where a pipeline ends. Its stages, which `|` joins, run once, together.
+_PIPELINE_END = re.compile(r"&&|\|\||[;\n]")
+# A line end after `&&`, `||` or `|`, where the shell reads on: it joins nothing itself.
+_READS_ON = re.compile(r"(?:(?<=&&)|(?<=\|))[ \t]*\n\s*")
+# The script a shell is handed in quotes (`bash -lc "pytest a; pytest b"`), whose parts are
+# parts of the command.
+_HANDED = re.compile(r"(?<![\w.-])(?:ba|z|da)?sh\s+-l?c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
+# A part that opens a loop, whose body runs once for each of its items, with the group
+# it may open in (`{ for t in a b; do pytest $t; done; } 2>&1 | tail -5`).
+_LOOP = re.compile(r"\s*(?:[{(]\s*)*(?:for|while|until)\s")
+# The summary a runner closes a clean run with. A line it prints for one test, file or
+# package (`ok 1 - adds`, `PASS src/a.test.js`, `ok  pkg/a 0.2s`) is none: a failure
+# may follow it, and a run that prints nothing else at its end (`go test`) shows no pass.
+_PASSED = re.compile(
+    r"^\s*(?:=+ )?(?:\d+ passed\b|OK(?: \([^)\n]*\))?[ \t\r]*$|# fail 0\b"
+    r"|Tests:\s+(?:\d+ \w+, )*\d+ passed\b"
+    r"|\d+ (?:examples?|tests?|runs?), (?:\d+ assertions, )?0 failures\b)"
+    r"|\b\d+ passed\b[^\n]*\n?[^\n]*\bin [\d.]+ ?s(?:econds?)?\b",
+    re.M,
+)
+# A summary a failure may still follow (one per test binary, a passing count ahead of
+# the failing one): a pass only in an output stored whole.
+_PASSED_SO_FAR = re.compile(r"^\s*(?:test result: ok\b|\d+ passing\b)", re.M)
+# Where a client or the server cut a text it stored. Of what a command printed a client
+# keeps the end, or the start alone, and the server the start and the end: a closing
+# summary is read only after the last cut, since one before it may be an earlier
+# command's (`pytest a && pytest b`). Of a long command a client keeps both ends.
+_CUT = re.compile(r"…\[(?:truncated|\d+ chars elided)\]")
+_FAILED = re.compile(
+    r"\b[1-9]\d* (?:failed|failing|failures?|errors?|exceptions?)\b"
+    r"|^\s*(?:FAILED|FAIL|not ok|--- FAIL)\b"
+    r"|\b(?:failures|errors)=[1-9]|test result: FAILED|# fail [1-9]"
+    r"|Traceback \(most recent call last\)|No module named ",
+    re.M,
+)
+# What an edit tool answers when its call created the file: Claude Code's `Write` says
+# `create` for a file that was not there or was empty, and `update` for one that held text.
+_CREATED = re.compile(r'\s*\{\s*"type"\s*:\s*"create"')
+# Text of a patch or of code: a fence, a hunk or file header, an added or removed line.
+_PATCH_TEXT = re.compile(r"```|^(?:@@ |diff --git |\+\+\+ |--- |[+-]\s*\S)", re.M)
+_FIXED_IN = re.compile(r"\bfixed in\b", re.I)
+
+
+@dataclass(frozen=True)
+class Change:
+    """A file of the checkout that the client found changed when the session ended."""
+
+    # relative to the checkout
+    path: str
+    # when it was last written, naive UTC
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Activity:
+    """What a session's tool calls show of a change its tests passed on."""
+
+    # the files it changed: the ones that are no test, as the client names them in the
+    # checkout, else the paths its edits name, as the tool was given them
+    edited: tuple[str, ...]
+    # the test commands that passed after the last change, oldest first
+    commands: tuple[str, ...]
+    # the files it created after its last test run, which no run loaded
+    created: tuple[str, ...] = ()
+
+
+def _unescaped(text: str) -> str:
+    """The text of a JSON string's body."""
+    try:
+        return str(json.loads(f'"{text}"'))
+    except ValueError:  # cut inside the string: the marker's line feed is not JSON
+        return text.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
+
+def _json_string(payload: str, name: str) -> str:
+    """The string under `name` in a JSON payload, read even when the payload was cut
+    short; '' when it holds none."""
+    found = re.search(rf'"{name}"\s*:\s*"((?:[^"\\]|\\.)*)', payload)
+    return _unescaped(found[1]) if found else ""
+
+
+def _json_strings(payload: str, name: str) -> list[str]:
+    """The strings of the array under `name` in a JSON payload, the last one read even
+    when the payload was cut inside it; none when it holds no such array."""
+    found = re.search(rf'"{name}"\s*:\s*\[', payload)
+    out: list[str] = []
+    at = found.end() if found else 0
+    while found and (item := _ARGUMENT.match(payload, at)):
+        out.append(_unescaped(item[1]))
+        at = item.end()
+    return out
+
+
+def _command(payload: str) -> str:
+    """The shell command of a tool's input: the string under `command` or `cmd`, or
+    the argv array there joined, without a leading `sh -c` or `bash -lc` (a client's
+    shell tool may send either shape); '' when the payload names none."""
+    for name in ("command", "cmd"):
+        if text := _json_string(payload, name):
+            return text
+        if argv := _json_strings(payload, name):
+            wrapped = len(argv) > 2 and _SHELL.search(argv[0]) and argv[1] in ("-c", "-lc")
+            return " ".join(argv[2:] if wrapped else argv)
+    return ""
+
+
+def _script(command: str) -> list[str]:
+    """The lines of `command` that the shell runs: without the text of a here-document,
+    and a line a backslash continues as one."""
+    lines: list[str] = []
+    until = ""  # the word that ends the here-document being passed over
+    for line in command.replace("\\\n", " ").splitlines():
+        if until:
+            until = "" if line.strip() == until else until
+            continue
+        opened = _HEREDOC.search(line)
+        until = opened[1] if opened else ""
+        lines.append(line)
+    return lines
+
+
+def _listed(command: str, named: bool = True) -> str:
+    """`command` as a record lists it, on one line: its lines that run tests, without
+    the text of a here-document. What a command writes into a file is code, which a
+    record does not hold. '' when no line outside such text names a runner. A run known
+    by its summary alone (not `named`) has no such line, and is listed by all of them.
+    Of a line the client cut, the whole words before the cut are listed when they name
+    the runner (a command with more test ids than the client stores): the cut may fall
+    inside the last word, which is then no path that was run. The rest of the line, and
+    a cut line of a run known by its summary alone, is not the command that ran."""
+    lines: list[str] = []
+    for line in _script(command):
+        whole, *cut = _CUT.split(line, maxsplit=1)
+        if cut and not whole[-1:].isspace():
+            whole = whole[: whole.rfind(" ") + 1]
+        if _TEST_RUNNER.search(whole) if named else not cut:
+            lines.append(whole)
+    return " ".join(" ".join(lines).split())
+
+
+def _printed(narrative: str, failed: bool) -> str:
+    """What a command step's narrative shows the command printed, without colour: its
+    output streams, or the error text of a call that failed."""
+    shown = (_ERROR if failed else _OUTPUT).search(narrative)
+    payload = shown[1] if shown else ""
+    streams = [_json_string(payload, name) for name in ("stdout", "stderr", "output")]
+    return _COLOUR.sub("", "\n".join(text for text in streams if text) or payload)
+
+
+def _shows_only(command: str) -> bool:
+    """Whether `command` ran nothing: each part of it only shows text or waits (`tail -3
+    /tmp/t.log`, `cd repo && git diff`)."""
+    parts = _PART.split(_QUOTED.sub("''", command))
+    return all(_SHOWS.match(part) for part in parts if part.strip())
+
+
+def _runs_again(command: str, named: bool) -> bool:
+    """Whether `command` may run tests again after a run that failed: it holds a loop, or
+    two runs that something other than `&&` joins (`;`, a line end, `||`), or that `&&`
+    joins after a piped run, whose status is its filter's (`pytest a | tail -5 && pytest
+    b`). A line end after `&&`, `||` or `|` joins nothing of its own (`_READS_ON`). A run
+    is a pipeline with a stage that names a runner and does more than show text. In a
+    command that names no runner outside quoted text (one known by its summary alone,
+    `python -c "import pytest; ..."`), a run is every pipeline with a stage that does
+    more than show text, since any of them may be the run. Quoted text is no part of the
+    command, but for the script a shell is handed (`_HANDED`)."""
+    script = _HANDED.sub(lambda m: m[1] or m[2] or "", "\n".join(_script(command)))
+    script = _READS_ON.sub(" ", _QUOTED.sub("''", script))
+    named = named and bool(_TEST_RUNNER.search(script))
+    joints = _PIPELINE_END.findall(script)
+    stages = [_PART.split(pipeline) for pipeline in _PIPELINE_END.split(script)]
+    runs = [
+        i
+        for i, parts in enumerate(stages)
+        if any(
+            part.strip() and not _SHOWS.match(part) and (not named or _TEST_RUNNER.search(part))
+            for part in parts
+        )
+    ]
+    apart = any(len(stages[a]) > 1 or set(joints[a:b]) != {"&&"} for a, b in pairwise(runs))
+    return apart or any(_LOOP.match(part) for parts in stages for part in parts)
+
+
+def _test_run(step: Mapping[str, Any]) -> tuple[str, bool | None] | None:
+    """The test command of a command step as a record lists it (`_listed`) and whether
+    it passed (None when its output shows neither a clean summary nor a failure, and
+    when a cut output shows no failure of a command that may have run the tests more
+    than once: its end is the verdict of the last run alone); None for any other step.
+    A command is a test run when it names a runner, or when what it printed closes with
+    a runner's summary (`_SUMMARY`) and it does more than show text (`_shows_only`). A
+    tool input that is JSON and names no command ran none: a poll of a background
+    command's output."""
+    kind = str(step.get("kind") or "")
+    narrative = str(step.get("narrative") or "")
+    asked = _INPUT.search(narrative)
+    if kind not in ("command_run", "error") or not asked:
+        return None
+    # A client sends the tool's input as JSON or as the command line itself.
+    stated = _command(asked[1])
+    command = stated or asked[1]
+    polled = not stated and command.startswith(('{"', "{}"))
+    named = bool(_TEST_RUNNER.search(" ".join(command.split())))
+    failed = kind == "error" or bool(step.get("error"))
+    output = _printed(narrative, failed)
+    cuts = list(_CUT.finditer(output))
+    closing = output[cuts[-1].end() :] if cuts else output
+    if not named and (polled or _shows_only(command) or not _SUMMARY.search(closing)):
+        return None
+    listed = _listed(command, named)
+    if failed or _FAILED.search(output):
+        return listed, False
+    if cuts and _runs_again(command, named):
+        return listed, None
+    passed = _PASSED.search(closing) or (not cuts and _PASSED_SO_FAR.search(output))
+    return listed, True if passed else None
+
+
+def _edits(
+    steps: Sequence[Mapping[str, Any]], ran: int
+) -> tuple[dict[str, None], int, dict[str, None]]:
+    """The paths the edit tool's calls of `steps` name, the place of the last one (-1 when
+    there is none), and the paths passed over: a call that created its file (`_CREATED`)
+    after `ran`, the place of the session's last test run, is no change."""
+    edited: dict[str, None] = {}
+    created: dict[str, None] = {}
+    last_edit = -1
+    for i, step in enumerate(steps):
+        paths = [str(p) for p in step.get("file_paths") or [] if p]
+        # An edit names its file; a step kept without its content names none.
+        if str(step.get("kind") or "") != "file_edit" or not paths:
+            continue
+        narrative = str(step.get("narrative") or "")
+        # The file the tool was given, else the first path of the step: the ones
+        # after it may be paths the edited text only quotes.
+        asked = _INPUT.search(narrative)
+        path = (_json_string(asked[1], "file_path") if asked else "") or paths[0]
+        answered = _OUTPUT.search(narrative)
+        made = path in created or (answered and _CREATED.match(answered[1]))
+        # A file the session edited before was there: one made again is a change.
+        if i > ran and made and path not in edited:
+            created[path] = None
+            continue
+        last_edit = i
+        edited[path] = None
+    return edited, last_edit, created
+
+
+def session_activity(
+    steps: Sequence[Mapping[str, Any]], changed: Sequence[Change] | None = None
+) -> Activity | None:
+    """The activity of a session from its tool observations, oldest first (the stored
+    value of each: `kind`, `narrative`, `file_paths`, and `at`, the second the client
+    saw the call): None unless it changed a file and the last test run after its last
+    change passed, with a command a record can list.
+
+    `changed` is what the client found changed in the checkout when the session ended:
+    the session then needs a file among them that is not a test, and its runs are the
+    ones seen no earlier than the second the last of them was written. Its edited files
+    are the ones that are no test: a record that names only a test file is not borne out
+    by a file the test run itself wrote (`.coverage`, a report). Which tool wrote
+    a file does not matter, and neither does an edit that left no file changed (a test
+    file put back as it was). A run seen in the second of the last write counts as
+    after it. Without `changed` (None: the client reported nothing) the session's
+    changes are its edit tool's calls, but for the ones on a file it created after its
+    last test run (`_edits`), and its runs the ones after the last of them."""
+    created: dict[str, None] = {}
+    if changed is None:
+        tested = [_test_run(step) for step in steps]
+        ran = max((i for i, run in enumerate(tested) if run), default=-1)
+        edited, last_edit, created = _edits(steps, ran)
+        runs = [run for run in tested[last_edit + 1 :] if run]
+    else:
+        edited = dict.fromkeys(c.path for c in changed if not is_test_path(c.path))
+        last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
+        after = [step for step in steps if (at := step.get("at")) and at >= last]
+        runs = [run for step in after if (run := _test_run(step))]
+    if not edited or not runs or runs[-1][1] is not True:
+        return None
+    passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok and command)
+    if not passed:
+        return None
+    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
+
+
+def is_fix_record(fact: Mapping[str, Any]) -> bool:
+    return FIX_RECORD_TAG in [str(t).lower() for t in fact.get("tags") or []]
+
+
+def _names_edit(files: Sequence[str], edited: Sequence[str]) -> bool:
+    """Whether one of `files` (as a record writes them, relative to the repository) is
+    one of the `edited` paths (as the tool was given them, often absolute)."""
+    paths = [e.replace("\\", "/") for e in edited]
+    return any(e == f or e.endswith("/" + f) for f in files for e in paths)
+
+
+def _parts(value: str) -> tuple[str, str]:
+    """The cause a record states and its "Fixed in" clause: the text before and after
+    the last "Fixed in", since a cause may hold the phrase too ("a regression of the bug
+    fixed in `load_rows`"). A value without the phrase is both."""
+    found = list(_FIXED_IN.finditer(value))
+    return (value[: found[-1].start()], value[found[-1].end() :]) if found else (value, value)
+
+
+def _definitions(clause: str) -> list[str]:
+    """The definitions a "Fixed in" clause names, in one order for every wording."""
+    return sorted({m.name.lower() for m in mentions(clause, cap=64) if not m.in_prose})
+
+
+def waiting_names(tags: Sequence[Any], value: str) -> frozenset[str]:
+    """The names of a fix record's text that the code link pass holds back: the
+    definitions after its last "Fixed in", which its session changed or added. Trunk
+    has them as they were before the change, or not at all, until the change lands, so
+    each is linked at the first text of it that differs from the one trunk had when the
+    record was read. None for a memory without the record's tag."""
+    if FIX_RECORD_TAG not in [str(t).lower() for t in tags]:
+        return frozenset()
+    return frozenset(m.name for m in mentions(_parts(value)[1], cap=64) if not m.in_prose)
+
+
+def record_key(value: str, repository: Sequence[str] = (), session: str = "") -> str:
+    """The key of a record: one fix, which is one session's change to the definitions
+    it names. Their names as far as the key has room, then a hash of all of them, of
+    the files the clause names them in (the files of the whole value when it names
+    none), of the `repository` tags of the capture and of its `session`: two long lists
+    never share a key, nor does one name in two files or two repositories, nor do two
+    sessions that fixed two bugs in the same definitions. A key two sessions shared
+    would be read as one attribute: under `newest_wins` the later fix would retire the
+    record of the earlier one, which is still true. A later capture of the same session
+    has the same key and revises the session's own row."""
+    clause = _parts(value)[1]
+    names = _definitions(clause)
+    files = detect_value_files(clause) or detect_value_files(value)
+    slug = re.sub(r"[^a-z0-9]+", "_", "_".join(names)).strip("_")[:_SLUG_CHARS].rstrip("_")
+    identity = [*names, "", *sorted(files), "", *sorted(repository), "", session]
+    digest = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:8]
+    return f"{KEY_PREFIX}{slug}_{digest}"
+
+
+def _refused(value: str, files: Sequence[str], activity: Activity | None) -> str:
+    """Why a record is not written; '' when it may be."""
+    if activity is None:
+        return "no edit with a passing test run"
+    if _PATCH_TEXT.search(value):
+        return "patch text"
+    if not _names_edit(files, activity.edited):
+        return "names no edited file"
+    if _names_edit(files, activity.created):
+        return "names a file created after the last test run"
+    if not _definitions(_parts(value)[1]):
+        return "names no definition"
+    return ""
+
+
+def _cause_fact(fact: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A record that is not written, as the ordinary fact its cause is: the text before
+    "Fixed in", without the record's tag. None when it states no cause, or states it
+    with patch text: what a record may not hold is not stored under another tag."""
+    cause = _parts(str(fact.get("value") or ""))[0].strip().rstrip(",;:")
+    tags = [t for t in fact.get("tags") or [] if str(t).lower() != FIX_RECORD_TAG]
+    kept = bool(cause) and not _PATCH_TEXT.search(cause)
+    return {**fact, "value": cause, "tags": tags} if kept else None
+
+
+def settle(
+    facts: Sequence[Mapping[str, Any]],
+    activity: Activity | None,
+    repository: Sequence[str] = (),
+    session: str = "",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """`facts` with at most one fix record, and the records left out, each with the
+    reason under `_fix_record`. Without an `activity` none is kept. The record kept is
+    the last that names a file the session edited, none it created after its last test
+    run, and a definition, and quotes no patch (a long session is extracted in segments,
+    and its last one holds the summary); it gets its key (`record_key`, with the capture's
+    `repository` tags and `session`), the files its own text names, and the test commands
+    that passed as its last sentence. A record left out stays in its place as its cause
+    (`_cause_fact`): the extractor was told to state the cause nowhere else."""
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+    chosen = False
+    ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in activity.commands) if activity else ""
+    for fact in reversed(facts):
+        if not is_fix_record(fact):
+            kept.append(dict(fact))
+            continue
+        value = str(fact.get("value") or "").strip()
+        files = detect_value_files(value)
+        why = _refused(value, files, activity) or ("a later record is kept" if chosen else "")
+        if why:
+            dropped.append({**fact, "_fix_record": why})
+            if cause := _cause_fact(fact):
+                kept.append(cause)
+            continue
+        chosen = True
+        ending = "" if value.endswith((".", "!", "?")) else "."
+        kept.append(
+            {
+                **fact,
+                "key": record_key(value, repository, session),
+                "value": f"{value}{ending} Tests passed after the change: {ran}.",
+                "files": files,
+            }
+        )
+    return kept[::-1], dropped[::-1]

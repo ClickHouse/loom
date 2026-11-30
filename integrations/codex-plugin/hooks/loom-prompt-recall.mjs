@@ -8,6 +8,10 @@
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
+//                                      (the install option `prompt_recall` does the same;
+//                                      true, yes and 1 read as on, any other value as off)
+//   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above (the install
+//                                      option `prompt_context`)
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
@@ -16,7 +20,9 @@
 import fs from "node:fs";
 import {
   envNumber,
+  planeEnabled,
   postBounded,
+  promptRecallMode,
   readStdinJson,
   resolveScope,
   resolveServerUrl,
@@ -30,8 +36,8 @@ import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../l
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
 // the model: one bounded call per session.
-const MODE = (process.env.LOOM_PROMPT_RECALL || "first").toLowerCase();
-const ENABLED = MODE === "on" || MODE === "first";
+const MODE = promptRecallMode();
+const ENABLED = planeEnabled("memory") && MODE !== "off";
 const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
@@ -59,7 +65,9 @@ async function main() {
   }
   const payload = await readStdinJson();
   const prompt = String(payload.prompt || "");
-  const lookup = MODE === "first" ? codeLookup(prompt, token) : null;
+  // A prompt that names a definition is the code index's to answer, where the code
+  // plane runs: by the pointers when they are on, else by the agent's own lookup.
+  const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
   const asksMemory =
     memoryRequested(prompt) ||
     /\b(?:remember|recall|memory|memories|decisions?|conventions?|lessons?|preferences?|constraints?)\b/i.test(
@@ -89,8 +97,8 @@ async function main() {
   const sp = sessionStatePath("prompt-recall", payload.session_id);
   const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS });
   writeJsonFile(sp, nextSeen);
-  if (text) process.stdout.write(JSON.stringify(recallPayload(text)));
   scheduleExit(0);
+  return text ? recallPayload(text) : undefined;
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") runHookMain(main);
