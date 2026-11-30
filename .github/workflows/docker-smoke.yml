@@ -173,6 +173,7 @@ jobs:
           cache-from: type=gha,scope=docker-smoke-extractor-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-smoke-extractor-${{ matrix.arch }}
       - name: Install the locked MCP client
+        timeout-minutes: 5
         working-directory: .github/mcp-inspector
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Fresh installer, compiler indexing and dashboard provider recovery

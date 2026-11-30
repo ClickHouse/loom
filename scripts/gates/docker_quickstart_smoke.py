@@ -22,8 +22,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from scripts.release.build_stack_bundle import build  # noqa: E402
-from server import __version__  # noqa: E402
 
 # Run in a container: connects to argv[2]:argv[3] and prints the errno name, `timeout`
 # or `connected`; `filtered` first applies the extractor child's socket filter.
@@ -174,13 +172,17 @@ def smoke_mcp(inspector: Path, base: str, seeded_value: str) -> None:
     )
     result = json.loads(call)["result"]
     assert not result.get("isError"), result
-    assert result["structuredContent"].get("value") == seeded_value, result
+    memory = result["structuredContent"]
+    assert memory.get("found") and memory.get("value") == seeded_value, result
     print("PASS MCP client lists tools and reads seeded memory over HTTP")
 
 
 def smoke(
     image: str, extractor_image: str, clickhouse_image: str, mcp_inspector: Path | None = None
 ) -> None:
+    from scripts.release.build_stack_bundle import build
+    from server import __version__
+
     with tempfile.TemporaryDirectory(prefix="loom-docker-smoke-") as temp:
         root = Path(temp)
         archive, checksum = build(__version__, root / "bundle", clickhouse_image)
