@@ -333,7 +333,8 @@ test run passed after them: a session with no fix record still changed the code 
 cause names.
 
 A capture's client that knows which commit holds the session's change sends it as the
-tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none). The
+tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none), and
+the marked facts carry it, no other fact of the capture. The
 Claude Code and Codex plugins send the checkout's `HEAD` when the session changed files,
 nothing in the checkout is modified or untracked at its end, and `HEAD` was committed
 after the session began.

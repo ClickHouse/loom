@@ -65,6 +65,10 @@ def test_a_fact_that_names_a_file_its_session_changed_is_marked() -> None:
     marked = session_change.mark(facts, changed)
     assert [session_change.TAG in f["tags"] for f in marked] == [True, False, False]
     assert marked[0]["tags"] == ["code", "bug", session_change.TAG]
+    # The commit the capture named rides beside the mark, on the marked fact alone.
+    named = session_change.mark(facts, changed, _COMMIT)
+    assert named[0]["tags"] == ["code", "bug", session_change.TAG, f"change:{_COMMIT}"]
+    assert named[1]["tags"] == ["code"] and named[2]["tags"] == ["preference"]
     # A second capture of the same session marks nothing twice, and no change marks nothing.
     assert session_change.mark(marked, changed) == marked
     assert session_change.mark(facts, ()) == [dict(f) for f in facts]
@@ -141,8 +145,15 @@ async def test_a_capture_marks_its_facts_about_the_files_its_session_changed(
     # No run passed: no fix record is asked for, and the changed file is still known.
     assert await fix_records.activity_of(state) is None
     assert state.session_changes == ("/repo/src/reader.py",)
+    # The capture's client named the commit that holds the change, beside its other tags.
+    state.extra_tags = ["source:claude-code", f"change:{_COMMIT}", "change:log"]
     fix_records.settle(state, None, [])
-    assert [f["tags"] for f in state.extracted_facts] == [["code", session_change.TAG], ["code"]]
+    assert [f["tags"] for f in state.extracted_facts] == [
+        ["code", session_change.TAG, f"change:{_COMMIT}"],
+        ["code"],
+    ]
+    # Only the marked fact carries the commit: it is no longer a tag of every fact.
+    assert state.extra_tags == ["source:claude-code", "change:log"]
     # A capture that names no session has none to read.
     nameless = _capture("-")
     assert await fix_records.activity_of(nameless) is None and nameless.session_changes == ()

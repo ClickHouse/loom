@@ -7,7 +7,7 @@ changed describes code that is no longer there, and served as it was written it 
 a defect the checkout still has.
 
 So a capture's fact that names a file its session changed carries the `session-change`
-tag (`mark`), beside the capture's `change:<commit>` tag when its client said which
+tag (`mark`), and beside it `change:<commit>` when the capture's client said which
 commit holds the session's change. No read drops the row: a checkout is the caller's,
 and only the caller can tell whether it holds a commit. `context.pack` labels the line
 (`label`), says once what the label means (`NOTE`) and lists each such record's commit
@@ -25,7 +25,7 @@ from server.memory.domain import fix_record
 
 # On a fact that names a file its own session changed.
 TAG = "session-change"
-# On every fact of a capture whose client named the commit that holds its session's change.
+# Beside it, when the capture's client named the commit that holds its session's change.
 COMMIT_PREFIX = "change:"
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 UNKNOWN = "unknown"
@@ -64,15 +64,18 @@ def label(state: str) -> str:
     return f" changed_in={state[:12]}" if state else ""
 
 
-def mark(facts: Sequence[Mapping[str, Any]], changed: Sequence[str]) -> list[dict[str, Any]]:
+def mark(
+    facts: Sequence[Mapping[str, Any]], changed: Sequence[str], commit: str = ""
+) -> list[dict[str, Any]]:
     """`facts` with the `session-change` tag on each that names one of the files its
-    session `changed` (as `fix_record.session_changes` lists them)."""
+    session `changed` (as `fix_record.session_changes` lists them), and `change:<commit>`
+    beside it when the capture named the `commit` that holds the change."""
     out: list[dict[str, Any]] = []
     for fact in facts:
         files = [str(f) for f in fact.get("files") or []]
         tags = list(fact.get("tags") or [])
         if changed and TAG not in tags and fix_record.names_edit(files, changed):
-            tags.append(TAG)
+            tags += [TAG, f"{COMMIT_PREFIX}{commit}"] if commit else [TAG]
         out.append({**fact, "tags": tags})
     return out
 
