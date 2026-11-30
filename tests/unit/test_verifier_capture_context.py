@@ -13,7 +13,6 @@ from typing import Any
 import server.memory.app.durability_verifier as dv
 import server.memory.app.pipeline as mp
 from server.memory.app import pipeline_state as pipeline_state
-from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
 from server.memory.domain.extraction_prompts import (
     DURABILITY_VERIFIER_PROMPT_VERSION,
     DURABILITY_VERIFIER_SYSTEM_PROMPT,
@@ -78,8 +77,7 @@ def test_pipeline_step_passes_the_capture_context(monkeypatch) -> None:
     state = pipeline_state.WorkflowState(org="o", namespace="n", agent="a")
     state.messages = [{"role": "user", "content": "what introduced this regression?"}]
     state.session_values = ["#98779 Fix assertion failure in view dependencies"]
-    state.extra_tags = ["from_observation"]
-    state.extraction_instructions = TRAJECTORY_EXTRACTION_INSTRUCTIONS
+    state.extra_tags = ["source:claude-code"]
     state.extracted_facts = [
         {
             "key": "pr98779_regression_pr_identified",

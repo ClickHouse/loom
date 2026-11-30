@@ -13,10 +13,7 @@ changed in the checkout when the session ended, each with the time it was last w
 whatever wrote them; a client that reports none is read by its edit tool's calls, without
 the ones on a file it created once its last test run was over (`_edits`). A test
 run is a command that names a runner, or one that does more than show text and whose
-output closes with a runner's summary. A client that reads the checkout also names the
-definitions the change is in, beside each changed file: `written` then states the record
-from them, the session's first request and the commands that passed, and no model is
-asked. For a client that names none, the extractor is asked for one fact that
+output closes with a runner's summary. The extractor is then asked for one fact that
 states the cause and names the changed definitions beside their files, which is what the
 code link pass links a memory by; `settle` keeps at most one, checks it against the edits,
 keys it by its session and the definitions it names and ends it with the commands that
@@ -26,6 +23,11 @@ not show (its summary lies in the part of the output that was not stored, or the
 command ran the tests more than once and only the end of its output was stored) counts as
 no pass: a record that claims a pass nobody saw costs the next session more than a
 missing one.
+
+On a deployment that turned the model calls of a session capture off, no extractor is
+asked. A client that reads the checkout names the definitions the change is in, beside
+each changed file, and `written` states a record from them and the commands that passed:
+where the change is and which tests passed on it, without the cause.
 """
 
 from __future__ import annotations
@@ -50,14 +52,14 @@ _SLUG_CHARS = 44
 # the test commands a record carries, the latest ones, and how much of each
 _MAX_COMMANDS = 3  # not a setting: a record's stored text is built from it
 _COMMAND_CHARS = 240
-# What a record written without a model quotes of the session's first request, and the
-# files and definitions it names.
-_TASK_CHARS = 300  # not a setting: a record's stored text is built from it
-_MAX_PLACES = 6
-_MAX_NAMES = 4
+# The files a record stated without a model names, and the definitions of each: the
+# bounds of `changed_files[].definitions` on the wire, which the plugins send within.
+_MAX_PLACES = 6  # not a setting: a record's stored text is built from it
+MAX_NAMES = 4  # not a setting: the wire contract's bound
+NAME_CHARS = 120
 # A definition's name and a path as a record can state them: a name the code link pass
 # reads between backticks, a path with no character that ends one.
-_NAME = re.compile(r"[A-Za-z_$][\w$.]{0,119}")
+_NAME = re.compile(rf"[A-Za-z_$][\w$.]{{0,{NAME_CHARS - 1}}}")
 _PATH = re.compile(r"[\w@+.-]+(?:/[\w@+.-]+)*")
 
 # One string of a JSON array, and the comma before it.
@@ -525,39 +527,32 @@ def _closed(value: str, activity: Activity | None) -> str:
 
 def _places(activity: Activity) -> list[tuple[str, list[str]]]:
     """The edited files of `activity` whose definitions the client named, each with the
-    names a record can state (`_NAME`), at most `_MAX_PLACES` files and `_MAX_NAMES`
+    names a record can state (`_NAME`), at most `_MAX_PLACES` files and `MAX_NAMES`
     names of each. A path a record cannot state (`_PATH`) is left out with its names."""
     places: list[tuple[str, list[str]]] = []
     for path, names in activity.named:
-        stated = [n for n in dict.fromkeys(names) if _NAME.fullmatch(n)][:_MAX_NAMES]
+        stated = [n for n in dict.fromkeys(names) if _NAME.fullmatch(n)][:MAX_NAMES]
         if stated and _PATH.fullmatch(path) and len(places) < _MAX_PLACES:
             places.append((path, stated))
     return places
 
 
 def written(
-    activity: Activity | None,
-    task: str = "",
-    repository: Sequence[str] = (),
-    session: str = "",
+    activity: Activity | None, repository: Sequence[str] = (), session: str = ""
 ) -> dict[str, Any] | None:
     """The record of a session whose client named the definitions its change is in,
-    stated without a model: the session's first request (`task`: what it says before
-    any patch text, on one line, its first `_TASK_CHARS` characters), "Fixed in"
-    with those definitions beside their files, and the test commands that passed. Its
-    files are the ones it names after "Fixed in", and it cites the first message when
-    it quotes the request. None when `activity` names no definition, and when the
-    record fails a check a model's record is held to (`_refused`)."""
+    stated without a model: "Fixed in" with those definitions beside their files, then
+    the test commands that passed. It says where the change is and which tests passed on
+    it, and neither what was asked nor the cause: it quotes no turn, so it cites none.
+    "Fixed in" is the phrase every record names its definitions after (`_parts`),
+    whatever kind of change the session made. Its files are the ones it names. None
+    when `activity` names no definition, and when the record fails a check a model's
+    record is held to (`_refused`)."""
     places = _places(activity) if activity else []
     if not activity or not places:
         return None
-    patch = _PATCH_TEXT.search(task)
-    asked = " ".join((task[: patch.start()] if patch else task).split())
-    cut = "…" if len(asked) > _TASK_CHARS else ""
-    quoted = asked[:_TASK_CHARS].rstrip().replace('"', "'") + cut
-    lead = f'The session was asked: "{quoted}". ' if asked else ""
     stated = [" and ".join(f"`{n}`" for n in names) + f" in {path}" for path, names in places]
-    value = f"{lead}Fixed in {', '.join(stated)}."
+    value = f"Fixed in {', '.join(stated)}."
     files = [path for path, _ in places]
     if _refused(value, files, activity):
         return None
@@ -567,5 +562,5 @@ def written(
         "tags": [FIX_RECORD_TAG, "code"],
         "entities": [e.lower() for path, names in places for e in (*names, path)][:6],
         "files": files,
-        "source_message_indices": [0] if lead else [],
+        "source_message_indices": [],
     }

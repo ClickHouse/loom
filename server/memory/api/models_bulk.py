@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from server.memory.api.models_common import MemorySetPeer, MemoryType, _Identity
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
+from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
 
@@ -154,9 +155,10 @@ class _ChangedFile(BaseModel):
     # When the file was last written, ISO 8601 with its offset.
     modified_at: str = Field(max_length=64)
     # The definitions its changed lines are in, by name (the plugin reads them from
-    # `git diff`). With them the fix record is stated without a model call.
-    definitions: list[Annotated[str, Field(max_length=256)]] = Field(
-        default_factory=list, max_length=16
+    # `git diff`), as many and as long as a fix record states. A deployment that turned
+    # the model calls of a session capture off states the record from them.
+    definitions: list[Annotated[str, Field(max_length=NAME_CHARS)]] = Field(
+        default_factory=list, max_length=MAX_NAMES
     )
 
 
@@ -190,8 +192,7 @@ class MemorySetFromMessagesInput(_Identity):
     # The files of the checkout that differ from their state when the session began,
     # with the time each was last written (the plugin reads them from git at
     # SessionEnd). A session capture's fix record takes the session's changes from
-    # them, and is stated from them alone when they name the changed definitions.
-    # None = not known: the changes are then read from the session's edit-tool
+    # them. None = not known: the changes are then read from the session's edit-tool
     # observations.
     changed_files: list[_ChangedFile] | None = Field(
         default=None, max_length=200, json_schema_extra=MCP_HIDDEN

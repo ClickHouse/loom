@@ -1,7 +1,5 @@
-"""A session capture's fix record: what the session's tool calls show, the record stated
-from it without a model when the client named the changed definitions, and otherwise the
-record the extractor wrote settled against it (`server.memory.domain.fix_record` has the
-rules).
+"""A session capture's fix record: what the session's tool calls show, and the record the
+extractor wrote settled against it (`server.memory.domain.fix_record` has the rules).
 """
 
 from __future__ import annotations
@@ -86,44 +84,18 @@ async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
     return fix_record.session_activity(steps, changed)
 
 
-def written(
-    state: WorkflowState, activity: fix_record.Activity | None, repository: Sequence[str]
-) -> dict[str, Any] | None:
-    """The capture's fix record stated without a model (`fix_record.written`), from
-    `activity` and the session's first user message, which it cites; None when the
-    client named no changed definition."""
-    asked = next(
-        ((i, m) for i, m in enumerate(state.messages) if str(m.get("role") or "") == "user"), None
-    )
-    task = str(asked[1].get("content") or "") if asked else ""
-    record = fix_record.written(activity, task, repository, str(state.session_id))
-    if record and record["source_message_indices"] and asked:
-        record["source_message_indices"] = [asked[0]]
-    return record
-
-
 def settle(
-    state: WorkflowState,
-    activity: fix_record.Activity | None,
-    repository: Sequence[str],
-    record: dict[str, Any] | None = None,
+    state: WorkflowState, activity: fix_record.Activity | None, repository: Sequence[str]
 ) -> None:
-    """Leave at most one fix record among the capture's extracted facts: `record`, the
-    one stated without a model, when there is one (a record the extractor wrote beside
-    it stays as its cause), else the extractor's, completed from `activity`. Keyed
-    within the capture's `repository` tags and its session. No
+    """Leave at most one fix record among the capture's extracted facts, completed from
+    `activity` and keyed within the capture's `repository` tags and its session. No
     other session's record has its key, so no conflict policy reads the two as one
     attribute; a later capture of the same session is written like any row of a key
     its writer holds: the same bytes reinforce the stored row, and another value
     revises it."""
     state.extracted_facts, dropped = fix_record.settle(
-        state.extracted_facts or [],
-        None if record else activity,
-        repository,
-        str(state.session_id),
+        state.extracted_facts or [], activity, repository, str(state.session_id)
     )
-    if record:
-        state.extracted_facts.append(record)
     if dropped:
         log.info(
             "set_from_messages: left out %d fix record(s) %s",

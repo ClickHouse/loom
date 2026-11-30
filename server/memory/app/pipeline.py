@@ -215,6 +215,8 @@ async def _step_llm_extract(
         extract_from_messages,
     )
 
+    if _is_session_capture(state) and not settings.memory_extract_session_captures:
+        return await _session_capture_unread(state)
     judge_enabled = bool(config.get("judge", False))
     segments = await _plan_segments(state)
     state.segments = len(segments)
@@ -241,18 +243,11 @@ async def _step_llm_extract(
         or (_is_coding_capture(state) and _user_turns(state.messages) < min_turns)
     )
     sweep_override = False if coding_off else sweep_override
-    # What the session's tool calls show of a change its tests passed on, and its fix
-    # record when the client named the changed definitions: stated without a model, so
-    # the extractor is asked for one only when it was not.
+    # What the session's tool calls show of a change its tests passed on: only then is
+    # the extractor asked for a fix record.
     from server.memory.app import fix_records
 
-    session = _is_session_capture(state)
-    activity = await fix_records.activity_of(state) if session else None
-    record = fix_records.written(state, activity, _repository_tags(state)) if session else None
-    if session and not _session_is_read(state, record):
-        state.extracted_facts = []
-        fix_records.settle(state, activity, _repository_tags(state), record)
-        return state
+    activity = await fix_records.activity_of(state) if _is_session_capture(state) else None
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         return await extract_from_messages(
@@ -279,16 +274,12 @@ async def _step_llm_extract(
             # segment of a long transcript keeps the full prompt.
             compact_prompt=_use_compact_prompt(state.messages),
             agent_learnings=_agent_learnings_on(state),
-            coding_session=session,
-            fix_record=activity is not None and record is None,
+            coding_session=_is_session_capture(state),
+            fix_record=activity is not None,
         )
 
     if len(segments) == 1:
-        # One call: the whole input, or a session capture's latest turns with the two
-        # before them as its prior turns.
-        only = segments[0]
-        before = state.messages[max(0, only.start - 2) : only.start] or state.last_messages
-        parts = [(only.start, await _one(state.messages[only.start : only.end], before or None))]
+        parts = [(0, await _one(state.messages, state.last_messages or None))]
     else:
         # One extraction per segment, concurrently (bounded). Each
         # segment after the first sees the tail of the previous one as
@@ -321,7 +312,32 @@ async def _step_llm_extract(
     state.cached_tokens_in = int(getattr(extraction.llm_result, "cached_input_tokens", 0) or 0)
     state.llm_provider = extraction.llm_result.provider
     state.llm_model = extraction.llm_result.model
-    _record_extract_drops(state, extraction)
+    state.dropped_parse = int(getattr(extraction, "dropped_parse", 0) or 0)
+    state.dropped_judge_wrong = int(getattr(extraction, "dropped_judge_wrong", 0) or 0)
+    from server.memory.app.drops import record_drop
+
+    if state.dropped_parse:
+        record_drop(
+            state.org,
+            state.namespace,
+            "extract.parse",
+            "discarded",
+            n=state.dropped_parse,
+        )
+    if state.dropped_judge_wrong:
+        record_drop(
+            state.org,
+            state.namespace,
+            "extract.judge",
+            "wrong",
+            n=state.dropped_judge_wrong,
+        )
+    # The response did not fit the output budget: "retried" cost a second
+    # call, "salvaged" lost the tail of the payload. One row per call so
+    # the rate per thousand extractions is readable from loom.memory_drops.
+    truncation = str(getattr(extraction, "truncation", "") or "")
+    if truncation in ("retried", "salvaged"):
+        record_drop(state.org, state.namespace, "extract.truncate", truncation)
     state.extracted_facts = [
         {
             "key": f.memory_key,
@@ -351,53 +367,24 @@ async def _step_llm_extract(
         }
         for f in extraction.facts
     ]
-    if session:
-        fix_records.settle(state, activity, _repository_tags(state), record)
+    if _is_session_capture(state):
+        fix_records.settle(state, activity, _repository_tags(state))
     return state
 
 
-def _record_extract_drops(state: WorkflowState, extraction: Any) -> None:
-    """Count what the extraction lost on `state` and in the drop ledger: the fact
-    objects the parser discarded, the facts the judge graded wrong, and a reply that
-    did not fit the output budget."""
-    state.dropped_parse = int(getattr(extraction, "dropped_parse", 0) or 0)
-    state.dropped_judge_wrong = int(getattr(extraction, "dropped_judge_wrong", 0) or 0)
-    from server.memory.app.drops import record_drop
+async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
+    """The extract step of a session capture on a deployment that turned its model calls
+    off (`memory_extract_session_captures`): no model reads its turns, so what the user
+    said and what the session worked out are not extracted. Its one extracted fact is
+    the fix record stated from what the client named (`fix_record.written`), when the
+    session's tests passed on a change whose definitions the client named."""
+    from server.memory.app import fix_records
+    from server.memory.domain import fix_record
 
-    if state.dropped_parse:
-        record_drop(
-            state.org,
-            state.namespace,
-            "extract.parse",
-            "discarded",
-            n=state.dropped_parse,
-        )
-    if state.dropped_judge_wrong:
-        record_drop(
-            state.org,
-            state.namespace,
-            "extract.judge",
-            "wrong",
-            n=state.dropped_judge_wrong,
-        )
-    # The response did not fit the output budget: "retried" cost a second
-    # call, "salvaged" lost the tail of the payload. One row per call so
-    # the rate per thousand extractions is readable from loom.memory_drops.
-    truncation = str(getattr(extraction, "truncation", "") or "")
-    if truncation in ("retried", "salvaged"):
-        record_drop(state.org, state.namespace, "extract.truncate", truncation)
-
-
-def _session_is_read(state: WorkflowState, record: dict[str, Any] | None) -> bool:
-    """Whether a session capture's turns go to the extractor, in its one call. Not on a
-    deployment that turned the call off (`memory_extract_session_captures`). Not when
-    its fix record was stated without a model and the user said nothing after the first
-    request: the record states that request, where the change is and that its tests
-    passed, and what is left of such a session is the assistant's account of that
-    change, which the coding-session rules leave out."""
-    if not settings.memory_extract_session_captures:
-        return False
-    return record is None or _user_turns(state.messages) > 1
+    activity = await fix_records.activity_of(state)
+    record = fix_record.written(activity, _repository_tags(state), str(state.session_id))
+    state.extracted_facts = [record] if record else []
+    return state
 
 
 async def _fetch_for_forget_requests(
@@ -463,9 +450,7 @@ async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
 
 async def _plan_segments(state: WorkflowState) -> list[Any]:
     """The segments this extraction reads: fixed size windows for a long or
-    heavy session, else one segment covering everything. A plugin's session capture
-    is always one segment, so one extraction call: its latest turns that fit
-    `memory_extract_size_segment_chars` (`_session_window_start`).
+    heavy session, else one segment covering everything.
 
     Size windows: one extraction call over a long session
     emits roughly the same number of facts whatever the length (220
@@ -479,10 +464,6 @@ async def _plan_segments(state: WorkflowState) -> list[Any]:
     # A character budget triggers the same windows for a
     # short-but-heavy session (tool results carried whole).
     char_cap = int(settings.memory_extract_size_segment_chars)
-    if _is_session_capture(state):
-        # One call, whatever the length: the latest turns that fit the budget.
-        start = _session_window_start(state.messages, char_cap)
-        return [Segment(idx=0, start=start, end=len(state.messages), turns=0)]
     total_chars = (
         sum(len(str(m.get("content", "") or "")) for m in state.messages) if char_cap else 0
     )
@@ -495,21 +476,6 @@ async def _plan_segments(state: WorkflowState) -> list[Any]:
             chars_per_segment=char_cap,
         )
     return [Segment(idx=0, start=0, end=len(state.messages), turns=0)]
-
-
-def _session_window_start(messages: list[dict[str, Any]], char_cap: int) -> int:
-    """Where a session capture's one extraction call starts reading: the earliest
-    message from which the turns hold at most `char_cap` characters, and never past the
-    last message (a single turn longer than the budget is read whole). 0 with no budget.
-    The turns before it are still stored as the capture's evidence."""
-    start, total = len(messages), 0
-    while start > 0:
-        size = len(str(messages[start - 1].get("content", "") or ""))
-        if char_cap and total + size > char_cap and start < len(messages):
-            break
-        total += size
-        start -= 1
-    return start
 
 
 async def _existing_keys_named(state: WorkflowState, tokens: set[str]) -> set[str]:
@@ -834,15 +800,25 @@ async def _step_verify_durable(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:
-    """The durability verifier over a trajectory replay's remaining facts. Drops a fact
-    every verifier model calls non-durable, folds same-claim paraphrases into the most
-    complete member, and drops a fact a stored memory already states, reinforcing that
-    memory. `state.skipped_unverified` counts the drops. Fails open. A plugin's session
-    capture is not judged: it spends one model call at most, the extraction, which is
-    shown the stored memories nearest the capture and told to restate none."""
+    """The durability verifier over a coding capture's
+    remaining facts but a session capture's fix record. Drops a fact every verifier
+    model calls non-durable, folds same-claim paraphrases into the most complete
+    member, and drops a fact a stored memory already states, reinforcing that memory.
+    `state.skipped_unverified` counts the drops. Fails open."""
     del config
-    facts = list(state.extracted_facts or [])
-    if not facts or _is_session_capture(state) or not _is_coding_capture(state):
+    from server.memory.domain import fix_record
+
+    # The fix record is not the verifier's to judge: it reports an edit, which the
+    # verifier's rules drop, and the session's tool calls are what vouch for it. A
+    # capture that holds nothing else makes no verifier call. Only a session capture
+    # has one (`fix_records.settle`): the tag on any other capture's fact vouches for
+    # nothing.
+    settled = _is_session_capture(state)
+    held = [f for f in state.extracted_facts or [] if settled and fix_record.is_fix_record(f)]
+    facts = [
+        f for f in state.extracted_facts or [] if not (settled and fix_record.is_fix_record(f))
+    ]
+    if not facts or not _is_coding_capture(state):
         return state
     clients = _verify_clients(state)
     if not clients:
@@ -856,6 +832,7 @@ async def _step_verify_durable(
         timeout_s=float(settings.memory_extract_verify_timeout_s),
         # The goal and what the lookups returned
         context=durability_verifier.capture_context(state.messages, state.session_values),
+        session_capture=_is_session_capture(state),
         stored=[
             [(str(r.memory_id), str(r.value or "")[:STORED_VALUE_CHARS]) for r in rows]
             for rows in near
@@ -864,7 +841,7 @@ async def _step_verify_durable(
     await _reinforce_restated(state, [f["_stored"] for f in result.dropped if "_stored" in f])
     state.extracted_facts = [
         {k: v for k, v in f.items() if not k.startswith("_")} for f in result.kept
-    ]
+    ] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out
     if result.dropped:

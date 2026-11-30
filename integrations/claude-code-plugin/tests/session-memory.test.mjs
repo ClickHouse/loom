@@ -48,7 +48,7 @@ test("transcriptTurns keeps real prompts and replies only", () => {
   assert.equal(t[1].timestamp, "2026-09-12T10:05:00Z");
 });
 
-test("transcriptTurns leaves out a row the client wrote itself", () => {
+test("transcriptTurns leaves out a hook's feedback and keeps a slash command's body", () => {
   // A hook's feedback is stored as a user row marked isMeta: the user did not say it.
   const turns = transcriptTurns([
     ...objs,
@@ -65,6 +65,27 @@ test("transcriptTurns leaves out a row the client wrote itself", () => {
     ["user", "assistant", "assistant"],
   );
   assert.ok(!turns.some((x) => x.content.includes("Stop hook feedback")));
+  // A session driven by a slash command alone: the row that names the command starts
+  // with "<" and is no turn, and its body, also marked isMeta, is the only prompt.
+  const command = transcriptTurns([
+    {
+      type: "user",
+      message: { content: "<command-message>fix-header</command-message>\n<command-name>/fix-header</command-name>" },
+    },
+    {
+      type: "user",
+      isMeta: true,
+      message: { content: [{ type: "text", text: "Fix the empty-header crash. Never mock the database." }] },
+    },
+    { type: "assistant", message: { content: [{ type: "text", text: "Fixed in parse_header." }] } },
+  ]);
+  assert.deepEqual(
+    command.map((x) => [x.role, x.content]),
+    [
+      ["user", "Fix the empty-header crash. Never mock the database."],
+      ["assistant", "Fixed in parse_header."],
+    ],
+  );
 });
 
 test("sessionMemoryBody is a deferred set_from_messages for the session", () => {
@@ -499,7 +520,7 @@ test("changedFiles: what differs from the checkout's state when the session bega
   );
 });
 
-test("changedDefinitions: the definition above each hunk and the ones a hunk adds or removes", () => {
+test("changedDefinitions: the definition above each hunk and the ones a hunk adds", () => {
   const diff = [
     "diff --git a/http/parse.py b/http/parse.py",
     "--- a/http/parse.py",
@@ -518,6 +539,12 @@ test("changedDefinitions: the definition above each hunk and the ones a hunk add
     "@@ -60 +64 @@ __all__ = [",
     '-    "parse_header",',
     '+    "parse_header", "parse_all",',
+    "@@ -70,2 +73,0 @@ def parse_all(lines):",
+    "-def gone():",
+    "-    pass",
+    "@@ -80 +81 @@ def kept():",
+    "-def old_name(line):",
+    "+def new_name(line):",
     "diff --git a/srv/handler.go b/srv/handler.go",
     "--- a/srv/handler.go",
     "+++ b/srv/handler.go",
@@ -534,7 +561,8 @@ test("changedDefinitions: the definition above each hunk and the ones a hunk add
   ].join("\n");
   assert.deepEqual(changedDefinitions(diff), {
     // The hunk that adds `parse_all` is not inside `parse_header`, the one above it.
-    "http/parse.py": ["Parser", "parse_all"],
+    // A definition the change removed is not named, and neither is the one above it.
+    "http/parse.py": ["Parser", "parse_all", "new_name"],
     "srv/handler.go": ["Handle"],
   });
   for (const [line, name] of [
@@ -565,10 +593,17 @@ test("changedFiles: a tracked file names the definitions its changed lines are i
   fs.utimesSync(path.join(dir, "src/a.py"), old, old);
   fs.writeFileSync(path.join(dir, "src/a.py"), body("()"));
   fs.writeFileSync(path.join(dir, "src/new.py"), "def fresh():\n    pass\n");
-  const changed = Object.fromEntries(changedFiles(dir, since).map((c) => [c.path, c.definitions]));
+  const changed = () => Object.fromEntries(changedFiles(dir, since).map((c) => [c.path, c.definitions]));
   // git names the line above the change that starts in the first column: the class.
   // An untracked file has no diff, so it names none.
-  assert.deepEqual(changed, { "src/a.py": ["Parser"], "src/new.py": undefined });
+  const named = { "src/a.py": ["Parser"], "src/new.py": undefined };
+  assert.deepEqual(changed(), named);
+  // The user's diff prefixes do not change what is read.
+  g("config", "diff.noprefix", "true");
+  assert.deepEqual(changed(), named);
+  g("config", "diff.noprefix", "false");
+  g("config", "diff.mnemonicPrefix", "true");
+  assert.deepEqual(changed(), named);
 });
 
 test("changedFiles: null when the session's change is not known from the checkout", () => {

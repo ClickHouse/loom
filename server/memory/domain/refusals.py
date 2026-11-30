@@ -153,6 +153,7 @@ def transcript_content(payload: Mapping[str, Any]) -> list[Any]:
         result.extend(
             changed_file[field] for field in ("path", "modified_at") if changed_file.get(field)
         )
+        result.extend(changed_file.get("definitions") or [])
     for field in ("extraction_instructions", "observation_date", "memory_key"):
         if payload.get(field):
             result.append(payload[field])

@@ -46,8 +46,10 @@ const ASK_FIELDS = new Set([
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
  *  turns start with "<"), assistant text blocks joined. Sidechains skipped, and
- *  the rows the client wrote itself (`isMeta`: a hook's feedback), which are
- *  not something the user said. */
+ *  a hook's feedback (a row the client wrote itself, `isMeta`, that starts
+ *  "<event> hook feedback:"), which the user did not say. Another `isMeta` row
+ *  is kept: the body of a slash command or a skill the user invoked is one,
+ *  and can be the session's only prompt. */
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -64,8 +66,10 @@ import {
 import { sessionRunId } from "./run-hook.mjs";
 
 const MAX_CHANGED_FILES = 50; // a session that changed more reports none
-const MAX_DEFINITIONS = 8; // per changed file
+// Per changed file, and of each name: what the server takes and a fix record states.
+const MAX_DEFINITIONS = 4;
 const MAX_DEFINITION_CHARS = 120;
+const HOOK_FEEDBACK_RE = /^[\w:]+ hook feedback:/;
 // A line that opens a definition, and its name: the keyword after any modifiers, a
 // Go receiver, the name, then what a definition goes on with: nothing, a bracket,
 // `:`, `=` or a word such as `extends` (`class Request:`, `export async function
@@ -77,10 +81,13 @@ const DEFINITION_RE =
 
 /** The definitions a unified diff shows changed, by path as the diff names it
  *  (`+++ b/<path>`): for each hunk the definition git prints after its second
- *  `@@` (the nearest line above the change that opens one), and each definition
- *  line among the hunk's own added and removed lines. A hunk whose first changed
- *  line opens a definition is not inside the one above it, so that one is left
- *  out. Names only, at most MAX_DEFINITIONS per file. Exported for tests. */
+ *  `@@`, and each definition line among the hunk's added lines. A removed
+ *  definition line names nothing: the definition is gone. A hunk whose first
+ *  changed line opens a definition is not inside the one above it, so that one
+ *  is left out. Git prints the nearest line above the change that starts in the
+ *  first column, so a change inside a method is named by its class, and a change
+ *  to module-level code below a function by that function. Names only, at most
+ *  MAX_DEFINITIONS per file. Exported for tests. */
 export function changedDefinitions(diff) {
   const out = {};
   let names = null;
@@ -109,7 +116,8 @@ export function changedDefinitions(diff) {
       pending = hunk[1];
     } else if (/^[+-]/.test(line)) {
       // The first changed line of the hunk settles whether the one above holds it.
-      if (!add(line.slice(1)) && pending) add(pending);
+      const opens = line[0] === "+" ? add(line.slice(1)) : DEFINITION_RE.test(line.slice(1));
+      if (!opens && pending) add(pending);
       pending = "";
     }
   }
@@ -151,8 +159,14 @@ export function changedFiles(cwd, since, edited = []) {
   const untracked = tracked === null ? null : ask(["ls-files", "-z", "--others", "--exclude-standard"]);
   if (untracked === null) return null;
   // Where the change is, when git can say: a diff that fails or runs out of time
-  // leaves the files named without their definitions.
-  const named = changedDefinitions(tracked ? ask(["diff", "-U0", "--no-color", "--no-ext-diff", base]) : "");
+  // leaves the files named without their definitions. The diff is against that
+  // commit, not the tree as the session found it, which nothing kept: a file left
+  // dirty before the session that the session wrote again names the definitions
+  // of both changes.
+  // The prefixes are named so that a user's `diff.noprefix` or `diff.mnemonicPrefix`
+  // does not change the `+++ b/<path>` lines the names are read under.
+  const diff = ["diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base];
+  const named = changedDefinitions(tracked ? ask(diff) : "");
   const token = resolveToken();
   const out = [];
   for (const rel of new Set(`${tracked}\0${untracked}`.split("\0").filter(Boolean))) {
@@ -177,7 +191,7 @@ export function changedFiles(cwd, since, edited = []) {
 export function transcriptTurns(objs) {
   const out = [];
   for (const o of objs || []) {
-    if (!o || o.isSidechain || o.isMeta) continue;
+    if (!o || o.isSidechain) continue;
     const msg = o.message;
     if (!msg) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : "";
@@ -189,6 +203,7 @@ export function transcriptTurns(objs) {
       }
       const content = contentText(msg.content).trim();
       if (!content || content.startsWith("<")) continue;
+      if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
       out.push({ role: "user", content, timestamp: ts });
       continue;
     }

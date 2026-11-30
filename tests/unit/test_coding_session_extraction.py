@@ -216,7 +216,7 @@ async def test_a_working_session_with_a_list_turn_and_no_facts_makes_one_call(
 
 
 @pytest.mark.asyncio
-async def test_a_session_capture_is_not_verified_and_a_replay_is(
+async def test_only_a_session_capture_is_verified_by_the_codebase_rules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     llm = ScriptedLLM([json.dumps({"verdicts": []})], repeat_last=True)
@@ -227,8 +227,11 @@ async def test_a_session_capture_is_not_verified_and_a_replay_is(
     ):
         state.extracted_facts = [{"key": "k", "value": "`a` in src/a.py calls `b` in src/b.py."}]
         await pipeline._REGISTRY["loom.verify_durable"](state, {})
-    # The session capture's one model call is its extraction.
-    assert [call.system for call in llm.calls] == [durability_verifier.VERIFIER_SYSTEM_PROMPT]
+    assert [call.system for call in llm.calls] == [
+        durability_verifier.VERIFIER_SESSION_PROMPT,
+        durability_verifier.VERIFIER_SYSTEM_PROMPT,
+    ]
+    assert llm.calls[0].system != llm.calls[1].system
 
 
 @pytest.mark.parametrize(
