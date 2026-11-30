@@ -117,7 +117,8 @@ email providers is ignored when choosing a domain. Installations with
 authentication off, no reported company domain, or multiple candidates
 contribute to `—`. The overview adds the directory's request, installation, and
 user counts and counts only named domains. The one-year view uses the 90-day
-directory.
+directory. Older reports contribute to usage totals without gaining a company
+label. An installation stays unassigned while its window contains older activity.
 
 The warehouse counts each installation once per period. It prefers completed
 daily request totals over overlapping snapshots. Earlier snapshots report only

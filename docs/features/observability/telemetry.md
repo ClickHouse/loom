@@ -117,8 +117,9 @@ The directory assigns each installation to its sole reported company domain in
 the window. Common personal email providers are excluded when selecting the
 domain. The `—` row collects installations that run without authentication,
 report no company domain, or report several. The active-domain count excludes
-this row. Attribution uses domains that the installation has reported and does
-not verify company ownership.
+this row. An installation stays unassigned in a window that includes reports
+from before installation-wide attribution. Those requests still contribute to
+the usage totals. Attribution uses reported domains as labels.
 
 Each row includes all successful requests and distinct active installations
 assigned to it, including today's published activity. Active user counts use the

@@ -149,6 +149,8 @@ SELECT
     argMax(postgres_hosting, window_start) AS postgres_hosting,
     argMax(postgres_version, window_start) AS postgres_version,
     argMaxOrNull(auth_required, window_start) AS auth_required,
+    countIf((NOT ifNull(report.auth_required, false) OR schema_version = 1)
+        AND (report.successful_requests > 0 OR ifNull(daily_successful_requests, 0) > 0)) = 0 AS installation_scope,
     max(window_end) AS reported_at,
     sum(report.requests) + toUInt64(daily_successes - window_successes) AS requests,
     daily_successes AS successful_requests,
@@ -319,6 +321,7 @@ SELECT
     argMax(activity.successful_requests, ordering) AS successful_requests,
     argMaxOrNull(activity.active_accounts, ordering) AS active_accounts,
     argMaxOrNull(activity.auth_required, activity.reported_at) AS auth_required,
+    minIf(activity.installation_scope, activity.successful_requests > 0) AS installation_scope,
     argMax(loom_version, ordering) AS loom_version,
     argMax(clickhouse_version, ordering) AS clickhouse_version,
     argMax(clickhouse_hosting, ordering) AS clickhouse_hosting,
@@ -330,13 +333,14 @@ FROM (
     FROM (
         SELECT installation_id, day, successful_requests, active_accounts, auth_required,
                loom_version, clickhouse_version, clickhouse_hosting, postgres_version, postgres_hosting,
-               reported_at, day_complete
+               reported_at, day_complete, installation_scope
         FROM loom_product_analytics.loom_external_adoption_daily
         UNION ALL
         SELECT installation_id, day,
                ifNull(snapshot.successful_requests, arraySum(item -> item.successful_requests, domain_activity)),
                active_accounts, auth_required, loom_version, clickhouse_version, clickhouse_hosting,
-               postgres_version, postgres_hosting, observed_at, false
+               postgres_version, postgres_hosting, observed_at, false,
+               ifNull(auth_required, false) AND isNotNull(snapshot.successful_requests)
         FROM loom_product_analytics.adoption_domain_snapshots AS snapshot FINAL
         WHERE day BETWEEN toDate(now('UTC')) - 1 AND toDate(now('UTC'))
             AND observed_at BETWEEN now('UTC') - INTERVAL 2 HOUR AND now('UTC')
@@ -350,6 +354,7 @@ FROM (
 GROUP BY installation_id, day;
 
 -- Each installation contributes to one row in each directory window.
+-- Keep installations with activity reported under the earlier notice unassigned.
 CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_installation_domains AS
 WITH
     toDate(now('UTC')) AS today_utc,
@@ -358,14 +363,17 @@ WITH
      'proton.me', 'protonmail.com', 'pm.me', 'gmx.com', 'gmx.de', 'mail.com', 'fastmail.com',
      'hey.com', 'yandex.com', 'yandex.ru', 'qq.com', '163.com', '126.com'] AS personal_domains
 SELECT
-    activity.* EXCEPT (last_auth_required),
-    if(ifNull(activity.last_auth_required, true), coalesce(nullIf(candidate.domain, ''), '-'), '-') AS domain
+    activity.* EXCEPT (last_auth_required, unassigned_activity),
+    if(ifNull(activity.last_auth_required, false) AND NOT activity.unassigned_activity,
+        coalesce(nullIf(candidate.domain, ''), '-'), '-') AS domain
 FROM (
     SELECT *, range_days,
-           argMaxIf(auth_required, reported_at, day >= today_utc - range_days)
-               OVER (PARTITION BY installation_id, range_days) AS last_auth_required
+           argMaxIf(auth_required, reported_at, day >= today_utc - range_days) OVER window_scope AS last_auth_required,
+           countIf(day >= today_utc - range_days AND successful_requests > 0 AND NOT installation_scope)
+               OVER window_scope > 0 AS unassigned_activity
     FROM loom_product_analytics.loom_adoption_installation_activity
     ARRAY JOIN [30, 90] AS range_days
+    WINDOW window_scope AS (PARTITION BY installation_id, range_days)
 ) AS activity
 LEFT JOIN (
     SELECT installation_id, range_days, min(domain) AS domain
@@ -405,7 +413,7 @@ FROM (
         arraySort(groupUniqArrayIf((postgres_hosting, postgres_version),
             postgres_hosting != '' OR postgres_version != '')) AS postgres_versions
     FROM loom_product_analytics.loom_adoption_installation_domains AS activity
-    WHERE activity.successful_requests > 0
+    WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     GROUP BY domain, range_days, day
 ) AS daily
 GROUP BY domain, range_days
