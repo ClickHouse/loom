@@ -286,9 +286,10 @@ without a model:
   that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
-among the capture's facts as an ordinary one, since the extractor was told to state it
-nowhere else. A cause that holds a code fence or a line that starts with `-` or `+` is
-not kept either.
+among the capture's facts, since the extractor was told to state it nowhere else, and is
+tagged as a claim the session's change ended
+([facts the session's change ended](#facts-the-sessions-change-ended)). A cause that
+holds a code fence or a line that starts with `-` or `+` is not kept either.
 
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. A capture whose only fact is the record
@@ -320,6 +321,86 @@ else that lands first is taken for the change, and the record's own change then 
 session merged it before it ended) waits for the next edit of those definitions, and is
 linked to its files until then. A record rewritten after its names were linked is
 linked like any rewritten memory, at the head of that time.
+
+#### Facts the session's change ended
+
+Most of what a capture keeps holds after its session's own change: how a behaviour is
+reached, what has to change together, an invariant and its reason. Two kinds of fact do
+not: the cause of a bug the session then fixed, which is stated as the code was before
+the session's edits, in the present tense, and the fix record, which says what the
+session changed. Once that change is in a checkout, such a fact describes code that is
+no longer there.
+
+The extractor reads the claim beside the session's change, so it decides: the
+coding-session prompt asks it to tag a claim that the session's edits made untrue with
+`session-change`, and no claim that still holds with them applied. The tag stays on a
+fact whose own text names a file the session changed (a file that is no test), which is
+the evidence of a change that the session's tool calls give, and is taken off any other.
+A file that only a turn the fact cites names does not count: the claim may be about
+another file. The fix record gets the tag too, and so does the cause of a record that is
+not written, each when its own text names such a file. A record that names only a test
+file among the session's edits, which a capture without `changed_files` can write, is
+not marked. The changed files are the ones the fix record reads, `changed_files` or the
+session's edit-tool calls, whether or not a test run passed after them. The text names a
+file by a path relative to the repository, or by the path from the root of the file
+system that the session's edit tool was given for it. A fact about a changed file that
+the extractor did not tag is not marked.
+
+A capture's client that knows which commit holds the session's change sends it as the
+tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none), and
+the marked facts carry it, no other fact of the capture. The
+Claude Code plugin sends the checkout's `HEAD` when the session changed files, nothing in
+the checkout is modified or untracked at its end, and `HEAD`'s history has a commit made
+since the session began that touches every file the session's edit tool wrote. A session
+that commits its change on one branch and ends on another that lacks it sends no commit,
+and neither does one whose transcript shows no edit-tool call, which is every Codex
+session: the hook does not read Codex's patch tool.
+
+No read leaves such a memory out: a checkout is the caller's, and Loom does not see it.
+[`context.pack`](../../reference/operations/context.md#contextpack) says what it knows:
+
+- the line of a marked memory carries `changed_in=<commit>` (twelve characters), or
+  `changed_in=unknown` when no commit was sent, and the memories block opens with one
+  sentence on what the label means;
+- `section_meta.memories.session_changes` lists, by citation, each marked record it
+  serves: `commit`, and for a fix record `fixed`, what to state of it in a checkout that
+  has the commit: its text from "Fixed in" on, or the excerpt its line shows when the
+  excerpt does not hold the whole record. `<` and `>` are escaped in it as in the line.
+
+A client that holds the checkout decides with them. Before a prompt, the plugins ask git
+whether `HEAD` has the commit in its history (`git merge-base --is-ancestor`, once for
+each commit, a second at most for all of them; a commit git does not answer for in that
+time counts as one `HEAD` does not have): a marked fact whose commit it has is not added
+to the prompt, a fix record
+whose commit it has is added as its `fixed` text in one line (`fixed_in=<commit>, which
+this checkout holds`), and a marked record with no commit, or one the checkout does not
+have, is added after the records that are not marked. `memory.search` and `loom_search`
+serve the memory as written.
+
+What the mark does not cover:
+
+- The tag is the extractor's reading of the session. A cause it does not tag is served
+  as written in every checkout.
+- No test run has to pass for the mark. A session whose last test run after its change
+  failed is marked like any other: a claim the extractor tagged there carries the mark,
+  and the commit when the session committed its work, so a prompt in a checkout with
+  that commit does not get it, although no run shows the defect gone.
+- A session that ends with a modified or untracked file names no commit, and its marked
+  facts read `changed_in=unknown`. So does one that ends on a branch without its own
+  commit, one whose change is spread over commits of which none touches every file its
+  edit tool wrote, and one that changed files only through a command. A later capture
+  of the same session that states a fact in the same words reinforces the stored row
+  and leaves its tags as they are, so it does not add the commit.
+- The plugin names `HEAD` from the files a commit touches, not from their content. A
+  session that commits its change on one branch and ends on another, where a commit
+  made since the session began touches every file its edit tool wrote, names that
+  branch's tip, which may lack the change.
+- The commit is the one the session made. A change that reaches a later checkout as
+  another commit (a squash merge, an amended or rebased commit) is not in that
+  checkout's history, so the record is added as written, after the unmarked ones.
+- `changed_files` holds every file written in the checkout during the session, also by
+  a pull, a merge, a rebase or a branch switch, so a tagged fact about such a file is
+  marked as well.
 
 #### Two records of the same code
 

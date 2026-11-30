@@ -46,6 +46,7 @@ const ASK_FIELDS = new Set([
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
  *  turns start with "<"), assistant text blocks joined. Sidechains skipped. */
+import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -111,6 +112,50 @@ export function changedFiles(cwd, since, edited = []) {
     out.push({ path: redactHead(rel, 1024, token), modified_at: new Date(file.mtimeMs).toISOString() });
   }
   return out;
+}
+
+/** One git call's stdout, asked without holding the process: the event's
+ *  other scripts run in it, and one of them closes the run within a second.
+ *  null when git fails or does not answer within `timeoutMs`. */
+export const gitBeside = (args, cwd, timeoutMs = 1000) =>
+  new Promise((done) => {
+    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true };
+    execFile("git", args, opts, (failed, stdout) => done(failed ? null : stdout));
+  });
+
+/** The commit that holds what the session changed, when the checkout at `cwd`
+ *  shows that one does: HEAD, when its history holds a commit made since the
+ *  session began (`since`, epoch ms) that touches every file the session's
+ *  edit tool wrote (`edited`, as the tool was given them), and nothing in the
+ *  checkout is modified or untracked (untracked files are asked for whatever
+ *  `status.showUntrackedFiles` says). A clean checkout and a new HEAD alone
+ *  do not show it: a session that commits on one branch and then checks out
+ *  a newer one ends on a commit that lacks its change. "" otherwise: no
+ *  edit-tool call, one on a file outside the checkout, a change spread over
+ *  commits of which none touches every file, and when git does not answer in
+ *  time. The capture carries the commit as a `change:<commit>` tag, and a
+ *  later session in a checkout that holds it is not told, as a present fact,
+ *  what the code was before it. */
+export async function changeCommit(cwd, since, edited = []) {
+  const root = since ? gitToplevel(cwd) : "";
+  const wrote = root ? edited.map((p) => pathUnder(root, resolve(String(cwd), String(p)))) : [];
+  if (!wrote.length || wrote.includes(null)) return "";
+  const began = `--since=${Math.floor(since / 1000)}`;
+  const [status, head, log] = await Promise.all([
+    gitBeside(["status", "--porcelain", "-z", "--untracked-files=normal"], root),
+    gitBeside(["rev-parse", "--verify", "HEAD"], root),
+    // One \x01 for each commit, then the files of `wrote` it touches.
+    gitBeside(
+      ["--literal-pathspecs", "log", began, "--format=%x01", "--name-only", "-z", "HEAD", "--", ...wrote],
+      root,
+    ),
+  ]);
+  if (status !== "" || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?\n$/.test(head || "")) return "";
+  const holds = (log || "").split("\x01").some((commit) => {
+    const touched = new Set(commit.split("\0").map((name) => name.replace(/^\n+/, "")));
+    return wrote.every((rel) => touched.has(rel));
+  });
+  return holds ? head.trim() : "";
 }
 
 export function transcriptTurns(objs) {
