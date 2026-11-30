@@ -953,18 +953,13 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
 # trip, the request's admission and the answer: a client whose bound is five round trips
 # (the coding-agent plugins') keeps more than one of them.
 _SECTION_SHARE = 0.75
-_MIN_DEADLINE_MS = 200
-
-
-def _deadline_ms(input: ContextPackInput) -> int:
-    """The request's deadline in ms, at least the minimum; 0 without one."""
-    return max(_MIN_DEADLINE_MS, int(input.deadline_ms)) if input.deadline_ms else 0
 
 
 def _sections_until(input: ContextPackInput) -> float | None:
     """The loop time at which the sections stop, counted from now; None without a deadline."""
-    ms = _deadline_ms(input)
-    return asyncio.get_running_loop().time() + ms * _SECTION_SHARE / 1000.0 if ms else None
+    if not input.deadline_ms:
+        return None
+    return asyncio.get_running_loop().time() + input.deadline_ms * _SECTION_SHARE / 1000.0
 
 
 async def _sections_by(
@@ -1136,7 +1131,7 @@ def _render_checked_pack(
         stable_hash=stable_hash,
         partial=bool(st.cut),
         partial_reason=(
-            f"deadline {_deadline_ms(input)} ms: {', '.join(st.cut)} not finished" if st.cut else ""
+            f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
     )
     out._served_rows = served_rows(rendered, [name for name, _ in present], st.item_rows)

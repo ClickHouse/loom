@@ -84,6 +84,7 @@ async def test_the_sections_run_for_three_quarters_of_the_deadline() -> None:
     assert until is not None
     assert before + 0.75 <= until <= loop.time() + 0.75
     assert context_pack._sections_until(_request()) is None
+    assert context_pack._sections_until(_request(deadline_ms=0)) is None
 
 
 async def test_a_stopped_memories_section_names_the_decisions_it_would_have_written(
@@ -127,9 +128,3 @@ async def test_without_a_deadline_the_pack_waits_for_every_section(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
-
-
-def test_a_deadline_under_the_minimum_reads_as_the_minimum() -> None:
-    assert context_pack._deadline_ms(_request(deadline_ms=50)) == 200
-    assert context_pack._deadline_ms(_request(deadline_ms=0)) == 0
-    assert context_pack._deadline_ms(_request()) == 0

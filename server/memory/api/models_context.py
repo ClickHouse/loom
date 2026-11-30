@@ -109,8 +109,8 @@ class ContextPackInput(_Identity):
     include_decisions: bool = True
     # How long the caller waits for the answer, in ms: a section still running after
     # three quarters of it is stopped and left out, and the answer says `partial`.
-    # Values under 200 read as 200; None or 0 = no deadline. The quarter the sections
-    # do not get pays for the round trip, the request's admission and the answer.
+    # None or 0 = no deadline. The quarter the sections do not get pays for the round
+    # trip, the request's admission and the answer.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
 
 
