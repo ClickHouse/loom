@@ -60,7 +60,7 @@ async def _postgres_metadata() -> dict[str, str]:
     hosting = _postgres_hosting(settings.pg_dsn) if configured == "auto" else configured
     metadata = {"postgres_hosting": hosting} if hosting else {}
     try:
-        # A slow Postgres must not hold up the ClickHouse activity reports.
+        # not a setting: this optional version lookup gets two seconds of the reporting budget.
         async with asyncio.timeout(2):
             version = await pg.fetchval("SHOW server_version")
     except Exception:  # noqa: BLE001 — ClickHouse activity can still be reported without a Postgres version
