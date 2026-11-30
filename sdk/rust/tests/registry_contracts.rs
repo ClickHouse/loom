@@ -9250,6 +9250,11 @@ fn code_test_gate() {
         "code.test_gate:tests_total"
     );
     assert_eq!(
+        encoded["tests_unnamed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:tests_unnamed"
+    );
+    assert_eq!(
         encoded["untested_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.test_gate:untested_total"

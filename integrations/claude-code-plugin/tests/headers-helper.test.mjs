@@ -19,7 +19,7 @@ import {
   projectDir,
 } from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
-import { cachePathFor, scopeHeader } from "../lib/repo-scope.mjs";
+import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
@@ -129,6 +129,9 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
     Authorization: "Bearer env.tok",
     "X-Loom-Code-Scope": "clickhouse/code-example-private-26-5",
   });
+  // The helper notes the scope it gave the connection, for the SessionStart hook to read.
+  const sent = { indexed: true, org: "clickhouse", namespace: "code-example-private-26-5" };
+  assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), true);
   // a stale entry is not trusted; the helper's own lookup has no server here → bearer only
   fs.writeFileSync(
     cachePathFor(repo, box.tmp),
@@ -142,6 +145,8 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_BASE_URL: "http://127.0.0.1:9" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });
+  // A connection given no scope is noted as one, over the note of the one before.
+  assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), false);
   // off switch, and outside a repository: bearer only
   fs.writeFileSync(
     cachePathFor(repo, box.tmp),

@@ -30,6 +30,36 @@ so "what changed on 2.4" reads the 2.4 namespace. `loom code backfill-prs` loads
 `LOOM_CODE_PR_BACKFILL_MONTHS` (12) of history for a new repository
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
+### History stays inside the indexed head
+
+The worker fills `loom.code_pr_history` from the forge up to now, whatever commit the
+index is at. A namespace that indexes an older commit (a release branch, a pinned
+deployment, a bisect checkout) holds changes its code does not have, such as a later
+fix and the test it added.
+
+The reads that rank or link by history therefore stop at the indexed head. The ingest
+pass finds the newest ledger change among the head's first-parent commits and publishes
+its merge time as the `history_until` state row; a change merged after that time does
+not contribute. The bound is the forge's recorded merge time, not the head's committer
+time: a forge records a merge a second or more after the merge commit is made, and
+tens of minutes after it under a merge queue. The head's committer time is used only
+when the ledger names none of the head's last 200 first-parent commits.
+
+| Reads                                                                                                                                                                            | Bound                                  |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows | the indexed head                       |
+| `code.pr_check`                                                                                                                                                                  | none: a later duplicate is a duplicate |
+| `code.blame_range`, `code.bisect_candidates`, `code.backport_gap`                                                                                                                | the window or the PR the caller names  |
+| a PR read by its number                                                                                                                                                          | none: the caller named it              |
+
+A namespace at its branch tip reads the whole ledger: every change merged into the
+branch is inside the head. The row is resolved again on every ingest pass, so a change
+the ledger learns after the index reached its commit is inside the bound one pass later;
+the `code_graph_stats` pass resolves it too, before it mines the test map's co-change rows.
+A namespace no pass has published for is unbounded, as is one indexed only by
+`loom code backfill` until its first pass. `pr_leg_before` on `code.search` pins the
+history leg to an earlier instant on top of the bound.
+
 ## Which op answers which question
 
 | Question                                                                  | Op                                                                                       |
@@ -321,6 +351,10 @@ tracker-only parts as missing.
 
 - **No history, no answer.** With `LOOM_CODE_PR_HISTORY_ENABLED` off and no
   `backfill-prs`, the history tables are empty and the ops answer with nothing to rank.
+- **History stops at the indexed head.** A change merged after the newest one the
+  indexed commit contains is left out of ranking and linking
+  ([the bound](#history-stays-inside-the-indexed-head)). Review comments and the issue
+  mirror are not bounded: they follow the forge.
 - **Anonymous GitHub access** covers public repositories at the public rate limit; review
   comments and the issue mirror need a token.
 - **Open PRs are not indexed code.** `code.pr_check` sees an open PR's title and files,
