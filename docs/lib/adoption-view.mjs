@@ -187,15 +187,15 @@ export function domainOverviewStats(names, metrics = {}) {
   const number = new Intl.NumberFormat("en-US");
   const rows = (names ?? []).map((domain) => (Object.hasOwn(metrics, domain) ? metrics[domain] : undefined));
   const counts = [
-    ["Active users", "active_accounts", "Latest measured day for each domain"],
-    ["Active installations", "active_installations", "Counted per domain"],
+    ["Active users", "active_accounts", "Latest measured day for each row"],
+    ["Active installations", "active_installations", "Each installation counts once"],
     ["Successful requests", "successful_requests", "Includes live activity reported today"],
   ];
   return [
     {
       label: "Active domains",
-      value: names?.length ?? null,
-      note: names === null ? "Directory unavailable" : "With attributed successful requests",
+      value: names?.filter((domain) => domain !== "-").length ?? null,
+      note: names === null ? "Directory unavailable" : "With successful requests",
     },
     ...counts.map(([label, key, note]) => {
       const values = rows.map((row) => row?.[key]).filter(Number.isFinite);
@@ -208,7 +208,7 @@ export function domainOverviewStats(names, metrics = {}) {
         note:
           values.length === rows.length
             ? note
-            : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} domains`,
+            : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
       };
     }),
   ];

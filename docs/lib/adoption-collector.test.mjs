@@ -227,7 +227,7 @@ test("returns an error while writes fail or the warehouse is unconfigured", asyn
   assert.equal(unconfigured.status, 503);
 });
 
-test("accepts a live domain snapshot before the UTC day ends", async () => {
+test("accepts legacy and installation-wide live snapshots", async () => {
   const observed_at = "2026-11-28T07:20:00+00:00";
   const report = {
     schema_version: 4,
@@ -241,26 +241,36 @@ test("accepts a live domain snapshot before the UTC day ends", async () => {
     domain_activity: [{ domain: "client.example", active_accounts: 6, successful_requests: 25, serving_processes: 2 }],
   };
   const writes = [];
-  const request = new Request("https://example.test/api/v1/adoption", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(report),
-  });
-  const response = await handleAdoption(request, {
-    now: Date.parse(observed_at) + 60_000,
-    env: {
-      LOOM_TELEMETRY_CLICKHOUSE_URL: "https://warehouse.example",
-      LOOM_TELEMETRY_CLICKHOUSE_USER: "test",
-      LOOM_TELEMETRY_CLICKHOUSE_PASSWORD: "test",
-    },
-    fetcher: async (url, options) => {
-      writes.push([url.searchParams.get("query"), JSON.parse(options.body)]);
-      return new Response("");
-    },
-  });
+  const submit = (payload) =>
+    handleAdoption(
+      new Request("https://example.test/api/v1/adoption", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+      {
+        now: Date.parse(observed_at) + 60_000,
+        env: {
+          LOOM_TELEMETRY_CLICKHOUSE_URL: "https://warehouse.example",
+          LOOM_TELEMETRY_CLICKHOUSE_USER: "test",
+          LOOM_TELEMETRY_CLICKHOUSE_PASSWORD: "test",
+        },
+        fetcher: async (url, options) => {
+          writes.push([url.searchParams.get("query"), JSON.parse(options.body)]);
+          return new Response("");
+        },
+      },
+    );
+  const response = await submit(report);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { stored: true, installation_id: report.installation_id, observed_at });
   assert.deepEqual(writes, [
     ["INSERT INTO loom_product_analytics.adoption_domain_snapshots FORMAT JSONEachRow", report],
   ]);
+  const totals = { ...report, auth_required: false, successful_requests: 40, active_accounts: 9 };
+  assert.equal((await submit(totals)).status, 200);
+  assert.deepEqual(writes.at(-1)[1], totals);
+  assert.equal((await submit({ ...totals, successful_requests: 24 })).status, 400);
+  assert.equal((await submit({ ...totals, active_accounts: 5 })).status, 400);
+  assert.equal((await submit({ ...totals, auth_required: "false" })).status, 400);
 });
