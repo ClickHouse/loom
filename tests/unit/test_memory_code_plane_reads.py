@@ -599,6 +599,30 @@ async def test_a_head_that_advances_during_ancestry_reads_unknown(monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_a_head_that_advances_while_history_times_out_reads_unknown(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import code_link_reads
+
+    heads = {"code-a": "a" * 40}
+
+    async def slow(org, ns, ancestor, descendant):
+        heads["code-a"] = "b" * 40
+        await asyncio.sleep(30)
+        return True
+
+    async def caught_up(org, namespaces):
+        return dict(heads)
+
+    links = [_link("m1", checked="a" * 40), _link("m2", checked="c" * 40, covered=1)]
+    _two_memories(monkeypatch, links, descends=slow)
+    monkeypatch.setattr(code_link_reads.code, "caught_up_heads", caught_up)
+    rows = [_excerpt("m1", "one"), _excerpt("m2", "two")]
+    states = await asyncio.wait_for(code_link_reads.guidance_code_states("o", rows), 0.2)
+    assert states == ["unknown", "unknown"]
+
+
+@pytest.mark.asyncio
 async def test_a_memory_owed_a_recheck_spends_no_history_read(monkeypatch) -> None:
     """One owed link rules out the whole memory, so its clean links take no pair slot."""
     from server.memory.app import code_link_reads
