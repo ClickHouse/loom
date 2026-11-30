@@ -22,11 +22,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
+      RUSTUP_TOOLCHAIN: "1.84.1"
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the resolution toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Install Cargo Deny
         working-directory: ${{ runner.temp }}
         run: |
