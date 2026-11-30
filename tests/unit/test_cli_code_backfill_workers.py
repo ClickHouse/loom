@@ -407,7 +407,33 @@ def _gone(pid: int) -> bool:
     stat = Path(f"/proc/{pid}/stat")
     if not stat.exists():
         return False  # alive, and no /proc to tell a zombie: not gone
-    return stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    try:
+        status = stat.read_text()
+    except FileNotFoundError:
+        return True  # The process can be reaped after the existence check.
+    return status.rsplit(")", 1)[1].split()[0] == "Z"
+
+
+@pytest.mark.parametrize(
+    ("read_error", "gone"), [(FileNotFoundError, True), (PermissionError, False)]
+)
+def test_worker_status_read_handles_reaping(
+    monkeypatch: pytest.MonkeyPatch, read_error: type[OSError], gone: bool
+) -> None:
+    class _Stat:
+        def exists(self) -> bool:
+            return True
+
+        def read_text(self) -> str:
+            raise read_error
+
+    monkeypatch.setattr(os, "kill", lambda _pid, _signal: None)
+    monkeypatch.setattr(f"{__name__}.Path", lambda _path: _Stat())
+    if gone:
+        assert _gone(12345)
+    else:
+        with pytest.raises(read_error):
+            _gone(12345)
 
 
 def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_runs_under(

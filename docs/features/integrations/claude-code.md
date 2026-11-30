@@ -689,6 +689,11 @@ claude plugin install loom@loom --config mode=code
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
   plane is off sends no request and prints nothing.
+- **Code mode declares the `tools` capability alone**: the entry lists no prompt and no
+  resource there, so the server declares neither. Claude Code 2.1.332, connected to a
+  server that declares `tools` alone and to no server that declares resources, asks for
+  neither list and leaves the names of its three resource tools out of the session's
+  requests.
 - **The three skills are listed in every mode**: a skill's description is fixed text the
   client loads at start.
 - **The listing needs a server that reads `?mode=`** ([MCP reference](../../reference/mcp.md)).
