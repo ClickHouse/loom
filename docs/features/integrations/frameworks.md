@@ -48,21 +48,31 @@ see [agent integration](../../guides/agent-integration.md) and
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
 `LoomMemoryRetriever` its memories (`memory.search`). Both are LangChain `BaseRetriever`s,
 so they work with `invoke`, in a chain, and as an agent tool through
-`create_retriever_tool`. Install with `pip install 'clickhouse-loom[langchain]==1.3.0'`
-(`langchain-core` 1.x).
+`create_retriever_tool`. Install with `pip install 'clickhouse-loom[langchain]'`.
+
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace.
 
 ```python
+from langchain_core.documents import Document
 from loom import Agent, SyncAgent
 from loom.integrations.langchain import LoomKnowledgeRetriever, LoomMemoryRetriever
 
 with SyncAgent(org="acme", namespace="support") as agent:
     docs = LoomKnowledgeRetriever(agent=agent, k=3).invoke("refund policy for annual plans")
 
-async with Agent(org="acme", namespace="support") as agent:
-    memories = await LoomMemoryRetriever(agent=agent, user_id="alice").ainvoke("seat preference")
+
+async def recall_seat_preference(user_id: str) -> list[Document]:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("Recall needs an authenticated user ID")
+
+    async with Agent(org="acme", namespace="support") as agent:
+        retriever = LoomMemoryRetriever(agent=agent, user_id=user_id)
+        return await retriever.ainvoke("seat preference")
 ```
 
-`invoke` needs a `SyncAgent`; `ainvoke` takes an `Agent` or a `SyncAgent`.
+`invoke` needs a `SyncAgent`; `ainvoke` takes an `Agent` or a `SyncAgent`. Await
+`recall_seat_preference` with the authenticated user's ID to search only their memories.
 
 The Python retrievers retain their bound and ambient `SessionProtection` contributors at
 construction and on each callback, including after client rebinding and across worker
