@@ -11,7 +11,8 @@
 // one answer: what has come when the wait for each is over, so one that is
 // still running then has no answer and the others keep theirs. Of those it
 // starts only the ones wired for the call's tool whose plane the install's
-// mode runs: where none is, the hook loads no script.
+// mode runs, and of a prompt's two lookups only the ones the install's
+// options turn on: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -42,10 +43,11 @@
 // replayed; no cursor has moved, so the next Stop sends the conversation
 // turns again.
 //
-// Each script checks the install's mode itself (`planeEnabled`); the launcher
-// reads the planes of the scripts the host waits for (WAITED) only to leave
-// one unloaded. What the launcher does itself, keeping the run's begin, is
-// the ledger's.
+// Each script checks the install's mode and its own switch itself
+// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`); the launcher reads
+// the planes and switches of the scripts the host waits for (WAITED) only to
+// leave one unloaded. What the launcher does itself, keeping the run's begin,
+// is the ledger's.
 
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
@@ -53,6 +55,8 @@ import {
   parsePayload,
   planeEnabled,
   printHookAnswer,
+  promptPointersOn,
+  promptRecallMode,
   readStdinText,
   resolveScope,
   resolveToken,
@@ -81,12 +85,14 @@ const RECORDED_IN_HOOK = new Set(["PreCompact", "SessionEnd"]);
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
  *  hook of its own, read as Claude Code reads one (names take the whole tool
  *  name, an expression any part of it); `planes` are the planes the script
- *  needs, every one of them; `waitMs` is how long its answer is waited for
- *  where that is less than the launcher's own wait (`runHooksTogether`). */
+ *  needs, every one of them; `on` is the switch a script returns at once
+ *  without, read as the script reads it; `waitMs` is how long its answer is
+ *  waited for where that is less than the launcher's own wait
+ *  (`runHooksTogether`). */
 export const WAITED = {
   UserPromptSubmit: [
-    { script: "loom-prompt-pack", planes: ["code"] },
-    { script: "loom-prompt-recall", planes: ["memory"] },
+    { script: "loom-prompt-pack", planes: ["code"], on: promptPointersOn },
+    { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
   ],
   PostToolUse: [
     // A read's result is held no longer than the script holds it as a hook of
@@ -109,11 +115,13 @@ export function matchesTool(tools, toolName) {
   return new RegExp(tools).test(toolName);
 }
 
-/** The rows of `event` the host waits for on `payload`, in this mode. A
- *  payload that names no tool starts no script wired for one. */
+/** The rows of `event` the host waits for on `payload`, in this mode and
+ *  with these switches. A payload that names no tool starts no script wired
+ *  for one. */
 function waitedRows(event, payload, env = process.env) {
   return (WAITED[event] || [])
     .filter((row) => row.planes.every((plane) => planeEnabled(plane, env)))
+    .filter((row) => !row.on || row.on(env))
     .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""));
 }
 

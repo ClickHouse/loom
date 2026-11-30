@@ -195,6 +195,17 @@ test("the prompt_recall option picks the mode, and the variable outranks it", as
   assert.equal(variable.requests.length, 1);
 });
 
+test("the prompt_recall option reads the on-words of the other switches as on, and any other value as off", async (t) => {
+  for (const word of ["true", "yes", "1"]) {
+    const every = await fixture(t, { blocks: [] }, null, { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: word });
+    for (const prompt of QUESTIONS) assert.deepEqual(await every.run(prompt), SILENT);
+    assert.equal(every.requests.length, 2, word);
+  }
+  const unknown = await fixture(t, PACK, null, { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" });
+  for (const prompt of QUESTIONS) assert.deepEqual(await unknown.run(prompt), SILENT);
+  assert.equal(unknown.requests.length, 0);
+});
+
 for (const [name, mode, switches] of [
   ["the option, in the default mode", null, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }],
   ["the variable, over recall on every prompt", "on", { LOOM_PROMPT_CONTEXT: "off" }],

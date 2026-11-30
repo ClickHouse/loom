@@ -79,7 +79,7 @@ to each prompt, the block says instead that the pointers arrive with a prompt
 and the search is for a task they do not cover: run the skill again after
 setting or unsetting it. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
 add to a prompt, the pointers and the memory recall, for a session whose
-prompt already carries Loom's answer.
+prompt already carries Loom's answer; it does not change the block.
 
 ## What differs from the Claude Code build
 

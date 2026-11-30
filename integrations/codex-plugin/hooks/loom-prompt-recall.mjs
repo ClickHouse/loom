@@ -8,7 +8,8 @@
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
-//                                      (the install option `prompt_recall` does the same)
+//                                      (the install option `prompt_recall` does the same;
+//                                      true, yes and 1 read as on, any other value as off)
 //   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above (the install
 //                                      option `prompt_context`)
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence

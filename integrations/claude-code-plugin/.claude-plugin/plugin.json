@@ -1,7 +1,7 @@
 {
   "name": "loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.95",
+  "version": "1.2.96",
   "description": "Shared long-term memory and code intelligence for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -65,7 +65,7 @@
     "prompt_recall": {
       "type": "string",
       "title": "Memory recall with a prompt",
-      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. `off`: none (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
+      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
       "default": "first"
     },
     "prompt_context": {

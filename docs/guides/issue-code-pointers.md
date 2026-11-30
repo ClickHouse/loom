@@ -144,10 +144,31 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 - **The session primer is separate.** At the start of a session the plugin adds a
   primer of pinned and recent memory, which is not an answer to the prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
-- **The repository's instruction block** should be the one for prompts without the
-  plugin's pointers ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
-  It tells the agent to search the index for a task that does not say where its code
-  is, which agrees with the lead line of the pipeline's own block.
+- **The repository's instruction block stays as it is.** Its text follows the install's
+  `prompt_pack` option alone
+  ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
+  so turning the prompt context off changes neither the block nor what the plugin says
+  about it. Where the install's `prompt_pack` is the setting the committed block was
+  written for, the session reads that block and the plugin does not ask for another.
+  Where it is not, such as a pipeline install with `prompt_pack` at its default in a
+  repository that committed the pointers block, the SessionStart line and the status
+  check call the block outdated, as they do with the prompt context on: set
+  `LOOM_PROMPT_PACK=on` for the pipeline, which adds no lookup while the prompt context
+  is off. The default block names `loom_code_search` for a task that does not say
+  where its code is; the block of an install with `prompt_pack` on names it for a task
+  whose pointers are missing or do not fit. Neither tells the agent to edit the listed
+  code.
+- **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
+  and an entry wired by hand, get the server's general instructions. For a token with a
+  default memory namespace they tell the agent to call `loom_context_pack` as the first
+  step of each task, unless a Loom hook already put Loom's context in the session. With
+  the prompt context and the primer off no hook did, so that agent is still told to
+  fetch memory itself. Two things stop it: a line in the task prompt saying that Loom's
+  context for the task is already in the prompt and `loom_context_pack` is not to be
+  called, or an entry that lists the code tools alone
+  (`toolset=coding&schema_profile=plugin&mode=code` on its URL; [MCP reference](../reference/mcp.md)),
+  which has no memory tool and gets no such instruction. The Claude Code plugin's own
+  entry gets one paragraph that asks for no first call.
 
 ## Send nothing when the index does not stand behind its answer
 
