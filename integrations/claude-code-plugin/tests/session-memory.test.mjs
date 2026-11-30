@@ -667,7 +667,7 @@ test("a session that ends on a branch without its commit names no commit", async
     fs.writeFileSync(path.join(dir, "README.md"), "newer\n");
     git("add", "README.md");
     git("commit", "-q", "-m", "newer work");
-    assert.equal(fs.readFileSync(path.join(dir, "src/a.py"), "utf8"), "one\n");
+    assert.throws(() => git("merge-base", "--is-ancestor", fix, "HEAD"), "the trunk's history lacks the fix");
     assert.equal(await changeCommit(dir, began, wrote), "");
     // Once the trunk has the fix in its history, its tip holds it.
     git("merge", "-q", "--no-edit", "fix");
