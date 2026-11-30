@@ -346,20 +346,28 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
     m1 = [
         _occ("semanticdb maven maven/com.example/one 0.1.0 example/App#main().", 3, 6, 11, 1),
     ]
-    m2 = [
+    m2_app = [
         _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 4, 6, 11, 1),
-        # a reference in module two to the same chain, spelled with module
-        # two's coordinate: resolves through the exact map to module two
-        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 8, 2, 7, 0),
+    ]
+    # a caller in module two and its reference to the same chain, spelled
+    # with module two's coordinate: the exact map resolves both to module
+    # two — the edge lands on module two's own row
+    m2_driver = [
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/Driver#run().", 3, 6, 9, 1),
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 5, 2, 7, 0),
     ]
     data = _index(
         _document("one/src/main/java/example/App.java", m1),
-        _document("two/src/main/java/example/App.java", m2),
+        _document("two/src/main/java/example/App.java", m2_app),
+        _document("two/src/main/java/example/Driver.java", m2_driver),
     )
     run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
     assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
-    out = c._convert_document(_document("two/src/main/java/example/App.java", m2), run)
-    (row,) = out["symbols"]
-    assert row["qualified_name"] == "two.src.main.java.example.App::App.main"  # its own scope
-    assert row["signature"] == "example/App#main()."
-    assert out["edges"] == []  # the reference is the same symbol: no self-edge
+    out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
+    rows = {s["qualified_name"]: s for s in out["symbols"]}
+    assert (
+        rows["two.src.main.java.example.Driver::Driver.run"]["signature"] == "example/Driver#run()."
+    )
+    (edge,) = out["edges"]  # module two's caller reaches module two's row
+    assert edge["from_qualified_name"] == "two.src.main.java.example.Driver::Driver.run"
+    assert edge["to_qualified_name"] == "two.src.main.java.example.App::App.main"

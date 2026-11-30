@@ -300,24 +300,27 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       return 0
     fi
   done < <(cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort)
+  if ((n_scala > 0 && n_java == 0 && ROOT_BUILD_OK == 0)); then
+    # the root build is this module's only payload producer, and it failed —
+    # whatever sits in target may be stale from an earlier compile (found or
+    # not). Failing holds the watermark; the next pass retries the window.
+    echo "fail $dir: the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
+    FAIL=1
+    return 0
+  fi
   if ((n_scala > 0 && found == 0)); then
-    if [[ "$ROOT_BUILD_OK" == 1 ]]; then
-      # the build ran and left no payloads: the plugin is not declared
-      echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
-    else
-      # the payload production IS this module's producer, and the root build
-      # that produces them failed — stale payloads from an earlier compile
-      # may even sit in target. Skipping would advance the watermark past
-      # files that never indexed.
-      echo "fail $dir: no semanticdb payloads after a failed root build" >&2
-      FAIL=1
-    fi
+    # the build ran and left no payloads: the plugin is not declared
+    echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
   fi
 }
 
 for dir in "${DIRS[@]}"; do
   build_module "$dir"
 done
+if ((jvm_files > 0 && ${#DIRS[@]} == 0)); then
+  echo "jvm harness: JVM sources but no pom.xml — the pass indexes Maven builds" >&2
+  exit 1
+fi
 if [[ -n "$FAIL" ]]; then
   echo "jvm harness: a module's producer failed — nothing uploaded, the window retries" >&2
   exit 1

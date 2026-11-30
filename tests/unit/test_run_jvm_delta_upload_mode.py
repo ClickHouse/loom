@@ -520,8 +520,6 @@ def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pas
     root build failing means its payloads are missing or stale, and skipping
     the module would advance the watermark past files that never indexed.
     The pass fails before anything uploads."""
-    import subprocess
-
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -555,7 +553,7 @@ def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pas
         text=True,
     )
     assert done.returncode != 0
-    assert "no semanticdb payloads after a failed root build" in done.stderr
+    assert "cannot be refreshed" in done.stderr
     calls = (tmp_path / "calls").read_text()
     assert "scip_to_delta.py" not in calls  # nothing uploaded, the watermark holds
     assert not delta.exists()
@@ -578,3 +576,92 @@ def test_a_window_with_no_jvm_source_change_skips_the_rebuild(docs_repos) -> Non
     assert "no jvm source changes" in out
     assert "mvn " not in calls  # no rebuild
     assert "scip_to_delta.py" in calls  # the empty delta advances the watermark
+
+
+def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) -> None:
+    """The root build is a Scala-only module's sole payload producer. When it
+    fails, whatever sits in target may be stale from an earlier compile —
+    found or not, the pass fails before anything uploads (the previous fix
+    only failed the no-payload shape; a payload-writing failure advanced the
+    watermark past the window's changed Scala files)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "a.scala").write_text("object A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # a root build that leaves a payload behind AND fails
+    stale_mvn = _FAKE_MVN.replace(
+        'echo "mvn $*" >>"$CALLS"',
+        'echo "mvn $*" >>"$CALLS"\nexit 1',
+    )
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", stale_mvn),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "cannot be refreshed" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert "scip_to_delta.py" not in calls
+    assert not delta.exists()
+
+
+def test_jvm_sources_without_any_pom_fail_the_pass(tmp_path: Path) -> None:
+    """A tree with JVM sources and no pom.xml at all (an sbt or Gradle build
+    with the producer set) cannot be indexed by the Maven harness — failing
+    beats an empty delta silently advancing the watermark."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "a.scala").write_text("object A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "no pom.xml" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert "scip_to_delta.py" not in calls

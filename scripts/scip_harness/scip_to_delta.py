@@ -514,7 +514,9 @@ def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
     return ".".join(chain), shape
 
 
-def _jvm_prepass(data, scip_pb2, path_prefix: str = "") -> dict[str, tuple[str, str]]:
+def _jvm_prepass(
+    data, scip_pb2, path_prefix: str = ""
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
     """Every JVM definition's (qualified name, kind), index-wide, before any
     document converts. The qualified name is scoped by the document that
     defines the symbol — the fast tier's spelling — so a reference in another
@@ -610,17 +612,16 @@ def _parse_python_symbol(descriptor: str) -> tuple[str, str, str] | None:
 
 
 def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
-    """A maven-scheme symbol through the definition map the prepass built:
-    (qualified name, kind, signature). The map is keyed by descriptor chain,
-    so either producer's spelling of one symbol — scip-java's
-    `semanticdb maven <coordinate> <chain>` or the converter's
-    `scip maven <coordinate> <chain>` — resolves to the same entry, and a
-    Scala reference lands on a Java definition's row. The signature IS the
-    chain — never the module's coordinate or version: symbol ids hash the
-    qualified name with the normalized signature, and an id embedding the
-    version would tombstone every unchanged file's row on a pom bump and
-    drop its edges from callers. None for a symbol the index defines nowhere
-    (a JDK target): not an edge target here."""
+    """A maven-scheme symbol through the maps the prepass built: (qualified
+    name, kind, signature). The exact map keys the full symbol string — a
+    definition's own scope; the chain map serves a reference whose spelling
+    differs from its target's (a Scala reference to a Java definition),
+    resolving to the chain's first definer. The signature IS the chain —
+    never the module's coordinate or version: symbol ids hash the qualified
+    name with the normalized signature, and an id embedding the version
+    would tombstone every unchanged file's row on a pom bump and drop its
+    edges from callers. None for a symbol the index defines nowhere (a JDK
+    target): not an edge target here."""
     if _JVM is None or _JVM_DEFS is None:
         return None
     parts = symbol.split(" ", 4)
