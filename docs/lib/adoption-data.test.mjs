@@ -259,10 +259,10 @@ test("reads measured company activity and excludes smoke versions and private fi
   const versions = { loom_version: "1.2.3", clickhouse_version: "26.1", active_installations: 4 };
   const firstObservation = { day: "2026-09-11", loom_version: "1.0.0", clickhouse_version: "25.12" };
   const companyTrend = { ...period, companies: 0, days_reported: 1, complete_days_reported: 1 };
+  const activeDomainTrend = { ...companyTrend, companies: 1 };
   const measurements = {
     day,
     active_accounts: 0,
-    serving_processes: null,
     successful_requests: 13,
     active_installations: 2,
     loom_version: "1.2.3",
@@ -300,11 +300,22 @@ test("reads measured company activity and excludes smoke versions and private fi
     lifecycle: [],
     oss: [],
     domain_directories: [
-      { range_days: 30, domains: ["measured.example", "names-only.example"] },
+      {
+        range_days: 30,
+        domains: ["measured.example", "names-only.example"],
+        active_domain_trends: [JSON.stringify({ ...activeDomainTrend, installation_id: "private" })],
+      },
       { range_days: 90, domains: ["measured.example", "earlier.example"] },
     ],
     domain_accounts: [
-      { range_days: 30, domain: "measured.example", ...measurements, ...databaseVersions, installation_id: "private" },
+      {
+        range_days: 30,
+        domain: "measured.example",
+        ...measurements,
+        ...databaseVersions,
+        serving_processes: 7,
+        installation_id: "private",
+      },
       { range_days: 30, domain: "names-only.example", ...namesOnly },
       { range_days: 30, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "earlier.example", ...measurements },
@@ -337,12 +348,16 @@ test("reads measured company activity and excludes smoke versions and private fi
   });
   assert.deepEqual(selfHosted.firstObservation, firstObservation);
   assert.deepEqual(selfHosted.companyTrends, [companyTrend]);
+  assert.deepEqual(selfHosted.activeDomainTrends, { 30: [activeDomainTrend], 90: null });
 
   rows.domain_accounts[0].clickhouse_versions = [["custom.example", "26.1"]];
   rows.company_trends[0].period_end = day;
+  rows.domain_directories[0].active_domain_trends = ["invalid"];
   const malformed = (await read()).selfHosted;
   assert.equal(malformed.domainAccounts, null);
   assert.equal(malformed.companyTrends, null);
+  assert.equal(malformed.activeDomainTrends[30], null);
+  assert.deepEqual(malformed.domainDirectories[30], ["measured.example", "names-only.example"]);
   assert.deepEqual(malformed.firstObservation, firstObservation);
 });
 

@@ -11,7 +11,6 @@ interface DomainActivity {
   active_accounts: number | null;
   successful_requests: number;
   active_installations: number;
-  serving_processes?: number | null;
   day: string | null;
   loom_version: string | null;
   clickhouse_versions?: [string, string][];
@@ -36,7 +35,8 @@ const query = String(state.domain_q ?? "");
 const byName = state.domain_sort === "name";
 const searched = query.toLowerCase();
 const matching = (names ?? []).filter((domain) => domain.toLowerCase().includes(searched));
-if (byName) matching.sort((left, right) => left.localeCompare(right, "en"));
+if (byName)
+  matching.sort((left, right) => Number(left === "-") - Number(right === "-") || left.localeCompare(right, "en"));
 const lastPage = Math.max(1, Math.ceil(matching.length / pageSize));
 const page = Math.min(lastPage, Math.max(1, Number(state.domain_page) || 1));
 const offset = (page - 1) * pageSize;
@@ -44,7 +44,6 @@ const displayed = matching.slice(offset, offset + pageSize);
 const number = new Intl.NumberFormat("en-US");
 const date = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const total = names?.length ?? 0;
-const withProcesses = Object.values(metrics).some(({ serving_processes }) => Number.isFinite(serving_processes));
 const formatted = (value?: number | null) => (value == null ? "—" : number.format(value));
 const day = (value?: string | null) => (value ? date.format(Date.parse(value)) : "—");
 const databaseVersions = (pairs?: [string, string][]) =>
@@ -65,10 +64,9 @@ const headers = [
     width: "18%",
     "aria-sort": byName || !ranked ? ("ascending" as const) : undefined,
   },
-  { label: "Attributed requests", scope: "col" as const, overflowMode: "wrap" as const },
+  { label: "Successful requests", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "Active users", scope: "col" as const },
-  { label: "Installations with attributed requests", scope: "col" as const, overflowMode: "wrap" as const },
-  ...(withProcesses ? [{ label: "Serving processes", scope: "col" as const }] : []),
+  { label: "Active installations", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "Loom version", scope: "col" as const },
   { label: "ClickHouse", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "Postgres", scope: "col" as const, overflowMode: "wrap" as const },
@@ -86,10 +84,10 @@ const headers = [
   {names === null ? (
     <Text size="sm" color="muted">Domain reporting is unavailable for this period.</Text>
   ) : total === 0 ? (
-    <Text size="sm" color="muted">No domains reported activity in this period.</Text>
+    <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">The directory groups published activity by namespace contact domain. Successful requests and active installations use the directory window, including live activity reported today. User and serving process counts use the latest measured UTC day and can reflect part of that day. Versions use each domain's latest active UTC day. A dash marks unavailable data.</Text>
+      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. The — row contains unassigned activity. Requests include live activity reported today. User counts and versions use the latest measured or active UTC day for each row.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
@@ -115,11 +113,10 @@ const headers = [
             return {
               id: domain,
               items: [
-                { label: domain, dir: "ltr" },
+                { label: domain === "-" ? "—" : domain, title: domain === "-" ? "No company domain" : undefined, dir: "ltr" },
                 { label: formatted(row?.successful_requests), title: formatted(row?.successful_requests) },
                 { label: formatted(row?.active_accounts), ...(row?.day && { title: day(row.day) + " UTC" }) },
                 { label: formatted(row?.active_installations) },
-                ...(withProcesses ? [{ label: formatted(row?.serving_processes), ...(row?.day && { title: day(row.day) + " UTC" }) }] : []),
                 { label: row?.loom_version ?? "—" },
                 { label: databaseVersions(row?.clickhouse_versions) },
                 { label: databaseVersions(row?.postgres_versions) },
@@ -131,7 +128,7 @@ const headers = [
         />
       ) : <Text size="sm" color="muted">No domains match your search.</Text>}
       <div class="directory-pagination">
-        {displayed.length > 0 && <Text size="sm" color="muted">{number.format(offset + 1)}–{number.format(offset + displayed.length)} of {number.format(matching.length)} domains</Text>}
+        {displayed.length > 0 && <Text size="sm" color="muted">{number.format(offset + 1)}–{number.format(offset + displayed.length)} of {number.format(matching.length)} rows</Text>}
         {lastPage > 1 && <form method="post" action={action} aria-label="Domain pages" class="page-links">
           <AdoptionState state={state} omit={["domain_page"]} />
           {page > 1 && <Button {...{ name: "domain_page", value: String(page - 1) }} htmlType="submit" type="secondary" iconLeft="chevron-left" label="Previous" />}
@@ -152,8 +149,13 @@ const headers = [
   window.setInterval(async () => {
     const section = document.getElementById("reported-contact-domains");
     if (!section?.dataset.refreshUrl || document.hidden || refreshing || !canRefresh(section)) return;
-    const { top, bottom } = section.getBoundingClientRect();
-    if (top >= window.innerHeight || bottom <= 0) return;
+    const overview = document.getElementById("adoption-domain-overview");
+    if (!overview) return;
+    const visible = (element: HTMLElement) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return top < window.innerHeight && bottom > 0;
+    };
+    if (!visible(section) && !visible(overview)) return;
 
     refreshing = true;
     try {
@@ -166,12 +168,11 @@ const headers = [
       if (!response.ok) return;
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
       const fresh = page.getElementById(section.id);
-      if (fresh?.dataset.directoryAvailable !== "true" || !section.isConnected || !canRefresh(section)) return;
+      const freshOverview = page.getElementById(overview.id);
+      if (!freshOverview || fresh?.dataset.directoryAvailable !== "true" ||
+          !section.isConnected || !overview.isConnected || !canRefresh(section)) return;
 
-      const activeDomains = document.getElementById("adoption-active-domains");
-      const freshActiveDomains = page.getElementById("adoption-active-domains");
-      if (freshActiveDomains && activeDomains?.innerHTML !== freshActiveDomains.innerHTML)
-        activeDomains?.replaceWith(freshActiveDomains);
+      if (overview.innerHTML !== freshOverview.innerHTML) overview.replaceWith(freshOverview);
       if (fresh.innerHTML !== section.innerHTML) {
         const scrollLeft = section.querySelector("table")?.parentElement?.scrollLeft ?? 0;
         section.replaceWith(fresh);

@@ -12,20 +12,20 @@ import {
   adoptionGrowthForRange,
   adoptionPaths,
   daysBefore,
-  periodOffset,
-  selfHostedOverview,
+  domainActivityForRange,
+  firstDailyAccountReport,
   thresholds,
   usageMetricGroups,
 } from "../lib/adoption-view.mjs";
 import { repositoryUrl } from "../lib/site-identity.mjs";
 import AdoptionActivity from "./AdoptionActivity.astro";
 import AdoptionDomainDirectory from "./AdoptionDomainDirectory.astro";
+import AdoptionDomainOverview from "./AdoptionDomainOverview.astro";
 import AdoptionDownload from "./AdoptionDownload.astro";
 import AdoptionFilterForm from "./AdoptionFilterForm.astro";
 import AdoptionGrowth from "./AdoptionGrowth.astro";
 import AdoptionLifecycle from "./AdoptionLifecycle.astro";
 import AdoptionMetricPair from "./AdoptionMetricPair.astro";
-import AdoptionOverviewStat from "./AdoptionOverviewStat.astro";
 import AdoptionPicker from "./AdoptionPicker.astro";
 import AdoptionTrend from "./AdoptionTrend.astro";
 import AdoptionState from "./AdoptionState.astro";
@@ -61,40 +61,23 @@ const directoryFallback = ranked == null && requestedDirectoryDays === 30;
 const summary = selfHosted.totals?.find(
   ({ range_days, comparison }) => range_days === days && comparison === "current",
 );
-const overview = selfHostedOverview(selfHosted.activity, summary, cutoff, today);
-const activeDomains = {
-  id: "adoption-active-domains",
-  label: "Active domains",
-  value: directoryNames?.length,
-  note:
-    directoryNames == null
-      ? "Directory unavailable"
-      : directoryDays === days
-        ? "With attributed successful requests"
-        : `${directoryDays}-day directory`,
-};
+const firstAccountDay = firstDailyAccountReport(selfHosted.activity, cutoff, today);
 const growthMetrics = [
   { value: "installations", label: "Installations" },
-  { value: "instances", label: "Serving processes" },
+  { value: "domains", label: "Active domains" },
   { value: "accounts", label: "Users" },
   { value: "requests", label: "Requests" },
 ] as const;
 const selectedGrowth = growthMetrics.find(({ value }) => value === input("growth"))?.value ?? "installations";
 
-const domainSeries = (selfHosted.companyTrends ?? [])
-  .filter(
-    ({ grain: periodGrain, period, period_end }) => grain === periodGrain && period_end > cutoff && period < today,
-  )
-  .map(({ period, period_end, companies, days_reported, complete_days_reported }) => ({
-    day: period,
-    value: companies,
-    days: days_reported,
-    current: period_end > today,
-    partial:
-      period < cutoff ||
-      complete_days_reported == null ||
-      complete_days_reported < periodOffset(period, period_end, "day"),
-  }));
+const domainSeries = domainActivityForRange(selfHosted.companyTrends, grain, cutoff, today);
+const directoryCutoff = daysBefore(today, directoryDays);
+const activeDomainSeries = domainActivityForRange(
+  selfHosted.activeDomainTrends?.[directoryDays],
+  grain,
+  directoryCutoff,
+  today,
+);
 const growth = adoptionGrowthForRange(selfHosted.growth, filters, today);
 const observation = selfHosted.firstObservation;
 
@@ -113,6 +96,7 @@ const versionRows = selfHosted.versions ?? [];
 const hasOpeningPeriod =
   events.some(({ opening }) => opening) ||
   growth.some(({ period }) => period < cutoff) ||
+  (selectedGrowth === "domains" && activeDomainSeries.some(({ day }) => day < cutoff)) ||
   domainSeries.some(({ day }) => day < cutoff);
 
 const lifecycleGrain = filters.cohort;
@@ -186,7 +170,7 @@ const directory = {
 ---
 
 {directoryRefresh ? <>
-  <AdoptionOverviewStat {...activeDomains} value={showCount(activeDomains.value)} />
+  <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} days={directoryDays} />
   <AdoptionDomainDirectory {...directory} />
 </> : (
 <SiteFrame
@@ -217,12 +201,8 @@ const directory = {
 
     {tab === "self-hosted" ? <>
       <section aria-label="Self-hosted adoption overview" class="overview">
-        <div class="metrics">
-          {[activeDomains, ...overview.stats].map((stat) => <AdoptionOverviewStat {...stat} value={showCount(stat.value)} />)}
-        </div>
+        <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} days={directoryDays} />
         <div class="coverage">
-          {overview.coverage && <Text size="sm" color="muted">{overview.coverage}</Text>}
-          {summary?.last_reported === today && <Text size="sm" color="muted">Totals include completed reporting windows today.</Text>}
           {observation && <Text size="sm" color="muted">Earliest retained report {showDay(observation.day)} UTC · Loom {observation.loom_version} · ClickHouse {observation.clickhouse_version}</Text>}
           <Link size="sm" href="/telemetry">Telemetry definitions</Link>
         </div>
@@ -245,13 +225,25 @@ const directory = {
         </form>
         {selectedGrowth === "installations"
           ? <AdoptionGrowth rows={growth} {grain} rangeStart={cutoff} rangeEnd={lastDay} />
-          : <AdoptionActivity
+          : selectedGrowth === "domains"
+            ? <AdoptionMetricPair
+                label="Active domains"
+                description={"Each assigned domain with a successful request counts once per period." +
+                  (directoryDays === days ? "" : ` Uses the ${directoryDays}-day directory.`)}
+                rows={activeDomainSeries}
+                {grain}
+                kind="gauge"
+                observedLabel={"Active domains per " + grain}
+                axisStart={directoryCutoff}
+                axisEnd={lastDay}
+              />
+            : <AdoptionActivity
               rows={events}
               {grain}
               view={selectedGrowth}
               rangeStart={cutoff}
               rangeEnd={lastDay}
-              firstAccountReport={overview.firstAccountDay}
+              firstAccountReport={firstAccountDay && showDay(firstAccountDay)}
             />}
       </section>
 
@@ -264,16 +256,15 @@ const directory = {
         </div>
         <div class="activity-details">
           <AdoptionMetricPair
-            label="Active domains"
-            description="Each domain counts once per period across its active installations."
+            label="Active contact domains"
+            description="Each reported namespace contact domain counts once per period."
             rows={domainSeries}
             {grain}
             kind="gauge"
             axisStart={cutoff}
             axisEnd={lastDay}
           />
-          <AdoptionActivity rows={events} {grain} view="activity" rangeStart={cutoff} rangeEnd={lastDay}
-            showProcesses={selfHosted.activity.some(({ serving_processes }) => Number.isFinite(serving_processes))} />
+          <AdoptionActivity rows={events} {grain} view="activity" rangeStart={cutoff} rangeEnd={lastDay} />
         </div>
       </section>
 
@@ -448,8 +439,7 @@ const directory = {
   .adoption-controls { padding-block: 0.9rem clamp(1rem, 2.5vw, 1.65rem); }
   .adoption-window { display: grid; gap: 0.2rem; text-align: end; }
   .overview { margin-block-end: clamp(1.35rem, 3vw, 2.25rem); }
-  .metrics, .sdk-metrics, .two-column { display: grid; gap: 0.75rem; }
-  .metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .sdk-metrics, .two-column { display: grid; gap: 0.75rem; }
   .sdk-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .counters, .two-column { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two-column > :only-child { grid-column: 1 / -1; }
@@ -482,14 +472,6 @@ const directory = {
   .sdk-list { display: flex; flex-wrap: wrap; gap: 0 1rem; list-style: none; padding: 0; margin-block: 0.65rem 0; }
   .sdk-list :global(a) { display: inline-flex; align-items: center; min-block-size: 2.75rem; }
   .adoption-cta { margin-block-start: clamp(1.4rem, 3vw, 2.75rem); }
-  @media (max-width: 60rem) {
-    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .metrics > :last-child { grid-column: 1 / -1; }
-  }
   @media (max-width: 43rem) { .two-column, .sdk-metrics { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 38rem) { .adoption-window { text-align: start; } }
-  @media (max-width: 26rem) {
-    .metrics :global(.adoption-stat) { padding: 0.75rem; }
-    .metrics :global(.metric-value > :last-child) { font-size: clamp(1.125rem, 6vw, 1.5rem); }
-  }
 </style>

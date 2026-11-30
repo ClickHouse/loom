@@ -111,37 +111,32 @@ uses the version pair from each installation's latest active day in the past
 Public metrics exclude internal installations and reports with the smoke test
 version in either software field.
 
-The domain directory returns every reported contact domain with attributed successful
-requests in today's snapshots or completed reporting windows and the previous 30 or 90 UTC days.
-Version 3 reports include active domains across the complete UTC day. The directory
-ranks domains by attributed successful requests and counts overlapping snapshots and
-completed reports once. The one-year site view uses the 90-day directory. Older
-installations appear when they report qualifying activity in the window.
+The directory groups installations with successful requests by their sole
+reported email domain, including personal providers. When several domains are
+reported, it uses the sole company domain if present. Installations with
+authentication off or without an unambiguous domain contribute to `—`. The overview adds the directory's request, installation, and
+user counts and counts only named domains. The one-year view uses the 90-day
+directory. Older reports contribute to usage totals without gaining a domain
+label. An installation stays unassigned while its window contains older activity.
 
-Version 3 adds daily counts for authenticated users and serving processes that
-handled eligible successful requests. Counts sum across installations, which can
-count the same authenticated identity in more than one installation. A serving process is an
-observed host and process pair. Workers and processes created by restarts count
-separately. Weekly and monthly activity report the peak measured daily count.
+The warehouse counts each installation once per period. It prefers completed
+daily request totals over overlapping snapshots. Earlier snapshots report only
+the requests attributed to namespaces and can supply a partial count while a day
+is in progress. Full snapshots supply installation-wide requests and active
+users. Snapshots stay eligible for two hours from observation. Each row uses its
+latest measured UTC day for active users and its latest active day for software
+versions and database hosting labels. The warehouse retains the installation
+identifier and date of an unassigned snapshot for 410 days so a later snapshot
+cannot relabel that day's activity. Account identifiers and serving process
+names stay on the installation.
 
-The directory shows successful requests and distinct active installations by
-domain in its selected window, including today's snapshots and reports that
-disclose attributed requests without user or process counts. Active users and
-serving processes use the latest measured day. Completed daily counts replace the
-snapshot counts for the same installation and domain. When a completed report
-lists a domain without details and its snapshot is still recent, the directory
-uses the completed request total and version with users and processes from the
-snapshot. Snapshots stay eligible for two hours from observation. An activity row
-requires attributed successful requests in a report or eligible snapshot. The first
-activity date can precede the selected window.
-The public response contains counts and version labels. Account identifiers and
-serving process names stay on the installation.
-The domain directory publishes each installation's latest ClickHouse and Postgres
-hosting and version pairs on the domain's latest active day. Deploy the site with support
-for missing daily measurements before applying the warehouse SQL. The saved
-Query API query reads the added view columns through its existing projection.
-Upgrade reporting workers once the collector and warehouse accept the new fields.
-Restore the previous directory view before rolling back the site's reader.
+Rollout order. Deploy the site reader so it can display the `—` row. Apply the
+warehouse SQL to add the nullable columns and install the directory views, then
+deploy the collector. Upgrade reporting workers after the collector accepts the
+new fields. The saved Query API query reads the revised directory rows through its
+existing projection, including the period counts for the **Active domains**
+growth chart. Before rolling the collector back, downgrade reporting
+workers so they stop sending the new fields.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.

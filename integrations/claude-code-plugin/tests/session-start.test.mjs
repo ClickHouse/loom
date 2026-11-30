@@ -364,7 +364,7 @@ const REPOS = {
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
  *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer. */
-async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
+async function fakeLoom({ pack = () => ({}), repos = REPOS, collections = () => ({}) } = {}) {
   const ops = [];
   const packs = [];
   const srv = http.createServer((req, res) => {
@@ -381,8 +381,10 @@ async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
             ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1 }
             : op === "context.pack"
               ? pack(packs.at(-1))
-              : {};
-      res.writeHead(200, { "content-type": "application/json" });
+              : op === "collection.list"
+                ? collections()
+                : {};
+      res.writeHead(op === "collection.list" && body === null ? 403 : 200, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
   });
@@ -500,6 +502,20 @@ test("a session in one mode asks for and hears that plane's parts alone", async 
   assert.doesNotMatch(codex.out, /memory primer|records this conversation/);
   const option = await sent({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory", LOOM_MODE: "code" });
   assert.deepEqual(option.ops, memory.ops);
+});
+
+test("each session's collections line reflects the server's current access decision", async (t) => {
+  const { home, dir } = checkout(t);
+  let response = { collections: [{ namespace: "col-handbook", role: "viewer" }] };
+  const loom = await fakeLoom({ collections: () => response });
+  t.after(loom.close);
+  const start = () => startSession(loom.url, dir, home, { env: PLUGIN });
+
+  assert.match(await start(), /"collection":"col-handbook"/);
+  response = null;
+  assert.doesNotMatch(await start(), /col-handbook/);
+  response = { collections: [{ namespace: "col-research", role: "viewer" }] };
+  assert.match(await start(), /"collection":"col-research"/);
 });
 
 // The server adds the tag to a save only on a connection the helper's header

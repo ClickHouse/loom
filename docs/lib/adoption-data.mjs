@@ -47,8 +47,9 @@ function decodeDomainDirectories(encoded) {
   if (!Array.isArray(encoded)) return null;
   try {
     const directories = {};
+    const activeDomainTrends = {};
     for (const json of encoded) {
-      const { range_days, domains } = JSON.parse(json);
+      const { range_days, domains, active_domain_trends } = JSON.parse(json);
       if (
         ![30, 90].includes(range_days) ||
         !Array.isArray(domains) ||
@@ -56,8 +57,9 @@ function decodeDomainDirectories(encoded) {
       )
         return null;
       directories[range_days] = [...new Set(domains)];
+      activeDomainTrends[range_days] = decodeCompanyTrends(active_domain_trends);
     }
-    return directories;
+    return { directories, activeDomainTrends };
   } catch {
     return null;
   }
@@ -80,7 +82,6 @@ function decodeDomainAccounts(encoded, directories) {
       domain,
       day,
       active_accounts,
-      serving_processes,
       successful_requests,
       active_installations,
       loom_version,
@@ -94,7 +95,6 @@ function decodeDomainAccounts(encoded, directories) {
     if (![successful_requests, active_installations].every(isCount)) return null;
     if (active_accounts !== null && !isCount(active_accounts)) return null;
     if ((day === null) !== (active_accounts === null)) return null;
-    if (serving_processes !== null && !isCount(serving_processes)) return null;
     if (loom_version !== null && !isVersion(loom_version)) return null;
     if (
       ![clickhouse_versions, postgres_versions].every((pairs) => Array.isArray(pairs) && pairs.every(isDatabaseVersion))
@@ -107,7 +107,6 @@ function decodeDomainAccounts(encoded, directories) {
       domain,
       day,
       active_accounts,
-      serving_processes,
       successful_requests,
       active_installations,
       loom_version,
@@ -191,7 +190,8 @@ async function loadWarehouse(env) {
           isVersion(loom_version) && isVersion(clickhouse_version) && isCount(active_installations),
       );
       const domains = Array.isArray(row.domains) ? row.domains.filter((domain) => typeof domain === "string") : null;
-      const domainDirectories = decodeDomainDirectories(row.domain_directories);
+      const directory = decodeDomainDirectories(row.domain_directories);
+      const domainDirectories = directory?.directories ?? null;
       const growth = decodeGrowth(row.growth);
       const days = growth?.filter(({ grain }) => grain === "day").map(({ period }) => period);
       const growthCoverage = days?.length ? { first_day: days[0], last_day: days.at(-1) } : null;
@@ -200,6 +200,7 @@ async function loadWarehouse(env) {
         versions,
         domains,
         domainDirectories,
+        activeDomainTrends: directory?.activeDomainTrends ?? null,
         domainAccounts: decodeDomainAccounts(row.domain_accounts, domainDirectories),
         firstObservation: decodeFirstObservation(row.first_observation),
         companyTrends: decodeCompanyTrends(row.company_trends),
@@ -390,6 +391,7 @@ export function createAdoptionReader(env, now, readRegistries = readRegistryMetr
       domains,
       domainDirectories,
       domainAccounts,
+      activeDomainTrends,
       firstObservation,
       companyTrends,
       growth,
@@ -410,6 +412,7 @@ export function createAdoptionReader(env, now, readRegistries = readRegistryMetr
         domains: domains ?? null,
         domainDirectories: domainDirectories ?? null,
         domainAccounts: domainAccounts ?? null,
+        activeDomainTrends: activeDomainTrends ?? null,
         firstObservation: firstObservation ?? null,
         companyTrends: companyTrends ?? null,
       },
