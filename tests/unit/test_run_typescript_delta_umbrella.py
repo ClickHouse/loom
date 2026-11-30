@@ -105,3 +105,82 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     args = next(line for line in log.splitlines() if line.startswith("args ")).split()
     assert "packages/app" in args
     assert "packages/lib" not in args
+
+
+def test_delta_with_shared_config_indexes_every_member(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "package.json").write_text('{"name": "root", "private": true}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add package")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "package.json").write_text('{"name": "root", "private": true, "version": "1.0.0"}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "app and package")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
+    assert args[1:4] == ["index", "packages/app", "packages/lib"]
+
+
+def test_inline_jsonc_umbrella_is_expanded(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "tsconfig.json").write_text(
+        """{
+  "files": [], // solution-style
+  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
+  "references": [
+    { "path": "packages/app" },
+    { "path": "packages/lib" },
+  ],
+}
+"""
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "jsonc root")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
+    assert args[1:4] == ["index", "packages/app", "packages/lib"]
+
+
+def test_explicit_tsconfig_file_is_passed_to_the_indexer(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app/tsconfig.build.json"}]}
+        ),
+        "packages/app/tsconfig.build.json": json.dumps(
+            {"include": ["src/index.ts"], "compilerOptions": {"strict": True}}
+        ),
+        "packages/app/src/index.ts": "export const a = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
+    assert "packages/app/tsconfig.build.json" in args
+    assert "packages/app/tsconfig.scip.json" not in args
+    assert not (repo / "packages/app/tsconfig.scip.json").exists()
+
+
+def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "outside.ts").write_text("export const o = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "outside")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "outside.ts").write_text("export const o = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mixed")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
+    assert args[1:4] == ["index", "packages/app", "packages/lib"]

@@ -5,9 +5,9 @@ An umbrella (solution-style) root tsconfig — one that only references other
 projects, typically with `"files": []` — cannot be indexed as a single
 workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
-directories, and on a delta pass keeps only the members that contain a
-changed path. A change to a shared config or lockfile falls back to the
-full member set.
+directories or explicit tsconfig files, and on a delta pass keeps only the
+members that contain a changed path. A change to a shared config or lockfile,
+or a TypeScript path that no member owns, falls back to the full member set.
 """
 
 from __future__ import annotations
@@ -36,9 +36,48 @@ ROOT_SHARED_NAMES = {
     "rush.json",
 }
 
-_COMMENT_LINE = re.compile(r"^\s*//.*$", re.MULTILINE)
-_COMMENT_BLOCK = re.compile(r"/\*.*?\*/", re.DOTALL)
 _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
+def strip_jsonc(text: str) -> str:
+    """Remove // and /* */ comments without treating text inside strings as comments."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    escape = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in "\n\r":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i = min(i + 2, n)
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def load_tsconfig(path: Path) -> dict:
@@ -46,8 +85,7 @@ def load_tsconfig(path: Path) -> dict:
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        stripped = _COMMENT_BLOCK.sub("", _COMMENT_LINE.sub("", text))
-        stripped = _TRAILING_COMMA.sub(r"\1", stripped)
+        stripped = _TRAILING_COMMA.sub(r"\1", strip_jsonc(text))
         data = json.loads(stripped)
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a JSON object")
@@ -88,8 +126,8 @@ def _project_dir_for_reference(base: Path, rel: str) -> Path | None:
 
 
 def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> list[str]:
-    """Member project directories of an umbrella root, or an empty list if
-    the root tsconfig is a regular project."""
+    """Member project directories or explicit tsconfig paths of an umbrella
+    root, or an empty list if the root tsconfig is a regular project."""
     checkout = checkout.resolve()
     root = tsconfig or (checkout / "tsconfig.json")
     if not root.is_file():
@@ -115,12 +153,15 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
         rel = _reference_path(entry)
         if not rel:
             continue
-        project_dir = _project_dir_for_reference(base, rel)
-        if project_dir is None:
-            continue
-        member_tsconfig = project_dir / "tsconfig.json"
-        if rel.endswith(".json") and (base / rel).is_file():
-            member_tsconfig = (base / rel).resolve()
+        explicit = (base / rel).resolve() if rel.endswith(".json") else None
+        if explicit is not None and explicit.is_file():
+            member_tsconfig = explicit
+            project_dir = explicit.parent
+        else:
+            project_dir = _project_dir_for_reference(base, rel)
+            if project_dir is None:
+                continue
+            member_tsconfig = project_dir / "tsconfig.json"
         if member_tsconfig.is_file():
             try:
                 member = load_tsconfig(member_tsconfig)
@@ -130,7 +171,10 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
                 out.extend(_expand_references(checkout, member_tsconfig, member, seen))
                 continue
         try:
-            rel_proj = str(project_dir.relative_to(checkout))
+            if explicit is not None and explicit.is_file():
+                rel_proj = str(explicit.relative_to(checkout))
+            else:
+                rel_proj = str(project_dir.relative_to(checkout))
         except ValueError:
             continue
         if rel_proj in (".", ""):
@@ -144,8 +188,17 @@ def posix_path(path: str) -> str:
     return path.replace("\\", "/").lstrip("./")
 
 
+def project_scope(project: str) -> str:
+    """Directory a discovered target owns: the file's parent for an explicit tsconfig."""
+    path = posix_path(project).rstrip("/")
+    if path.endswith(".json"):
+        parent = str(Path(path).parent)
+        return "" if parent in (".", "") else posix_path(parent)
+    return path
+
+
 def project_owns(project: str, relpath: str) -> bool:
-    proj = posix_path(project).rstrip("/")
+    proj = project_scope(project)
     path = posix_path(relpath)
     if not proj:
         return False
@@ -171,7 +224,7 @@ def is_shared_change(relpath: str) -> bool:
 
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, or
-    TypeScript changes that sit outside every named project, keep the full set."""
+    any TypeScript path that no named project owns, keep the full set."""
     if not projects:
         return []
     if any(is_shared_change(path) for path in changed_paths):
@@ -181,7 +234,12 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
         for project in projects
         if any(project_owns(project, path) for path in changed_paths)
     ]
-    if not selected and any(is_typescript_path(path) for path in changed_paths):
+    unowned_ts = [
+        path
+        for path in changed_paths
+        if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
+    ]
+    if unowned_ts:
         return list(projects)
     return selected
 

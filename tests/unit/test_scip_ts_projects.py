@@ -103,3 +103,46 @@ def test_shared_config_or_lockfile_keeps_the_full_set() -> None:
 def test_non_typescript_changes_do_not_force_a_full_set() -> None:
     projects = ["packages/app", "packages/lib"]
     assert select_projects_for_delta(projects, ["README.md"]) == []
+
+
+def test_load_tsconfig_accepts_inline_comments_and_paths_globs(tmp_path: Path) -> None:
+    path = tmp_path / "tsconfig.json"
+    path.write_text(
+        """{
+  "files": [], // umbrella root
+  "compilerOptions": {
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "references": [
+    { "path": "packages/app" }, /* app */
+  ],
+}
+"""
+    )
+    data = load_tsconfig(path)
+    assert data["files"] == []
+    assert data["compilerOptions"]["paths"]["@/*"] == ["./src/*"]
+    assert data["references"][0]["path"] == "packages/app"
+
+
+def test_discover_preserves_explicit_tsconfig_file_references(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "packages/app/tsconfig.build.json"}]}),
+    )
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.build.json",
+        json.dumps({"include": ["src/index.ts"], "compilerOptions": {"strict": True}}),
+    )
+    assert discover_umbrella_projects(tmp_path) == ["packages/app/tsconfig.build.json"]
+
+
+def test_delta_falls_back_when_any_typescript_path_is_unowned() -> None:
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == projects
+    assert select_projects_for_delta(
+        ["packages/app/tsconfig.build.json", "packages/lib"],
+        ["packages/app/src/a.ts"],
+    ) == ["packages/app/tsconfig.build.json"]

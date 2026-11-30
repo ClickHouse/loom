@@ -110,6 +110,11 @@ index_workspace() {
   fi
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
+    # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
+    if [[ -f "$proj" ]]; then
+      targets+=("$proj")
+      continue
+    fi
     [[ -d "$proj" ]] || {
       echo ">> project $proj is not in the tree — skipped" >&2
       continue
@@ -143,9 +148,13 @@ if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
   if [[ ${#PROJECTS[@]} -gt 0 ]]; then
+    # The convert window is TypeScript-only; the project filter also needs
+    # shared configs and lockfiles so a mixed window falls back to every member.
+    mkdir -p "$WORK/project-window"
+    window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
     filter_args=()
-    [[ -s "$WORK/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/changed.txt")
-    [[ -s "$WORK/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/deleted.txt")
+    [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
+    [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
     if [[ -n "$filtered" ]]; then
       read -r -a PROJECTS <<<"$filtered"
