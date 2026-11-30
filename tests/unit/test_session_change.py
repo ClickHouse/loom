@@ -117,14 +117,30 @@ def test_a_fact_that_names_the_changed_file_as_the_edit_tool_was_given_it_is_mar
     assert tags("`Index.rename_back` in src/schema/operations.py is a no-op.", (edited,))
     assert tags(f"The no-op is in {edited}.", (edited,))
     assert tags(f"See {edited}:120.", (edited,))
-    # A file of the same name in another folder is another file: a changed file at the
-    # checkout's root, which a command wrote, does not make a path further down a change.
-    root_level = fix_record.session_changes([], [fix_record.Change("operations.py", at)])
-    assert root_level == ("operations.py",)
+    # A file of the same name in another folder is another file. A command wrote
+    # operations.py at the checkout's root, and the edited file is as it was at the end:
+    # the root-level file stays relative, and the path further down names no change.
+    reader = fix_record.Change("src/reader.py", at)
+    elsewhere = [*steps, _edit("/work/repo/src/reader.py")]
+    root_level = fix_record.session_changes(
+        elsewhere, [fix_record.Change("operations.py", at), reader]
+    )
+    assert root_level == ("operations.py", "/work/repo/src/reader.py")
     assert tags(rooted, root_level) == []
-    # Of two edited files that end alike, the one the client's path names is the shorter.
-    both = [_edit("/work/repo/vendor/src/schema/operations.py"), *steps]
-    assert fix_record.session_changes(both, listed) == (edited,)
+    assert tags("`rename_back` in operations.py is a no-op.", root_level) == [session_change.TAG]
+    # Both changed, one by a command and one by the edit tool: each is listed as itself.
+    both = fix_record.session_changes(steps, [fix_record.Change("operations.py", at), *listed])
+    assert both == ("operations.py", edited)
+    assert tags(rooted, both) == [session_change.TAG]
+    assert tags("`rename_back` in /work/repo/operations.py is a no-op.", both) == []
+    # Of two edited files that end alike, the one under the checkout is the client's.
+    vendored = [_edit("/work/repo/vendor/src/schema/operations.py"), *steps]
+    assert fix_record.session_changes(vendored, listed) == (edited,)
+    # No edit call names a listed file where it is: the server does not know where the
+    # checkout is, and the file a command wrote is not read as an edited one of its name.
+    assert fix_record.session_changes([], listed) == ("src/schema/operations.py",)
+    command = [fix_record.Change("operations.py", at)]
+    assert fix_record.session_changes(elsewhere, command) == ("operations.py",)
     # A changed file no edit call names is compared by its relative path alone.
     assert tags(rooted, ("src/schema/operations.py",)) == []
     assert tags(rooted, ("/work/repo/src/schema/models.py",)) == []

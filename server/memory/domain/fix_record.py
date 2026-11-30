@@ -378,12 +378,18 @@ def session_activity(
     return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
 
 
-def _as_edited(path: str, edits: Sequence[str]) -> str:
-    """`path`, relative to the checkout, as the session's edit tool was given it: the
-    shortest of the `edits` that end with it (a longer one is another file of the same
-    name, further down); `path` itself when no edit call names it."""
-    named = [e for e in edits if e.replace("\\", "/").endswith("/" + path)]
-    return min(named, key=len, default=path)
+def _checkout(listed: Sequence[str], edits: Sequence[str]) -> str | None:
+    """The folder the client's `listed` paths are relative to, read from the paths the
+    session's edit tool was given (`edits`): the shortest folder that holds every edit
+    and puts a listed file at a path an edit call names. A file of the same name further
+    down gives a longer folder, so the shortest is the checkout's whenever a call names
+    a listed file where it is. None when no folder does both: the server then does not
+    know the place. The one session it reads wrongly: every edit call lies under one
+    folder of the checkout and names no listed file, while a command wrote a file of an
+    edited file's name above that folder."""
+    found = [e[: -len(path) - 1] for e in edits for path in listed if e.endswith("/" + path)]
+    holds_all = [root for root in found if all(e.startswith(root + "/") for e in edits)]
+    return min(holds_all, key=len, default=None)
 
 
 def session_changes(
@@ -392,12 +398,18 @@ def session_changes(
     """The files that are no test which a session changed, whether or not a test run
     passed after them: the ones its client found `changed` in the checkout, else the
     paths its edit tool's calls name in `steps` (`_edits`, as the tool was given them).
-    A file the client found changed is listed as the edit tool was given it when a call
-    names it: the client's path is relative to a checkout whose place the server does
-    not know, and the tool's is from the root of the file system, as a fact may give it."""
+    A file the client found changed is listed from the root of the file system, as a
+    fact may give it, when an edit call names exactly that path under the checkout
+    (`_checkout`); one that a command wrote stays relative, also when a call names a
+    file of the same name in another folder."""
     ran = max((i for i, step in enumerate(steps) if _test_run(step)), default=-1)
-    edits = list(_edits(steps, ran)[0])
-    paths = edits if changed is None else [_as_edited(c.path, edits) for c in changed]
+    paths = list(_edits(steps, ran)[0])
+    if changed is not None:
+        edits = [e.replace("\\", "/") for e in paths]
+        listed = [c.path for c in changed]
+        root = _checkout(listed, edits)
+        named = set(edits) if root is not None else set()
+        paths = [under if (under := f"{root}/{path}") in named else path for path in listed]
     return tuple(p for p in dict.fromkeys(paths) if not is_test_path(p))
 
 
