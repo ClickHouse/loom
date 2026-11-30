@@ -100,8 +100,8 @@ export function codeLookup(prompt, token) {
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
-export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
+export function lookupBody(repo, lookup, { topK = 3, token, pick = false } = {}) {
+  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token, pick });
   const name = String(lookup.name || "");
   if (
     !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
@@ -141,14 +141,26 @@ const WRAPPED_OPEN_RE = /<(question|task|issue|request|query|problem)>/gi;
 const INSTRUCTION_RE =
   /\b(do not|don't|never)\s+(edit|modify|change|write|run|build)\b|\b(end|finish|format)\s+your\s+(reply|answer|response)\b|\breply\s+with\b|\bJSON\s+list\b|\bfor example\s+\[/i;
 
-/** The text to search the index with: the request inside a wrapper block when
- *  there is one, without the sentences that only instruct the agent (how to
- *  work, how to format the answer) — their words match CI scripts and tests,
- *  not the code the request is about. */
+// A prompt that opens as a card of `label: value` lines, up to the value of its request
+// field: an optional lead-in line that has no label and ends in a file path and a colon,
+// one to twelve fields whose value is one word, as many as can be, a request label, and
+// a YAML block marker when one follows the label. The file path is the line's last word; one
+// that opens with `//` or has a colon before its first slash (`https:`, `user@host:`, not `C:`) is none.
+const CARD_REQUEST_RE =
+  /^(?:(?![ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t])(?:[^\n]*[ \t])?(?!\/\/|[^ \t\n\/]{2,}:)[^ \t\n]*\/[\w.-]*\.[A-Za-z]\w*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?:[|>][-+1-9]{0,2}[ \t\r]*\n\s*)?(?=\S)/i;
+
+/** The text to search the index with: the request inside a wrapper block, or
+ *  the value of the request field of a card of labelled lines, when there is
+ *  one, without the sentences that only instruct the agent (how to work, how
+ *  to format the answer) — their words match CI scripts and tests, not the
+ *  code the request is about. A card's lead-in and other fields are not
+ *  searched either: a file name there stops the index ranking definitions
+ *  ahead of a file's other chunks, a word like `manual` reads as asking for
+ *  documentation, and an id or a commit hash takes a search term. */
 export function searchQuery(prompt) {
   const p = String(prompt || "");
-  const wrapped = wrappedBlock(p);
-  const body = wrapped !== null && wrapped.length >= MIN_PROMPT_CHARS ? wrapped : p;
+  const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
+  const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
   const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
   const q = kept.join(" ").replace(/\s+/g, " ").trim();
   return q.length >= MIN_PROMPT_CHARS ? q : p.trim();
@@ -171,10 +183,26 @@ function wrappedBlock(p) {
   return null;
 }
 
+// A value that is one quoted scalar: the quote that opens it closes it at the end, and
+// inside it a double quote is escaped and a single quote is doubled.
+const QUOTED_VALUE_RE = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')$/s;
+
+/** The trimmed value of the request field of a prompt that opens as a card of
+ *  labelled lines, to the end of the prompt and without the quotes around it,
+ *  or null. */
+function cardRequest(p) {
+  const head = p.trimStart();
+  const open = CARD_REQUEST_RE.exec(head);
+  if (!open) return null;
+  const value = head.slice(open[0].length).trim();
+  return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
+}
+
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. */
-export function searchBody(repo, prompt, { topK = 3, token } = {}) {
-  return {
+ *  keeps it in loom.code_search_trace. With the install's pick option (`pick`)
+ *  a query that reads as a bug report asks for the listwise pick. */
+export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
+  const body = {
     org: repo.org,
     namespace: repo.namespace,
     query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
@@ -186,6 +214,63 @@ export function searchBody(repo, prompt, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (pick && issueShaped(body.query)) body.rerank = PICK;
+  return body;
+}
+
+// The listwise pick: the server's pick model chooses the pointers among its ranked
+// results and says how sure it is (`pick_confidence`).
+export const PICK = "builtin:pick";
+// The most pointers a picked answer sends: the gate's precision was measured on three.
+export const PICK_CAP = 3;
+// The server's reading of a bug report, the only query it runs the pick for: twelve
+// words or more, or a word that starts like one of these
+// (tests/fixtures/search-intent.json holds both sides to one rule).
+export const ISSUE_MIN_WORDS = 12;
+export const ISSUE_WORD_PREFIXES = [
+  "error",
+  "exception",
+  "stack",
+  "trace",
+  "backtrace",
+  "segfault",
+  "sigsegv",
+  "crash",
+  "abort",
+  "assert",
+  "fail",
+  "bug",
+  "wrong",
+  "incorrect",
+  "unexpected",
+  "regression",
+  "hang",
+  "leak",
+  "timeout",
+  "corrupt",
+  "logical_error",
+  "cannot",
+  "panic",
+  "broken",
+];
+
+/** Whether the server reads `query` as a bug report. */
+export function issueShaped(query) {
+  const q = String(query || "").trim();
+  if (!q.includes(" ")) return false;
+  if (q.split(/\s+/).length >= ISSUE_MIN_WORDS) return true;
+  return (q.toLowerCase().match(/[a-z_]+/g) || []).some((word) =>
+    ISSUE_WORD_PREFIXES.some((prefix) => word.startsWith(prefix)),
+  );
+}
+
+/** Whether an answer the pick was asked for may be sent: only when the model
+ *  said it is confident its first pick is a definition the fix changes. A
+ *  server that made no pick (no pick model, a failed call, an older release)
+ *  and a `medium` or `low` answer send none. An answer the pick was not asked
+ *  for is not held to it. */
+export function pickHolds(body, res) {
+  return body?.rerank !== PICK || res?.pick_confidence === "high";
 }
 
 /** Gate on the index's own verdict, not on the caller's optimism: the answer

@@ -239,6 +239,81 @@ async def statuses_by_ids(
     ]
 
 
+# The rows a memory was derived from: the `derived_from` links under its key that name
+# it. A tombstoned link counts too: a source an erasure removed is a source not known.
+# Read-your-writes, as the history below: the row may have been written a moment ago.
+_DERIVED_LINKS_SQL = """
+        SELECT toString(evidence_id) AS source_id
+        FROM loom.memory_belief_sources
+        WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+        GROUP BY evidence_id
+        HAVING argMax(memory_id, created_at) = {mid:UUID}
+           AND argMax(support_type, created_at) = 'derived_from'
+        ORDER BY evidence_id
+        LIMIT {limit:UInt32}
+        SETTINGS select_sequential_consistency = 1
+        """
+
+# Every class each id's versions held, from the history: a merged-away source is
+# tombstoned, and a row rewritten as `derived` held another class before. `AS id`, not
+# `AS memory_id`: a same-name alias shadows the column the filter reads.
+_VERSION_CLASSES_SQL = """
+        SELECT toString(memory_id) AS id,
+               argMax(memory_key, version) AS key,
+               source_class
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}
+        GROUP BY memory_id, source_class
+        ORDER BY id, source_class
+        LIMIT {cap:UInt32}
+        SETTINGS select_sequential_consistency = 1
+        """
+# The classes one id's versions can hold: more than the six there are.
+_CLASSES_PER_ID = 8  # not a setting: the bound of the statement above
+
+
+async def derived_sources(
+    org: str,
+    namespace: str,
+    memory_id: str,
+    memory_key: str,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """What a `derived` row was derived from, as [{memory_id, memory_key, source_class}]:
+    one entry per class each of its `derived_from` rows ever held, and per class its own
+    versions held (under its own id). A linked row the history does not hold comes with
+    an empty class; the derived row itself comes with the classes the history shows,
+    none while its first version is not there yet. At most `limit` linked rows are
+    read."""
+    ch = ch or _default_client()
+    scope: dict[str, Any] = {"org": org, "ns": namespace}
+    links = await ch.query_all(
+        _DERIVED_LINKS_SQL, params=scope | {"key": memory_key, "mid": memory_id, "limit": limit}
+    )
+    ids = [memory_id, *(str(r["source_id"]) for r in links)]
+    rows = await ch.query_all(
+        _VERSION_CLASSES_SQL, params=scope | {"ids": ids, "cap": len(ids) * _CLASSES_PER_ID}
+    )
+    out = [
+        {
+            "memory_id": str(r["id"]),
+            "memory_key": str(r["key"]),
+            "source_class": str(r["source_class"] or ""),
+        }
+        for r in rows
+    ]
+    held = {r["memory_id"] for r in out}
+    out += [
+        {"memory_id": mid, "memory_key": "", "source_class": ""}
+        for mid in ids
+        if mid != memory_id and mid not in held
+    ]
+    return out
+
+
 async def namespaces_of_id(
     org: str, memory_id: str, *, strong: bool, ch: _CHClient | None = None
 ) -> list[str]:

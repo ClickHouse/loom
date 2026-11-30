@@ -84,7 +84,7 @@ Retrieve task context by passing the task as `query`.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The user the pack reads for; "-" reads every user in the memories, profile, procedures and runs sections, and the rows filed under no user in the stack and working-memory sections. |
-| `session_id` | `str` | `'-'` | The session the pack reads for; "-" reads every session in the memories section, and the rows filed under no session in the stack and working-memory sections. |
+| `session_id` | `str` | `'-'` | The session that reads: its rows fill the stack and working-memory sections ("-": the rows under no session), and bound the memories, decisions and procedures sections only when `read_scope` is "own_session". |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |
@@ -103,6 +103,7 @@ Retrieve task context by passing the task as `query`.
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
 | `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
+| `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -122,5 +123,7 @@ Retrieve task context by passing the task as `query`.
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |
 | `procedure_keys` | `list[str]` | Procedures the pack put in front of the agent: the "shown" side of the ledger a utility needs. |
 | `procedure_keys_withheld` | `list[str]` | Procedures the pack matched and deliberately withheld: the "not shown" side of the same ledger. |
+| `partial` | `bool` | True when `deadline_ms` stopped a section: the pack holds the sections that finished by then. |
+| `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
 
 <!-- prettier-ignore-end -->

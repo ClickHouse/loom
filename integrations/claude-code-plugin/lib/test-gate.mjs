@@ -1,15 +1,24 @@
 // Helpers for the loom-test-gate hook (unit-tested).
 //
-// The gate names the tests a change obliges, from `code.test_gate`. By
-// default it names them when the file is edited: the tool call that changed
+// The gate names the tests a change obliges, from `code.test_gate`. It names
+// them when the file is edited: the tool call that changed
 // a file carries one line with the command of the tests the index links to
 // it, or of the file itself when it is a test, or with the changed functions
 // the index links no test to when it has no test to name; once per file per
 // session (`adviceFiles`, `adviceLines`).
 //
-// At Stop it holds a session that ran no test since its last code change.
-// When the agent is about to stop with uncommitted changes in a
-// loom-indexed repo, it asks
+// A command is named only for a runner the checkout proves it uses: the
+// index derives `pytest <path>` from a test file's name alone, and a
+// repository with its own runner fails that command at set-up. Where the
+// checkout configures no pytest the test files are named without a command
+// (`provenRuns`).
+//
+// At Stop it holds nothing unless the install opts in (`gateMode` in
+// lib/loom-client.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
+// held stop costs the session at least one more model request, so it is the
+// person's choice. Opted in, it holds a session that ran no test since its
+// last code change. When the agent is about to stop with uncommitted changes
+// in a loom-indexed repo, it asks
 // `code.test_gate` what the change obliges: the tests to run
 // (evidence-ordered, with a run command when derivable) and the touched
 // definitions a coverage run measured unexecuted. If either list is non-empty
@@ -20,10 +29,9 @@
 // show that no test runs it. The second stop on the
 // same change passes: the agent has seen the obligation and either ran the
 // tests or chose not to, and a gate that nags is a gate that gets disabled.
-// A block costs the session one more model request, so by default any test
-// run since the last write to a changed code file lets the stop pass before
-// anything is asked (`testedSince`, `lastCodeChange`): which tests it ran
-// and how they went is the agent's to
+// Any test run since the last write to a changed code file lets the stop pass
+// before anything is asked (`testedSince`, `lastCodeChange`): which tests it
+// ran and how they went is the agent's to
 // judge, and a hook that reads shell text to decide it blocks sessions that
 // ran them. With LOOM_TEST_GATE=block nothing is named at edit time and the
 // stop passes only when the transcript shows the named tests ran on the tree
@@ -43,7 +51,6 @@ import {
   contentText,
   DIFF_ARGS,
   diffHeaders,
-  envSwitch,
   extractFiles,
   git,
   gitToplevel,
@@ -56,21 +63,6 @@ import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 import { parseLines, readRange } from "./transcript.mjs";
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "str_replace_editor", "apply_patch"]);
-
-/** What the gate does, from LOOM_TEST_GATE: "advise" names an edited file's
- *  tests on the tool call that edited it and holds the stop of a session that
- *  ran no test since its last code change (unset, or any on-word); "block" names
- *  nothing and holds the stop until the named tests ran; "off" does neither. */
-export function gateMode(env = process.env) {
-  if (
-    String(env.LOOM_TEST_GATE ?? "")
-      .trim()
-      .toLowerCase() === "block"
-  ) {
-    return "block";
-  }
-  return envSwitch("LOOM_TEST_GATE", true, env) ? "advise" : "off";
-}
 
 /** The hops `code.test_gate` follows: LOOM_TEST_GATE_DEPTH, 1 to 3. */
 export function gateDepth(env = process.env) {
@@ -165,6 +157,54 @@ export function renderGate(gate, { maxRuns = 4, maxNames = 4, python, testExists
 }
 
 const isPytest = (run) => /^pytest(\s|$)/.test(String(run || ""));
+
+// The files that show a checkout runs pytest: the ones it reads its settings
+// from, with the section it reads in each (its own files need none), and a
+// `conftest.py`, which only pytest loads: a repository that runs pytest on its
+// defaults has no settings file.
+const PYTEST_CONFIG = [
+  ["pytest.ini", null],
+  [".pytest.ini", null],
+  ["pytest.toml", null],
+  [".pytest.toml", null],
+  ["conftest.py", null],
+  ["pyproject.toml", /^\s*\[tool\.pytest(?:\.ini_options)?\]/m],
+  ["tox.ini", /^\s*\[pytest\]/m],
+  ["setup.cfg", /^\s*\[tool:pytest\]/m],
+];
+
+/** Whether the checkout at `root` configures pytest for `testPath`: one of
+ *  pytest's settings files, with its section, or a `conftest.py`, in the
+ *  test's folder or one above it up to the root, which is where pytest looks
+ *  for them. */
+export function configuresPytest(root, testPath) {
+  const top = path.resolve(root);
+  let dir = path.dirname(path.resolve(top, String(testPath || "")));
+  if (!pathUnder(top, dir) && dir !== top) return false;
+  for (;;) {
+    const found = PYTEST_CONFIG.some(([name, section]) => {
+      const file = path.join(dir, name);
+      if (!isFile(file)) return false;
+      if (!section) return true;
+      try {
+        return section.test(fs.readFileSync(file, "utf8"));
+      } catch {
+        return false;
+      }
+    });
+    if (found) return true;
+    if (dir === top || dir === path.dirname(dir)) return false;
+    dir = path.dirname(dir);
+  }
+}
+
+/** `tests` with no command for a runner the checkout at `root` does not
+ *  prove it uses: the index derives `pytest <path>` from a test file's name,
+ *  and a repository that runs its tests another way fails that command at
+ *  set-up. Such a test is named by its path alone. */
+export function provenRuns(tests, root) {
+  return (tests || []).map((t) => (isPytest(t?.run) && !configuresPytest(root, t.test_path) ? { ...t, run: "" } : t));
+}
 
 /** The definitions of a gate's `unlinked`, by short name: the first
  *  `maxNames` as `list`, with a count of the rest, and how many there are in
@@ -575,7 +615,11 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
   const printed = [];
   for (const [i, [rel]] of asked.entries()) {
     const tests = adviceTests(rel, gates[i], testExists);
-    const fresh = tests.filter((t) => !named[t.test_path] && !(t.run && runsHere(command, String(t.run))));
+    // A changed test file with no proven command has nothing to name but itself.
+    const fresh = provenRuns(
+      tests.filter((t) => !named[t.test_path] && !(t.run && runsHere(command, String(t.run)))),
+      root,
+    ).filter((t) => t.run || String(t.test_path) !== rel);
     if (python === undefined && fresh.some((t) => isPytest(t.run))) python = checkoutPython(root);
     // Definitions are named only for a file with no test to run in this checkout.
     const unlinked = tests.length ? "" : unlinkedNames(gates[i]).list;
@@ -672,9 +716,34 @@ const RUNNER = new RegExp(
     String.raw`|gradlew?\s${SPAN}[a-z]Test(?![A-Za-z])(?<!${LEFT_OUT}))`,
 );
 
-/** True when `command` starts a test runner (`RUNNER`), read as the shell
- *  reads it: a backslash at a line's end joins the next line to it. */
-const startsRunner = (command) => RUNNER.test(command.replace(/\\\n/g, ""));
+// A repository's own runner, started and not read: a script named `runtests`,
+// `run_tests` or `run-tests`, or `bin/test`, as the command's first word or
+// handed to an interpreter after at most eight flags (`python
+// tests/runtests.py app.tests`, `python -W ignore tests/runtests.py`,
+// `./runtests.py; echo done`, `bin/test pkg/core`), and a package's own test
+// function called inside the quotes of an inline script (`python -c "import
+// pkg; pkg.test('pkg/core')"`). The interpreter may be named by its path
+// (`.venv/bin/python tests/runtests.py`), as a runner of `RUNNER` may. `head
+// tests/runtests.py` starts nothing, `/usr/bin/test -f setup.py` and
+// `/bin/test` are the shell's file test, and `x.test(` in a command after the
+// inline script is not in it. Only spaces and tabs are read between a
+// separator and the script, the script's path 256 characters deep and the
+// inline script 600, so a long command, one of blank lines too, costs time in
+// proportion to its length.
+const STARTED = String.raw`(?:(?:^|[;&|(])[ \t]*|(?<![\w.-])(?:python[\d.]*|sh|bash)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?){0,8})`;
+const ENDS = String.raw`(?=[\s;|&)]|$)`;
+const OWN_RUNNER = new RegExp(
+  String.raw`${STARTED}(?!\/(?:usr\/)?bin\/test${ENDS})(?:[\w./-]{0,256}\/)?(?:run[_-]?tests(?:\.\w+)?|bin\/test)${ENDS}` +
+    String.raw`|(?<![\w.-])python[\d.]*\s+-c\s+(["'])(?:(?!\1)[\s\S]){0,600}?(?<![\w.])[A-Za-z_]\w*\.test\(`,
+  "m",
+);
+
+/** True when `command` starts a test runner (`RUNNER`, `OWN_RUNNER`), read as
+ *  the shell reads it: a backslash at a line's end joins the next line to it. */
+const startsRunner = (command) => {
+  const text = command.replace(/\\\n/g, "");
+  return RUNNER.test(text) || OWN_RUNNER.test(text);
+};
 
 /** True for the name of a Codex rollout's shell tool, under any of the names
  *  `normalizeToolName` folds onto Bash. */

@@ -1803,7 +1803,7 @@ export interface CodeSearchInput {
   annotate?: boolean;
   /** Source response mode: auto includes source, none returns pointers. Omit to use the deployment default. */
   bodies?: "auto" | "none" | null;
-  kind_prior?: "off" | "default" | "flat" | "structural" | null;
+  kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
   embedding_model?: string;
   fresh?: boolean;
@@ -1837,6 +1837,7 @@ export interface CodeSearchOutput {
   abstain_reason?: string;
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
+  pick_confidence?: "" | "high" | "medium" | "low";
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;
@@ -1960,6 +1961,7 @@ export interface CodeTestGateOutput {
   touched_symbols?: Array<Record<string, unknown>>;
   obligations?: boolean;
   tests_total?: number;
+  tests_unnamed?: number;
   untested_total?: number;
   unlinked_total?: number;
   tests_capped?: boolean;
@@ -2232,6 +2234,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   total?: number | null;
+  proposals?: number | null;
   keys?: string[] | null;
 }
 
@@ -2423,6 +2426,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor">;
   include_decisions?: boolean;
+  deadline_ms?: number;
 }
 
 export interface ContextBlock {
@@ -2462,6 +2466,8 @@ export interface ContextPackOutput {
   stable_hash?: string;
   procedure_keys?: string[];
   procedure_keys_withheld?: string[];
+  partial?: boolean;
+  partial_reason?: string;
 }
 
 export interface ConversationAppendInput {
@@ -4634,6 +4640,7 @@ export interface KnowledgeSourceListOutput {
   sources?: KnowledgeSourceEntry[];
   enabled?: boolean;
   accepts_sources?: boolean;
+  self_service?: boolean;
 }
 
 export interface KnowledgeSourceParseLinksInput {
@@ -6876,6 +6883,7 @@ export interface MemoryProposalsInput {
   tags?: string[];
   only?: "" | "ready";
   limit?: number;
+  count_only?: boolean;
 }
 
 export interface MemoryProposal {

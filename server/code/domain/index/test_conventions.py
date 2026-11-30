@@ -253,6 +253,12 @@ def mirror_test_paths(
     name, since a file with the bare name under a test directory is support code more
     often than the module's tests. Within one, the file that shares more directories with
     the module comes first, then by path."""
+    return [tp for _, _, tp in _mirror_ranked(src_path, test_paths)][:limit]
+
+
+def _mirror_ranked(src_path: str, test_paths: Iterable[str]) -> list[tuple[int, int, str]]:
+    """(index of its rule in `_MIRROR_RULES`, minus the directories it shares with the
+    module, path) of each file among `test_paths` named after `src_path`, the best first."""
     src_dirs = set(_segments(src_path.strip().lstrip("./"))[:-1])
     ranked: list[tuple[int, int, str]] = []
     for tp in dict.fromkeys(test_paths):
@@ -260,7 +266,23 @@ def mirror_test_paths(
         if rule:
             shared = len(src_dirs & set(_segments(tp)[:-1]))
             ranked.append((_MIRROR_RULES.index(rule), -shared, tp))
-    return [tp for _, _, tp in sorted(ranked)][:limit]
+    return sorted(ranked)
+
+
+def named_test_path(src_path: str, test_paths: Iterable[str]) -> str:
+    """The one file among `test_paths` whose name carries the name of the Python module
+    file `src_path` (`mirror_rule` `file`: `test_app.py` for `app.py`), '' when there is
+    none. Of several, the one that shares more directories with the module than every
+    other; a tie names none, since `tests/a/test_base.py` and `tests/b/test_base.py` say
+    nothing of which one tests `pkg/models/base.py`. A package's `__init__.py` has none:
+    `test_fields.py` is named after a `fields.py` more often than after `fields/`."""
+    if _segments(src_path)[-1:] == ["__init__.py"]:
+        return ""
+    file_rule = _MIRROR_RULES.index(MIRROR_FILE)
+    by_name = [r for r in _mirror_ranked(src_path, test_paths) if r[0] == file_rule]
+    if not by_name or (len(by_name) > 1 and by_name[1][1] == by_name[0][1]):
+        return ""
+    return by_name[0][2]
 
 
 __all__ = [
@@ -273,6 +295,7 @@ __all__ = [
     "mirror_rule",
     "mirror_stem",
     "mirror_test_paths",
+    "named_test_path",
     "sibling_test_paths",
     "snake",
     "test_unit_names",

@@ -10,8 +10,16 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
-import { checkoutScope, entryMode, headersFor, hookToken, projectDir } from "../bin/loom-mcp-headers.mjs";
-import { cachePathFor, scopeHeader } from "../lib/repo-scope.mjs";
+import {
+  checkoutScope,
+  entryMode,
+  headersFor,
+  hookToken,
+  loadingHeader,
+  projectDir,
+} from "../bin/loom-mcp-headers.mjs";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
+import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
@@ -121,6 +129,9 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
     Authorization: "Bearer env.tok",
     "X-Loom-Code-Scope": "clickhouse/code-example-private-26-5",
   });
+  // The helper notes the scope it gave the connection, for the SessionStart hook to read.
+  const sent = { indexed: true, org: "clickhouse", namespace: "code-example-private-26-5" };
+  assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), true);
   // a stale entry is not trusted; the helper's own lookup has no server here → bearer only
   fs.writeFileSync(
     cachePathFor(repo, box.tmp),
@@ -134,6 +145,8 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_BASE_URL: "http://127.0.0.1:9" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });
+  // A connection given no scope is noted as one, over the note of the one before.
+  assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), false);
   // off switch, and outside a repository: bearer only
   fs.writeFileSync(
     cachePathFor(repo, box.tmp),
@@ -168,6 +181,31 @@ test("the helper names the project directory in its URL's fragment, not the chec
   // a URL without a fragment (the Codex entry): the checkout the helper runs in
   const codex = { LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: "http://h/mcp?toolset=coding" };
   assert.equal(run(codex, box).parsed["X-Loom-Code-Scope"], "clickhouse/code-plugin");
+});
+
+test("the plugin's entry asks for its tool schemas on demand, whatever the project's instruction file holds", () => {
+  const ON_DEMAND = { "X-Loom-Tool-Loading": "on-demand" };
+  const plugin = (dir, mode = "both") => ({
+    CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
+  });
+  const repo = gitRepo();
+  // Nothing asks for a first Loom call, so no schema is read on every request.
+  assert.deepEqual(loadingHeader(plugin(repo)), ON_DEMAND);
+  assert.deepEqual(loadingHeader(plugin(repo, "code")), ON_DEMAND);
+  // an entry on another profile, or with none (Codex's): the server's own loading
+  assert.deepEqual(loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${repo}` }), {});
+  assert.deepEqual(loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?schema_profile=compact#${repo}` }), {});
+  assert.deepEqual(loadingHeader({}), {});
+  // memory mode lists no code tool and loads none up front
+  assert.deepEqual(loadingHeader(plugin(repo, "memory")), {});
+  // The helper, run as Claude Code runs it, sends the header beside the bearer:
+  // with the block setup writes in the project's file, with none, and outside a checkout.
+  const sent = (dir) => run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off", ...plugin(dir) }).parsed;
+  const expected = { Authorization: "Bearer env.tok", ...ON_DEMAND };
+  assert.deepEqual(sent(repo), expected);
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), `# Project\n\n${instructionBlock()}\n`);
+  assert.deepEqual(sent(repo), expected);
+  for (const dir of [sandbox().cwd, "", "${CLAUDE_PROJECT_DIR}"]) assert.deepEqual(sent(dir), expected, dir);
 });
 
 test("projectDir: the fragment as it is, whatever the path holds", () => {

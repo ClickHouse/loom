@@ -1,18 +1,18 @@
 // The instruction block Loom's setup writes into a repository's instruction
 // file: CLAUDE.md for Claude Code, AGENTS.md for Codex. An agent follows what
 // its project's instruction file says and rarely acts on a tool listing or a
-// server's instructions alone, so a repository without the block is one where
-// Loom's code index is connected and not called. The block is one text, kept
-// between two markers so setup can replace or remove it and nothing else. It
-// names a code tool only: the hooks already put Loom's memory in a session.
+// server's instructions alone. The block is one text, kept between two
+// markers so setup can replace or remove it and nothing else. It names a code
+// tool only: the hooks already put Loom's memory in a session.
 //
-// Every request of every session re-reads the block: each sentence states one
-// fact the agent acts on (the call to make first, what the index does not
-// hold, that results need checking, that a failed call is no reason to stop).
+// Every request of every session re-reads the block: each line states one
+// fact the agent acts on (when a search of the index is worth a request,
+// where the index's answer to a prompt is when the prompt hook brings one,
+// that results need checking).
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { planeEnabled, pluginMode } from "./loom-client.mjs";
+import { planeEnabled, pluginMode, promptPointersAsked } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -26,26 +26,34 @@ const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- l
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
 
-// The call line says the call comes first and that it still applies when the
-// agent thinks it knows the answer: an agent that reads "for a code task,
-// call X" exempts the task whose file it already knows and greps instead. It
-// names the argument, so the call works on a tool whose schema is not loaded.
-const LINES = [
-  "- For a task that involves this repository's code, make `loom_code_search` (the task as " +
-    "`query`) your first code lookup, before any search or file read, also when you already know " +
-    "the file or symbol: it returns the matching definitions with paths and line ranges.",
-  "- The index holds committed code as of its last indexed commit: use your own tools for " +
-    "working-copy changes and files it lacks.",
-  "- What Loom returns is a starting point, not a complete or current account: check it against the files.",
-  "- If a Loom call fails or returns nothing useful, continue without it.",
+const CHECK = "- The index holds committed code: check what it returns against the files.";
+// The block has one text for each setting of the prompt's code pointers
+// (`promptPointersAsked`, the `prompt_pack` option alone). Off, which is the
+// default, nothing has searched the index for the agent: the block says when
+// a search of its own is worth a request.
+const SEARCH_LINES = [
+  "- When a task does not say where its code is, call `loom_code_search` with the task as " +
+    "`query` before searching the files: it returns the matching definitions with paths and line ranges.",
+  CHECK,
+];
+// On, the prompt hook has searched the index with the prompt before the agent
+// reads it (`lib/prompt-pack.mjs`), so the block asks for no first call: a
+// search for the same task is one more request for an answer whose pointers
+// the prompt already carries. It names the tool for a task they do not cover.
+const POINTER_LINES = [
+  "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: " +
+    "paths and line ranges to read.",
+  "- Call `loom_code_search` only when none came or none fits the task.",
+  CHECK,
 ];
 
-/** The block, markers included, with no final newline. The blank lines
- *  inside the markers are the ones a Markdown formatter adds, so formatting
- *  the file leaves the block as setup wrote it. */
-export function instructionBlock() {
-  const subject = "Loom's code index is connected here as the `loom_*` tools.";
-  return [START, "", "## Loom", "", subject, "", ...LINES, "", END].join("\n");
+/** The block, markers included, with no final newline: the text for a
+ *  session whose prompts get the index's pointers (`pointers`), else the one
+ *  that names the search. The blank lines inside the markers are the ones a
+ *  Markdown formatter adds, so formatting the file leaves the block as setup
+ *  wrote it. */
+export function instructionBlock(pointers = false) {
+  return [START, "", "## Loom", "", ...(pointers ? POINTER_LINES : SEARCH_LINES), "", END].join("\n");
 }
 
 /** `text` holding `block`: in place of the block it has, else after its last
@@ -70,14 +78,15 @@ export function withoutBlock(text) {
   return before + (before === "" || /\n\r?\n$/.test(before) ? after.replace(/^\r?\n/, "") : after);
 }
 
-/** Whether `text` holds the block: "current", "outdated" (an older plugin's
- *  wording, or an edited one) or "missing". Whitespace is not compared: a
- *  formatter that re-wraps the lines leaves the block current. */
-export function blockState(text) {
+/** Whether `text` holds the block for `pointers`: "current", "outdated" (an
+ *  older plugin's wording, the text for the other setting, or an edited one)
+ *  or "missing". Whitespace is not compared: a formatter that re-wraps the
+ *  lines leaves the block current. */
+export function blockState(text, pointers = false) {
   const found = BLOCK_RE.exec(text);
   if (!found) return "missing";
   const words = (t) => t.split(/\s+/).join(" ");
-  return words(found[0]) === words(instructionBlock()) ? "current" : "outdated";
+  return words(found[0]) === words(instructionBlock(pointers)) ? "current" : "outdated";
 }
 
 function read(file) {
@@ -130,6 +139,14 @@ export function setupMode(env = process.env, saved = "") {
   return pluginMode({ LOOM_MODE: env.CLAUDE_PLUGIN_OPTION_MODE || saved || env.LOOM_MODE });
 }
 
+/** Whether the install asks for the prompt's code pointers, as a script in
+ *  the agent's shell knows it: what the last SessionStart saved from the
+ *  options Claude Code gives hooks alone (`saved`), else the environment
+ *  (Codex, a hand-wired client). */
+export function setupPointers(env = process.env, saved = undefined) {
+  return saved ?? promptPointersAsked(env);
+}
+
 /** Why a checkout gets no block, "" when it gets one. The block names a code
  *  tool: a `memory` install leaves the code plane out, and in a checkout a
  *  lookup found unindexed the search answers nothing. `dir` is any folder of
@@ -140,20 +157,21 @@ export function noBlockReason(dir, mode) {
   return cachedUnindexed(dir) ? "no Loom code index holds this checkout" : "";
 }
 
-/** Where the repository's block stands for `client`: {file, state, client}. */
-export function instructionStatus(root, client) {
+/** Where the repository's block stands for `client` and the setting of the
+ *  prompt's code pointers: {file, state, client}. */
+export function instructionStatus(root, client, pointers = false) {
   const file = instructionFile(root, client);
-  return { file, state: blockState(read(file)), client };
+  return { file, state: blockState(read(file), pointers), client };
 }
 
-/** Write the block, or remove it: {file, action}, with action "written",
+/** Write the block for `pointers`, or remove it: {file, action}, with action "written",
  *  "updated", "unchanged", "removed" or "absent". A file left empty by the
  *  removal is deleted. Throws, with the file untouched, when it holds a
  *  marker outside a whole block (a start marker whose end was lost, or the
  *  reverse) or more than one block: where the block ends, and which one
  *  stays, is the person's to say. Throws when the file cannot be read as
  *  UTF-8 text or cannot be written. */
-export function applyInstructions(root, { client, remove = false }) {
+export function applyInstructions(root, { client, remove = false, pointers = false }) {
   const file = instructionFile(root, client);
   const text = readWhole(file);
   const blocks = new RegExp(BLOCK_RE, "g");
@@ -165,7 +183,7 @@ export function applyInstructions(root, { client, remove = false }) {
   }
   const count = (text.match(blocks) || []).length;
   if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
-  const state = blockState(text);
+  const state = blockState(text, pointers);
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
@@ -174,7 +192,7 @@ export function applyInstructions(root, { client, remove = false }) {
     return { file, action: "removed" };
   }
   if (state === "current") return { file, action: "unchanged" };
-  writeFileSync(file, withBlock(text, instructionBlock()));
+  writeFileSync(file, withBlock(text, instructionBlock(pointers)));
   return { file, action: state === "missing" ? "written" : "updated" };
 }
 
@@ -183,7 +201,7 @@ export function applyInstructions(root, { client, remove = false }) {
 export function missingBlockMessage(file, state, client) {
   const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
   return state === "outdated"
-    ? `${file} holds a Loom instruction block from an older plugin or with edits; \`${run}\` updates it`
+    ? `${file} holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;
 }
 
@@ -192,9 +210,9 @@ export function missingBlockMessage(file, state, client) {
  *  daily sweep removes), so a client that reads another file of the checkout
  *  still hears about its own; "" when the block is current. The hook writes
  *  nothing to the repository: the person runs the skill. */
-export function setupNotice(root, { client, tmp } = {}) {
+export function setupNotice(root, { client, tmp, pointers = false } = {}) {
   if (!root) return "";
-  const { file, state } = instructionStatus(root, client);
+  const { file, state } = instructionStatus(root, client, pointers);
   if (state === "current") return "";
   const marker = tmpStatePath("setup-notice", file, { tmp });
   if (readJsonFile(marker, null)) return "";

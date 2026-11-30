@@ -126,15 +126,16 @@ test("an install token written over a config that named another server is saved 
     assert.equal(first.includes(NOTICE), false, "the session that writes the token says nothing");
     const written = JSON.parse(fs.readFileSync(path.join(dir, ".loom", "config.json"), "utf8"));
     assert.deepEqual(written, { url, token: "opt.tok" });
-    // the hook saved the install URL for the status script, in this session's tmp
+    // the hook saved the install URL and the recall option for the status script, and
+    // the setting of the prompt's code pointers for the setup script, in this session's tmp
     const stateFile = () => fs.readdirSync(dir).find((f) => /^loom-install-[0-9a-f]{12}\.json$/.test(f));
     const state = () => JSON.parse(fs.readFileSync(path.join(dir, stateFile()), "utf8"));
-    assert.deepEqual(state(), { url, plugin: true, mode: "" });
+    assert.deepEqual(state(), { url, plugin: true, mode: "", pointers: false, recall: "" });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
     // a session without the option drops the saved URL, and a hand-wired one the file
     await run(dir, { LOOM_BASE_URL: url });
-    assert.deepEqual(state(), { url: "", plugin: true, mode: "" });
+    assert.deepEqual(state(), { url: "", plugin: true, mode: "", pointers: false, recall: "" });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);
   } finally {

@@ -17,7 +17,7 @@ from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import (
-    NEIGHBOR_FILL,
+    NEIGHBOR_ROWS,
     Gate,
     GateInputs,
     build_gate,
@@ -25,7 +25,6 @@ from server.code.domain.index.test_gate import (
 )
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
-from server.code.store.index.coverage import COVERAGE_ROW_PATHS
 from server.settings import settings
 
 # A Python class call ends at the class symbol: a test that builds the object runs these.
@@ -38,8 +37,6 @@ _CALL_EDGE_KINDS = ("calls", "fixture_use")
 # itself, a fixture on the way, the class of a touched constructor, the function a
 # touched nested function is defined in (a call of it need not run the nested one).
 CHAIN_ENDS = ("", "fixture", "constructor", "enclosing")
-# Coverage rows read for the executed definitions' files.
-_COVERAGE_ROWS = 2000
 # Edges read per hop of the walk.
 READ_LIMIT = 300
 # Test-map rows read for the source paths of a definition.
@@ -65,6 +62,8 @@ class Links:
     # {test_path, roots, confidence}: test files a verified run measured executing touched
     # definitions, with the highest specificity among the map rows that say so
     coverage: list[dict[str, Any]] = field(default_factory=list)
+    # test file -> the edited Python module it is named after
+    named: dict[str, str] = field(default_factory=dict)
 
 
 def _seed_roots(
@@ -225,8 +224,7 @@ async def _coverage(
             executed.setdefault(str(r["path"]), []).append((str(r["symbol_id"]), run["body"]))
     if not executed:
         return measured, [], False
-    rows = await repo.coverage_rows_for(org, ns, list(executed), limit=_COVERAGE_ROWS)
-    capped = len(executed) > COVERAGE_ROW_PATHS or len(rows) >= _COVERAGE_ROWS
+    rows, capped = await repo.coverage_rows_for(org, ns, list(executed))
     current, _ = await partition_coverage_rows(repo, org, ns, rows)
     tests: dict[str, dict[str, Any]] = {}
     for row in current:
@@ -272,16 +270,17 @@ async def link_tests(
     neighbors: int,
 ) -> Links:
     """The test links of `touched` (rows of `symbol_rows`, the definitions of the edited
-    source files): the walk, at most `neighbors` file neighbours and the measured status,
-    read together. A change that touches no definition (module-level lines) still has file
-    neighbours."""
+    source files): the walk, at most `neighbors` file neighbours, the measured status and
+    the test file named after each edited module, read together. A change that touches no
+    definition (module-level lines) still has file neighbours and named tests."""
     if not symbol_rows:
         return Links()
     roots, stands = _seed_roots(touched, symbol_rows)
-    (impacted, capped), near, (measured, coverage, cut) = await asyncio.gather(
+    (impacted, capped), near, (measured, coverage, cut), named = await asyncio.gather(
         _walk(repo, org, ns, roots, stands, depth=depth, read_limit=read_limit),
         repo.test_files_calling(org, ns, _other_definitions(symbol_rows, roots), limit=neighbors),
         _coverage(repo, org, ns, touched),
+        named_tests(repo, org, ns, _source_paths(symbol_rows)),
     )
     return Links(
         impacted=impacted,
@@ -289,6 +288,7 @@ async def link_tests(
         neighbors=[{"path": str(r["path"]), "callees": int(r["callees"])} for r in near],
         measured=measured,
         coverage=coverage,
+        named=named,
     )
 
 
@@ -332,6 +332,7 @@ def gate_of(
             impacted=links.impacted,
             test_map=test_map,
             neighbors=links.neighbors,
+            named=links.named,
             measured=links.measured,
             coverage=links.coverage,
             run_overrides_json=str(settings.code_test_gate_run_templates),
@@ -368,7 +369,7 @@ async def definition_links(
         symbol_rows or found,
         depth=depth,
         read_limit=READ_LIMIT,
-        neighbors=NEIGHBOR_FILL,
+        neighbors=NEIGHBOR_ROWS,
     )
     return found, paths, links
 
@@ -406,3 +407,18 @@ async def mirror_tests(
     named = await repo.test_paths_named(org, ns, wanted)
     found = {p: tcv.mirror_test_paths(p, named, limit=limit) for p, s in stems.items() if s}
     return {p: tests for p, tests in found.items() if tests}
+
+
+async def named_tests(repo: CodeRepo, org: str, ns: str, src_paths: list[str]) -> dict[str, str]:
+    """Test file -> the Python module among `src_paths` it is named after
+    (`named_test_path`), for the modules with one; the first module keeps a file two are
+    named for. One read of the file table for every path, none without a Python module."""
+    stems = sorted({s for p in src_paths if (s := tcv.mirror_stem(p))})
+    if not stems:
+        return {}
+    candidates = await repo.test_paths_named(org, ns, stems)
+    found: dict[str, str] = {}
+    for p in src_paths:
+        found.setdefault(tcv.named_test_path(p, candidates), p)
+    found.pop("", None)
+    return found

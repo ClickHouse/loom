@@ -13,7 +13,7 @@ import server.memory.store as memory_repo
 from server.core.datetimes import to_naive_utc
 from server.identity.app.request_scope import request_scope
 from server.memory.app.pipeline_state import WorkflowState
-from server.memory.domain import fix_record
+from server.memory.domain import fix_record, session_change
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +71,8 @@ async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
     last change: the changed files its client reports, else its edits, and the runs
     among its tool observations. None when they show no such change, when the capture
     names no session, and when the observations or a reported time cannot be read: no
-    record is written for a change nobody saw pass."""
+    record is written for a change nobody saw pass. The files the session changed are
+    left on `state.session_changes` for `settle`, with or without a passing run."""
     if str(state.session_id or "-") == "-":
         return None
     try:
@@ -80,6 +81,7 @@ async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
     except Exception as e:  # noqa: BLE001 — an unread session writes no record, and the capture goes on
         log.warning("fix record: the session's changes or observations were not read: %s", e)
         return None
+    state.session_changes = fix_record.session_changes(steps, changed)
     return fix_record.session_activity(steps, changed)
 
 
@@ -91,10 +93,17 @@ def settle(
     other session's record has its key, so no conflict policy reads the two as one
     attribute; a later capture of the same session is written like any row of a key
     its writer holds: the same bytes reinforce the stored row, and another value
-    revises it."""
-    state.extracted_facts, dropped = fix_record.settle(
+    revises it. The record, and each fact kept that the extractor tagged as untrue once
+    the session's edits are applied, is marked as holding for the code before that
+    change when its text names a file the session changed (`session_change.mark`), with the
+    commit the capture's `change:<commit>` tag names: the tag is taken off the capture's
+    tags, so that only those facts carry it."""
+    kept, dropped = fix_record.settle(
         state.extracted_facts or [], activity, repository, str(state.session_id)
     )
+    commit = session_change.commit_of(state.extra_tags)
+    state.extra_tags = [t for t in state.extra_tags if not session_change.commit_of([t])]
+    state.extracted_facts = session_change.mark(kept, state.session_changes, commit)
     if dropped:
         log.info(
             "set_from_messages: left out %d fix record(s) %s",

@@ -121,6 +121,94 @@ export function planeEnabled(plane, env = process.env) {
   return plane === "ledger" || mode === "both" || mode === plane;
 }
 
+// --- what a prompt gets -------------------------------------------------------
+// Two lookups can answer a prompt before the model reads it: the code index's
+// pointers (hooks/loom-prompt-pack.mjs) and the memory recall
+// (hooks/loom-prompt-recall.mjs). Each reads its switch here, the environment
+// above the install option, and `prompt_context` rules both out.
+
+/** Whether the plugin may add anything to a prompt: on unless
+ *  LOOM_PROMPT_CONTEXT, else the `prompt_context` option, turns it off, for a
+ *  session whose prompt already carries Loom's answer. */
+export function promptContextOn(env = process.env) {
+  return envSwitch("LOOM_PROMPT_CONTEXT", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT", true, env), env);
+}
+
+/** Whether the install asks for the code index's pointers: off unless
+ *  LOOM_PROMPT_PACK, else the `prompt_pack` option, turns it on. The
+ *  repository's instruction block follows this answer alone
+ *  (lib/agent-instructions.mjs): the block is a committed file, and
+ *  `prompt_context` off is one session's or one pipeline's choice. */
+export function promptPointersAsked(env = process.env) {
+  return envSwitch("LOOM_PROMPT_PACK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK", false, env), env);
+}
+
+/** Whether a prompt is searched in the code index for pointers: asked for
+ *  (`promptPointersAsked`), with the prompt's context on. */
+export function promptPointersOn(env = process.env) {
+  return promptPointersAsked(env) && promptContextOn(env);
+}
+
+/** The recall's setting as written: LOOM_PROMPT_RECALL, else the
+ *  `prompt_recall` option, trimmed and in lower case; "" when neither is set.
+ *  A blank variable is unset, as for `envSwitch`, and leaves the option in force. */
+function promptRecallValue(env) {
+  const word = (v) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase();
+  return word(env.LOOM_PROMPT_RECALL) || word(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
+}
+
+/** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
+ *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
+ *  value (`unknownRecallValue` names one that is no word of either kind). */
+export function promptRecallMode(env = process.env) {
+  const v = promptRecallValue(env) || "first";
+  if (!promptContextOn(env)) return "off";
+  if (v === "first") return v;
+  return ON_WORDS.has(v) ? "on" : "off";
+}
+
+/** A recall setting that names no mode, "" when it names one or nothing is
+ *  set. `prompt_recall` is free text at install: such a value turns the recall
+ *  off, and the status check prints it, so only its first characters: text
+ *  pasted into the wrong option is not shown whole. */
+export function unknownRecallValue(env = process.env) {
+  const v = promptRecallValue(env);
+  return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
+}
+
+// --- the test gate -------------------------------------------------------------
+// Read here and not in lib/test-gate.mjs: the launcher asks whether the gate
+// holds stops to leave its script unloaded at a Stop.
+
+/** What the test gate does (hooks/loom-test-gate.mjs), from LOOM_TEST_GATE,
+ *  else the `stop_test_gate` option. `advise`, when nothing is set: an edited
+ *  file's tests are named on the tool call that edited it, and no stop is
+ *  held. `stop` (the option on): they are named, and the stop of a session
+ *  that ran no test since its last code change is held once. `block`: nothing
+ *  is named at edit time, and a stop is held until the named tests ran.
+ *  `off`: neither. An on-word, or any other word, reads as nothing set. */
+export function gateMode(env = process.env) {
+  const v = String(env.LOOM_TEST_GATE ?? "")
+    .trim()
+    .toLowerCase();
+  if (["advise", "stop", "block"].includes(v)) return v;
+  if (OFF_WORDS.has(v)) return "off";
+  return envSwitch("CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE", false, env) ? "stop" : "advise";
+}
+
+/** Whether the gate names an edited file's tests at edit time. */
+export function gateAdvises(env = process.env) {
+  return ["advise", "stop"].includes(gateMode(env));
+}
+
+/** Whether the gate may hold a stop: it asks nothing at Stop otherwise. */
+export function gateHoldsStop(env = process.env) {
+  return ["stop", "block"].includes(gateMode(env));
+}
+
 // --- auth + scoping ----------------------------------------------------------
 
 // File-based config for a hosted/remote Loom: ~/.loom/config.json may hold
@@ -493,13 +581,18 @@ export function gitToplevel(cwd) {
   return real;
 }
 
-/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
- *  reads and writes it): $TMPDIR/loom-shunt-<sha1(root)[0:12]>.json. A root
- *  path is keyed as realPath names it, so every spelling of one checkout
- *  shares the entry. */
-export function shuntCachePath(root, tmp = tmpdir()) {
+/** The state file of `kind` that every process shares for the checkout at
+ *  `root`: $TMPDIR/loom-<kind>-<sha1(root)[0:12]>.json. A root path is keyed
+ *  as realPath names it, so every spelling of one checkout shares the file. */
+export function checkoutStatePath(kind, root, tmp = tmpdir()) {
   const key = isAbsolute(String(root)) ? realPath(root) : String(root);
-  return tmpStatePath("shunt", key, { tmp });
+  return tmpStatePath(kind, key, { tmp });
+}
+
+/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
+ *  reads and writes it). */
+export function shuntCachePath(root, tmp = tmpdir()) {
+  return checkoutStatePath("shunt", root, tmp);
 }
 
 /** The remote URL of the repository the checkout's index

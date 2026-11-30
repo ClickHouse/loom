@@ -122,7 +122,7 @@ such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `
 | no `PostToolUseFailure` event                                    | a `PostToolUse` result flagged as an error (`is_error`, `isError` or `error`) is observed as type `error`                                                                                                                                                                                                                                                                  |
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
-| no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode                                                                                                                                                                                                                    |
+| no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -142,6 +142,12 @@ With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each reposit
 writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
 the repository root; without that block the agent rarely searches Loom's code index. It
 writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
+Codex has no install option, so the variables decide
+[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK=on` adds the
+code index's pointers to each prompt, `LOOM_PROMPT_RECALL` sets the memory recall and
+`LOOM_PROMPT_CONTEXT=off` stops both. The block's text follows `LOOM_PROMPT_PACK` alone,
+so run the skill again after setting or unsetting it; `LOOM_PROMPT_CONTEXT` does not
+change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
 checkout has none.
 

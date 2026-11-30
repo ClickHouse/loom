@@ -62,9 +62,14 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md` that
-names Loom's code search as the first code lookup. Without that block the agent rarely
-searches the index ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: Loom's
+code search is for a task that does not say where its code is.
+Without that block the agent rarely searches the index
+([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+The plugin adds recalled memory to the first prompt of a session and no code pointers;
+`--config prompt_pack=true` adds the code index's pointers to each prompt, and
+`--config prompt_context=false` stops everything it adds to a prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
 
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
@@ -107,8 +112,8 @@ add the agent instructions linked below. The tools save and recall facts; captur
 the session transcript also needs the client's hook integration.
 
 On a Cursor Teams or Enterprise plan, a team admin can import the [Cursor
-plugin](../features/integrations/cursor.md#plugin) (untested in Cursor), which carries the
-MCP entry and Loom's skills.
+plugin](../features/integrations/cursor.md#plugin) for a Loom server with OAuth.
+The plugin carries the MCP entry and Loom's skills.
 
 For Cursor or VS Code against a single-user server on the same machine, no token is needed:
 use the [Cursor](../features/integrations/cursor.md#mcp-tools) or
@@ -125,7 +130,7 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 ```
 
 Restart the client afterwards. `--client` also takes `claude-desktop`, `vscode`, `cline`,
-`windsurf`, `zed`, `gemini` and `opencode`; without it, `loom install` wires every client it finds. These clients
+`windsurf`, `zed`, `gemini`, `opencode` and `kiro`; without it, `loom install` wires every client it finds. These clients
 get the tools; transcript capture needs a hook, which [Cursor](../features/integrations/cursor.md)
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the

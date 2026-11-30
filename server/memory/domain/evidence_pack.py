@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from server.memory.domain import code_change
+from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -41,6 +41,10 @@ class EvidenceItem:
     # When a memory that names code was first written, for an item read from its row
     # (` first_written=<day>` on the line).
     code_first_written: str = ""
+    # For a memory that states code as it was before a change its own session made: the
+    # commit that holds that change, or `unknown` (` changed_in=…` on the line,
+    # `session_change.changed_in`).
+    changed_in: str = ""
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,13 @@ def _state(item: EvidenceItem) -> str:
     return item.code_state.partition("@")[0]
 
 
+def _opening(states: list[str], changed: bool) -> list[str]:
+    """The sentences a list opens with: what was compared with code for the `states` it
+    serves, and what `changed_in` means when a line carries it."""
+    said = [code_change.compared(states), f"{session_change.NOTE}." if changed else ""]
+    return [sentence for sentence in said if sentence]
+
+
 def pack_evidence(
     items: list[EvidenceItem],
     *,
@@ -87,7 +98,9 @@ def pack_evidence(
     one verbose transcript or document from crowding out other evidence planes.
     Order stays relevance-descending; the event date rides each line as a label.
     When a line it renders is of a memory that names code the list opens with what
-    was compared (`code_change.compared`), inside the budget.
+    was compared (`code_change.compared`), and when one is of a memory that states code
+    as it was before its session's change, with what that label means
+    (`session_change.NOTE`), both inside the budget.
     """
 
     if char_budget <= 0 or not items:
@@ -122,6 +135,7 @@ def pack_evidence(
     use_guidance: dict[str, UseGuidance] = {}
     truncated = False
     served: list[str] = []
+    changed = False  # a line served is of a memory of code before its session's change
     for item in ordered:
         group = item.group or item.source or "fact"
         marker = " conflict=true" if item.conflict else ""
@@ -130,22 +144,23 @@ def pack_evidence(
         code += f" rev={item.code_rev[:12]}" if item.code_rev else ""
         if code:
             code += code_change.written_on(item.code_written, item.code_first_written)
+        code += session_change.label(item.changed_in)
         labels = f"source={item.source}{item.author}{_derived(item)}{date}{marker}{code}"
         line = one_item(f"- [{label_part(item.citation)} {labels}] {item.text}")
-        # the line fits with the sentence the list then opens with
-        said = code_change.compared([*served, _state(item)])
-        if len("\n".join([*lines, line])) + (len(said) + 1 if said else 0) > char_budget:
+        # the line fits with the sentences the list then opens with
+        said = _opening([*served, _state(item)], changed or bool(item.changed_in))
+        if len("\n".join([*said, *lines, line])) > char_budget:
             truncated = True
             break
         lines.append(line)
         served.append(_state(item))
+        changed = changed or bool(item.changed_in)
         citations.append(item.citation)
         if item.use_guidance is not None:
             use_guidance[item.citation] = item.use_guidance
         if group not in groups:
             groups.append(group)
-    if compared := code_change.compared(served):
-        lines.insert(0, compared)
+    lines[:0] = _opening(served, changed)
 
     rendered, trim_truncated = _trim("\n".join(lines), char_budget)
     return PackedEvidence(

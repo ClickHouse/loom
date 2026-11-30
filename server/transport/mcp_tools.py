@@ -70,6 +70,7 @@ from server.transport.mcp_schemas import (
     _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
+    loads_on_demand,
     model_schema,
     plugin_plane,
     resolve_schema_profile,
@@ -522,13 +523,18 @@ def listed_ops(toolset: str | None) -> list[Operation]:
 def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
     if configured.strip().casefold() != "auto":
         return {name.strip() for name in configured.split(",") if name.strip()}
+    if loads_on_demand(profile):
+        # Nothing asks this plugin's session for a first Loom call: no schema is
+        # read on every request of a session that may never make one.
+        return set()
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
         names = {"code.edit_context", "code.grep"}
         if profile in PLUGIN_SCHEMA_PROFILES:
-            # The call the plugin's instruction block names as a task's first code
-            # lookup: an agent skips a call whose schema it has to load to make it.
+            # A plugin connection that does not ask for on-demand loading may come
+            # from a project whose instruction block names the search as a task's
+            # first lookup: an agent skips a call whose schema it has to load.
             return names | {"code.search"}
         return names if compact_shapes(profile) else names | {"code.symbol"}
     return {"code.search", "code.symbol", "code.grep", "search.query", LOOM_OP_TOOL_NAME}
@@ -615,6 +621,14 @@ def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> 
         resolve_toolset(toolset, settings.mcp_toolset) == "coding"
         and str(schema_profile or "").lower() == "compact"
     )
+
+
+def tools_follow_loading_header(schema_profile: str | None) -> bool:
+    """Whether this connection's `tools/list` depends on the request's
+    `X-Loom-Tool-Loading` header, which decides the schemas a plugin connection's
+    listing marks to load upfront (`loads_on_demand`). The header is the request's,
+    so no shared cache may keep either answer."""
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
 
 
 async def _tools_descriptor(

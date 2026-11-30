@@ -327,6 +327,9 @@ pub enum Error {
     Input(String),
     #[display("HTTP transport failed: {_0}")]
     Transport(reqwest::Error),
+    /// The whole advice call exceeded its limit, including retries and waits.
+    #[display("advice call exceeded its time limit")]
+    Timeout,
     #[display("invalid JSON response (HTTP {status}): {source}")]
     #[non_exhaustive]
     Protocol {
@@ -339,12 +342,13 @@ pub enum Error {
 
 impl Error {
     /// Whose move the error is, for every variant. An API error resolves as
-    /// [`ApiError::category`]. A transport failure is `Dependency`, an invalid
-    /// response `Internal`, and an invalid request or client configuration `Input`.
+    /// [`ApiError::category`]. A transport failure or advice timeout is
+    /// `Dependency`, an invalid response `Internal`, and an invalid request or
+    /// client configuration `Input`.
     pub fn category(&self) -> ErrorCategory {
         match self {
             Self::Api(error) => error.category(),
-            Self::Transport(_) => ErrorCategory::Dependency,
+            Self::Transport(_) | Self::Timeout => ErrorCategory::Dependency,
             Self::Protocol { .. } => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
@@ -743,6 +747,10 @@ mod tests {
 
     #[tokio::test]
     async fn errors_the_sdk_raises_have_a_class() {
+        assert_eq!(
+            (Error::Timeout.category(), Error::Timeout.retryable()),
+            (ErrorCategory::Dependency, false)
+        );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);

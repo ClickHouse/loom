@@ -275,7 +275,9 @@ async def test_adoption_report_contains_deployment_totals_and_contact_domains(ch
     assert {"domain": domain, "user_count": 3, "successful_requests": 4} in domains
     assert {"domain": idn, "user_count": 1, "successful_requests": 1} in domains
     assert report.pop("total_namespaces") >= 5
-    version = await ch.query_one("SELECT version() AS version")
+    version = await ch.query_one(
+        "SELECT version() AS version, getSettingOrDefault('cloud_mode', false) AS cloud"
+    )
     assert version is not None
     assert report == {
         "schema_version": 2,
@@ -285,6 +287,7 @@ async def test_adoption_report_contains_deployment_totals_and_contact_domains(ch
         "window_end": end.isoformat(),
         "loom_version": __version__,
         "clickhouse_version": version["version"],
+        "clickhouse_hosting": "cloud" if version["cloud"] else "oss",
         "requests": 6,
         "successful_requests": 5,
         "server_errors": 1,
@@ -412,6 +415,7 @@ async def test_adoption_report_deduplicates_daily_activity(ch: CHClient) -> None
     assert snapshot["day"] == start.date().isoformat()
     assert snapshot["installation_id"] == str(installation_id)
     assert snapshot["clickhouse_version"]
+    assert snapshot["clickhouse_hosting"] == first["clickhouse_hosting"]
     assert snapshot["domain_activity"] == [
         {
             "domain": company,

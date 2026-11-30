@@ -731,6 +731,7 @@ job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 | `code.ask` synthesis                  | `LOOM_CODE_ASK_LLM_MODEL`               | `LOOM_LLM_MODEL`  |
 | `code.search` HyDE passage            | `LOOM_CODE_SEARCH_HYDE_MODEL`           | off               |
 | `code.search` concept expansion       | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` | off               |
+| `code.search` listwise pick           | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
 | `code.bisect_candidates` rerank       | `LOOM_CODE_BISECT_LLM_RERANK_MODEL`     | `gpt-6-luna`      |
 | File and module summary cards         | `LOOM_CODE_SUMMARY_MODEL`               | `LOOM_LLM_MODEL`  |
 | Duplicate check rerank                | `LOOM_TRACKER_DUPCHECK_RERANK_MODEL`    | `gpt-6-luna`      |
@@ -907,7 +908,8 @@ with the same code at once, since whoever holds the code and claims first wins. 
 ends every token minted under the account before it; mint those again. See
 [agent claims](../architecture/security.md#identity-modes).
 
-There is no email verification and no self-serve password reset. For a lost account the
+Self-signup requires a well-formed email address. Loom checks its format. The address
+remains self-reported. There is no self-serve password reset. For a lost account the
 operator runs `loom claim-release --org <org> --namespace <ns>`: it revokes the grants,
 clears the owner and deactivates the namespace. The memories and the name stay, so a new
 signup cannot take the name and become admin over the old data. `erasure.request` with
@@ -1298,6 +1300,9 @@ sudo install -m644 deploy/apparmor/loom-repo-sandbox /etc/apparmor.d/loom-repo-s
 sudo apparmor_parser -r -W /etc/apparmor.d/loom-repo-sandbox
 ```
 
+Prepare the [writable git mirror directory](./code-index-operations.md#prerequisites)
+before the first redeploy.
+
 [`redeploy.sh`](../../redeploy.sh), run from the deploy checkout:
 
 1. in ordinary mode, fetches `origin/main` and rebases onto it, refusing a dirty tree that is behind and
@@ -1313,11 +1318,9 @@ sudo apparmor_parser -r -W /etc/apparmor.d/loom-repo-sandbox
 5. waits, within `LOOM_REDEPLOY_READY_TIMEOUT_S` (default 180 s), for its `/v1/health`
    to report `status: ok` with an empty `schema.pending`, and for its workers container
    to be healthy;
-6. runs [`dev/sandbox_probe.sh`](../../dev/sandbox_probe.sh): the repository-job
-   sandbox probe in both new containers. When the sandbox does not run under the profile,
-   or a container cannot be inspected, it removes the new colour's containers and exits,
-   the old one still serving (until then `LOOM_CODE_SANDBOX_REQUIRED` keeps the new
-   workers from running a repository job unsandboxed);
+6. runs [`dev/sandbox_probe.sh`](../../dev/sandbox_probe.sh) to check mirror directory
+   access and the repository-job sandbox in both containers. If either check fails,
+   the deploy removes the staged containers and leaves the old colour serving;
 7. rewrites `upstream.conf` and reloads nginx;
 8. tags the old colour's image `loom:prev` and stops the old colour (15 s not ready,
    uvicorn drains for up to 10 s, then the lifespan; `docker stop -t 75`). The old containers are **stopped, not removed**;

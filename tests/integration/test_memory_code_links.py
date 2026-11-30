@@ -5053,6 +5053,7 @@ async def test_a_sessions_fix_record_is_written_whole_and_linked_once_trunk_has_
     assert row.tags == [
         "fix-record",
         "code",
+        "session-change",
         "source:claude-code",
         repo_tag(REMOTE),
         "source_role:assistant",

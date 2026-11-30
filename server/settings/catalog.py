@@ -607,9 +607,10 @@ class AuthSettings(BaseModel):
             return {}
         return dict(json_map_items(raw, "jwt_public_keys_json"))
 
-    # Kill switch for restricted namespaces. True: served to a principal whose
-    # token names the namespace AND who holds a live direct grant. False: every
-    # read is refused while ingest continues.
+    # Kill switch for restricted namespaces. True requires a token naming the
+    # namespace and a live direct grant, except registered-repository viewer reads
+    # by an unscoped, undelegated, non-impersonating platform administrator.
+    # False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
     # Wait for the `namespace.restricted_access` audit row of each admitted restricted read
     # before answering; false writes it beside the answer, lost if the process dies first.
@@ -1024,6 +1025,12 @@ class CodeSettings(BaseModel):
     # Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without
     # it the gc waits another interval.
     code_mirror_gc_margin_gb: float = 5.0
+    # Packs a mirror or compiler-tier checkout may hold between gcs before a geometric
+    # repack merges the small ones, under the same room check. Every mirror fetch
+    # writes a pack and a shared checkout's sandboxed job mounts each one it links (a
+    # few thousand overflow its argv); each repack makes every shared checkout run a
+    # full gc, so it stays far above git's own limit of 50.
+    code_mirror_gc_pack_limit: int = 500
     # Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its
     # working tree, not a second copy. An older build's git jobs could write the shared
     # packs: turn it on only once no older replica serves, and off before a rollback.
@@ -1640,9 +1647,9 @@ class CodeSettings(BaseModel):
     code_fusion_signals: bool = True
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
-    # first 512 cleaned words embed, and a test or documentation word asks for
-    # tests or docs only among the first 16 lexemes). Under the cap nothing
-    # changes. 0 = off.
+    # first 512 cleaned words embed, a test or documentation word asks for
+    # tests or docs only among the first 16 lexemes, and the functions_first
+    # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
     # decay^excess before the cut; a file's best unit never decays. 0 = off.
@@ -1745,8 +1752,11 @@ class CodeSettings(BaseModel):
     # 1.0 = off.
     code_search_prose_penalty: float = 0.25
     # Chunk-kind ranking prior when the request names none: structural boosts the
-    # kind named by the question; flat/default apply fixed tables; off disables it.
-    code_search_kind_prior: Literal["off", "default", "flat", "structural"] = "flat"
+    # kind named by the question; flat/default apply fixed tables; functions_first
+    # applies flat's and ranks an issue body functions first; off disables it.
+    code_search_kind_prior: Literal["off", "default", "flat", "structural", "functions_first"] = (
+        "flat"
+    )
     # The question kinds `code_search_catalogue_penalty` applies to.
     code_search_catalogue_kinds: str = "responsibility"
     # Cap of code.search's fan-in rank prior:
@@ -2506,6 +2516,9 @@ class KnowledgeSettings(BaseModel):
     # credential, spends embedding calls on every changed document and model calls
     # mining it for decisions.
     knowledge_source_sync_enabled: bool = False
+    # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
+    # is separate: it stays on for each provider whose connect_*_client_id is set.
+    knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
@@ -2742,6 +2755,11 @@ class McpSettings(BaseModel):
     # hides both when off. On, an upload is accepted, on every transport, only for a
     # namespace that has a repository entry.
     mcp_code_upload_tools: bool = False
+    # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`
+    # extension) to a client that declares it, each on a connection that lists the tool
+    # the skill routes to; never on the Claude Code plugin's connection. Off: the
+    # extension is not declared and `skills/list` and `skills/get` are unknown methods.
+    mcp_skills_enabled: bool = True
 
 
 # ===== Memory =================================================================
@@ -4206,6 +4224,11 @@ class ModelSettings(BaseModel):
     # code identifiers — via this model, or `cards` / `cards:<n>` (symbols of the n
     # nearest file cards) — fused as a capped lexical list. "" = off.
     code_search_concept_expand_model: str = ""
+    # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
+    # issue-shaped query it reads one line for each of the first 100 ranked units and
+    # names the definitions a fix changes, with how sure it is. The provider's smallest
+    # model is the one measured. "" = off: such a request keeps the plain ranking.
+    code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
     # File and module summary cards.
@@ -4463,6 +4486,9 @@ class ObservabilitySettings(BaseModel):
     # Self-hosted adoption reports, including public aggregate activity for contact domains.
     # Set false to stop adoption reporting.
     adoption_telemetry_enabled: bool = True
+    # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+    # Set cloud or oss to classify a custom endpoint.
+    adoption_telemetry_postgres_hosting: Literal["auto", "cloud", "oss"] = "auto"
 
     # Master switch for OTel emission. `init_otel()` also refuses under pytest
     # regardless: server/main.py calls it at import, and a test run must never
@@ -6884,6 +6910,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "code_answer_identifiers": 60,
     # code.bisect_candidates: the rerank over the fused top candidates.
     "code_bisect_rerank": 700,
+    # code.search's listwise pick: at most 8 candidate numbers and a confidence word, with
+    # room for a small model's reasoning before its reserve is learned.
+    "code_pick": 800,
     # code.ask: the concept leg's expansion of the question into code vocabulary.
     "code_query_expand": 160,
     # the code-summary worker: one file's summary.

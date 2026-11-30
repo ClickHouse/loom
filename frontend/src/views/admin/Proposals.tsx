@@ -103,6 +103,8 @@ export function ProposalsPanel() {
         [key]: approvedHash,
       });
       const result = r.results[0];
+      // The sidebar reads its counts again now, not at its next minute.
+      useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
       if (r.decided === 0)
         // Not a proposal any more: decided by the policy or by someone else first.
         toast(`Not decided: ${result.reason || "it is no longer a proposal"}`, "info");

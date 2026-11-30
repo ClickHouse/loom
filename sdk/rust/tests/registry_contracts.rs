@@ -4074,6 +4074,11 @@ fn knowledge_source_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "knowledge.source.list:accepts_sources"
     );
+    assert_eq!(
+        encoded["self_service"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.source.list:self_service"
+    );
 }
 #[test]
 fn knowledge_source_inspect() {
@@ -5036,6 +5041,16 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "context.pack:procedure_keys_withheld"
     );
+    assert_eq!(
+        encoded["partial"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "context.pack:partial"
+    );
+    assert_eq!(
+        encoded["partial_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "context.pack:partial_reason"
+    );
 }
 #[test]
 fn context_offload() {
@@ -5423,6 +5438,11 @@ fn conflicts_list() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:total"
+    );
+    assert_eq!(
+        encoded["proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:proposals"
     );
     assert_eq!(
         encoded["keys"],
@@ -8458,6 +8478,11 @@ fn code_search() {
         "code.search:retrieval_confidence"
     );
     assert_eq!(
+        encoded["pick_confidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.search:pick_confidence"
+    );
+    assert_eq!(
         encoded["route_agreement"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "code.search:route_agreement"
@@ -9243,6 +9268,11 @@ fn code_test_gate() {
         encoded["tests_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.test_gate:tests_total"
+    );
+    assert_eq!(
+        encoded["tests_unnamed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:tests_unnamed"
     );
     assert_eq!(
         encoded["untested_total"],

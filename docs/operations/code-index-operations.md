@@ -54,12 +54,17 @@ when the deployment indexes more than one repository.
   `--allow-fake-embedder` (development only).
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
   under `var/code_repos` (bind-mounted into the containers). The host operator shares
-  that directory with them through a group, gid 999 here. Prepare it once:
+  that directory with them through a group, gid 999 here. Prepare it once.
 
   ```bash
+  mkdir -p var/code_repos
   sudo chgrp -R 999 var/code_repos && sudo chmod -R g+rwX,o-rwx var/code_repos
   sudo find var/code_repos -type d -exec chmod g+s {} +
   ```
+
+  For a blue-green deploy from another checkout, point its `var/code_repos` symlink
+  at the existing mirror directory. Compose requires the bind source to exist.
+  Before switching the proxy, `redeploy.sh` checks access as both container users.
 
   The setgid bit keeps new entries in the group. Then add the host operator to the
   group and set `LOOM_CODE_REPOS_SHARED_GID=999` in `.env`, which the containers and
@@ -250,7 +255,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   on a persistent volume so a rollout does not re-clone every mirror on every pod.
 - `backfill` parses, chunks, extracts symbols and edges, and embeds each file. It is
   resumable: re-run it after an interruption. `--phase index` then `--phase embed` splits
-  the work, since the unembedded rows are the embed phase's queue. `--commit <sha>` pins
+  the work, since the unembedded rows are the embed phase's queue. The embed phase copies
+  vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
+  `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -320,7 +327,22 @@ Then:
   searches then read `medium` or `high`, and the coding-agent plugins send no search
   pointers for them.
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks.
+  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  stops before a call that would take the run's spend past D dollars: it counts each
+  call in flight, and the next one, at the cost of the dearest description so far, and
+  runs one description at a time until one has reported a cost. A call that costs more
+  than every description before it can take the run past D, by that difference for each
+  such call in flight. It refuses a description model the server's price table does not
+  list, and an unlisted embedding model whose provider reports usage (OpenAI, Bedrock).
+  An embedding provider that reports no usage (Gemini, an OpenAI-compatible endpoint)
+  counts as 0 embedding tokens: the dollars are then a lower bound, and `--max-usd`
+  caps the description calls only. The last line counts the
+  chunks described, already described and remaining in the selected files, the tokens
+  the provider calls reported and their price from the price table (tokens only for a
+  model the table does not list):
+  `describe complete: 40 described, 310 current, 1150 remaining (stopped at --limit 40); 52114 input + 1876 output tokens, 9120 embedding tokens, $0.0127`.
+  A run that was bounded or interrupted is resumed by running the command again, which
+  skips the chunks already described.
 - `loom code stats` prints the watermarks (`git_head`, `scip_commit`, …) and live row
   counts; `POST /v1/code.index_status` answers the same from the API.
 
@@ -399,7 +421,8 @@ each commit into it from the entry's mirror, so a new leader starts from nothing
 With `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` on (off by default; turn it on once no
 older build serves, [upgrades](upgrades.md) step 8), the checkout's packs are hard links
 of the mirror's (each marked by a `.keep` file; an operator's own `.keep` stays),
-so a tier costs its working tree rather than a second copy of the repository; a
+so a tier costs its working tree rather than a second copy of the repository; the
+mirror's clone and fetches always write packs, never loose objects. A
 checkout that already holds its own copy, from an earlier version or an operator,
 drops it in the checkout gc of the tier's next pass with a new commit (for C/C++, the
 full-index worker's), which keeps the shared packs. That gc runs only with room for
@@ -1029,7 +1052,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. The
+every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
+or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
+rewrite gets
+`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
+leaves the large one, under the same room check as the gc (without room it logs a
+warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
@@ -1119,7 +1147,8 @@ line evidence. The import retains historical evidence until a complete run repla
 A namespace follows one branch, and a branch is indexed only when an entry names it. Add
 an entry with the same `repo` and a different `namespace` and `git_branch`; it shares the
 bare clone. Set `embed_reuse_from` to the main branch's namespace so identical chunks
-reuse embeddings. Then run `loom code init` and `loom code backfill` for the new
+reuse embeddings, whether they are embedded during the index or later by `--phase embed`
+and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
 
 ## Repairs

@@ -13,7 +13,9 @@ covers what to index first, the request, the block, when to send nothing, what t
 pattern costs and its limits.
 
 The pipeline owns the agent, its tools and its prompt. Loom is called by the pipeline,
-not by the agent: the agent needs no Loom tool, plugin or credential.
+not by the agent: the agent needs no Loom tool, plugin or credential. An agent that
+does run with a Loom plugin needs one switch
+([below](#with-a-coding-agent-plugin-installed)).
 
 ## Index the repository first
 
@@ -116,6 +118,58 @@ calls the entries candidates and tells the agent to check one or search. Keep th
 wording: a prompt that tells the agent to edit the listed code turns a wrong pointer
 into a wrong change.
 
+## With a coding-agent plugin installed
+
+The [Claude Code](../features/integrations/claude-code.md) and
+[Codex](../features/integrations/codex.md) plugins can answer a prompt themselves: a
+memory recall on the first prompt of a session and, where the install turned them on,
+the code index's pointers on every prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)). A
+task prompt that already carries the block above, or records the pipeline read through
+the SDK, would get the same content searched for and added a second time, and the
+session would pay for both copies on every request.
+
+Start that agent with one variable in its environment:
+
+```bash
+LOOM_PROMPT_CONTEXT=off claude -p "$(cat prompt.txt)"
+```
+
+The plugin then adds nothing to a prompt and sends its text to no lookup: no pointers
+and no recall, whatever the install's other options say. Everything else the plugin
+does is unchanged: the agent keeps Loom's tools, and the session is still captured.
+
+- **An install only the pipeline uses** can set the option once:
+  `claude plugin install loom@loom --config prompt_context=false`.
+- **The session primer is separate.** At the start of a session the plugin adds a
+  primer of pinned and recent memory, which is not an answer to the prompt.
+  `LOOM_INJECT_CONTEXT=false` turns it off.
+- **The repository's instruction block stays as it is.** Its text follows the install's
+  `prompt_pack` option alone
+  ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
+  so turning the prompt context off changes neither the block nor what the plugin says
+  about it. Where the install's `prompt_pack` is the setting the committed block was
+  written for, the session reads that block and the plugin does not ask for another.
+  Where it is not, such as a pipeline install with `prompt_pack` at its default in a
+  repository that committed the pointers block, the SessionStart line and the status
+  check call the block outdated, as they do with the prompt context on: set
+  `LOOM_PROMPT_PACK=on` for the pipeline, which adds no lookup while the prompt context
+  is off. The default block names `loom_code_search` for a task that does not say
+  where its code is; the block of an install with `prompt_pack` on names it for a task
+  whose pointers are missing or do not fit. Neither tells the agent to edit the listed
+  code.
+- **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
+  and an entry wired by hand, get the server's general instructions. For a token with a
+  default memory namespace they tell the agent to call `loom_context_pack` as the first
+  step of each task, unless a Loom hook already put Loom's context in the session. With
+  the prompt context and the primer off no hook did, so that agent is still told to
+  fetch memory itself. Two things stop it: a line in the task prompt saying that Loom's
+  context for the task is already in the prompt and `loom_context_pack` is not to be
+  called, or an entry that lists the code tools alone
+  (`toolset=coding&schema_profile=plugin&mode=code` on its URL; [MCP reference](../reference/mcp.md)),
+  which has no memory tool and gets no such instruction. The Claude Code plugin's own
+  entry gets one paragraph that asks for no first call.
+
 ## Send nothing when the index does not stand behind its answer
 
 `pointer_block` returns an empty string, and the agent gets its task unchanged, when:
@@ -156,6 +210,7 @@ by default, and the example's request keeps each one off whatever the deployment
 | Hypothetical-answer leg: a model writes a passage to embed | `LOOM_CODE_SEARCH_HYDE_MODEL`                                 | `llm_legs: "none"`     |
 | Concept expansion by a model                               | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` naming a model        | `llm_legs: "none"`     |
 | Reranker over the fused results                            | `rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `rerank: "none"`       |
+| Listwise pick: a model chooses among the ranked results    | `rerank: "builtin:pick"` and `LOOM_CODE_SEARCH_PICK_MODEL`    | `rerank: "none"`       |
 
 One model call is outside the request's control. A deployment that exports scores to
 Langfuse and sets `LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE` above 0 has a model grade a sample

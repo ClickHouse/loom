@@ -5,8 +5,21 @@
 // one context.pack per PROMPT, restricted to the planes a prompt can use
 // mid-session (memories, decisions, procedures — the session primer already
 // carried working memory, profile and the memory stack), gated on memory's
-// own abstain and confidence, capped in characters, and never the same
-// citations twice in a session. Per prompt, never per tool turn.
+// own abstain and confidence, whole records chosen under a character cap, and
+// never the same citation twice in a session. A record is cut only when it is
+// the one record there is to give: a block's only record that the server cut,
+// or the first record when none fits the cap. It then ends at a sentence, with
+// a mark that it is cut and the key to read it whole by (cutRecord). Per
+// prompt, never per tool turn.
+//
+// The hook is the reader that holds the checkout, so it is where a record is
+// compared with it: the pack lists each record that states code as it was
+// before a change its own session made, with the commit that holds that
+// change (section_meta.memories.session_changes). A record whose commit the
+// checkout holds describes code that is no longer there: it is left out, and
+// a fix record is stated as the past fix it is, in one line (`fixed_in=
+// <commit>, which this checkout holds`). A record the pack does not list is
+// delivered as written, whatever its session changed.
 //
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt, tagged by plane, without having to ask. Pull (the agent calling
@@ -19,10 +32,12 @@ import path from "node:path";
 
 import { redactHead } from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
+import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 export const RECALL_SECTIONS = ["memories", "decisions", "procedures"];
 export const SEEN_CAP = 60;
-export const DEFAULT_MAX_CHARS = 1200;
+// Room for one whole record of the size a session capture writes, in its block.
+export const DEFAULT_MAX_CHARS = 1600;
 
 const RECALLED_TAG = "loom-recalled-data";
 // The tag name's letters alone: what neutraliseTagName looks for.
@@ -273,49 +288,196 @@ export function acceptPack(res, minConfidence = 0.5) {
   return res.blocks.some((b) => RECALL_SECTIONS.includes(b.section) && String(b.rendered || "").trim());
 }
 
+const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/** The commits the pack lists (section_meta.memories.session_changes) that
+ *  HEAD of the checkout at `cwd` has in its history: one `git merge-base
+ *  --is-ancestor <commit> HEAD` for each distinct commit, all asked at once
+ *  and without holding the process (gitBeside), so `timeoutMs` bounds them
+ *  together. A commit not answered by then, one this clone does not have, and
+ *  a directory that is no checkout are not held. */
+export async function heldCommits(res, cwd, timeoutMs = 1000) {
+  const listed = Object.values(res?.section_meta?.memories?.session_changes || {});
+  const commits = [...new Set(listed.map((change) => String(change?.commit || "")))].filter((c) => COMMIT_ID.test(c));
+  const answers = await Promise.all(
+    commits.map((commit) => gitBeside(["merge-base", "--is-ancestor", commit, "HEAD"], cwd, timeoutMs)),
+  );
+  // Exit 0 with no output: the commit is in HEAD's history.
+  return new Set(commits.filter((_, i) => answers[i] === ""));
+}
+
+// What the server ends a block with when it cut it to its section's budget.
+const SERVER_CUT = /\s*\.\.\.\[truncated\]$/;
+
+/** A block's text as the lines before its first item and its items. An item
+ *  opens with "- " and holds the lines that follow it (the server indents a
+ *  continuation). A block the server cut ends inside its last item: that item
+ *  is left out with the cut's marker when the block holds a whole one, and is
+ *  kept without the marker as a record to cut (`cut`) when it is the block's
+ *  only one (one decision or one procedure longer than its section's budget).
+ *  Each item's citation is the block's at the same place, "" when the two
+ *  lists do not line up. */
+export function blockItems(b) {
+  const lead = [];
+  const items = [];
+  for (const line of String(b.rendered || "")
+    .trim()
+    .split("\n")) {
+    if (line.startsWith("- ")) items.push(line);
+    else if (items.length) items[items.length - 1] += `\n${line}`;
+    else lead.push(line);
+  }
+  const cites = Array.isArray(b.citations) ? b.citations.map(String) : [];
+  const lined = items.length <= cites.length;
+  const cut = Boolean(b.truncated) && items.length === 1;
+  if (b.truncated && !cut) items.pop();
+  const texts = cut ? [items[0].replace(SERVER_CUT, "")] : items;
+  return { lead, cites, items: texts.map((text, i) => ({ text, cite: lined ? cites[i] : "", cut })) };
+}
+
+/** One item as the prompt gets it, or null for one it does not get: a record
+ *  that states code as it was before a change the checkout holds (`change` is
+ *  the pack's entry for the record, absent for a record that holds after its
+ *  session's change too; `holds` asks the checkout for a commit). A fix record
+ *  whose commit the checkout holds is the pack's `fixed` text for it in one
+ *  line, under the line's own labels. `later`: the record states code before
+ *  a change the checkout is not known to hold, so it follows the rest. */
+function promptRecord(item, change, holds) {
+  const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
+  if (!commit || !holds(commit)) return { ...item, later: Boolean(change) };
+  const fixed = String(change.fixed || "")
+    .split(/\s+/)
+    .join(" ")
+    .trim();
+  if (!fixed) return null;
+  // The line's own labels (its source, writer and dates) stay; only what it
+  // says of the change is restated.
+  const end = item.text.indexOf("] ");
+  const labels = (end < 0 ? `- [${item.cite}` : item.text.slice(0, end)).replace(/ changed_in=\S+$/, "");
+  return {
+    cite: item.cite,
+    text: `${labels} fixed_in=${commit.slice(0, 12)}, which this checkout holds] ${fixed}`,
+    later: false,
+  };
+}
+
+// The labels the pack explains in the sentences a block opens with, each as a
+// line carries it.
+const EXPLAINED = { unlinked: "code_state=unlinked", code_state: "code_state=", changed_in: "changed_in=" };
+const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state)\b/g;
+// A line's labels: its brackets and, on a decision, the day and the code state
+// after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
+// server escapes `=` and brackets in a key or a name, so the record's own text
+// cannot write one.
+const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
+
+/** The opening sentences of a block that still apply to the `lines` kept: one
+ *  that explains a label stays only while a kept line carries that label among
+ *  its labels. The word in a record's text (an unlinked node) is no label. */
+function leadFor(lead, lines) {
+  const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
+  return lead.filter((sentence) => {
+    const words = sentence.match(EXPLAINED_WORDS);
+    return !words || words.some((w) => labels.some((label) => label.includes(EXPLAINED[w])));
+  });
+}
+
+const partText = (parts) =>
+  parts.map((p) => `<${p.tag}>\n${[...leadFor(p.lead, p.lines), ...p.lines].join("\n")}\n</${p.tag}>`).join("\n");
+
+// Where a sentence, a procedure's step or a line of a record's text ends.
+const SENTENCE_END = /[.!?;](?=\s|$)|(?=\n)/g;
+
+/** `text`, one record's line, in at most `max` characters, as a record that is
+ *  cut: its text up to the end of the last sentence, step or line that fits
+ *  (the last word when it holds no such end), then a mark that says it is cut
+ *  and names `key`, under which the whole record is read. null when `max`
+ *  leaves no room for the line's labels and some of its text: a citation cut
+ *  short names no record. */
+function cutRecord(text, max, key) {
+  const mark = ` ...[cut here: the whole record is under ${key}]`;
+  const labels = text.indexOf("] ") + 2;
+  const body = text.slice(labels, Math.max(0, max - mark.length)).trimEnd();
+  if (labels < 2 || !body) return null;
+  let end = 0;
+  for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
+  const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
+  return `${text.slice(0, labels)}${kept}${mark}`;
+}
+
 /**
- * Render the recall blocks whose citations the session has not all seen, in
- * pack order, tagged by plane label, inside the recalled-data block, at most
- * `cap` blocks and about `maxChars` characters (the cut falls inside the
- * block, never on its delimiters). Returns {text, seen}; "" when nothing is new.
+ * Render the recall records the session has not seen, in pack order, tagged by
+ * plane label, inside the recalled-data block: at most `cap` blocks, and whole
+ * records, each added while the text stays within `maxChars` (a record that
+ * does not fit is left out, never cut between the others). A block's only
+ * record that the server cut is added as a cut record (cutRecord). When no
+ * record fits, the first is added cut to the room the same way, so that a
+ * record longer than the cap still reaches the model under its key.
+ * `holds(commit)` says whether the checkout holds a commit, and is asked once
+ * for each commit; see promptRecord for what that leaves out.
+ * Returns {text, seen}; "" when no record is new, or the room is too small
+ * for the first one's labels.
  */
-export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS } = {}) {
+export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false } = {}) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
-  const parts = [];
-  for (const b of res.blocks || []) {
-    if (!RECALL_SECTIONS.includes(b.section)) continue;
-    const body = String(b.rendered || "").trim();
-    if (!body) continue;
-    const cites = Array.isArray(b.citations) ? b.citations.map(String) : [];
-    if (cites.length && cites.every((c) => seenSet.has(c))) continue;
+  const shown = (cites) => {
     for (const c of cites) {
-      if (!seenSet.has(c)) {
-        seenSet.add(c);
-        next.push(c);
-      }
+      if (seenSet.has(c)) continue;
+      seenSet.add(c);
+      next.push(c);
     }
-    const tag = b.label || b.section;
-    parts.push(`<${tag}>\n${body}\n</${tag}>`);
-    if (parts.length >= cap) break;
-  }
-  while (next.length > SEEN_CAP) next.shift();
-  if (!parts.length) return { text: "", seen: next };
+  };
   const conf = Number(res.section_meta?.memories?.retrieval_confidence ?? 0).toFixed(2);
   const header =
     `Loom recall for this prompt (confidence ${conf}; blocks are tagged by plane, ` +
     `citations are memory keys — search memory yourself for anything deeper):`;
   const room = maxChars - header.length - 1 - recalledDataBlock("").length;
-  let inner = parts.join("\n");
-  if (inner.length > room) inner = `${inner.slice(0, Math.max(0, room - 16)).trimEnd()}\n...[truncated]`;
-  return { text: `${header}\n${recalledDataBlock(inner)}`, seen: next };
+  const changes = res.section_meta?.memories?.session_changes || {};
+  const held = new Map();
+  const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
+  const parts = [];
+  let first = null; // the first record a prompt would get, for when none fits
+  for (const b of res.blocks || []) {
+    if (!RECALL_SECTIONS.includes(b.section)) continue;
+    const { lead, cites, items } = blockItems(b);
+    const seenBlock = cites.length && cites.every((c) => seenSet.has(c));
+    const records = items
+      .filter((item) => (item.cite ? !seenSet.has(item.cite) : !seenBlock))
+      .map((item) => promptRecord(item, b.section === "memories" ? changes[item.cite] : null, holdsOnce))
+      .filter(Boolean);
+    const part = { tag: b.label || b.section, lead, lines: [] };
+    for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
+      const own = record.cite ? [record.cite] : cites;
+      // The key a cut record is read whole by: its citation, else its label's.
+      const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];
+      first ??= { tag: part.tag, lead, text: record.text, cites: own, key };
+      const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
+      if (!line || partText([...parts, { ...part, lines: [...part.lines, line] }]).length > room) continue;
+      part.lines.push(line);
+      shown(own);
+    }
+    if (part.lines.length) parts.push(part);
+    if (parts.length >= cap) break;
+  }
+  if (!parts.length && first) {
+    const { tag, lead, text, cites, key } = first;
+    const line = cutRecord(text, text.length - (partText([{ tag, lead, lines: [text] }]).length - room), key);
+    if (line) {
+      parts.push({ tag, lead, lines: [line] });
+      shown(cites);
+    }
+  }
+  while (next.length > SEEN_CAP) next.shift();
+  if (!parts.length) return { text: "", seen: next };
+  return { text: `${header}\n${recalledDataBlock(partText(parts))}`, seen: next };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the
  * run id the run hook uses (sessionRunId) so the pack's exposure row and
  * its out_procedure_keys can be joined to the session's judged outcome;
  * without them no pack names its session. */
-export function recallBody(scope, payload, prompt, { budget = 600, topK = 3 } = {}) {
+export function recallBody(scope, payload, prompt, { budget = 600, topK = 3, deadlineMs = 0 } = {}) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
   const body = {
     org: scope.org,
@@ -332,6 +494,9 @@ export function recallBody(scope, payload, prompt, { budget = 600, topK = 3 } = 
     body.session_id = sessionId;
     body.run_id = sessionRunId(sessionId);
   }
+  // How long the hook waits: the server answers with the sections that finished
+  // by three quarters of it, where a slower pack would be dropped whole.
+  if (deadlineMs > 0) body.deadline_ms = deadlineMs;
   return body;
 }
 

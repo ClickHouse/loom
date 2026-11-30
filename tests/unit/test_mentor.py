@@ -531,6 +531,24 @@ def test_planes_carry_the_mentored_flag() -> None:
 # --- cache ----------------------------------------------------------------------
 
 
+def test_profile_cache_keeps_windows_separate_from_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _wire(monkeypatch, _store(_usage(memory__set=5), 1))
+    default = _profile()
+    hour = _profile(window_seconds=3600)
+    month = _profile(window_seconds=30 * 86400)
+    assert default is not None and default.window_seconds == m.WINDOW_SECONDS_DEFAULT
+    assert hour is not None and hour.window_seconds == 3600
+    assert month is not None and month.window_seconds == 30 * 86400
+
+    reads = len(ch.sqls)
+    assert m.cached_profile("o", "ns", "a") is default
+    assert _profile(window_seconds=3600) is hour
+    assert _profile(window_seconds=30 * 86400) is month
+    assert len(ch.sqls) == reads
+
+
 def test_profile_is_cached_per_agent_and_a_failure_is_remembered_briefly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2010,15 +2028,14 @@ def test_records_hint_states_the_prefix_share_and_skips_aggregate_when_used(
 
 
 def test_the_shown_codes_leave_with_the_profile_the_cache_evicts(monkeypatch) -> None:
-    """`_profile_shown` is keyed like the profile cache; an agent whose profile
-    is evicted takes its shown-codes set with it, so the map stays bounded."""
+    """Evicting an agent's default-window profile also drops its shown codes."""
     monkeypatch.setattr(m, "CACHE_MAX_ENTRIES", 2)
     shown = {"shown_codes": ["x"]}
     m._cache_put(("o", "ns", "a1"), 100.0, _fake_profile(agent="a1", facts=shown))
     m._cache_put(("o", "ns", "a2"), 200.0, _fake_profile(agent="a2", facts=shown))
     assert set(m._profile_shown) == {("o", "ns", "a1"), ("o", "ns", "a2")}
     m._cache_put(("o", "ns", "a3"), 300.0, _fake_profile(agent="a3", facts=shown))
-    assert ("o", "ns", "a1") not in m._cache
+    assert m.cached_profile("o", "ns", "a1", clock=lambda: 0.0) is None
     assert set(m._profile_shown) == {("o", "ns", "a2"), ("o", "ns", "a3")}
 
 
