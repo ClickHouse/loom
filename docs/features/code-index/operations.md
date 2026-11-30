@@ -504,13 +504,7 @@ method appended to a class whose last line is its last method's). A changed line
 every definition, or one that is not placed, touches nothing and adds `unmapped_changes`
 to `causes`; so does a changed source file that touches no definition.
 
-Each row of `tests` is one test file with the kind of evidence in `why`, strongest first.
-The one test file named after an edited Python module (`test_foo.py` for `foo.py`)
-carries `named_for` with the module's path and comes right after the `changed_test` and
-`coverage` rows, whatever its kind: the repository keeps the module's tests there. The
-index reads the name from its file table. Of several such files the one that shares more
-directories with the module is the named one; a tie names none, and a package's
-`__init__.py` has none.
+Each row of `tests` is one test file with the kind of evidence in `why`, strongest first:
 
 - `changed_test`: the file is in the diff. It says nothing about a touched definition; a
   changed test runs.
@@ -538,6 +532,14 @@ through a fixture). Within a kind a file a call chain names a test in is first, 
 nearest hop before the others, then the file linked to more of the touched definitions,
 then the one with more tests doing so, then the more specific `coverage` row. A test file
 is listed once, under its strongest kind.
+
+One row stands ahead of its kind. The test file named after an edited Python module
+(`test_foo.py` for `foo.py`) carries `named_for` with the module's path and comes right
+after the `changed_test` and `coverage` rows: the repository keeps the module's tests
+there. The index reads the name from its file table, so the row needs no test-map row and
+no call chain; it is a `stem_partner` row unless a call chain links the file too. Of
+several files that carry the name, the one that shares more directories with the module
+is the named one. A tie names none, and a package's `__init__.py` has none.
 
 A `static_call` row at two or more hops and a `file_neighbor` row are leads: a base class
 that every test reaches through its subclasses, or a file many tests call into, links to
