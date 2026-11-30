@@ -907,7 +907,8 @@ its links is checked. One request checks at most 8 distinct (repository, commit)
 four at a time, under one 0.1 second deadline, inside the 0.2 second budget search gives
 guidance. A pair over the cap is never started, and a running pair is cancelled at the
 deadline. Both read as unknown, so a slow mirror never turns a link positive and never
-costs the memories that were checked at the head.
+costs the memories that were checked at the head. The indexed head is read again after the
+ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
 ## Invariants
 

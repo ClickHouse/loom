@@ -300,6 +300,11 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         for a in by_revision.get(key, [])
     ]
     kept = await _on_history(org, proofs, eligible)
+    if kept:
+        # The index may advance while git answers: confirm the head after the ancestry reads.
+        with sequential_reads():
+            after = await _guidance_indexed_heads(org, sorted({key[2] for key in served.values()}))
+        indexed = {cns: head for cns, head in indexed.items() if after.get(cns) == head}
     for index, key in candidates.items():
         state = states_by_index[index]
         if index not in served:
