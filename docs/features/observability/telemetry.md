@@ -129,6 +129,10 @@ latest measured UTC day for each row. The Loom, ClickHouse, and Postgres
 columns use each row's latest active UTC day. The database columns show each
 active installation's latest hosting and version pair for that day, with
 duplicates removed. Older reports can supply a ClickHouse version alone.
+The **Active domains** growth chart uses the directory's assignments and counts
+each named company domain once per daily, weekly, or monthly period with
+successful requests. The chart covers the directory window through the last
+completed UTC day.
 `loom_adoption_windows` contains one report per
 `(installation_id, window_start)`. The daily rollup adds request counts and
 uses the peak half-day distinct count for each installation.

@@ -222,6 +222,29 @@ export function adoptionGrowthForRange(rows, filters, today) {
     .map((row) => ({ ...row, current: row.period_end > today }));
 }
 
+/**
+ * @param {ReadonlyArray<{ grain: string, period: string, period_end: string, companies: number, days_reported?: number, complete_days_reported?: number }> | null | undefined} rows
+ * @param {string} grain
+ * @param {string} start
+ * @param {string} today
+ */
+export function domainActivityForRange(rows, grain, start, today) {
+  return (rows ?? [])
+    .filter(
+      ({ grain: bucketGrain, period, period_end }) => grain === bucketGrain && period_end > start && period < today,
+    )
+    .map(({ period, period_end, companies, days_reported, complete_days_reported }) => ({
+      day: period,
+      value: companies,
+      days: days_reported,
+      current: period_end > today,
+      partial:
+        period < start ||
+        complete_days_reported == null ||
+        complete_days_reported < periodOffset(period, period_end, "day"),
+    }));
+}
+
 export function summarizeOss(metrics, range, today) {
   const start = daysBefore(today, range);
   const priorStart = daysBefore(today, range * 2);

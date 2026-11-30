@@ -135,7 +135,8 @@ Rollout order. Deploy the site reader so it can display the `—` row. Apply the
 warehouse SQL to add the nullable columns and install the directory views, then
 deploy the collector. Upgrade reporting workers after the collector accepts the
 new fields. The saved Query API query reads the revised directory rows through its
-existing projection. Before rolling the collector back, downgrade reporting
+existing projection, including the period counts for the **Active domains**
+growth chart. Before rolling the collector back, downgrade reporting
 workers so they stop sending the new fields.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
