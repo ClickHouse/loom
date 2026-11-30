@@ -286,7 +286,7 @@ class ToolingIssuesTests(unittest.TestCase):
             "typescript-sdk", collect_failures(fake_api(runs, jobs=outcomes), ["ci.yml"])
         )
 
-    def test_shared_ci_only_reports_targeted_jobs_and_steps(self) -> None:
+    def test_shared_ci_only_reports_current_job_groups(self) -> None:
         jobs = [
             {"name": "pytest integration part 3 of 4", "conclusion": "failure"},
             {"name": "pytest unit part 1", "conclusion": "failure"},
@@ -295,19 +295,9 @@ class ToolingIssuesTests(unittest.TestCase):
             {
                 "name": "python sdk wheel (py 3.12)",
                 "conclusion": "failure",
-                "steps": [
-                    {
-                        "name": "Report public types from the installed wheel",
-                        "conclusion": "skipped",
-                    },
-                    {
-                        "name": "Validate the PyPI description in both distributions",
-                        "conclusion": "failure",
-                    },
-                ],
             },
         ]
         self.assertEqual(
             {key for (key, _), failed in shared_results("ci.yml", iter(jobs)).items() if failed},
-            {"python-unit", "typescript-sdk", "twine"},
+            {"python-unit", "typescript-sdk", "python-sdk-wheel"},
         )

@@ -46,16 +46,6 @@ ISSUE_PUBLISHERS = {
     "identity-testing.yml": "Record trusted probe maintenance",
     "sdk-native.yml": "Record trusted SDK failures",
 }
-CI_STEPS = {
-    "Validate the PyPI description in both distributions": (
-        "twine",
-        "PyPI description validation",
-    ),
-    "Report public types from the installed wheel": (
-        "pyright",
-        "Python SDK type completeness",
-    ),
-}
 MARKER = re.compile(r"<!-- loom-tooling-failure:v1 ([a-z0-9-]+) (\d+) -->")
 TITLE = re.compile(r"^\[tooling-ci:([a-z0-9-]+)\]")
 Api = Callable[..., Any]
@@ -162,9 +152,7 @@ def shared_results(workflow: str, jobs: Iterator[dict[str, Any]]) -> dict[tuple[
         if name.startswith("pytest unit part "):
             record(("python-unit", "Python unit checks"), conclusion)
         if name == "python sdk wheel (py 3.12)":
-            for step in job["steps"]:
-                if step["name"] in CI_STEPS:
-                    record(CI_STEPS[step["name"]], step.get("conclusion"))
+            record(("python-sdk-wheel", "Python SDK wheel checks"), conclusion)
     return results
 
 
@@ -206,7 +194,7 @@ def collect_failures(api: Api, workflows: list[str]) -> dict[str, Finding]:
                         "Review the checks",
                         f"https://github.com/{REPO}/actions/runs/{run_id}",
                     )
-            if len(seen) >= (4 if workflow == "ci.yml" else 1):
+            if len(seen) >= (3 if workflow == "ci.yml" else 1):
                 break
     return failures
 
