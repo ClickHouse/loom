@@ -119,6 +119,29 @@ asked again, and the coverage sweep reads the capture only when the namespace or
 turns it on. `loom.verify_durable` judges what remains by the same rules. A trajectory
 replay is extracted under its own instructions and verified without the codebase rules.
 
+**The model calls of a session capture** are these:
+
+- one extraction call for each window (a capture within
+  `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_MESSAGES` and `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_CHARS`
+  is one window), asked once more when the provider cut the reply, when it does not
+  parse, or when every fact object in it was discarded;
+- one relation backfill call after an extraction whose reply left a fact with two or
+  more entities and no relation;
+- one `loom.verify_durable` call per verify model, when the extraction left a fact other
+  than the fix record;
+- the coverage sweep and the extraction judge, when the namespace or the call turns them
+  on.
+
+`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` turns all of them off: a session capture
+then makes no model call, the lowest-cost mode. Nothing the user stated (a rule, a
+preference, a decision) and nothing the session worked out (the cause of a bug, a
+pitfall) is extracted from it. It leaves what needs no model: a
+[fix record stated from the client's names](#the-record-without-a-model), a user fact an
+assistant turn states as its premise, what its turns ask to forget, and its turns as
+evidence and verbatim chunks. An embedding is not one of these calls: the capture's turns
+are still embedded to read the memories near them, and what it stores is embedded as it
+is written. Other captures (a conversation, a trajectory replay) are extracted as before.
+
 ### The fix record
 
 A session that changed code and saw its tests pass leaves one more memory, the fix record:
@@ -142,7 +165,15 @@ the files of the checkout that differ from their state when the session began, e
 the time it was last written. They are the files `git diff --name-only` lists against the
 newest commit made before the session began (so what the session committed counts) and
 the untracked files git does not ignore, without the ones last written before the
-session. Paths and times are sent, never content. From that list:
+session. A tracked file of code (by its extension: a document, configuration and a file
+without one carry none) also carries `definitions`: at most four names of the
+definitions its changed lines are in, read from `git diff -U0` against that commit (the
+definition git prints in each hunk header, and each added line that opens one). Git
+prints the nearest line above the change that starts in the first column, so a change
+inside a method is named by its class unless the repository sets a diff driver for the
+language, and a change to module-level code below a function is named by that function.
+A file left dirty before the session that the session wrote again names the definitions
+of both changes. Paths, times and names are sent, never content. From that list:
 
 - one of the files must not be a test (a `tests/` or `spec/` directory, a test-named
   file), and the record must name one of those. A file a test run itself wrote and git
@@ -296,6 +327,37 @@ session's tool calls are what vouch for this one. A capture whose only fact is t
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
 trajectory replay, is judged like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
+
+#### The record without a model
+
+On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
+for the record. When the capture's client named the definitions the change is in (the
+`definitions` of its `changed_files`), the record is stated from them, at most six files
+and four names of each, and from the commands that passed:
+
+```text
+Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
+`pytest tests/test_parse.py -q`.
+```
+
+The files stated are the ones a call of the session's edit tool names, when the session
+made such a call: a file that a pull, a merge or a branch switch rewrote during the
+session is among the changed files with the definitions of other people's commits, and
+is left out. A session with no edit-tool call wrote its change with a command, and every
+changed file's names are stated. A session whose edit-tool calls name none of the changed
+files (an edit put back) states no record.
+
+It says where the change is and which tests passed on it. It does not say what was asked
+or what the cause was, and it quotes no turn of the session, whatever kind of change the
+session made: "Fixed in" is the phrase every record names its definitions after. It
+cites no turn either, so it is linked to its evidence like any fact the extractor left
+uncited: to the turns that name its definitions or its files, else to the whole window,
+and counted in the `evidence.link` drop ledger as a fallback. It carries the tags
+`fix-record` and `code`, and is checked, keyed and
+[marked](#facts-the-sessions-change-ended) like the record a model writes. A name
+or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
+record left with no definition is not written. A default deployment does not use the
+names: its extractor writes the record, with the cause.
 
 #### The record and the code on trunk
 
@@ -806,6 +868,7 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 | Setting                                                   | Effect                                                                                         |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                               |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.       |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                 |
 | `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                               |

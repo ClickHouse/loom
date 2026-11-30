@@ -57,12 +57,13 @@ async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
 
 def _changed(state: WorkflowState) -> list[fix_record.Change] | None:
     """The files the capture's client found changed in the checkout when the session
-    ended; None when it reported none. A time that cannot be read is a ValueError."""
+    ended, each with the definitions it named there; None when it reported none. A time
+    that cannot be read is a ValueError."""
     if state.changed_files is None:
         return None
     return [
-        fix_record.Change(path, to_naive_utc(datetime.fromisoformat(at)))
-        for path, at in state.changed_files
+        fix_record.Change(path, to_naive_utc(datetime.fromisoformat(at)), tuple(definitions))
+        for path, at, definitions in state.changed_files
     ]
 
 
@@ -101,12 +102,20 @@ def settle(
     kept, dropped = fix_record.settle(
         state.extracted_facts or [], activity, repository, str(state.session_id)
     )
-    commit = session_change.commit_of(state.extra_tags)
-    state.extra_tags = [t for t in state.extra_tags if not session_change.commit_of([t])]
-    state.extracted_facts = session_change.mark(kept, state.session_changes, commit)
+    mark(state, kept)
     if dropped:
         log.info(
             "set_from_messages: left out %d fix record(s) %s",
             len(dropped),
             [str(f["_fix_record"]) for f in dropped][:4],
         )
+
+
+def mark(state: WorkflowState, facts: Sequence[dict[str, Any]]) -> None:
+    """Leave `facts` as the capture's extracted facts, each marked as holding for the
+    code before the session's change where `settle` says so, and take the capture's
+    `change:<commit>` tag off its tags. A record stated without a model
+    (`fix_record.written`) is marked here like the one `settle` keeps."""
+    commit = session_change.commit_of(state.extra_tags)
+    state.extra_tags = [t for t in state.extra_tags if not session_change.commit_of([t])]
+    state.extracted_facts = session_change.mark(facts, state.session_changes, commit)

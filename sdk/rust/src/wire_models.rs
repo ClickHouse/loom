@@ -42087,13 +42087,24 @@ impl Message {
 pub struct ChangedFile {
     pub path: String,
     pub modified_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub definitions: Option<Vec<String>>,
 }
 impl ChangedFile {
     pub fn new(path: impl Into<String>, modified_at: impl Into<String>) -> Self {
         Self {
             path: path.into(),
             modified_at: modified_at.into(),
+            definitions: None,
         }
+    }
+    pub fn definitions(mut self, definitions: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.definitions = Some(definitions.into_iter().map(Into::into).collect());
+        self
     }
 }
 

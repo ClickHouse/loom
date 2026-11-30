@@ -101,7 +101,9 @@ space on the server that your token writes to. The hooks and scripts send:
   has conversation logging on;
 - up to the session's last 200 turns, which the server keeps as the source of
   the facts it extracts whatever the logging setting is, with up to 80,000
-  characters of the session's Loom tool arguments and results
+  characters of the session's Loom tool arguments and results, and the paths
+  of the files the session changed, each with the time it was last written and
+  the names of the definitions its changed lines are in
   (`LOOM_SESSION_MEMORY=off` stops it);
 - the file paths and diff outlines of uncommitted changes (a diff's outline is
   its file paths, hunk line ranges and usually the enclosing function's name; no
