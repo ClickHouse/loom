@@ -762,6 +762,8 @@ async def handle_code_blame_range(input: Any) -> Any:
         range_len=end - start + 1,
         branch_points=points,
         repo=gh_repo,
+        git_remote=cfg.git_remote if cfg is not None else "",
+        forge=cfg.forge if cfg is not None else "",
         limit=max(input.limit, intro.STAGE_POOL) if introduced else input.limit,
     )
     await fill_merge_shas(git_dir, w.to_sha, candidates)

@@ -268,6 +268,7 @@ async def _code_history_rows(
         return []
     cfg = repo_for_namespace(org, ns)
     repo = cfg.repo if cfg else ""
+    remote, forge = (cfg.git_remote, cfg.forge) if cfg else ("", "")
     wanted = set(paths)
     out: list[dict[str, Any]] = []
     for r in found:
@@ -282,7 +283,7 @@ async def _code_history_rows(
                 "merged_at": r.get("merged_at"),
                 "matched_paths": matched,
                 "affected_file_paths": files,
-                "url": pr_web_url(repo, n),
+                "url": pr_web_url(repo, n, git_remote=remote, forge=forge),
                 "additions": int(r.get("additions") or 0),
                 "deletions": int(r.get("deletions") or 0),
             }

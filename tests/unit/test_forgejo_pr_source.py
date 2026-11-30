@@ -641,3 +641,76 @@ async def test_a_failure_mid_walk_keeps_what_the_settled_pages_gave() -> None:
     cursor = max(p.updated_at for p in prs)
     (more,) = await _passes(_live(rows, 2), cursor, 1)
     assert more[0] == len(got) + 1
+
+
+def _closed(number: int, closed: str, *, merged: bool = True) -> dict[str, Any]:
+    """`_pr(number)` closed at `closed`, merged then unless `merged` is False."""
+    pr = _pr(number, "2026-11-20T01:00:00Z")
+    return {**pr, "closed_at": closed, "merged": merged, "merged_at": closed if merged else None}
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_within_a_backfill_call_does_not_drop_the_pr_that_moved_up() -> None:
+    # Two PRs a page, newest close first: 4, 3 (closed unmerged), 2, 1. Reopening 3
+    # right after page 1 is read moves 2 up onto page 1, so a walk that trusted its
+    # pages would read only 1 on page 2, return 4 and 1, and call the backfill done.
+    rows = [
+        _closed(4, "2026-11-20T00:40:00Z"),
+        _closed(3, "2026-11-20T00:30:00Z", merged=False),
+        _closed(2, "2026-11-20T00:20:00Z"),
+        _closed(1, "2026-11-20T00:10:00Z"),
+    ]
+    client = _live(rows, 2, after={(1, 1): lambda: rows.pop(1)})
+    with patch.object(forgejo, "get_client", return_value=client):
+        prs, nxt, _before = await forgejo.merged_prs_back_to(
+            API, "tok", datetime(2026, 11, 1), base="next"
+        )
+    assert [p.number for p in prs] == [4, 2, 1] and nxt == 0
+
+
+@pytest.mark.asyncio
+async def test_a_pr_closed_during_a_backfill_call_repeats_no_pr() -> None:
+    # A PR closed after page 1 is read lands at the top and pushes 2 down onto page 2:
+    # the walk reads page 1 again, and returns each PR once.
+    rows = [
+        _closed(3, "2026-11-20T00:30:00Z"),
+        _closed(2, "2026-11-20T00:20:00Z"),
+        _closed(1, "2026-11-20T00:10:00Z"),
+    ]
+    newer = _closed(5, "2026-11-20T00:50:00Z")
+    client = _live(rows, 2, after={(1, 1): lambda: rows.insert(0, newer)})
+    with patch.object(forgejo, "get_client", return_value=client):
+        prs, nxt, _before = await forgejo.merged_prs_back_to(
+            API, "tok", datetime(2026, 11, 1), base="next"
+        )
+    assert [p.number for p in prs] == [3, 2, 1] and nxt == 0
+
+
+def test_a_pr_link_keeps_the_port_of_the_remote() -> None:
+    # A host served on 8443: the API URL and the PR link both keep the port, and the
+    # link reaches the evidence the blame op returns.
+    from server.code.domain.index import blame_range as br
+
+    cfg = repo_config(
+        repo="forgejo.example.org/acme/widgets",
+        git_remote="https://forgejo.example.org:8443/acme/widgets.git",
+        forge="forgejo",
+    )
+    link = "https://forgejo.example.org:8443/acme/widgets/pulls/7"
+    assert forgejo_api_repo(cfg.git_remote).startswith("https://forgejo.example.org:8443/")
+    assert pr_web_url(cfg.repo, 7, git_remote=cfg.git_remote, forge=cfg.forge) == link
+    (candidate,) = br.merge_legs(
+        br.Attribution(),
+        [{"pr_number": 7, "title": "Fix"}],
+        range_len=1,
+        branch_points=[],
+        repo=cfg.repo,
+        git_remote=cfg.git_remote,
+        forge=cfg.forge,
+    )
+    assert candidate.url == link
+    # An SSH remote's port is its SSH port: the link is the API's, on HTTPS's own.
+    ssh = "ssh://git@forgejo.example.org:2222/acme/widgets.git"
+    assert pr_web_url(cfg.repo, 7, git_remote=ssh, forge="forgejo") == (
+        "https://forgejo.example.org/acme/widgets/pulls/7"
+    )

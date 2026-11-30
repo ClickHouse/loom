@@ -570,6 +570,8 @@ def merge_legs(
     range_len: int,
     branch_points: list[tuple[str, int, str]],
     repo: str = "",
+    git_remote: str = "",
+    forge: str = "",
     limit: int = 10,
 ) -> list[Candidate]:
     """One candidate per PR: blame-attributed PRs first by lines touched,
@@ -606,7 +608,7 @@ def merge_legs(
                 merge_commit_sha=sha,
                 merge_sha_source=("stored" if stored else "mirror") if sha else "",
                 kind=kind_of(title),
-                url=pr_web_url(repo, n),
+                url=pr_web_url(repo, n, git_remote=git_remote, forge=forge),
             )
         )
     out.sort(key=lambda c: (-c.lines_blamed, -unix_of(c.merged_at), -c.pr_number))

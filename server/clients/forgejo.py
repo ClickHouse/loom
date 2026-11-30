@@ -239,6 +239,14 @@ async def merged_prs_since(
     return [await _hydrate_pr(repo, token, pr, m, u) for u, pr, m in out]
 
 
+async def _page_by_close(repo: str, token: str, page: int) -> tuple[list[dict[str, Any]], bool]:
+    return await _get_page(
+        f"{repo}/pulls",
+        token,
+        {"state": "closed", "sort": "recentclose", "limit": _PAGE_SIZE, "page": page},
+    )
+
+
 async def merged_prs_back_to(
     repo: str,
     token: str,
@@ -256,24 +264,25 @@ async def merged_prs_back_to(
     time of the last PR read. The page is only where to look: a reopened PR leaves the
     list and moves the later ones up, so a resume steps back from `start_page` while the
     page is empty or starts at or past `before`, and skips the PRs closed after it.
-    Across separate batches that boundary holds. Within one call the paging is an
-    offset into a list that can change between two requests, so a PR reopened while
-    the call is reading pages can be missed by that call; a later run reads it once it
-    is closed again. A page is read whole, so `max_prs` is checked between pages, and
-    should exceed the number of PRs closed in one second, or a resume re-reads the
-    boundary second and makes no progress. The deep-history backfill: the API has no
-    merged-date search, and close time is merge time for a merged PR.
-    `sort=recentclose` needs Forgejo 12 or later; older servers ignore it and answer in
-    creation order."""
+    Within one call, the walk reads the page above again after each new page, and goes
+    on only when it is unchanged: a PR reopened above moves the first PR of the new page
+    onto the page above, and the walk then reads that page again, skipping the PRs it
+    has. A page is read whole, so `max_prs` is checked between pages, and should exceed
+    the number of PRs closed in one second, or a resume re-reads the boundary second and
+    makes no progress. The deep-history backfill: the API has no merged-date search, and
+    close time is merge time for a merged PR. `sort=recentclose` needs Forgejo 12 or
+    later; older servers ignore it and answer in creation order."""
     out: list[MergedPR] = []
+    read: set[int] = set()
     page = max(1, start_page)
     seek = before is not None
+    above: list[dict[str, Any]] | None = None  # the page above `page`, as the walk read it
     for _ in range(max_pages):
-        prs, more = await _get_page(
-            f"{repo}/pulls",
-            token,
-            {"state": "closed", "sort": "recentclose", "limit": _PAGE_SIZE, "page": page},
-        )
+        prs, more = await _page_by_close(repo, token, page)
+        if above is not None:
+            again, again_more = await _page_by_close(repo, token, page - 1)
+            if [p.get("number") for p in again] != [p.get("number") for p in above]:
+                page, prs, more = page - 1, again, again_more
         first = _parse_dt(prs[0].get("closed_at")) if prs else None
         if seek and before is not None and page > 1 and (first is None or first <= before):
             page -= 1
@@ -283,15 +292,19 @@ async def merged_prs_back_to(
             closed = _parse_dt(pr.get("closed_at"))
             if closed is not None and before is not None and closed > before:
                 continue  # read before the resume
+            if int(pr["number"]) in read:
+                continue  # read already, before the list moved
             if closed is not None and closed < oldest:
                 return out, 0, before
             before = closed or before
+            read.add(int(pr["number"]))
             merged = _merged_into(pr, base)
             if merged is None:
                 continue
             out.append(await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at"))))
         if not more:
             return out, 0, before
+        above = prs
         page += 1
         if len(out) >= max_prs:
             return out, page, before
