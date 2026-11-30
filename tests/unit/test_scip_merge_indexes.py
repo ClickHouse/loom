@@ -5,9 +5,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-_SCRIPT = (
-    Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_merge_indexes.py"
-)
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_merge_indexes.py"
 _SPEC = importlib.util.spec_from_file_location("scip_merge_indexes", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)

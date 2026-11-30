@@ -145,7 +145,16 @@ JSONEOF
   # pass already hits. Isolated runs drop that cache between members.
   local parts=() target part i=0
   if [[ ${#targets[@]} -eq 0 ]]; then
-    : >"$WORK/index.scip"
+    # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
+    # is indexed by invoking scip-typescript on the checkout with only the
+    # workspace flags. An umbrella whose members were all skipped still
+    # writes an empty index.
+    if [[ ${#PROJECTS[@]} -eq 0 ]]; then
+      NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+        "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
+    else
+      : >"$WORK/index.scip"
+    fi
     return
   fi
   for target in "${targets[@]}"; do

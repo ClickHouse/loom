@@ -264,3 +264,48 @@ def test_full_pass_starts_one_indexer_process_per_member(tmp_path: Path) -> None
     runs = _runs(log)
     assert len(runs) == 24
     assert _targets(runs) == names
+
+
+def _root_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"compilerOptions": {"strict": True}, "include": ["src"]}),
+        "src/a.ts": "export const a = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def _project_args(run: list[str]) -> list[str]:
+    output_at = run.index("--output")
+    return [a for a in run[1:output_at] if not a.startswith("-")]
+
+
+def test_regular_root_tsconfig_is_indexed_as_the_workspace_on_a_full_pass(tmp_path: Path) -> None:
+    repo = _root_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    runs = _runs(log)
+    assert len(runs) == 1
+    assert runs[0][0] == "index"
+    assert _project_args(runs[0]) == []
+
+
+def test_regular_root_tsconfig_is_indexed_as_the_workspace_on_a_delta(tmp_path: Path) -> None:
+    repo = _root_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "src/a.ts").write_text("export const a = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit a")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    assert len(runs) == 1
+    assert runs[0][0] == "index"
+    assert _project_args(runs[0]) == []
