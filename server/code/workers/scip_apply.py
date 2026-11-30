@@ -44,6 +44,8 @@ def watermark_key_for(producer: str) -> str:
         return "scip_commit_ts"
     if low in ("go", "scip-go") or low.startswith("scip-go"):
         return "scip_commit_go"
+    if low in ("jvm", "scip-jvm") or low.startswith("scip-jvm"):
+        return "scip_commit_jvm"
     return "scip_commit"
 
 

@@ -72,7 +72,7 @@ class CodeRepoSummary(ProjectedRow):
     fast_tier_lag: int = -1
     scip_lag: int = -1  # the entry's own compiler tier
     scip_py_lag: int = -1
-    scip_producer: str = ""  # which tier scip_lag is: clang | typescript | go | python
+    scip_producer: str = ""  # which tier scip_lag is: clang | typescript | go | python | jvm
     # Each tier's last recorded outcome, as code.index_status reports it
     tier_health: list[CodeTierHealth] = Field(default_factory=list)
     indexed_at: str = ""  # git_head watermark's updated_at
@@ -188,8 +188,9 @@ class CodeRepoAddInput(BaseModel):
     exclude_generated: bool = True
     # The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go,
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
-    # python)
-    scip_producer: Literal["", "go", "typescript", "clang", "python"] = ""
+    # python); "jvm" is explicit only (a root pom.xml in a mixed-language repository
+    # does not claim the JVM tier)
+    scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
     # back in `skipped`, never undoing the ones registered.
