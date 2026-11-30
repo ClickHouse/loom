@@ -11,6 +11,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -18,6 +19,7 @@ import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
 
@@ -205,6 +207,45 @@ def test_a_source_on_a_plain_namespace_serves_check_and_sync_now(
     assert _post(control_plane_url, "knowledge.source.inspect", named).status_code == 200
     removed = _post(control_plane_url, "knowledge.source.remove", {**named, "confirm": NAME})
     assert removed.status_code == 200, removed.text
+
+
+@pytest.fixture(scope="module")
+def self_service_off_url() -> Iterator[str]:
+    """A server of its own with self-service document sources off. The setting comes from its
+    environment, so no deployment-wide override reaches the shared server's other tests. Auth
+    is off by name: the child inherits pytest's environment, and these requests carry no token."""
+    env = {"LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-self-service-off", env) as url:
+        yield url
+
+
+def test_the_list_says_self_service_is_on_by_default(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["self_service"] is True
+
+
+def test_self_service_off_refuses_add_and_rotate_and_keeps_the_reads(
+    self_service_off_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    named = {"org": org, "namespace": ns, "name": NAME}
+    add = {**named, "name": "other", "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    for op, body in (
+        ("knowledge.source.add", add),
+        ("knowledge.source.rotate", {**named, "credential": "{}"}),
+    ):
+        out = _post(self_service_off_url, op, body)
+        assert out.status_code == 422, (op, out.text)
+        assert out.json()["detail"]["code"] == "SELF_SERVICE_OFF", (op, out.text)
+    listed = _post(self_service_off_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["self_service"] is False
+    assert [s["name"] for s in listed.json()["sources"]] == [NAME]
+    assert _post(self_service_off_url, "knowledge.source.inspect", named).status_code == 200
 
 
 def test_add_takes_a_namespace_that_is_not_a_repository(control_plane_url: str) -> None:

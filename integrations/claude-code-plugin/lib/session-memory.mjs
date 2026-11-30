@@ -1,4 +1,5 @@
-// Pure helpers for the loom-session-memory hook (unit-tested; no I/O).
+// Helpers for the loom-session-memory hook (unit-tested; `changedFiles` asks
+// git and the file system, the rest do no I/O).
 //
 // A Claude Code session ends and nothing had asked loom to remember it: the
 // conversation hook appends turns to the conversation plane, which a
@@ -13,6 +14,10 @@ const MAX_TURNS = 200; // last N real turns of the session
 const MAX_MESSAGE_CHARS = 6000; // per turn
 const MAX_TOTAL_CHARS = 120000; // the whole payload's message text
 const MIN_TURNS = 2; // one prompt and one reply, or nothing to remember
+// A session with less user and assistant text than this is not sent: the
+// extraction call's fixed prompt outweighs what it can yield. UTF-8 bytes, not
+// string units, so Japanese or Chinese text is not counted at a third of its size.
+const MIN_TEXT_BYTES = 40;
 // What the session's own Loom tool calls said and heard.
 const ECHO_MAX_VALUES = 80; // strings handed to the extractor
 const ECHO_MAX_CHARS = 8000; // per string (a context pack's procedures sit past 4K)
@@ -41,8 +46,72 @@ const ASK_FIELDS = new Set([
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
  *  turns start with "<"), assistant text blocks joined. Sidechains skipped. */
-import { contentText, hookClient, redactHead, resolveToken, toolImageTurn } from "./loom-client.mjs";
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+import {
+  contentText,
+  git,
+  gitToplevel,
+  hookClient,
+  pathUnder,
+  redactHead,
+  resolveToken,
+  toolImageTurn,
+} from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
+
+const MAX_CHANGED_FILES = 50; // a session that changed more reports none
+
+/** The files of the checkout at `cwd` that differ from their state when the
+ *  session began (`since`, epoch ms), each with the time it was last written:
+ *  what git names changed against the newest commit made before the session
+ *  (so what the session committed counts too) and the untracked files git
+ *  does not ignore, without the ones last written before the session (a tree
+ *  left dirty before it); a file a pull or a branch switch rewrote during
+ *  the session is among them. Paths and times, never content: the server reads
+ *  from them which files a session changed, whatever tool wrote them, and
+ *  whether its tests ran after the last write. null when that is not known:
+ *  no start time, no checkout, no commit older than the session, a git call
+ *  that failed or ran out of time, a changed file with no time (a deleted
+ *  one), more than MAX_CHANGED_FILES of them, a changed entry that is a
+ *  folder (another repository inside the checkout, which git names and does
+ *  not look into), or an edit-tool call of the session (`edited`) on a file
+ *  this list would leave out: one outside the checkout, one git ignores, one
+ *  of another repository inside it. The server then reads the session's
+ *  edit-tool calls instead. */
+export function changedFiles(cwd, since, edited = []) {
+  const root = since ? gitToplevel(cwd) : "";
+  const wrote = root ? edited.map((p) => pathUnder(root, resolve(String(cwd), String(p)))) : [null];
+  if (wrote.includes(null)) return null;
+  const ask = (args) => git(args, root, { timeoutMs: 1000, raw: true, fallback: null });
+  // The edit tool's files that are still there are each a file git lists here,
+  // tracked or untracked: an ignored one and one in a nested repository are not.
+  const kept = wrote.filter((rel) => existsSync(join(root, rel)));
+  const known = kept.length
+    ? ask(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...kept])
+    : "";
+  if (known === null || kept.some((rel) => !known.split("\0").includes(rel))) return null;
+  const base = (ask(["rev-list", "-1", `--before=${Math.floor(since / 1000)}`, "HEAD"]) || "").trim();
+  // The untracked files are asked for only once the changed ones are known.
+  const tracked = base ? ask(["diff", "--name-only", "-z", base]) : null;
+  const untracked = tracked === null ? null : ask(["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (untracked === null) return null;
+  const token = resolveToken();
+  const out = [];
+  for (const rel of new Set(`${tracked}\0${untracked}`.split("\0").filter(Boolean))) {
+    let file;
+    try {
+      file = statSync(join(root, rel));
+    } catch {
+      return null;
+    }
+    if (file.mtimeMs < since) continue;
+    if (file.isDirectory() || out.length >= MAX_CHANGED_FILES) return null;
+    out.push({ path: redactHead(rel, 1024, token), modified_at: new Date(file.mtimeMs).toISOString() });
+  }
+  return out;
+}
 
 export function transcriptTurns(objs) {
   const out = [];
@@ -176,8 +245,16 @@ function clip(text, max) {
   return s.length <= max ? s : s.slice(0, max - 14).trimEnd() + "\n…[truncated]";
 }
 
+/** UTF-8 bytes of the text in a turn. A line that is an image placeholder
+ *  (blockText) is a pointer, not text, so it is not counted. */
+function textBytes(content) {
+  const lines = String(content || "").split("\n");
+  return Buffer.byteLength(lines.filter((l) => !/^\[image: .*\]$/.test(l)).join("\n"));
+}
+
 /** Body for memory.set_from_messages at SessionEnd, or null when the session
- *  holds fewer than MIN_TURNS real turns or no user prompt. The tail of the
+ *  holds fewer than MIN_TURNS real turns, no user prompt, or under
+ *  MIN_TEXT_BYTES of user and assistant text. The tail of the
  *  session is kept (the latest turns carry the outcome), each turn and the
  *  whole payload bounded. `defer: true` so the hook returns as soon as the
  *  request is queued; the extraction worker does the model work. */
@@ -188,6 +265,8 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   if (!sessionId) return null;
   let tail = (turns || []).slice(-maxTurns);
   if (!tail.some((t) => t.role === "user") || tail.length < MIN_TURNS) return null;
+  const said = tail.filter((t) => t.role === "user" || t.role === "assistant");
+  if (said.reduce((n, t) => n + textBytes(t.content), 0) < MIN_TEXT_BYTES) return null;
   // Bound the total from the newest turn backwards: drop the oldest turns
   // until the payload fits, never the latest.
   // Redact each captured turn (transcript or journal) before it is clipped and sent.

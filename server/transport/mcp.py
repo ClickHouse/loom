@@ -8,8 +8,9 @@ Every operation in the registry becomes one MCP tool, auto-derived:
   • outputSchema: Pydantic-derived JSON Schema from op.output_model
 
 Streamable-HTTP request/response (no SSE; no server-initiated events).
-Methods: `initialize`, `tools/list`, `tools/call`; notifications are
-accepted and produce no response.
+Methods: `initialize`, `tools/list`, `tools/call`, the prompt and resource
+methods, and `skills/list` / `skills/get`; notifications are accepted and
+produce no response.
 
 `tools/call` enforces the same role / namespace / rate-limit / audit /
 budget checks as HTTP. MCP has no idempotency header, so callers may pass
@@ -24,6 +25,7 @@ one-directional modules (none import back into this one):
   • mcp_ledger    — the rows of calls refused before their handler, once per batch
   • mcp_op        — the `loom_op` tool: an op by name, and the ones kept off MCP
   • mcp_primer    — the primer and the prompts / resources / initialize surfaces
+  • mcp_skills    — the skills extension: the served skills, their listing and files
   • mcp_auth      — bearer verification, 401 answers, the pre-dispatch screen
   • mcp_call      — one `tools/call`, from tool resolution to the handler
   • mcp_outcome   — the call's telemetry, result and failure answer
@@ -42,7 +44,7 @@ from server.core.errors import classified
 from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
-from server.transport import gates
+from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
@@ -90,9 +92,17 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    inlines_profile,
 )
 from server.transport.mcp_refusals import classify_tool_errors
-from server.transport.mcp_tools import _tools_descriptor, assistant_connection
+from server.transport.mcp_schemas import plugin_profile
+from server.transport.mcp_tools import (
+    _tools_descriptor,
+    assistant_connection,
+    code_only_listing,
+    lists_follow_code_scope,
+    tools_follow_loading_header,
+)
 
 log = logging.getLogger(__name__)
 
@@ -115,11 +125,26 @@ def answer_run_of(request: Any, toolset: str | None, auth: Any) -> str:
 
 
 def _listing_params(request: Any) -> dict[str, str | None]:
-    """The per-request `tools/list` selectors on the MCP URL:
-    `?schema_profile=` and `?toolset=`."""
+    """The per-request `tools/list` selectors on the MCP URL: `?schema_profile=` and
+    `?toolset=`, and `?mode=`, which names the one plane a plugin connection lists
+    (`plugin_profile`)."""
+    query = request.query_params
     return {
-        "schema_profile": request.query_params.get("schema_profile"),
-        "toolset": request.query_params.get("toolset"),
+        "schema_profile": plugin_profile(query.get("schema_profile"), query.get("mode")),
+        "toolset": query.get("toolset"),
+    }
+
+
+def _capabilities(
+    params: dict[str, Any], toolset: str | None, schema_profile: str | None
+) -> dict[str, Any]:
+    """The server's capabilities in an `initialize` or `server/discover` answer: the
+    three primitives, and the skills extension for a client that declares it."""
+    return {
+        "tools": {},
+        "prompts": {},
+        "resources": {},
+        **mcp_skills.declared(params, toolset, schema_profile),
     }
 
 
@@ -167,7 +192,9 @@ async def _handle_request(
         return unsupported_version_error(req_id, meta_version)
 
     if method == "server/discover":
-        return _ok(req_id, await _discover_result(auth, toolset, schema_profile=schema_profile))
+        return _ok(
+            req_id, await _discover_result(auth, params, toolset, schema_profile=schema_profile)
+        )
 
     if method == "initialize":
         result: dict[str, Any] = {
@@ -179,7 +206,7 @@ async def _handle_request(
             # support): `instructions` here (zero-action session-start
             # channel, `_initialize_instructions`), the `loom://primer`
             # resource, the `loom` prompt, and the `loom_activate` tool.
-            "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+            "capabilities": _capabilities(params, toolset, schema_profile),
         }
         try:
             instructions = await _initialize_instructions(
@@ -196,8 +223,9 @@ async def _handle_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does the assistant toolset's primer, which inlines no profile.
-            if auth is not None and not assistant_connection(toolset):
+            # does a primer that inlines none: the assistant toolset's, and a
+            # plugin's in code mode.
+            if auth is not None and inlines_profile(toolset, schema_profile):
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
@@ -209,21 +237,8 @@ async def _handle_request(
     if method == "ping":
         return _ok(req_id, {})
 
-    if method == "tools/list":
-        # `?schema_profile=compact` on the MCP URL selects the compact listing
-        # (see mcp_schemas.compact_descriptor); `?toolset=coding` selects a
-        # toolset — one deployment serves both archetypes.
-        # Defaults from settings; an unknown value is the default.
-        return _ok(
-            req_id,
-            {
-                "tools": await _tools_descriptor(schema_profile=schema_profile, toolset=toolset),
-                # The listing is a property of the deployment and the URL, not
-                # of the caller: a client may hold it for five
-                # minutes and a shared cache may keep it.
-                **cache_hints(LIST_TTL_MS, "public"),
-            },
-        )
+    if method in ("tools/list", "prompts/list", "resources/list"):
+        return _ok(req_id, await _list_result(method, toolset, schema_profile))
 
     if method == "tools/call":
         from server.transport.lean_results import single_channel
@@ -237,43 +252,77 @@ async def _handle_request(
                     client_name,
                     mcp_session_id=mcp_session_id,
                     toolset=toolset,
+                    schema_profile=schema_profile,
                 )
             ),
             _client_name_to_agent(client_name),
         )
 
-    if method == "prompts/list":
-        return _ok(
-            req_id, {"prompts": _prompts_descriptor(toolset), **cache_hints(LIST_TTL_MS, "public")}
-        )
-
     if method == "prompts/get":
-        return await _get_prompt(req_id, params, auth, client_name, toolset)
+        return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
 
-    if method == "resources/list":
-        return _ok(
-            req_id,
-            {"resources": _resources_descriptor(toolset), **cache_hints(LIST_TTL_MS, "public")},
-        )
+    if method in ("skills/list", "skills/get", "resources/read"):
+        skill = mcp_skills.answer(method, req_id, params, toolset, schema_profile)
+        if skill is not None:
+            return skill
 
     if method == "resources/read":
-        return await _read_resource(req_id, params, auth, toolset)
+        return await _read_resource(req_id, params, auth, toolset, schema_profile)
 
     return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {method!r}")
 
 
+async def _list_result(
+    method: str, toolset: str | None, schema_profile: str | None
+) -> dict[str, Any]:
+    """`tools/list`, `prompts/list` or `resources/list`. `?schema_profile=compact`
+    on the MCP URL selects the compact listing (see mcp_schemas.compact_descriptor);
+    `?toolset=coding` selects a toolset — one deployment serves both archetypes.
+    Defaults from settings; an unknown value is the default.
+
+    A listing is a property of the deployment and the URL, not of the caller: a
+    client may hold it for five minutes and a shared cache may keep it. The lists
+    of a `coding` connection whose URL asks for the compact profile also follow
+    the request's repository header, so only the client keeps those, bound or
+    not. Bound, it lists the code tools alone, and no prompt and no resource:
+    both offer memory routing, through tools that listing leaves out. So does a
+    plugin connection in code mode, whose prompts and resources follow its URL
+    alone. A plugin connection's `tools/list` follows its `X-Loom-Tool-Loading`
+    header, so only the client keeps that list."""
+    private = lists_follow_code_scope(toolset, schema_profile) or (
+        method == "tools/list" and tools_follow_loading_header(schema_profile)
+    )
+    scope = "private" if private else "public"
+    if method == "tools/list":
+        listed: dict[str, Any] = {
+            "tools": await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
+        }
+    elif code_only_listing(toolset, schema_profile):
+        listed = {method.removesuffix("/list"): []}
+    elif method == "prompts/list":
+        listed = {"prompts": _prompts_descriptor(toolset)}
+    else:
+        listed = {"resources": _resources_descriptor(toolset)}
+    return {**listed, **cache_hints(LIST_TTL_MS, scope)}
+
+
 async def _discover_result(
-    auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+    auth: Any,
+    params: dict[str, Any],
+    toolset: str | None = None,
+    *,
+    schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """`server/discover` (2026-07-28): the versions this
     transport serves, its capabilities and identity, and the same primer the
     `initialize` result carries — so a client that probes before choosing a
     version learns it must open with `initialize` on one of these, and a
-    client that only wants to display the server needs no handshake."""
+    client that only wants to display the server needs no handshake. The
+    capabilities are the ones `initialize` answers the same client with."""
     result: dict[str, Any] = {
         "resultType": "complete",
         "supportedVersions": list(MCP_SUPPORTED_PROTOCOL_VERSIONS),
-        "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
+        "capabilities": _capabilities(params, toolset, schema_profile),
         "_meta": {META_SERVER_INFO: SERVER_INFO},
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),
@@ -437,7 +486,7 @@ def attach(app: FastAPI) -> None:
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
-            req, early = route_loom_op(req, toolset=listing["toolset"], auth=auth)
+            req, early = route_loom_op(req, auth=auth, **listing)
             if early is not None:
                 return early  # classified where its text is rendered (mcp_op._result)
             # AuthZ: identity must match the args; a namespace the JWT lacks → grants.

@@ -63,6 +63,17 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.vector_search_cards(
         ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, pool=5, skip_tests=True
     )
+    # The definition leg's reads: the named symbols, then the chunks that define them
+    await repo.symbols_named(
+        ORG, NS, ["bulk_update", "combine"], qualified=["Query.combine"], per_name=32
+    )
+    await repo.definition_chunks(
+        ORG, NS, MODEL, [("src/a.py", "pkg.a::Query::combine")], scope=scope
+    )
+    # and the functions a pasted traceback's frames name, by file and bare name
+    await repo.function_chunks_in_files(
+        ORG, NS, MODEL, ["src/a.py"], ["combine"], limit=400, scope=scope
+    )
     await repo.symbol_names_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.scope_file_count(ORG, NS, MODEL, scope or _scope("globs"), path_prefix=prefix)
     regex = c["scope"] == "regex"
@@ -128,6 +139,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.max_stateless_test_number(ORG, NS)
     # The reference sibling next to a test
     await repo.live_paths_present(ORG, NS, ["tests/queries/0_stateless/00001_a.reference"])
+    # The test modules named after a Python module
+    await repo.test_paths_named(ORG, NS, ["app", "blueprints"])
     # The convention rules' index reads
     await repo.stateless_paths_for_numbers(ORG, NS, ["04652", "04653"])
     await repo.paths_containing(
@@ -153,6 +166,14 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
         per_match=c["per_match"],
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
+    # The example read: test call sites, a module's own test files first
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
+    )
+    # The annotation's callee read: the callees the namespace defines, ahead of the cap
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", per_match=24, own_first=True
+    )
     await repo.live_edges_to_symbols(
         ORG,
         NS,
@@ -290,6 +311,11 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.call_misses_for_names(ORG, NS, ["f"])
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
+    # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
+    await repo.live_files_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
+    await repo.embeddings_for_paths(
+        ORG, NS, embedding_model=MODEL, paths=["src/a.py", "src/b.py"], limit=2001
+    )
     await repo.name_candidates(ORG, NS, ["f", "g"])
     await repo.pending_embed_chunks(ORG, NS, MODEL, 3, 100, include_poisoned=tests_flag)
     # The recovery worker's scan for every repo in one statement,
@@ -380,6 +406,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ["getSubcolumnNameForStream(subpath,"],
     )
     await repo.caller_counts(ORG, NS, ["s1", "s2"])
+    # code.test_gate's file neighbours: the test files calling a file's other definitions
+    await repo.test_files_calling(ORG, NS, {"s1": "s1", "s2": "s1"}, limit=4)
     await repo.coverage_gaps(ORG, NS)
     await repo.coverage(ORG, NS)
     await repo.index_errors(ORG, NS, limit=10)

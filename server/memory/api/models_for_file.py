@@ -31,6 +31,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, PrivateAttr
 
+from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.trust import VerificationState
 
@@ -40,8 +41,9 @@ class MemoryForFileInput(BaseModel):
     namespace: str
     # Repo-relative path ("src/Storages/MergeTreeData.cpp") or bare filename.
     path: str = Field(min_length=1, max_length=1024)
-    # Optional tag filter (any-of), e.g. ["project:loom"] under the plugin's
-    # tag-scoped project mode. Empty = no tag filter.
+    # Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send
+    # for a checkout with a remote. Empty = no tag filter. With no `extra_namespaces`,
+    # the first "repo:" tag names the repository whose code links are read.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # At most this many rows, across every namespace read.
     top_k: int = Field(default=8, ge=1, le=50)
@@ -96,10 +98,16 @@ class _MemoryForFileHit(BaseModel):
     # The row's attestation (`memory.verify`), as on memory.get; an attested row whose value
     # was cut and has no stored hash reads stale.
     verification: VerificationState = "none"
-    # The worst state of the row's links to code in the file ('' when it only names the
-    # file in `files`): `fresh`, `moved`, `changed` (that code changed since the row was
-    # written), `unresolved` (renamed or removed and not followed) or `missing` (gone).
+    # The worst state of the row's links to code in the file, compared with the
+    # repository's indexed head: `fresh`, `moved`, `changed` (that code changed since the
+    # row was written), `unresolved` (renamed or removed and not followed) or `missing`
+    # (gone). '' when it holds no such link; `rendered` marks its line `unlinked` when
+    # its text names a file by its path.
     code_state: CodeState | Literal[""] = ""
+    # The row's links to code in the file that are now at another path or symbol than it
+    # was written against, each with where the code is and what the row's text still calls
+    # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.
+    code_moved: list[CodeLink] = Field(default_factory=list)
 
 
 class MemoryForFileOutput(BaseModel):
@@ -112,7 +120,10 @@ class MemoryForFileOutput(BaseModel):
     # placed above it (two typed decisions keep their order).
     hits: list[_MemoryForFileHit]
     # Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget.
-    # Empty when total == 0.
+    # A row that names code says on its line its code state, the commit its link was
+    # anchored at and the day it was first written, and one sentence after the header says
+    # what was compared: no code for an unlinked row, the repository as indexed for the
+    # others, never the caller's checkout. Empty when total == 0.
     rendered: str = ""
     # Size of `rendered` at 4 chars per token; 0 when it is empty.
     tokens_estimate: int = 0

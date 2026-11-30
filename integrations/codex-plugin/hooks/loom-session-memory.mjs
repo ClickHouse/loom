@@ -10,6 +10,7 @@
 
 import {
   envSwitch,
+  planeEnabled,
   readStdinJson,
   resolveScope,
   resolveToken,
@@ -17,9 +18,11 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
-import { sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import { changedFiles, sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import { sessionStart } from "../lib/test-gate.mjs";
+import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
-import { parseLines, readTail } from "../lib/transcript.mjs";
+import { fileSize, parseLines, readTail } from "../lib/transcript.mjs";
 import { removeFile } from "../lib/tmp-state.mjs";
 import { journalTurns, readJournal } from "../lib/turn-journal.mjs";
 
@@ -36,7 +39,9 @@ async function main() {
   const recalledKeys = readRecalledStash(sid);
   const journal = readJournal(sid);
   removeFile(recalledStashPath(sid));
-  if (envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) handOff(payload, journal, recalledKeys);
+  if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
+    handOff(payload, journal, recalledKeys);
+  }
   scheduleExit(0);
 }
 
@@ -52,6 +57,13 @@ function handOff(payload, journal, recalledKeys) {
   // Hand the extractor the keys this session recalled (the capture hook's stash).
   const body = sessionMemoryBody(resolveScope(payload.cwd), payload, turns, { recalledKeys, echoes });
   if (!body) return;
+  // What the session changed in its checkout, for its fix record: asked of git
+  // only for a session that is sent, and left out when it is not known. A
+  // transcript read from its tail shows neither when the session began nor
+  // every edit-tool call, so its session's change is not known.
+  const whole = fileSize(transcript) <= MAX_TRANSCRIPT_BYTES;
+  const changed = whole ? changedFiles(payload.cwd || process.cwd(), sessionStart(objs), editedFiles(objs)) : null;
+  if (changed) body.changed_files = changed;
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });
 }

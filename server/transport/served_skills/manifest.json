@@ -1,0 +1,40 @@
+{
+  "skills": [
+    {
+      "frontmatter": {
+        "name": "loom-memory",
+        "description": "Loom memory, not code. Use before you write anything to Loom, when the user states, decides or corrects a fact to keep, and to review what to save at the end of a substantial task. Settles durable versus scratchpad, the shape of a write and how to read Loom's answer. NOT for duplicate or bisect checks."
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "digest": "sha256:458d16c821cd97e1619bc66224378428ff4d8e4c74e37a251a36d700d6c191cf",
+          "size": 4371
+        },
+        {
+          "path": "reference.md",
+          "digest": "sha256:0a09390008a2261317c926910ceac9e7d35e1d41d3e641978f1a7fe288853404",
+          "size": 8356
+        }
+      ]
+    },
+    {
+      "frontmatter": {
+        "name": "loom-code",
+        "description": "Use before you grep, glob or open files to answer a question about a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change or a stack trace touches. NOT for unindexed repositories or your own uncommitted files."
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "digest": "sha256:002dd7dfaee262f123a00ec20a003dd17e7c41b623d8e30116613c481c5809ee",
+          "size": 3162
+        },
+        {
+          "path": "reference.md",
+          "digest": "sha256:6bfc0257cd5ad91a1189bfd7050df748e279214d41378b24903080810b0ab9f8",
+          "size": 7213
+        }
+      ]
+    }
+  ]
+}
