@@ -1159,10 +1159,9 @@ Install the Python SDK and LangGraph to use `LoomStore` as a native `BaseStore`:
 pip install 'clickhouse-loom==1.3.0' 'langgraph==1.2.24'
 ```
 
-In this example, `builder` is the application's `StateGraph`, `user_id` is its
-memory key component, and `protection` is its `SessionProtection` for this conversation.
-Pass the store to `compile` so graph nodes can reach it through `get_store()`. Run
-the graph before closing the store.
+In this example, `builder` is the application's `StateGraph`, `input_state` is the
+state to pass to the graph, and `protection` is its `SessionProtection` for this
+conversation. Pass the store to `compile` so nodes can reach it through `get_store()`.
 
 ```python
 from loom import Agent
@@ -1176,13 +1175,15 @@ try:
     graph = builder.compile(store=store)
     store.put(("users", user_id), "prefs", {"seat": "aisle"})
     matches = store.search(("users", user_id), query="seating preference", limit=3)
+    result = graph.invoke(input_state, config={"max_concurrency": 1})
 finally:
     store.close()
 ```
 
-Use one store either through the sync methods or through the `a*` methods. The sync
-methods run the agent on an event loop that `store.close()` closes with the agent.
-For an async graph, use `aput` and `asearch` and close the agent with `await loom_agent.close()`.
+Use one store either through the sync methods or through the `a*` methods. Serialize
+sync calls that share a store: they use the same event loop, which `store.close()`
+closes with the agent. For parallel store calls, run the graph with `ainvoke`, use
+`aput` and `asearch` in its async nodes, and finish with `await loom_agent.close()`.
 
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
