@@ -1153,25 +1153,36 @@ explicit, including after an automatic invocation ends. All calls retain respons
 observation, so a marked or malformed reply protects earlier contributors before
 returning or refusing. Namespace, thread and user ids supply no protection authority.
 
-`LoomStore` (`sdk/python/loom/integrations/langgraph.py`) is a LangGraph `BaseStore`, so
-every graph node reaches it through `get_store()`.
+Install the Python SDK and LangGraph to use `LoomStore` as a native `BaseStore`:
+
+```bash
+pip install 'clickhouse-loom==1.3.0' 'langgraph==1.2.24'
+```
+
+In this example, `builder` is the application's `StateGraph`, `user_id` is its
+memory key component, and `protection` is its `SessionProtection` for this conversation.
+Pass the store to `compile` so graph nodes can reach it through `get_store()`. Run
+the graph before closing the store.
 
 ```python
 from loom import Agent
 from loom.integrations.langgraph import LoomStore
 
-store = LoomStore(Agent(org="acme", namespace="support", agent="assistant"))
-graph = builder.compile(store=store)  # nodes: store = get_store()
-
-# inside a node
-store.put(("users", user_id), "prefs", {"seat": "aisle"})
-store.search(("users", user_id), query="seating preference", limit=3)
-
-store.close()  # after the sync API: closes the agent and the loop the sync methods ran on
+loom_agent = Agent(
+    org="acme", namespace="support", agent="assistant", session_protection=protection
+)
+store = LoomStore(loom_agent)
+try:
+    graph = builder.compile(store=store)
+    store.put(("users", user_id), "prefs", {"seat": "aisle"})
+    matches = store.search(("users", user_id), query="seating preference", limit=3)
+finally:
+    store.close()
 ```
 
-Use one store either through the sync methods or through the `a*` ones; the sync methods
-run the agent on an event loop the store owns.
+Use one store either through the sync methods or through the `a*` methods. The sync
+methods run the agent on an event loop that `store.close()` closes with the agent.
+For an async graph, use `aput` and `asearch` and close the agent with `await loom_agent.close()`.
 
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
