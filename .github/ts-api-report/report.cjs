@@ -49,7 +49,12 @@ function reports(dir, output, labels) {
         projectFolder: dir,
         mainEntryPointFilePath,
         compiler,
-        apiReport: { enabled: true, reportFileName, reportFolder: output, reportTempFolder: output },
+        apiReport: {
+          enabled: true,
+          reportFileName,
+          reportFolder: output,
+          reportTempFolder: output,
+        },
         docModel: { enabled: false },
         dtsRollup: { enabled: false },
         tsdocMetadata: { enabled: false },
@@ -57,8 +62,13 @@ function reports(dir, output, labels) {
       configObjectFullPath: path.join(dir, "api-extractor.json"),
       packageJsonFullPath,
     });
-    compilerState ??= CompilerState.create(config, { additionalEntryPoints: [...inputs.values()] });
-    const result = Extractor.invoke(config, { localBuild: true, compilerState });
+    compilerState ??= CompilerState.create(config, {
+      additionalEntryPoints: [...inputs.values()],
+    });
+    const result = Extractor.invoke(config, {
+      localBuild: true,
+      compilerState,
+    });
     if (!result.succeeded) throw new Error(`Could not generate a report for ${label}`);
     results.set(label, path.join(output, `${reportFileName}.api.md`));
   }
@@ -81,7 +91,9 @@ for (const label of labels) {
     maxBuffer: 16 * 1024 * 1024,
   });
   if (diff.status !== 0 && diff.status !== 1) {
-    throw new Error(diff.stderr || `git diff failed for ${label}`, { cause: diff.error });
+    throw new Error(diff.stderr || `git diff failed for ${label}`, {
+      cause: diff.error,
+    });
   }
   if (diff.status === 1) {
     changed += 1;
