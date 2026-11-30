@@ -198,10 +198,12 @@ within the revocation cache interval.
 A search can read several namespaces at once: `namespace_scope` is `this` (the addressed
 namespace, the default) or `all_mine` (the addressed namespace plus the caller's own).
 The `loom_search` MCP tool and `context.pack` use the same fan-out. `memory.for_file` takes
-no `namespace_scope`: it reads the addressed namespace and the ones the call names, and
-where the deployment's default is `all_mine` (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`)
-the caller's own as well, so a lesson a prompt is served is also served for the file it is
-about. Memory search lists the
+no `namespace_scope`: it reads the addressed namespace and the ones the call names. Where
+the deployment's default is `all_mine` (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`) and
+the call names its repository with a `repo:` tag, it reads the caller's own as well, so a
+lesson a prompt is served is also served for the file it is about. Those rows take the
+places `top_k` leaves after the others, and each line names its namespace and its author.
+Memory search lists the
 namespaces in scope in `namespaces_searched` (a tiered search can stop before the last of
 them) and the ones the cap left out in `namespaces_skipped`.
 

@@ -41,6 +41,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _VALUE_BYTES = 600
+# How long the read of the caller's other namespaces may take; the coding plugins give the
+# whole lookup one second. Not a setting: a bound on an additive read.
+_OWN_ROWS_SECONDS = 0.5
 _LINE_CHARS = 220
 # The length of a `\uXXXX` escape in the stored JSON: a cut leaves at most five of one.
 _ESCAPE_CHARS = 6
@@ -162,11 +165,16 @@ def _age(ts: Any, now: datetime) -> str:
     return "just now"
 
 
-def _is_team(hit: dict[str, Any], home: str) -> bool:
-    """Whether the row is a team's: of another namespace than the caller's `home`, and not
-    of one of the caller's own that the read spans (`own`, set by `_merged_rows`)."""
+def _elsewhere(hit: dict[str, Any], home: str) -> bool:
+    """Whether the row is of another namespace than the caller's `home`."""
     ns = str(hit.get("namespace") or "")
-    return bool(home and ns and ns != home) and not hit.get("own")
+    return bool(home and ns and ns != home)
+
+
+def _is_team(hit: dict[str, Any], home: str) -> bool:
+    """Whether the row is a team's: of a namespace the request named beside `home`, not
+    of another of the caller's own (`own`, set by `_own_rows`)."""
+    return _elsewhere(hit, home) and not hit.get("own")
 
 
 def _is_decision(hit: dict[str, Any]) -> bool:
@@ -282,7 +290,7 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     for h in left[:_NAMED_KEYS]:
         key = _one_line(str(h["memory_key"]), _NAMED_KEY_CHARS)
         ns = _one_line(str(h.get("namespace") or ""), _NAMED_KEY_CHARS)
-        keys.append(f'{key} (namespace "{ns}")' if _is_team(h, home) else key)
+        keys.append(f'{key} (namespace "{ns}")' if _elsewhere(h, home) else key)
     rest = len(left) - len(keys)
     named = ", ".join(keys) + (f" and {rest} more" if rest else "")
     what = "decision or constraint" if len(left) == 1 else "decisions or constraints"
@@ -297,7 +305,17 @@ def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True
     if _is_team(h, home):
         return _team_line(h, now, decision=decision)
     marks = _marker(h, show_decision=decision) + _status_notes(h, decision=decision)
-    return f"- {h['memory_key']}{marks}: {_body(h, decision=decision, whole=whole)}"
+    return f"- {_own_name(h, home)}{marks}: {_body(h, decision=decision, whole=whole)}"
+
+
+def _own_name(hit: dict[str, Any], home: str) -> str:
+    """What a row of the caller's is called: its key, and for a row of another of the
+    caller's namespaces where it is and who wrote it, since a key alone reads `home`."""
+    key = str(hit["memory_key"])
+    if not _elsewhere(hit, home):
+        return key
+    by = f", by {_author(hit)}" if _author(hit) else ""
+    return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}"{by})'
 
 
 def listing_line(hit: dict[str, Any]) -> str:
@@ -351,8 +369,10 @@ def render_block(
     the newer row that supersedes it is counted on the "… more" line. The header and the
     removal footer always print, and the "… more" line whenever a row is counted on it, so
     a budget smaller than those can be exceeded. `home` is the caller's namespace; a row
-    from any other is a team row (rule or decision), rendered with its author and age, and
-    the block ends with how to remove one. When a printed row names code, what was
+    of a namespace the request named beside it is a team row (rule or decision), rendered
+    with its author and age, and the block ends with how to remove one; a row of another
+    of the caller's own namespaces (`own`) prints with that namespace and its author.
+    When a printed row names code, what was
     compared (`code_change.compared`) follows the header; the row that first needs it, or
     needs more of it, pays for it from its own budget or ceiling."""
     if not hits:
@@ -626,23 +646,6 @@ async def _linked(
     return out
 
 
-async def _own_namespaces(input: MemoryForFileInput) -> list[str]:
-    """The caller's own namespaces read beside `input.namespace`: none unless the
-    deployment's default scope is `all_mine` (`memory_search_default_namespace_scope`),
-    then the fan-out a search with no named scope reads (`server.auth.fanout`: its kinds,
-    its cap). Prompt recall reads those namespaces, so a lesson it serves is also served
-    for the file it is about. None when they cannot be resolved: the addressed
-    namespace's rows are served all the same."""
-    from server.auth.fanout import namespaces_to_search
-
-    scope = settings.memory_search_default_namespace_scope
-    try:
-        return (await namespaces_to_search(input.org, input.namespace, scope)).read[1:]
-    except Exception as e:  # noqa: BLE001 — the other namespaces are additive; the addressed one stands
-        log.debug("memory.for_file: the caller's other namespaces skipped: %s", e)
-        return []
-
-
 async def _readable_extras(input: MemoryForFileInput) -> list[str]:
     """The extra namespaces the caller may read, deduplicated,
     the request's own namespace dropped; an unreadable one is skipped, never
@@ -680,18 +683,14 @@ async def _merged_rows(
     whole_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
-    fan_out: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """(rows, links skipped): the caller's namespace, plus each readable extra namespace
     (tag filter on the caller's only), merged in constraint-first order, deduplicated by
     (namespace, memory_key), cut at top_k; and whether the code-links read failed, so a
     row reached only by a link is missing. An extra namespace's failed read is dropped;
-    the caller's own raises. `fan_out` also reads the caller's other own namespaces
-    (`_own_namespaces`), under the tag filter and marked `own`: they hold the rows of
-    every repository the caller works in, and are no team's."""
+    the caller's own raises."""
     extras = await _readable_extras(input)
-    mine = [ns for ns in await _own_namespaces(input) if ns not in extras] if fan_out else []
-    linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *mine, *extras]))
+    linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
         tags = list(input.tags or [])
         own = await _rows_for(
@@ -706,7 +705,7 @@ async def _merged_rows(
             include_source_links=include_source_links,
         )
         skipped = linked.result() is None  # read by the own read above
-        if not (mine or extras):
+        if not extras:
             return _supersede_order(own), skipped
         got = await asyncio.gather(
             *(
@@ -715,24 +714,24 @@ async def _merged_rows(
                     ns,
                     path,
                     base,
-                    tags if ns in mine else [],
+                    [],
                     linked,
                     whole_only=whole_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
                 )
-                for ns in [*mine, *extras]
+                for ns in extras
             ),
             return_exceptions=True,
         )
     finally:
         linked.cancel()  # a no-op once read; the own read's error leaves it running
     rows = list(own)
-    for ns, res in zip([*mine, *extras], got, strict=True):
+    for ns, res in zip(extras, got, strict=True):
         if isinstance(res, BaseException):
-            log.debug("memory.for_file: namespace %s skipped: %s", ns, res)
+            log.debug("memory.for_file: extra namespace %s skipped: %s", ns, res)
             continue
-        rows.extend([r | {"own": True} for r in res] if ns in mine else res)
+        rows.extend(res)
     seen: set[tuple[str, str]] = set()
     merged: list[dict[str, Any]] = []
     for r in sorted(rows, key=_order_key):
@@ -741,6 +740,48 @@ async def _merged_rows(
             seen.add(k)
             merged.append(r)
     return _supersede_order(merged[: int(input.top_k)]), skipped
+
+
+async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dict[str, Any]]:
+    """The rows of the caller's other own namespaces for the file, marked `own`, in the
+    block's order: where the deployment's default scope is `all_mine`
+    (`memory_search_default_namespace_scope`), the namespaces a search with no named scope
+    reads (`server.auth.fanout`: its kinds, its cap), so a lesson prompt recall serves is
+    also served for the file it is about. Only for a request that names its repository
+    (a `repo:` tag): those namespaces hold the rows of every repository the caller works
+    in, and a path alone is in each of them. None when the read fails or takes longer
+    than `_OWN_ROWS_SECONDS`: it only adds to what the request's own namespaces hold."""
+    tags = list(input.tags or [])
+    if not any(t.startswith("repo:") for t in tags):
+        return []
+    try:
+        return await asyncio.wait_for(_read_own(input, path, base, tags), _OWN_ROWS_SECONDS)
+    except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
+        log.debug("memory.for_file: the caller's other namespaces skipped: %r", e)
+        return []
+
+
+async def _read_own(
+    input: MemoryForFileInput, path: str, base: str, tags: list[str]
+) -> list[dict[str, Any]]:
+    from server.auth.fanout import namespaces_to_search
+
+    scope = settings.memory_search_default_namespace_scope
+    named = {input.namespace, *input.extra_namespaces}
+    read = (await namespaces_to_search(input.org, input.namespace, scope)).read
+    mine = [ns for ns in read if ns not in named]
+    if not mine:
+        return []
+    linked = asyncio.ensure_future(_linked(input, path, mine))
+    try:
+        got = await asyncio.gather(
+            *(_rows_for(input, ns, path, base, tags, linked) for ns in mine),
+            return_exceptions=True,
+        )
+    finally:
+        linked.cancel()  # a no-op once read
+    rows = [r | {"own": True} for res in got if not isinstance(res, BaseException) for r in res]
+    return sorted(rows, key=_order_key)
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -833,7 +874,15 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
     base = path.rsplit("/", 1)[-1]
-    rows, _skipped = await _merged_rows(input, path, base, fan_out=True)
+    # Read beside the request's own namespaces; its rows take the places `top_k` leaves,
+    # after the request's own, so a wider read never costs a row the narrower one served.
+    more = asyncio.ensure_future(_own_rows(input, path, base))
+    try:
+        rows, _skipped = await _merged_rows(input, path, base)
+    except BaseException:
+        more.cancel()
+        raise
+    rows = rows + _supersede_order((await more)[: max(int(input.top_k) - len(rows), 0)])
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []

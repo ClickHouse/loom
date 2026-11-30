@@ -667,8 +667,9 @@ The links are read where the code is:
   `memory.for_file` to read the broader file history.
 - `memory.for_file` serves memories linked to code in the file beside those whose
   `files` name it, from the addressed namespace, the namespaces the call names and,
-  where the deployment's default scope is `all_mine`, the caller's other own
-  namespaces ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  where the deployment's default scope is `all_mine` and the call carries a `repo:`
+  tag, the caller's other own namespaces
+  ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
   A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
