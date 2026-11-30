@@ -1372,13 +1372,19 @@ fleet support or initialize a capsule during restore.
 
 The [Loom Langflow component](../../../integrations/langflow/README.md) saves a memory,
 searches memories, and searches knowledge documents from a Langflow flow. It is a
-Langflow `Component` with typed inputs for the namespace, the user, and the query, plus
-an action dropdown (`save`, `search memory`, `search documents`). Install
-`clickhouse-loom` in Langflow's Python environment and load
-`integrations/langflow/loom_component.py` as a custom component. The component
-constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or `knowledge.search`;
-the user input is `user_id` on the memory write and search. Knowledge search is
-namespace-scoped. Data stays in your Loom deployment; the component adds no store.
+Langflow `Component` with typed inputs for the namespace, the user, and the query,
+plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
+[extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
+to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
+without the wheel, use the
+[custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
+for Langflow 1.13.3. The hosted package check tests installation and discovery,
+not a live flow.
+
+The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
+`knowledge.search`; the user input is `user_id` on the memory write and search.
+Knowledge search is namespace-scoped. Data stays in your Loom deployment; the
+component adds no store.
 
 ## Agent orchestrators
 
