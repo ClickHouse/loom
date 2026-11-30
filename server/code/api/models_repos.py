@@ -72,7 +72,7 @@ class CodeRepoSummary(ProjectedRow):
     fast_tier_lag: int = -1
     scip_lag: int = -1  # the entry's own compiler tier
     scip_py_lag: int = -1
-    scip_producer: str = ""  # which tier scip_lag is: clang | typescript | go | python | jvm
+    scip_producer: str = ""  # which tier scip_lag is: clang | typescript | go | python
     # Each tier's last recorded outcome, as code.index_status reports it
     tier_health: list[CodeTierHealth] = Field(default_factory=list)
     indexed_at: str = ""  # git_head watermark's updated_at

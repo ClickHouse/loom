@@ -124,10 +124,10 @@ PYEOF
       SOURCE=$BARE
     fi
     # a remote that refuses a bare-SHA want still serves it through its branches
-    git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
-      || git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE"
+    env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
+      || env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE"
   fi
-  git -C "$CHECKOUT" "${NO_GC[@]}" checkout --quiet --force "$HEAD_SHA"
+  env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" checkout --quiet --force "$HEAD_SHA"
 fi
 command -v "$SCIP_JAVA" >/dev/null || {
   echo "scip-java not found (SCIP_JAVA=$SCIP_JAVA)" >&2
@@ -155,9 +155,22 @@ if [[ -n "$BASE" ]]; then
     exit 0
   fi
   CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  if [[ ! -s "$WORK/changed.txt" ]]; then
+    # only deletions: no document to read, a full rebuild would be discarded
+    echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"
+    : >"$WORK/index.scip"
+    convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
+      --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
+      --source-root "$CHECKOUT" --producer scip-jvm
+    exit 0
+  fi
 else
   echo ">> no scip_commit_jvm watermark — full jvm backfill"
-  CHANGED_ARGS=()
+  # a full run emits only the tracked JVM files: scip-java also indexes what
+  # javac compiles out of untracked derived sources (target/generated-sources),
+  # and those rows would land and never be re-emitted or tombstoned
+  git -C "$CHECKOUT" ls-files -- '*.java' '*.scala' >"$WORK/tracked.txt"
+  CHANGED_ARGS=(--changed-files "$WORK/tracked.txt")
 fi
 
 # The root build: sibling artifacts into the local repository (a module's
@@ -174,20 +187,12 @@ if ((jvm_files > 0)); then
   fi
 fi
 
-# The module list reads BOTH trees: a module deleted with its last source
-# still has its files among the window's deletions, and the pass delta
-# tombstones them through the repo-wide window.
+# A module deleted with its last source is not in this list — its files ride
+# the window's deletions, and the pass delta tombstones them.
 if [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
-  mapfile -t DIRS < <(
-    cd "$CHECKOUT" && {
-      git_paths ls-files -- '**/pom.xml' 'pom.xml'
-      if [[ -n "$BASE" ]]; then
-        git ls-tree -r --name-only "$BASE" | grep -E '(^|/)pom\.xml$' || true
-      fi
-    } | while IFS= read -r m; do dirname -- "$m"; done | sort -u
-  )
+  mapfile -t DIRS < <(cd "$CHECKOUT" && git_paths ls-files -- '**/pom.xml' 'pom.xml' | while IFS= read -r m; do dirname -- "$m"; done | sort -u)
 fi
 
 INDEX="$WORK/index.scip"

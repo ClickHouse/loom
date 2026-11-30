@@ -9,9 +9,9 @@ semanticdb-scalac compiler plugin emits `.semanticdb` files under
 documents into an existing index — the harness merges the Scala
 documents into the scip-java index of the same build.
 
-    semanticdb_to_scip.py --sourceroot <dir> --semanticdb-dir <dir> \
-        --package-name <groupId:artifactId> --package-version <version> \
-        [--out <index.scip>] [--append-to <index.scip>]
+    semanticdb_to_scip.py --sourceroot <dir> [--semanticdb-dir <dir> \
+        --package-name <groupId:artifactId> --package-version <version>] \
+        [--merge-from <index.scip>] [--prefix <module dir>] [--out <index.scip>]
 """
 
 from __future__ import annotations

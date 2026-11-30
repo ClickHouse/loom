@@ -452,3 +452,62 @@ def test_the_build_commands_never_see_the_writer_token(repos) -> None:
     _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
     calls = Path(str(repos["calls"])).read_text()
     assert "TOKEN LEAK" not in calls
+
+
+def test_the_standard_nested_maven_layout_counts_and_prefixes(tmp_path: Path) -> None:
+    """A module's sources live under src/main/java — the pathspec `*` crosses
+    `/`, so the module's own count sees them and the merge prefixes the
+    document path with the module directory."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "m2").mkdir()
+    (work / "m2" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "m2"))
+    (work / "m2" / "src" / "main" / "java").mkdir(parents=True)
+    (work / "m2" / "src" / "main" / "java" / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    done.check_returncode()
+    calls = (tmp_path / "calls").read_text()
+    assert "scip-java index" in calls  # the nested sources were counted
+    assert "--prefix m2" in calls  # and merged under the module directory
+    assert "--changed-files" in calls  # the full run is bounded to tracked files
+
+
+def test_a_deletions_only_window_tombstones_without_rebuilding(tmp_path: Path) -> None:
+    """Every JVM change in the window is a deletion: no document to read, so
+    the pass emits the tombstones without running the root build or any
+    producer."""
+    r = _repos(tmp_path, "a.java", "class A {}\n", second_file="readme.txt")
+    checkout = Path(str(r["checkout"]))
+    _git(checkout, "rm", "-q", "a.java")
+    _git(checkout, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "gone")
+    head = _git(checkout, "rev-parse", "HEAD")
+    out, calls = _run(r, wm=str(r["c1"]), head=head, bare=str(r["bare"]))
+    assert "deletions only" in out
+    assert "scip-java index" not in calls  # no rebuild
+    assert "mvn " not in calls
+    assert "scip_to_delta.py" in calls  # the tombstone delta was converted

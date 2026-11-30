@@ -1,6 +1,6 @@
 """The SemanticDB→SCIP converter: symbol grammar in both directions, document
-conversion, the directory walk, and the append-to merge the harness uses to
-fold Scala documents into a scip-java index."""
+conversion, the directory walk, and the prefixed merges the harness uses to
+fold each module's scip-java output and Scala documents into one pass index."""
 
 from __future__ import annotations
 
