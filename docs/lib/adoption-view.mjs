@@ -162,8 +162,9 @@ export function activityForRange(rows, filters, today) {
 }
 
 /**
- * @param {ReadonlyArray<{grain: string, period: string, active_accounts?: number | null, serving_processes?: number | null}>} rows
- * @param {"active_accounts" | "serving_processes"} key
+ * @template {{grain: string, period: string, active?: number, active_accounts?: number | null, serving_processes?: number | null}} Row
+ * @param {ReadonlyArray<Row>} rows
+ * @param {"active" | "active_accounts" | "serving_processes"} key
  * @param {string} start
  * @param {string} end
  */
@@ -171,6 +172,55 @@ export function dailyActivityForRange(rows, key, start, end) {
   return rows
     .filter((row) => row.grain === "day" && row.period >= start && row.period < end && Number.isFinite(row[key]))
     .sort((left, right) => left.period.localeCompare(right.period));
+}
+
+export function selfHostedOverview(activity, summary, start, today) {
+  const accounts = dailyActivityForRange(activity, "active_accounts", start, today);
+  const latestAccounts = accounts.at(-1);
+  const latestProcesses = dailyActivityForRange(activity, "serving_processes", start, today).at(-1);
+  const latestActivity = dailyActivityForRange(activity, "active", start, today).at(-1);
+  const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+  const number = new Intl.NumberFormat("en-US");
+  const showDay = (day) => date.format(Date.parse(day));
+  const reportNote = (day, installations) => {
+    const utcDay = showDay(day) + " UTC";
+    if (!Number.isFinite(installations)) return "Reported " + utcDay;
+    const noun = installations === 1 ? "installation" : "installations";
+    return `${utcDay} · ${number.format(installations)} ${noun} reported`;
+  };
+
+  return {
+    stats: [
+      {
+        label: "Active users",
+        value: latestAccounts?.active_accounts,
+        note: latestAccounts
+          ? reportNote(latestAccounts.period, latestAccounts.account_reporting_installations)
+          : "User data unavailable",
+      },
+      {
+        label: "Active installations",
+        value: summary?.active,
+        note: "With successful requests in the selected window",
+      },
+      {
+        label: "Serving processes",
+        value: latestProcesses?.serving_processes,
+        note: latestProcesses
+          ? reportNote(latestProcesses.period, latestProcesses.process_reporting_installations)
+          : "Process data unavailable",
+      },
+      {
+        label: "Successful requests",
+        value: summary?.operations,
+        note: "Across all reporting installations in the selected window",
+      },
+    ],
+    coverage: Number.isFinite(latestActivity?.reporting)
+      ? `${showDay(latestActivity.period)} UTC · ${number.format(latestActivity.active)} of ${number.format(latestActivity.reporting)} reporting installations had successful requests`
+      : null,
+    firstAccountDay: accounts.length ? showDay(accounts[0].period) : undefined,
+  };
 }
 
 export function adoptionGrowthForRange(rows, filters, today) {

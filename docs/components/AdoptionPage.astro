@@ -11,9 +11,9 @@ import type { readAdoptionPage } from "../lib/adoption-request.mjs";
 import {
   adoptionGrowthForRange,
   adoptionPaths,
-  dailyActivityForRange,
   daysBefore,
   periodOffset,
+  selfHostedOverview,
   thresholds,
   usageMetricGroups,
 } from "../lib/adoption-view.mjs";
@@ -61,10 +61,7 @@ const directoryFallback = ranked == null && requestedDirectoryDays === 30;
 const summary = selfHosted.totals?.find(
   ({ range_days, comparison }) => range_days === days && comparison === "current",
 );
-const accountReports = dailyActivityForRange(selfHosted.activity, "active_accounts", cutoff, today);
-const firstAccounts = accountReports[0];
-const latestAccounts = accountReports.at(-1);
-const latestInstances = dailyActivityForRange(selfHosted.activity, "serving_processes", cutoff, today).at(-1);
+const overview = selfHostedOverview(selfHosted.activity, summary, cutoff, today);
 const activeDomains = {
   id: "adoption-active-domains",
   label: "Active domains",
@@ -76,25 +73,9 @@ const activeDomains = {
         ? "With successful requests"
         : `${directoryDays}-day directory`,
 };
-const overview = [
-  activeDomains,
-  {
-    label: "Active users",
-    value: latestAccounts?.active_accounts,
-    note: latestAccounts ? `Reported ${showDay(latestAccounts.period)} UTC` : "User data unavailable",
-  },
-  { label: "Active installations", value: summary?.active, note: "At least one successful request" },
-  {
-    label: "Active instances",
-    value: latestInstances?.serving_processes,
-    note: latestInstances ? `Reported ${showDay(latestInstances.period)} UTC` : "Instance data unavailable",
-  },
-  { label: "Successful requests", value: summary?.operations, note: "Across all Loom features" },
-];
-
 const growthMetrics = [
   { value: "installations", label: "Installations" },
-  { value: "instances", label: "Instances" },
+  { value: "instances", label: "Serving processes" },
   { value: "accounts", label: "Users" },
   { value: "requests", label: "Requests" },
 ] as const;
@@ -237,9 +218,10 @@ const directory = {
     {tab === "self-hosted" ? <>
       <section aria-label="Self-hosted adoption overview" class="overview">
         <div class="metrics">
-          {overview.map((stat) => <AdoptionOverviewStat {...stat} value={showCount(stat.value)} />)}
+          {[activeDomains, ...overview.stats].map((stat) => <AdoptionOverviewStat {...stat} value={showCount(stat.value)} />)}
         </div>
         <div class="coverage">
+          {overview.coverage && <Text size="sm" color="muted">{overview.coverage}</Text>}
           {summary?.last_reported === today && <Text size="sm" color="muted">Totals include completed reporting windows today.</Text>}
           {observation && <Text size="sm" color="muted">Earliest retained report {showDay(observation.day)} UTC · Loom {observation.loom_version} · ClickHouse {observation.clickhouse_version}</Text>}
           <Link size="sm" href="/telemetry">Telemetry definitions</Link>
@@ -269,7 +251,7 @@ const directory = {
               view={selectedGrowth}
               rangeStart={cutoff}
               rangeEnd={lastDay}
-              firstAccountReport={firstAccounts && showDay(firstAccounts.period)}
+              firstAccountReport={overview.firstAccountDay}
             />}
       </section>
 

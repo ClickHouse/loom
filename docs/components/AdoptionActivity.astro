@@ -71,13 +71,13 @@ const processPoints = activityPoints(rows, "serving_processes", grain, "processe
   )}
 {view === "instances" && (
   <Panel orientation="vertical" alignItems="start" padding="lg" gap="xs" hasBorder fillWidth>
-    <Title type="h3" size="sm">Active instances</Title>
+    <Title type="h3" size="sm">Serving processes</Title>
     <Text size="sm" color="muted">
       Loom serving processes with successful requests across reporting installations. Restarts and workers can count separately.
       {grain !== "day" && " Each point shows the peak daily total."}
     </Text>
     <AdoptionTrend
-      label="Active instances over time"
+      label="Serving processes over time"
       rows={processPoints}
       {grain}
       mode="line"

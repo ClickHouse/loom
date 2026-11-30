@@ -12,6 +12,7 @@ import {
   csvBody,
   dailyActivityForRange,
   relativeChange,
+  selfHostedOverview,
   summarizeOss,
 } from "./adoption-view.mjs";
 
@@ -101,6 +102,43 @@ test("finds actual daily account and process observations in the selected window
   assert.deepEqual(dailyActivityForRange(rows, "active_accounts", "2026-11-26", "2026-11-28"), [first, measured]);
   assert.deepEqual(dailyActivityForRange(rows, "serving_processes", "2026-11-26", "2026-11-28"), [measured]);
   assert.deepEqual(dailyActivityForRange(rows, "serving_processes", "2026-11-26", "2026-11-27"), []);
+});
+
+test("shows installation totals for the window and coverage for each daily count", () => {
+  const rows = [
+    { grain: "day", period: "2026-11-28", active: 2, reporting: 2, active_accounts: 9 },
+    {
+      grain: "day",
+      period: "2026-11-29",
+      active: 1,
+      reporting: 2,
+      active_accounts: 5,
+      account_reporting_installations: 2,
+      serving_processes: 4,
+      process_reporting_installations: 1,
+    },
+    { grain: "day", period: "2026-11-30", active: 3, reporting: 3 },
+  ];
+  const summary = { active: 2, operations: 900_000 };
+  const overview = selfHostedOverview(rows, summary, "2026-10-31", "2026-11-30");
+
+  assert.deepEqual(overview.stats, [
+    { label: "Active users", value: 5, note: "Nov 29, 2026 UTC · 2 installations reported" },
+    { label: "Active installations", value: 2, note: "With successful requests in the selected window" },
+    { label: "Serving processes", value: 4, note: "Nov 29, 2026 UTC · 1 installation reported" },
+    { label: "Successful requests", value: 900_000, note: "Across all reporting installations in the selected window" },
+  ]);
+  assert.equal(overview.coverage, "Nov 29, 2026 UTC · 1 of 2 reporting installations had successful requests");
+  assert.equal(overview.firstAccountDay, "Nov 28, 2026");
+});
+
+test("distinguishes zero activity from missing daily reporting counts in the overview", () => {
+  const rows = [{ grain: "day", period: "2026-11-29", active: 0, reporting: 1, active_accounts: 0 }];
+  const overview = selfHostedOverview(rows, undefined, "2026-10-31", "2026-11-30");
+  assert.deepEqual(overview.stats[0], { label: "Active users", value: 0, note: "Reported Nov 29, 2026 UTC" });
+  assert.equal(overview.stats[2].note, "Process data unavailable");
+  assert.equal(overview.coverage, "Nov 29, 2026 UTC · 0 of 1 reporting installations had successful requests");
+  assert.equal(selfHostedOverview([], undefined, "2026-10-31", "2026-11-30").coverage, null);
 });
 
 test("projects only an in-progress period with every completed day represented", () => {
