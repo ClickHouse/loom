@@ -552,6 +552,23 @@ async def test_a_test_that_builds_the_class_is_exact_evidence_for_its_constructo
 
 
 @pytest.mark.asyncio
+async def test_the_call_chain_leg_reads_the_walk_alone(plane) -> None:
+    """The claim takes the call chains of the links code.test_gate reads and none of the
+    gate's other reads: no file neighbours and no test file named after the module."""
+
+    class Repo(_PyRepo):
+        async def test_files_calling(self, org, ns, definitions, *, limit):
+            raise AssertionError("the claim reads no file neighbours")
+
+        async def test_paths_named(self, org, ns, stems, *, limit=2000):
+            raise AssertionError("the claim's call-chain leg reads no file names")
+
+    plane(Repo({"render": [("t1", "tests.test_w::test_render", "calls")]}))
+    [row] = (await _claim("pkg.w::Widget::render")).tests
+    assert row["methods"] == [h.METHOD_CALLS_EDGE] and row["test_path"] == W_T
+
+
+@pytest.mark.asyncio
 async def test_a_caller_of_the_enclosing_function_is_weak_evidence_for_a_nested_one(plane) -> None:
     plane(_PyRepo({"helper": [("t1", "tests.test_w::test_helper", "calls")]}))
     out = await _claim("pkg.w::helper::inner")

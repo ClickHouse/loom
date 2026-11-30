@@ -268,16 +268,22 @@ async def link_tests(
     depth: int,
     read_limit: int,
     neighbors: int,
+    walk_only: bool = False,
 ) -> Links:
     """The test links of `touched` (rows of `symbol_rows`, the definitions of the edited
     source files): the walk, at most `neighbors` file neighbours, the measured status and
     the test file named after each edited module, read together. A change that touches no
-    definition (module-level lines) still has file neighbours and named tests."""
+    definition (module-level lines) still has file neighbours and named tests. With
+    `walk_only` the walk is the one read: `impacted` and `capped` are all the links hold."""
     if not symbol_rows:
         return Links()
     roots, stands = _seed_roots(touched, symbol_rows)
+    walk = _walk(repo, org, ns, roots, stands, depth=depth, read_limit=read_limit)
+    if walk_only:
+        impacted, capped = await walk
+        return Links(impacted=impacted, capped=capped)
     (impacted, capped), near, (measured, coverage, cut), named = await asyncio.gather(
-        _walk(repo, org, ns, roots, stands, depth=depth, read_limit=read_limit),
+        walk,
         repo.test_files_calling(org, ns, _other_definitions(symbol_rows, roots), limit=neighbors),
         _coverage(repo, org, ns, touched),
         named_tests(repo, org, ns, _source_paths(symbol_rows)),
@@ -342,13 +348,20 @@ def gate_of(
 
 
 async def definition_links(
-    repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]], *, depth: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    rows: list[dict[str, Any]],
+    *,
+    depth: int,
+    walk_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], Links]:
     """(the definitions of `rows` as the gate touches them, their source paths, their test
     links): the links a diff that edits exactly these definitions has. `rows` are resolved
     symbol rows; one in a test file has no test links. A row is matched to its file's
     definition row by any tier's id, so the walk seeds every id of it; a kind the gate
-    reads no row of (a variable, a type alias) is touched as resolved."""
+    reads no row of (a variable, a type alias) is touched as resolved. `walk_only` as in
+    `link_tests`, for a caller that reads the call chains alone."""
     paths = _source_paths(rows)
     sources = [r for r in rows if str(r.get("path") or "") in paths]
     if not paths:
@@ -370,6 +383,7 @@ async def definition_links(
         depth=depth,
         read_limit=READ_LIMIT,
         neighbors=NEIGHBOR_ROWS,
+        walk_only=walk_only,
     )
     return found, paths, links
 
