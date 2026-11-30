@@ -72,10 +72,11 @@ export function followsCodeAnswer(tool, toolInput) {
  * answer errs towards recording. The stash is written by the detached copy of
  * the code answer's hook, after that hook has returned: a read or grep whose
  * hook starts before the file is there is not handed off, and its outcome is
- * not reported. That is every read or grep sent in one message with the
- * session's first code answer, which no model request separates from it. A
- * call the model makes after it has read the answer starts a request later,
- * and once the file exists a later answer's reads are all handed off.
+ * not reported. A read or grep sent in one message with the session's first
+ * code answer is such a call unless it ends well after the answer: no model
+ * request separates the two. A call the model makes after it has read the
+ * answer starts a request later, and once the file exists a later answer's
+ * reads are all handed off.
  */
 export function recordsToolCall(payload, env = process.env, tmp = os.tmpdir()) {
   const tool = normalizeToolName(payload.tool_name || "");

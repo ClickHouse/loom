@@ -564,12 +564,12 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   counts), with one bound: the stash file is written by the detached
   process of the loom_code_* result's hook, after that hook has returned,
   so a read or grep whose hook starts before the file is there is not
-  handed off and its `code.outcome` is not sent. That is every read or
-  grep sent in one message with the session's first loom_code_* call:
-  no model request separates them, and the model chose them before it
-  read the answer. A call made after the model has read the answer
-  starts a request later, and once the file exists every later answer's
-  reads are handed off.
+  handed off and its `code.outcome` is not sent. A read or grep sent in
+  one message with the session's first loom_code_* call is such a call
+  unless it ends well after the answer: no model request separates the
+  two, and the model chose it before it read the answer. A call made
+  after the model has read the answer starts a request later, and once
+  the file exists every later answer's reads are handed off.
 - **loom-prompt-recall.** The hook sends its request bound (`LOOM_HOOK_TIMEOUT_MS`,
   else five round trips, 3,000 to 8,000 ms) as the pack's `deadline_ms`: the
   server leaves out a section still running three quarters of it after the
