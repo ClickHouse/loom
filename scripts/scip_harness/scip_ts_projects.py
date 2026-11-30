@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Discover and narrow TypeScript projects for scip-typescript.
+
+An umbrella (solution-style) root tsconfig — one that only references other
+projects, typically with `"files": []` — cannot be indexed as a single
+workspace: scip-typescript loads every referenced project at once and can
+exhaust the heap. This helper expands that root to its member project
+directories, and on a delta pass keeps only the members that contain a
+changed path. A change to a shared config or lockfile falls back to the
+full member set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+TS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+LOCKFILE_NAMES = {
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "npm-shrinkwrap.json",
+}
+ROOT_SHARED_NAMES = {
+    "package.json",
+    "pnpm-workspace.yaml",
+    "lerna.json",
+    "nx.json",
+    "turbo.json",
+    "rush.json",
+}
+
+_COMMENT_LINE = re.compile(r"^\s*//.*$", re.MULTILINE)
+_COMMENT_BLOCK = re.compile(r"/\*.*?\*/", re.DOTALL)
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
+def load_tsconfig(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        stripped = _COMMENT_BLOCK.sub("", _COMMENT_LINE.sub("", text))
+        stripped = _TRAILING_COMMA.sub(r"\1", stripped)
+        data = json.loads(stripped)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    return data
+
+
+def is_umbrella_tsconfig(data: dict) -> bool:
+    references = data.get("references")
+    if not isinstance(references, list) or not references:
+        return False
+    files = data.get("files")
+    include = data.get("include")
+    if files == [] and include in (None, []):
+        return True
+    if files is None and include == []:
+        return True
+    return False
+
+
+def _reference_path(entry: object) -> str | None:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+        return entry["path"]
+    return None
+
+
+def _project_dir_for_reference(base: Path, rel: str) -> Path | None:
+    target = (base / rel).resolve()
+    if target.is_file():
+        return target.parent
+    if target.is_dir():
+        return target
+    # a missing directory still names a project the harness can skip
+    if rel:
+        return (base / rel).resolve()
+    return None
+
+
+def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> list[str]:
+    """Member project directories of an umbrella root, or an empty list if
+    the root tsconfig is a regular project."""
+    checkout = checkout.resolve()
+    root = tsconfig or (checkout / "tsconfig.json")
+    if not root.is_file():
+        return []
+    try:
+        data = load_tsconfig(root)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return []
+    if not is_umbrella_tsconfig(data):
+        return []
+    return _expand_references(checkout, root, data, seen=set())
+
+
+def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Path]) -> list[str]:
+    checkout = checkout.resolve()
+    tsconfig = tsconfig.resolve()
+    if tsconfig in seen:
+        return []
+    seen.add(tsconfig)
+    base = tsconfig.parent
+    out: list[str] = []
+    for entry in data.get("references") or []:
+        rel = _reference_path(entry)
+        if not rel:
+            continue
+        project_dir = _project_dir_for_reference(base, rel)
+        if project_dir is None:
+            continue
+        member_tsconfig = project_dir / "tsconfig.json"
+        if rel.endswith(".json") and (base / rel).is_file():
+            member_tsconfig = (base / rel).resolve()
+        if member_tsconfig.is_file():
+            try:
+                member = load_tsconfig(member_tsconfig)
+            except (OSError, ValueError, json.JSONDecodeError):
+                member = {}
+            if is_umbrella_tsconfig(member):
+                out.extend(_expand_references(checkout, member_tsconfig, member, seen))
+                continue
+        try:
+            rel_proj = str(project_dir.relative_to(checkout))
+        except ValueError:
+            continue
+        if rel_proj in (".", ""):
+            continue
+        if rel_proj not in out:
+            out.append(rel_proj)
+    return out
+
+
+def posix_path(path: str) -> str:
+    return path.replace("\\", "/").lstrip("./")
+
+
+def project_owns(project: str, relpath: str) -> bool:
+    proj = posix_path(project).rstrip("/")
+    path = posix_path(relpath)
+    if not proj:
+        return False
+    return path == proj or path.startswith(proj + "/")
+
+
+def is_typescript_path(relpath: str) -> bool:
+    name = posix_path(relpath)
+    return name.endswith(TS_SUFFIXES)
+
+
+def is_shared_change(relpath: str) -> bool:
+    path = posix_path(relpath)
+    name = Path(path).name
+    if name in LOCKFILE_NAMES:
+        return True
+    if "/" in path:
+        return False
+    if name in ROOT_SHARED_NAMES:
+        return True
+    return name.startswith("tsconfig") and name.endswith(".json")
+
+
+def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
+    """Projects to index for this window. Shared config/lockfile changes, or
+    TypeScript changes that sit outside every named project, keep the full set."""
+    if not projects:
+        return []
+    if any(is_shared_change(path) for path in changed_paths):
+        return list(projects)
+    selected = [
+        project
+        for project in projects
+        if any(project_owns(project, path) for path in changed_paths)
+    ]
+    if not selected and any(is_typescript_path(path) for path in changed_paths):
+        return list(projects)
+    return selected
+
+
+def _read_lines(path: Path | None) -> list[str]:
+    if path is None or not path.is_file():
+        return []
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    discover = sub.add_parser("discover", help="print umbrella member directories")
+    discover.add_argument("checkout", type=Path)
+
+    filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
+    filt.add_argument("--changed-file-list", type=Path)
+    filt.add_argument("--deleted-file-list", type=Path)
+    filt.add_argument("projects", nargs="*")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "discover":
+        projects = discover_umbrella_projects(args.checkout)
+    else:
+        changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
+        projects = select_projects_for_delta(list(args.projects), changed)
+    sys.stdout.write(" ".join(projects))
+    if projects:
+        sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

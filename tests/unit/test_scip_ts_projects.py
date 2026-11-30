@@ -1,0 +1,105 @@
+"""Umbrella-root discovery and delta project selection for the TypeScript tier."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_ts_projects.py"
+_SPEC = importlib.util.spec_from_file_location("scip_ts_projects", _SCRIPT)
+_MOD = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_MOD)
+discover_umbrella_projects = _MOD.discover_umbrella_projects
+is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
+load_tsconfig = _MOD.load_tsconfig
+select_projects_for_delta = _MOD.select_projects_for_delta
+
+
+def _write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_solution_style_root_is_an_umbrella() -> None:
+    assert is_umbrella_tsconfig({"files": [], "references": [{"path": "packages/app"}]})
+    assert is_umbrella_tsconfig({"files": [], "include": [], "references": [{"path": "a"}]})
+    assert not is_umbrella_tsconfig(
+        {"files": [], "include": ["src"], "references": [{"path": "a"}]}
+    )
+    assert not is_umbrella_tsconfig({"compilerOptions": {}, "include": ["src"]})
+    assert not is_umbrella_tsconfig({"references": [{"path": "packages/app"}]})
+
+
+def test_load_tsconfig_tolerates_comments_and_trailing_commas(tmp_path: Path) -> None:
+    path = tmp_path / "tsconfig.json"
+    path.write_text(
+        """{
+  // solution-style root
+  "files": [],
+  "references": [
+    { "path": "packages/app" },
+  ],
+}
+"""
+    )
+    data = load_tsconfig(path)
+    assert data["files"] == []
+    assert data["references"][0]["path"] == "packages/app"
+
+
+def test_discover_expands_umbrella_and_nested_umbrellas(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "packages/app"}, {"path": "libs"}]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(
+        tmp_path,
+        "libs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "core"}, {"path": "util"}]}),
+    )
+    _write(tmp_path, "libs/core/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "libs/util/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == [
+        "packages/app",
+        "libs/core",
+        "libs/util",
+    ]
+
+
+def test_plain_root_tsconfig_is_not_expanded(tmp_path: Path) -> None:
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"], "compilerOptions": {}}))
+    _write(tmp_path, "src/index.ts", "export {}\n")
+    assert discover_umbrella_projects(tmp_path) == []
+
+
+def test_delta_keeps_only_projects_that_own_the_changed_files() -> None:
+    projects = ["packages/app", "packages/lib", "packages/cli"]
+    assert select_projects_for_delta(projects, ["packages/lib/src/a.ts"]) == ["packages/lib"]
+    assert select_projects_for_delta(
+        projects, ["packages/app/src/a.ts", "packages/cli/bin.ts"]
+    ) == [
+        "packages/app",
+        "packages/cli",
+    ]
+    # a sibling with a shared prefix must not pull in packages/app
+    assert select_projects_for_delta(
+        ["packages/app", "packages/app-extra"],
+        ["packages/app-extra/src/a.ts"],
+    ) == ["packages/app-extra"]
+
+
+def test_shared_config_or_lockfile_keeps_the_full_set() -> None:
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["package.json"]) == projects
+    assert select_projects_for_delta(projects, ["tsconfig.base.json"]) == projects
+    assert select_projects_for_delta(projects, ["packages/app/pnpm-lock.yaml"]) == projects
+    assert select_projects_for_delta(projects, ["packages/app/package.json"]) == ["packages/app"]
+
+
+def test_non_typescript_changes_do_not_force_a_full_set() -> None:
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["README.md"]) == []

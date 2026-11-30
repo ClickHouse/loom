@@ -12,9 +12,10 @@
 #                 delta; no upload, no watermark read. Exits 0 with no file
 #                 when no TypeScript file changed in the window.
 #
-# scip-typescript has no per-file mode — it indexes the workspace (langfuse:
-# 4,603 files in ~4 min, a 384 MB index) — so both modes run the full index and
-# let the converter's --changed-files bound the DELTA to the window's files.
+# scip-typescript has no per-file mode, so a named or discovered project is
+# indexed as a whole. A delta still bounds the converted output with
+# --changed-files, and only the projects that contain those files are indexed
+# unless a shared config or lockfile changed.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -44,6 +45,11 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
+elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
+  # umbrella root tsconfig: index member projects instead of loading the root
+  read -r -a PROJECTS <<<"$discovered"
+  WORKSPACES=""
+  SCIP_TS_PATHS=0
 fi
 
 if [[ -z "${WORKSPACES+x}" ]]; then
@@ -136,6 +142,15 @@ CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
+  if [[ ${#PROJECTS[@]} -gt 0 ]]; then
+    filter_args=()
+    [[ -s "$WORK/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/changed.txt")
+    [[ -s "$WORK/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/deleted.txt")
+    filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
+    if [[ -n "$filtered" ]]; then
+      read -r -a PROJECTS <<<"$filtered"
+    fi
+  fi
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no TypeScript changes in $BASE..$HEAD_SHA"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
