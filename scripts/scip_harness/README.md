@@ -20,13 +20,13 @@ this checkout's own `build/` directory.
 
 Every tier runs the same five steps; only the first is language-specific.
 
-| Step    | What                                                                                                         | Where                                                                                                     |
-| ------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| window  | `<base>..<head>` of the source checkout: changed files, and deleted ones (a rename's old path included)      | `lib.sh` `window_files`                                                                                   |
-| index   | the tier's indexer writes one SCIP file; a window of only deletions skips it (an empty index)                | `run_delta.sh` (scip-clang), `run_python_delta.sh`, `run_typescript_delta.sh`, `run_go_monorepo_delta.sh`, `run_jvm_delta.sh` |
-| convert | SCIP file to loom's JSON delta, documents sorted by path                                                     | `scip_to_delta.py`                                                                                        |
-| deliver | `DELTA_OUT=<file>` (`DELTA_OUT_DIR` for Go and the JVM) writes the delta; otherwise it is uploaded to `code.scip_ingest` | `lib.sh` `convert_delta`                                                                  |
-| apply   | the worker (or `code_scip_apply` for an upload) applies the delta and advances the tier's watermark          | `server/code/workers/scip_*.py`, `server/code/app/index/scip_delta.py`                                    |
+| Step    | What                                                                                                                     | Where                                                                                                                         |
+| ------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| window  | `<base>..<head>` of the source checkout: changed files, and deleted ones (a rename's old path included)                  | `lib.sh` `window_files`                                                                                                       |
+| index   | the tier's indexer writes one SCIP file; a window of only deletions skips it (an empty index)                            | `run_delta.sh` (scip-clang), `run_python_delta.sh`, `run_typescript_delta.sh`, `run_go_monorepo_delta.sh`, `run_jvm_delta.sh` |
+| convert | SCIP file to loom's JSON delta, documents sorted by path                                                                 | `scip_to_delta.py`                                                                                                            |
+| deliver | `DELTA_OUT=<file>` (`DELTA_OUT_DIR` for Go and the JVM) writes the delta; otherwise it is uploaded to `code.scip_ingest` | `lib.sh` `convert_delta`                                                                                                      |
+| apply   | the worker (or `code_scip_apply` for an upload) applies the delta and advances the tier's watermark                      | `server/code/workers/scip_*.py`, `server/code/app/index/scip_delta.py`                                                        |
 
 The in-server workers call the scripts by path with
 `<checkout> <base|--full> <head>` and `DELTA_OUT` / `DELTA_OUT_DIR` set. Exit

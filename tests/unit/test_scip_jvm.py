@@ -31,9 +31,15 @@ _DEFS = {
     _JAVA + "example/App#": ("src.main.java.example.App::App", "class"),
     _JAVA + "example/App#main().": ("src.main.java.example.App::App.main", "function"),
     _JAVA + "example/App#`<init>`().": ("src.main.java.example.App::App.`<init>`", "function"),
-    _JAVA + "example/Greeter#greet().": ("src.main.java.example.Greeter::Greeter.greet", "function"),
+    _JAVA + "example/Greeter#greet().": (
+        "src.main.java.example.Greeter::Greeter.greet",
+        "function",
+    ),
     _JAVA + "example/Greeter#prefix.": ("src.main.java.example.Greeter::Greeter.prefix", "field"),
-    _JAVA + "example/Greeter#greet(+2).": ("src.main.java.example.Greeter::Greeter.greet", "function"),
+    _JAVA + "example/Greeter#greet(+2).": (
+        "src.main.java.example.Greeter::Greeter.greet",
+        "function",
+    ),
     _SCALA + "example/User#greet().": ("src.main.scala.example.User::User.greet", "function"),
 }
 
@@ -48,30 +54,53 @@ def jvm_map():
 @pytest.mark.parametrize(
     ("symbol", "want"),
     [
-        (_JAVA + "example/App#", ("src.main.java.example.App::App", "class", _JAVA + "example/App#")),
+        (
+            _JAVA + "example/App#",
+            ("src.main.java.example.App::App", "class", _JAVA + "example/App#"),
+        ),
         (
             _JAVA + "example/App#main().",
             ("src.main.java.example.App::App.main", "function", _JAVA + "example/App#main()."),
         ),
         (
             _JAVA + "example/App#`<init>`().",
-            ("src.main.java.example.App::App.`<init>`", "function", _JAVA + "example/App#`<init>`()."),
+            (
+                "src.main.java.example.App::App.`<init>`",
+                "function",
+                _JAVA + "example/App#`<init>`().",
+            ),
         ),
         (
             _JAVA + "example/Greeter#greet().",
-            ("src.main.java.example.Greeter::Greeter.greet", "function", _JAVA + "example/Greeter#greet()."),
+            (
+                "src.main.java.example.Greeter::Greeter.greet",
+                "function",
+                _JAVA + "example/Greeter#greet().",
+            ),
         ),
         (
             _JAVA + "example/Greeter#greet(+2).",
-            ("src.main.java.example.Greeter::Greeter.greet", "function", _JAVA + "example/Greeter#greet(+2)."),
+            (
+                "src.main.java.example.Greeter::Greeter.greet",
+                "function",
+                _JAVA + "example/Greeter#greet(+2).",
+            ),
         ),
         (
             _JAVA + "example/Greeter#prefix.",
-            ("src.main.java.example.Greeter::Greeter.prefix", "field", _JAVA + "example/Greeter#prefix."),
+            (
+                "src.main.java.example.Greeter::Greeter.prefix",
+                "field",
+                _JAVA + "example/Greeter#prefix.",
+            ),
         ),
         (
             _SCALA + "example/User#greet().",
-            ("src.main.scala.example.User::User.greet", "function", _SCALA + "example/User#greet()."),
+            (
+                "src.main.scala.example.User::User.greet",
+                "function",
+                _SCALA + "example/User#greet().",
+            ),
         ),
     ],
 )
@@ -212,12 +241,20 @@ def test_the_converter_output_scheme_prepares_as_jvm_too():
     assert run.is_jvm
     out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
-    assert set(rows) == {"src.main.scala.example.User::User", "src.main.scala.example.User::User.greet"}
+    assert set(rows) == {
+        "src.main.scala.example.User::User",
+        "src.main.scala.example.User::User.greet",
+    }
     assert out["edges"] == []
 
 
 def test_a_non_maven_index_leaves_no_jvm_map_behind():
-    data = _index(_document("pkg/app.py", [_occ("scip-python python project version `pkg.app`/helper().", 0, 0, 6, 1)]))
+    data = _index(
+        _document(
+            "pkg/app.py",
+            [_occ("scip-python python project version `pkg.app`/helper().", 0, 0, 6, 1)],
+        )
+    )
     run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
     assert not run.is_jvm
     assert c._JVM is None

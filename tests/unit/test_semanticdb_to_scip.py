@@ -55,7 +55,11 @@ _VER = "0.1.0"
         # an operator method on a type inside a package: backticks and a disambiguator
         ("scala/Int#`>=`(+3).", ["scala"], [("type", "Int", None), ("method", ">=", "+3")]),
         # the constructor's escaped name
-        ("example/User#`<init>`().", ["example"], [("type", "User", None), ("method", "<init>", None)]),
+        (
+            "example/User#`<init>`().",
+            ["example"],
+            [("type", "User", None), ("method", "<init>", None)],
+        ),
         # a type parameter (found on Spark's AttributeMap)
         (
             "org/apache/spark/AttributeMap#[A]",
@@ -124,9 +128,7 @@ def _semanticdb():
 
 
 def _scip():
-    spec = importlib.util.spec_from_file_location(
-        "scip_pb2", _HARNESS / "vendor" / "scip_pb2.py"
-    )
+    spec = importlib.util.spec_from_file_location("scip_pb2", _HARNESS / "vendor" / "scip_pb2.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules.setdefault("scip_pb2", mod)
@@ -194,7 +196,10 @@ def test_convert_document_maps_symbols_roles_and_kinds():
     infos = {si.symbol: si for si in doc.symbols}
     assert infos[user].kind == scip_pb.SymbolInformation.Kind.Class
     assert infos[greet].kind == scip_pb.SymbolInformation.Kind.Method
-    assert infos[f"scip maven {_PKG} {_VER} example/User."].kind == scip_pb.SymbolInformation.Kind.Object
+    assert (
+        infos[f"scip maven {_PKG} {_VER} example/User."].kind
+        == scip_pb.SymbolInformation.Kind.Object
+    )
     assert infos[user].display_name == "User"
 
 

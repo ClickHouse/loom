@@ -1204,8 +1204,14 @@ def _prepare(
         ctors = _ctor_overloads(_top_level_records(data), scip_pb2)
     ancestors = _implementation_targets(data, scip_pb2)
     return _Run(
-        src, is_ts, is_cxx, ctors, ancestors, exclude_generated,
-        is_python=scheme == "scip-python", is_jvm=is_jvm,
+        src,
+        is_ts,
+        is_cxx,
+        ctors,
+        ancestors,
+        exclude_generated,
+        is_python=scheme == "scip-python",
+        is_jvm=is_jvm,
     )
 
 

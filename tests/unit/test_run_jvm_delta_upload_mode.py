@@ -122,7 +122,9 @@ def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.Comple
     env.pop("DELTA_OUT", None)  # the ambient one, not the one `extra` carries
     env.update(extra)
     default = (str(r["checkout"]), "http://loom", "org", "code-x")
-    return subprocess.run(["bash", str(_SCRIPT), *(args or default)], env=env, capture_output=True, text=True)
+    return subprocess.run(
+        ["bash", str(_SCRIPT), *(args or default)], env=env, capture_output=True, text=True
+    )
 
 
 def _run(
@@ -187,7 +189,10 @@ def test_an_unseeded_git_head_indexes_nothing(repos) -> None:
 
 def test_scala_sources_run_the_build_and_the_semanticdb_converter(scala_repos) -> None:
     out, calls = _run(
-        scala_repos, wm=str(scala_repos["c1"]), head=str(scala_repos["c2"]), bare=str(scala_repos["bare"])
+        scala_repos,
+        wm=str(scala_repos["c1"]),
+        head=str(scala_repos["c2"]),
+        bare=str(scala_repos["bare"]),
     )
     assert "mvn " in calls
     assert "semanticdb_to_scip.py" in calls
@@ -227,7 +232,9 @@ def _ident_snippet() -> str:
         ("clang", (), "manual"),
     ],
 )
-def test_the_manual_jvm_pass_goes_where_the_entry_says(monkeypatch, capsys, producer, extras, owner) -> None:
+def test_the_manual_jvm_pass_goes_where_the_entry_says(
+    monkeypatch, capsys, producer, extras, owner
+) -> None:
     """Another tier's producer means that tier's worker moves the checkout —
     unless the entry also names a jvm tier beside it, which the manual pass
     then serves; an entry naming no producer at all — and no extra, there is
