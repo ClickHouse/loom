@@ -1,5 +1,5 @@
-"""code.impact: the multi-hop callers radius of a symbol, a diff or a PR, with its
-test map, owners and the verdict of what the radius can vouch for.
+"""code.impact: the multi-hop callers radius of a symbol, a diff or a PR, with the tests
+linked to it, owners and the verdict of what the radius can vouch for.
 """
 
 from __future__ import annotations
@@ -29,7 +29,11 @@ from server.code.app.symbol.coverage import (
     _scip_coverage,
     _unindexed_paths,
 )
-from server.code.app.symbol.diff import _parse_unified_diff_full, _touched_rows_for_diff
+from server.code.app.symbol.diff import (
+    DEFINITION_KINDS,
+    _parse_unified_diff_full,
+    _touched_rows_for_diff,
+)
 from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
     _IMPACT_READ_LIMIT,
@@ -39,7 +43,17 @@ from server.code.app.symbol.edges import (
     _pr_overlay,
 )
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
+from server.code.app.symbol.test_links import (
+    LINK_DEPTH,
+    READ_LIMIT,
+    Links,
+    definition_links,
+    gate_of,
+    link_tests,
+    touched_of,
+)
 from server.code.domain.index.epistemic import envelope as _envelope
+from server.code.domain.index.test_gate import NEIGHBOR_FILL, is_test_path
 from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
@@ -51,6 +65,10 @@ from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError
 
 logger = logging.getLogger(__name__)
+
+# `impacted_tests` rows served: the test map's page size.
+# not a setting: the cap the field's description states
+_TEST_ROWS = 30
 
 
 def _test_map_paths(seed_paths: list[str], impacted: dict[str, Any]) -> list[str]:
@@ -128,27 +146,76 @@ async def _diff_seeds(
     in_files: list[str],
     in_diff: str,
     overlay: Any,
-) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+) -> tuple[
+    list[str],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[str],
+    tuple[list[dict[str, Any]], list[dict[str, Any]]],
+]:
     """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
-    ids the walk seeds). Hunk ranges narrow whole files to the functions actually edited,
-    which is what makes this sharper than a flat file-level reaching set; the functions an
-    open PR adds are seeds the index lacks, appended as tier `overlay`."""
+    ids the walk seeds, the definitions the diff touches and those of its files as
+    code.test_gate reads them: classes included, the index's rows only, none of a test
+    file). The changed lines narrow whole files to the functions actually edited, which is
+    what makes this sharper than a flat file-level reaching set; the functions an open PR
+    adds are seeds the index lacks, appended as tier `overlay`."""
     with code_span("impact.diff_parse") as sp:
-        hunks, header_names = _parse_unified_diff_full(in_diff) if in_diff else ({}, {})
+        hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
     seed_paths = list(dict.fromkeys([*in_files, *hunks.keys()]))[:200]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
-        symbol_rows = (
-            await repo.functions_for_paths(org, ns, seed_paths, limit=400) if seed_paths else []
+        definitions = (
+            await repo.functions_for_paths(org, ns, seed_paths, limit=2000, kinds=DEFINITION_KINDS)
+            if seed_paths
+            else []
         )
-        span_attrs(sp, results=len(symbol_rows))
-    touched_rows, seed_ids = _touched_rows_for_diff(symbol_rows, hunks, header_names)
+        span_attrs(sp, results=len(definitions))
+    # Classes are read so that a line of a class body is not taken for the method below it;
+    # the radius is seeded by functions only.
+    touched_rows, _, _ = _touched_rows_for_diff(definitions, changes)
+    # The radius is seeded by a changed test function too. The test links are not: a
+    # changed test file is a row on its own evidence, as in code.test_gate.
+    gate_rows = (
+        [r for r in touched_rows if not is_test_path(str(r["path"]))],
+        [r for r in definitions if not is_test_path(str(r["path"]))],
+    )
+    touched_rows = [r for r in touched_rows if str(r.get("kind")) != "class"]
+    seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
+    symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     added_rows = _overlay_added_rows(overlay)
     if added_rows:
         touched_rows = [*touched_rows, *added_rows]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
-    return seed_paths, symbol_rows, touched_rows, seed_ids
+    return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows
+
+
+async def _test_links(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    seeds: list[dict[str, Any]],
+    gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+) -> tuple[list[dict[str, Any]], Links]:
+    """(the definitions the request touches as code.test_gate reads them, their test
+    links). The diff shape hands over its touched definitions (`gate_rows`); the symbol
+    shape touches the resolved seeds. The links are walked at code.test_gate's default
+    depth whatever depth the radius is asked at, so `impacted_tests` is that answer."""
+    if gate_rows is None:
+        found, _, links = await definition_links(repo, org, ns, seeds, depth=LINK_DEPTH)
+        return found, links
+    touched, definitions = gate_rows
+    links = await link_tests(
+        repo,
+        org,
+        ns,
+        touched,
+        definitions,
+        depth=LINK_DEPTH,
+        read_limit=READ_LIMIT,
+        neighbors=NEIGHBOR_FILL,
+    )
+    return touched, links
 
 
 @reads_post_image
@@ -172,8 +239,9 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     dispatch_rows: list[dict[str, Any]] = []
     seeds: list[dict[str, Any]] = []
     symbol_rows: list[dict[str, Any]] = []
+    gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
     if diff_shaped:
-        seed_paths, symbol_rows, touched_rows, seed_ids = await _diff_seeds(
+        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows = await _diff_seeds(
             repo, org, ns, in_files, in_diff, overlay
         )
         seeds = touched_rows
@@ -189,14 +257,15 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         known_paths, bare_paths = list(seed_paths), []
     with code_span("impact.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
         # The envelope's disclosure reads (declined sites named like the seeds; compiler
-        # coverage of the seed files) are independent of the walk: gathered with it, they
-        # add no round trip. Both shapes size their floor.
+        # coverage of the seed files) and the test links are independent of the walk:
+        # gathered with it, they add no round trip. Both shapes size their floor.
         (
             (impacted, capped),
             (unresolved_n, ambiguous_n),
             scip_paths,
             unindexed,
             dispatch_missing,
+            (linked_rows, links),
         ) = await asyncio.gather(
             _expand_impact(
                 repo,
@@ -214,6 +283,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
             else _false(),
+            _test_links(repo, org, ns, seeds, gate_rows),
         )
         span_attrs(sp, results=len(impacted))
     by_hop_counts = _hop_counts(impacted)
@@ -221,7 +291,13 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     impacted_paths = _test_map_paths(seed_paths, impacted)
     with code_span("impact.tests", seeds=len(impacted_paths)) as sp:
         tests = await repo.test_map_for(org, ns, impacted_paths)
-        span_attrs(sp, results=len(tests))
+        # The gate's rows for the same change, so the two ops name the same tests; the
+        # test map's rows of the radius ride as `test_map` rows.
+        changed = (
+            list(seed_paths) if diff_shaped else [p for p in seed_paths if not is_test_path(p)]
+        )
+        gate = gate_of(links, changed, touched_of(linked_rows), tests, limit=_TEST_ROWS)
+        span_attrs(sp, results=len(gate.tests))
     co_changed, co_ranked, owners, reverts = await _pr_history_facts(
         repo, org, ns, seed_paths, diff_shaped=diff_shaped, exclude=tuple(input.exclude_authors)
     )
@@ -320,14 +396,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
     out = CodeImpactOutput(
         impacted_symbols=[] if input.summary_only else impacted_rows,
-        impacted_tests=[
-            {
-                "test_path": str(t["test_path"]),
-                "src_path": str(t["src_path"]),
-                "confidence": float(t["confidence"]),
-            }
-            for t in tests
-        ],
+        impacted_tests=gate.tests,
         co_change_files=[{"path": p, "prs": n} for p, n in co_ranked[:20]],
         blast_radius_score=round(min(1.0, len(impacted) / 50.0 + len(tests) / 40.0), 3),
         touched_symbols=touched_symbols,

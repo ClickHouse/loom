@@ -17,7 +17,9 @@ import logging
 import os
 import re
 import signal
+import struct
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -36,6 +38,10 @@ class GitError(RuntimeError):
 
 class ArgumentsTooLong(GitError):
     """A git command whose arguments are past the system's limit (E2BIG)."""
+
+
+class PathsTooLong(ArgumentsTooLong):
+    """One whose paths alone are past it, whatever else it is given."""
 
 
 class GrepTimedOut(GitError):
@@ -303,10 +309,14 @@ async def _network_git(
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job
 
+    env = auth_env(token, remote)
+    # A fetch of fewer than `fetch.unpackLimit` objects (100 by default) is stored as
+    # loose objects, and a checkout shares only the mirror's packs.
+    add_git_config(env, "fetch.unpackLimit", "1")
     try:
         done = await run_job(
             argv,
-            env=auth_env(token, remote),
+            env=env,
             timeout_s=timeout_s,
             writable=[Path(git_dir)],
             stdin=stdin,
@@ -387,7 +397,7 @@ async def run_bounded(
 async def grep_paths(
     git_dir: str,
     rev: str,
-    literal: str,
+    literal: str | Sequence[str],
     pathspecs: tuple[str, ...],
     *,
     limit: int = 50,
@@ -395,10 +405,13 @@ async def grep_paths(
     literal_paths: bool = False,
     word: bool = False,
 ) -> list[str]:
-    """Paths at `rev` whose content contains `literal` (fixed string, case sensitive; as
-    a whole word with `word`), under `pathspecs` (file paths taken as written with
-    `literal_paths`, else pathspecs with their magic) — `git grep -l -F`. Exit 1 with
-    nothing on stderr is git's "no match", not an error."""
+    """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
+    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
+    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    Exit 1 with nothing on stderr is git's "no match", not an error."""
+    literals = [literal] if isinstance(literal, str) else list(literal)
+    # several are lines of source, which may hold a literal: an error names their count
+    shown = literal[:40] if isinstance(literal, str) else f"{len(literals)} literals"
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
@@ -411,8 +424,7 @@ async def grep_paths(
             "-z",
             "-F",
             *(["-w"] if word else []),
-            "-e",
-            literal,
+            *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),
             "--",
             *pathspecs,
@@ -422,13 +434,16 @@ async def grep_paths(
         )
     except OSError as e:  # an argument list past the system's limit, or no git to run
         if e.errno == errno.E2BIG:
-            raise ArgumentsTooLong(f"git grep {literal[:40]}: {len(pathspecs)} paths") from None
+            # an argument counts its bytes, its NUL and its pointer
+            alone = sum(len(os.fsencode(p)) + 1 + struct.calcsize("P") for p in pathspecs)
+            kind = PathsTooLong if alone > os.sysconf("SC_ARG_MAX") else ArgumentsTooLong
+            raise kind(f"git grep {shown}: {len(pathspecs)} paths") from None
         logger.warning("git grep did not start: %s", e)  # the cause, for the operator
-        raise GitError(f"git grep {literal[:40]} did not start") from None
+        raise GitError(f"git grep {shown} did not start") from None
     try:
         out, err = await communicate_or_kill(proc, timeout_s=timeout_s)
     except TimeoutError:
-        raise GrepTimedOut(f"git grep {literal[:40]} timed out") from None
+        raise GrepTimedOut(f"git grep {shown} timed out") from None
     if proc.returncode == 1 and not err.strip():
         return []
     if proc.returncode != 0:

@@ -301,6 +301,12 @@ class _Repo:
     async def test_map_for(self, org, ns, paths):
         return []
 
+    async def test_files_calling(self, org, ns, definitions, *, limit):
+        return []
+
+    async def coverage_files_for(self, org, ns, paths):
+        return {}
+
     async def pr_history_for(self, org, ns, *, paths, limit):
         return []
 
@@ -370,7 +376,7 @@ async def test_impact_with_pr_number_seeds_added_functions_and_counts_pr_call_si
     data = out.model_dump(mode="json")
     # the PR's range is the diff: old() is touched by hunk, fresh() is an added seed
     touched = {t["qualified_name"]: t for t in data["touched_symbols"]}
-    assert touched["DB::A::old"]["via"] == "header"  # git's hunk header names it
+    assert touched["DB::A::old"]["via"] == "hunk"  # the added lines sit inside it
     assert touched["DB::A::fresh"] == {
         "qualified_name": "DB::A::fresh",
         "path": "src/A.cpp",

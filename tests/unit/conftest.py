@@ -604,6 +604,23 @@ def _not_draining() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_session_tool_observations() -> Iterator[None]:
+    """A session capture reads its session's tool observations before it is extracted
+    (`fix_records.session_steps`), and the unit fakes hold none: every test starts with
+    a session that made no tool call. test_fix_record.py sets the steps itself. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.memory.app import fix_records
+
+    async def _none(state: object) -> list[dict[str, Any]]:
+        return []
+
+    before = fix_records.session_steps
+    fix_records.session_steps = _none
+    yield
+    fix_records.session_steps = before
+
+
+@pytest.fixture(autouse=True)
 def _no_quota_key() -> Iterator[None]:
     """A test that verifies a bearer sets the ClickHouse quota key in this
     context; clear it so the next test's queries carry none."""
@@ -1199,6 +1216,26 @@ def no_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     monkeypatch.setattr("server.knowledge.app.mirrors.mirrors_of", _none)
+
+
+@pytest.fixture(autouse=True)
+def _no_code_erasure_running() -> Iterator[None]:
+    """No erasure reaches a code namespace and no work holds one, for every test that
+    does not say otherwise: unit fakes answer statements by shape, so the ledger read and
+    the purge's in-use check would read rows nobody wrote. Not through `monkeypatch`, so a
+    test's own monkeypatch is undone before the settings check."""
+    from server.code.app.index import erasing
+
+    async def _not_erased(org: str, namespace: str) -> bool:
+        return False
+
+    async def _free(*_a: object, **_k: object) -> str:
+        return ""
+
+    before = erasing.being_erased, erasing._holder
+    erasing.being_erased, erasing._holder = _not_erased, _free  # type: ignore[assignment]
+    yield
+    erasing.being_erased, erasing._holder = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

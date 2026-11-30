@@ -175,7 +175,8 @@ class SymbolsMixin(CodeRepoBase):
         """The names and kinds of the live symbols defined in `paths` — the
         repository's own vocabulary for the files the nearest cards point
         at. One read of two small columns, keyed by path; no bodies, no
-        signatures."""
+        signatures. At most `limit` rows, in name order: the same rows on
+        every read, and a name the cut keeps has its row from each file."""
         if not paths:
             return []
         # No FINAL — on SharedReplacingMergeTree a FINAL read keyed by a
@@ -196,6 +197,7 @@ class SymbolsMixin(CodeRepoBase):
                 GROUP BY tier, qualified_name, symbol_id, name, kind, path
             )
             WHERE is_live = 1
+            ORDER BY name, kind, path
             LIMIT {lim:UInt32}
             """,
             {"org": org, "ns": ns, "paths": sorted(set(paths)), "lim": int(limit)},
@@ -331,7 +333,9 @@ class SymbolsMixin(CodeRepoBase):
         # bare `Field` would otherwise return the 48-line Python helper
         # tests/integration/helpers/dictionary.py::Field above DB::Field on
         # size. The regex is bound as a parameter, never interpolated
-        # (ClickHouse string literals eat backslashes).
+        # (ClickHouse string literals eat backslashes). The path, the line
+        # and the id close the order: overloads share a qualified name and a
+        # span, and the caller serves the first rows.
         # Key discovery from the name-keyed side table (code_symbol_names,
         # a point read by (org, namespace, name)), or the main table
         # when a filename constrains discovery, then the live read by full key.
@@ -364,7 +368,11 @@ class SymbolsMixin(CodeRepoBase):
                 "path": path,
             },
         )
-        keys = [(str(r["tier"]), str(r["qualified_name"]), str(r["symbol_id"])) for r in cand]
+        # The candidates come in no order and the read takes 4,000 keys. Sorted, the cut
+        # keeps the compiler tier's keys first, the tier the ranking prefers, then the
+        # parser tier's, each in qualified-name order: a name with more keys than that
+        # loses its last parser-tier definitions on every request.
+        keys = sorted((str(r["tier"]), str(r["qualified_name"]), str(r["symbol_id"])) for r in cand)
         if not keys:
             return []
         rows = await self._ch.query_all(
@@ -383,7 +391,7 @@ class SymbolsMixin(CodeRepoBase):
                      kind IN ('field', 'method') ASC,
                      tier DESC,
                      kind IN ('class', 'struct', 'enum') DESC,
-                     end_line - start_line DESC, qualified_name
+                     end_line - start_line DESC, qualified_name, path, start_line, symbol_id
             LIMIT {limit:UInt32}
             """,
             {
@@ -723,6 +731,53 @@ class SymbolsMixin(CodeRepoBase):
         for r in rows:
             out.setdefault(str(r["qualified_name"]), []).append(str(r["symbol_id"]))
         return out
+
+    async def symbols_named(
+        self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
+    ) -> list[dict[str, Any]]:
+        """Live `(name, qualified_name, path)` rows whose bare name is one of `names`, at
+        most `per_name` live keys per name: a name with that many says nothing about
+        where it is defined. `qualified` holds the dotted spellings a caller reads some
+        of those names by (`Model.save`): the keys whose qualified name ends with one
+        are bounded apart, so the one `save` a spelling names is not lost among the
+        others. Keys come from the name-keyed side table (a point read per name) and
+        the live rows from the full key, as in `symbols_by_name`. The side table keeps
+        every version of a key and its dead keys, so the bound is taken after the
+        newest version decides liveness, as in `name_candidate_views`: a caller that
+        gets `per_name` rows for a name, or for a spelling, knows the read stopped
+        there. Tree-sitter rows only: a chunk's scope is their qualified name (the
+        compiler tier names some differently)."""
+        if not names:
+            return []
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            """
+            SELECT name, qualified_name, path
+            FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+              AND (qualified_name, symbol_id) IN (
+                  SELECT qualified_name, symbol_id
+                  FROM (
+                      SELECT name, qualified_name, symbol_id,
+                             argMax(tombstoned_at IS NULL, version) AS is_live
+                      FROM loom.code_symbol_names
+                      WHERE org = {org:String} AND namespace = {ns:String}
+                        AND name IN {names:Array(String)} AND tier = 'treesitter'
+                      GROUP BY name, qualified_name, symbol_id
+                      HAVING is_live = 1
+                      LIMIT {per_name:UInt32} BY name, arrayMap(
+                          spelling -> endsWith(
+                              concat('.', replaceAll(qualified_name, '::', '.')),
+                              concat('.', spelling)
+                          ),
+                          {qualified:Array(String)}
+                      )
+                  )
+              )
+              AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns, "names": names, "qualified": qualified, "per_name": per_name},
+        )
+        return rows
 
     async def symbols_fuzzy(
         self,

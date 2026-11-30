@@ -216,18 +216,21 @@ class CodeTraceInput(_CodeIdentity):
     index can't resolve are returned unresolved, never dropped: the frame
     ORDER is the diagnostic artifact."""
 
-    # The stack trace or backtrace text; qualified `a::b` names and C/C++ `dir/file.cpp:N`
-    # locations are read as frames (`std::`, `boost::`, `absl::`, `__*` frames skipped).
+    # The stack trace or backtrace text; qualified `a::b` names, C/C++ `dir/file.cpp:N`
+    # locations and Python `File "dir/file.py", line N, in name` frames are read as frames
+    # (`std::`, `boost::`, `absl::`, `__*` frames skipped).
     trace: str = Field(min_length=1, max_length=100_000)
-    # Resolve at most this many distinct frames, in trace order (1..40).
+    # Resolve at most this many distinct frames, in trace order (1..40): the first of a
+    # native backtrace, the last of a Python traceback, which prints its innermost frame last.
     max_frames: int = Field(default=15, ge=1, le=40)
     # Estimated-token cap on definitions; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
 
 
 class CodeTraceOutput(BaseModel):
-    # One entry per recognized frame, trace order: {frame, qualified_name,
-    # path, line, symbol_id, resolved}.
+    # One entry per recognized frame, trace order: {frame, qualified_name, path, line,
+    # symbol_id, resolved}; `frame` is the frame as read (a Python frame as
+    # `dir/file.py:N in name`), the other fields its definition's.
     frames: list[dict[str, Any]]
     # The resolved definitions, whole units within `token_budget`.
     definitions: list[CodeUnit]
