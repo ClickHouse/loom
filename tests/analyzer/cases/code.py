@@ -133,7 +133,7 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.coverage_rows_for(ORG, NS, ["src/Core/Settings.cpp"])
     await repo.coverage_files_for(ORG, NS, ["src/Core/Settings.cpp"])
     # The coverage import's retirement reads
-    await repo.live_coverage_pairs(ORG, NS)
+    await repo.live_test_pairs(ORG, NS, "coverage")
     await repo.live_coverage_files(ORG, NS)
     await repo.paths_by_stem(ORG, NS, ["Settings", "MergeTreeData"], limit=40)
     await repo.max_stateless_test_number(ORG, NS)

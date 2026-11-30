@@ -522,7 +522,8 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
 - `test_map`: mined history ties the file to an edited file, and says nothing about a
-  touched definition. The history is the merged changes the indexed commit contains
+  touched definition. The history is the merged changes the indexed commit contains,
+  as of the last `code_graph_stats` pass
   ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)).
 - `file_neighbor`: the file calls `callees` other definitions of the edited files and says
   nothing about a touched definition. Neighbours are a lead when little else is known:

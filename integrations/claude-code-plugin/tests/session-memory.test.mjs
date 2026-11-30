@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   changeCommit,
+  changedDefinitions,
   changedFiles,
   sessionMemoryBody,
   sessionToolEchoes,
@@ -46,6 +47,46 @@ test("transcriptTurns keeps real prompts and replies only", () => {
   assert.equal(t[0].content, "Fix the flaky test in ingest.");
   assert.equal(t[1].content, "The test raced the queue;\npinned the order.");
   assert.equal(t[1].timestamp, "2026-09-12T10:05:00Z");
+});
+
+test("transcriptTurns leaves out a hook's feedback and keeps a slash command's body", () => {
+  // A hook's feedback is stored as a user row marked isMeta: the user did not say it.
+  const turns = transcriptTurns([
+    ...objs,
+    {
+      type: "user",
+      isMeta: true,
+      timestamp: "2026-09-12T10:05:01Z",
+      message: { content: "Stop hook feedback:\nrun: pytest tests/test_ingest.py" },
+    },
+    { type: "assistant", message: { content: [{ type: "text", text: "Ran it: 4 passed." }] } },
+  ]);
+  assert.deepEqual(
+    turns.map((x) => x.role),
+    ["user", "assistant", "assistant"],
+  );
+  assert.ok(!turns.some((x) => x.content.includes("Stop hook feedback")));
+  // A session driven by a slash command alone: the row that names the command starts
+  // with "<" and is no turn, and its body, also marked isMeta, is the only prompt.
+  const command = transcriptTurns([
+    {
+      type: "user",
+      message: { content: "<command-message>fix-header</command-message>\n<command-name>/fix-header</command-name>" },
+    },
+    {
+      type: "user",
+      isMeta: true,
+      message: { content: [{ type: "text", text: "Fix the empty-header crash. Never mock the database." }] },
+    },
+    { type: "assistant", message: { content: [{ type: "text", text: "Fixed in parse_header." }] } },
+  ]);
+  assert.deepEqual(
+    command.map((x) => [x.role, x.content]),
+    [
+      ["user", "Fix the empty-header crash. Never mock the database."],
+      ["assistant", "Fixed in parse_header."],
+    ],
+  );
 });
 
 test("sessionMemoryBody is a deferred set_from_messages for the session", () => {
@@ -478,6 +519,114 @@ test("changedFiles: what differs from the checkout's state when the session bega
       .sort(),
     ["src/a.py", "src/b.py", "src/new.py"],
   );
+});
+
+test("changedDefinitions: the definition above each hunk and the ones a hunk adds", () => {
+  const diff = [
+    "diff --git a/http/parse.py b/http/parse.py",
+    "--- a/http/parse.py",
+    "+++ b/http/parse.py",
+    "@@ -1 +1 @@",
+    "-import re",
+    "+import re, os",
+    "@@ -12 +12,2 @@ class Parser(Base):",
+    "-        return None",
+    "+        return ()",
+    "+        # ++ b/not/a/header.py",
+    "@@ -40,0 +42,3 @@ def parse_header(line):",
+    "+async def parse_all(lines):",
+    "+    return [parse_header(x) for x in lines]",
+    "+",
+    "@@ -60 +64 @@ __all__ = [",
+    '-    "parse_header",',
+    '+    "parse_header", "parse_all",',
+    "@@ -70,2 +73,0 @@ def parse_all(lines):",
+    "-def gone():",
+    "-    pass",
+    "@@ -80 +81 @@ def kept():",
+    "-def old_name(line):",
+    "+def new_name(line):",
+    "diff --git a/srv/handler.go b/srv/handler.go",
+    "--- a/srv/handler.go",
+    "+++ b/srv/handler.go",
+    "@@ -8 +8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {",
+    "-\treturn nil",
+    "+\treturn err",
+    "diff --git a/old.py b/old.py",
+    "--- a/old.py",
+    "+++ /dev/null",
+    "@@ -1,2 +0,0 @@",
+    "-def gone():",
+    "-    pass",
+    "diff --git a/README.md b/README.md",
+    "--- a/README.md",
+    "+++ b/README.md",
+    "@@ -3 +3,2 @@ type error: the value is null",
+    "-function call(",
+    "+function call(args,",
+    "+class Parser:",
+    "",
+  ].join("\n");
+  assert.deepEqual(Object.fromEntries(changedDefinitions(diff)), {
+    // The hunk that adds `parse_all` is not inside `parse_header`, the one above it.
+    // A definition the change removed is not named, and neither is the one above it.
+    // A line of a document that reads like a definition names nothing.
+    "http/parse.py": ["Parser", "parse_all", "new_name"],
+    "srv/handler.go": ["Handle"],
+  });
+  for (const [line, name] of [
+    ["export default class Session extends Base {", "Session"],
+    ["pub(crate) async fn load_rows(conn: &Conn) -> Rows {", "load_rows"],
+    ["  def self.build(attrs)", "build"],
+    ["    public static function fromArray(array $a): self", "fromArray"],
+    ["type Row struct {", "Row"],
+    ["class Session", "Session"],
+    ["from .models import (", undefined],
+    ["static int parse(const char *s)", undefined],
+    // Prose that starts with a keyword is no definition.
+    ["class of 2020 students", undefined],
+    ["type checking is slow here", undefined],
+  ]) {
+    assert.deepEqual(changedDefinitions(`+++ b/f.py\n@@ -1 +1 @@ ${line}\n-a\n+b\n`).get("f.py")[0], name, line);
+  }
+  // Not a file of code: a document, configuration, a file without an extension.
+  for (const file of ["README.md", "ci/build.yaml", "CHANGELOG", "constructor"]) {
+    assert.equal(changedDefinitions(`+++ b/${file}\n@@ -1 +1 @@ def parse(line):\n-a\n+b\n`).size, 0, file);
+  }
+  assert.equal(changedDefinitions("").size, 0);
+});
+
+test("changedFiles: a tracked file names the definitions its changed lines are in", () => {
+  const { dir, g } = checkout();
+  const body = (ret) => `import os\n\n\nclass Parser:\n    def parse(self, line):\n        return ${ret}\n`;
+  fs.writeFileSync(path.join(dir, "src/a.py"), body("None"));
+  fs.writeFileSync(path.join(dir, "constructor"), "one\n");
+  g("add", "constructor");
+  g("commit", "-q", "-am", "a parser");
+  const since = Date.now() - 60_000;
+  const old = new Date(since - 600_000);
+  fs.utimesSync(path.join(dir, "src/a.py"), old, old);
+  fs.writeFileSync(path.join(dir, "src/a.py"), body("()"));
+  fs.writeFileSync(path.join(dir, "src/new.py"), "def fresh():\n    pass\n");
+  // A file named as a property every object has is listed like any other.
+  fs.writeFileSync(path.join(dir, "constructor"), "two\n");
+  fs.writeFileSync(path.join(dir, "toString"), "one\n");
+  const changed = () => changedFiles(dir, since).map((c) => [c.path, c.definitions]);
+  // git names the line above the change that starts in the first column: the class.
+  // An untracked file has no diff, so it names none.
+  const named = [
+    ["constructor", undefined],
+    ["src/a.py", ["Parser"]],
+    ["src/new.py", undefined],
+    ["toString", undefined],
+  ];
+  assert.deepEqual(changed(), named);
+  // The user's diff prefixes do not change what is read.
+  g("config", "diff.noprefix", "true");
+  assert.deepEqual(changed(), named);
+  g("config", "diff.noprefix", "false");
+  g("config", "diff.mnemonicPrefix", "true");
+  assert.deepEqual(changed(), named);
 });
 
 test("changedFiles: null when the session's change is not known from the checkout", () => {

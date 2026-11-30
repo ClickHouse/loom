@@ -173,6 +173,10 @@ class _Repo:
         self._note("pr_pairs", ns)
         return []
 
+    async def live_test_pairs(self, org: str, ns: str, method: str) -> set[tuple[str, str]]:
+        self._note("test_pairs", ns)
+        return set()
+
     async def symbol_fan_in(self, org: str, ns: str) -> list[dict[str, Any]]:
         self._note("fan_in", ns)
         return [

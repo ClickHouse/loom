@@ -949,7 +949,8 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
   its name, the mined test map or the call graph, each of them present in the checkout.
   The mined map counts only the merged changes the indexed commit contains
   ([the bound](../code-index/history-and-prs.md#history-stays-inside-the-indexed-head)),
-  so an index of an older checkout does not name the test a later fix added.
+  so an index of an older checkout does not name the test a later fix added once a
+  `code_graph_stats` pass has run at that commit.
   For a test file, the file itself. A test is given as one command where the harness is
   known (`LOOM_CODE_TEST_GATE_RUN_TEMPLATES` on the server adds yours) and by path where
   it is not. For pytest the line names the checkout's interpreter without starting it.

@@ -24,6 +24,11 @@ not show (its summary lies in the part of the output that was not stored, or the
 command ran the tests more than once and only the end of its output was stored) counts as
 no pass: a record that claims a pass nobody saw costs the next session more than a
 missing one.
+
+On a deployment that turned the model calls of a session capture off, no extractor is
+asked. A client that reads the checkout names the definitions the change is in, beside
+each changed file, and `written` states a record from them and the commands that passed:
+where the change is and which tests passed on it, without the cause.
 """
 
 from __future__ import annotations
@@ -50,6 +55,15 @@ _SLUG_CHARS = 44
 # the test commands a record carries, the latest ones, and how much of each
 _MAX_COMMANDS = 3  # not a setting: a record's stored text is built from it
 _COMMAND_CHARS = 240
+# The files a record stated without a model names, and the definitions of each: the
+# bounds of `changed_files[].definitions` on the wire, which the plugins send within.
+_MAX_PLACES = 6  # not a setting: a record's stored text is built from it
+MAX_NAMES = 4  # not a setting: the wire contract's bound
+NAME_CHARS = 120
+# A definition's name and a path as a record can state them: a name the code link pass
+# reads between backticks, a path with no character that ends one.
+_NAME = re.compile(rf"[A-Za-z_$][\w$.]{{0,{NAME_CHARS - 1}}}")
+_PATH = re.compile(r"[\w@+.-]+(?:/[\w@+.-]+)*")
 
 # One string of a JSON array, and the comma before it.
 _ARGUMENT = re.compile(r'\s*,?\s*"((?:[^"\\]|\\.)*)"?')
@@ -145,6 +159,8 @@ class Change:
     path: str
     # when it was last written, naive UTC
     at: datetime
+    # the definitions its changed lines are in, as the client read them from the diff
+    definitions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -158,6 +174,8 @@ class Activity:
     commands: tuple[str, ...]
     # the files it created after its last test run, which no run loaded
     created: tuple[str, ...] = ()
+    # the edited files whose changed definitions the client named, each with them
+    named: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _unescaped(text: str) -> str:
@@ -356,10 +374,12 @@ def session_activity(
     by a file the test run itself wrote (`.coverage`, a report). Which tool wrote
     a file does not matter, and neither does an edit that left no file changed (a test
     file put back as it was). A run seen in the second of the last write counts as
-    after it. Without `changed` (None: the client reported nothing) the session's
-    changes are its edit tool's calls, but for the ones on a file it created after its
-    last test run (`_edits`), and its runs the ones after the last of them."""
+    after it. The definitions the client named in an edited file are kept beside it
+    (`Activity.named`). Without `changed` (None: the client reported nothing) the
+    session's changes are its edit tool's calls, but for the ones on a file it created
+    after its last test run (`_edits`), and its runs the ones after the last of them."""
     created: dict[str, None] = {}
+    named: dict[str, tuple[str, ...]] = {}
     if changed is None:
         tested = [_test_run(step) for step in steps]
         ran = max((i for i, run in enumerate(tested) if run), default=-1)
@@ -367,6 +387,7 @@ def session_activity(
         runs = [run for run in tested[last_edit + 1 :] if run]
     else:
         edited = dict.fromkeys(c.path for c in changed if not is_test_path(c.path))
+        named = {c.path: c.definitions for c in changed if c.path in edited and c.definitions}
         last = max((c.at for c in changed), default=datetime.min).replace(microsecond=0)
         after = [step for step in steps if (at := step.get("at")) and at >= last]
         runs = [run for step in after if (run := _test_run(step))]
@@ -375,7 +396,8 @@ def session_activity(
     passed = dict.fromkeys(command[:_COMMAND_CHARS] for command, ok in runs if ok and command)
     if not passed:
         return None
-    return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
+    commands = tuple(passed)[-_MAX_COMMANDS:]
+    return Activity(tuple(edited), commands, tuple(created), tuple(named.items()))
 
 
 def _checkout(listed: Sequence[str], edits: Sequence[str]) -> str | None:
@@ -520,7 +542,6 @@ def settle(
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     chosen = False
-    ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in activity.commands) if activity else ""
     for fact in reversed(facts):
         if not is_fix_record(fact):
             kept.append(dict(fact))
@@ -534,13 +555,63 @@ def settle(
                 kept.append(cause)
             continue
         chosen = True
-        ending = "" if value.endswith((".", "!", "?")) else "."
         kept.append(
             {
                 **fact,
                 "key": record_key(value, repository, session),
-                "value": f"{value}{ending} Tests passed after the change: {ran}.",
+                "value": _closed(value, activity),
                 "files": files,
             }
         )
     return kept[::-1], dropped[::-1]
+
+
+def _closed(value: str, activity: Activity | None) -> str:
+    """`value` as a record ends: with the test commands that passed."""
+    commands = activity.commands if activity else ()
+    ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in commands)
+    ending = "" if value.endswith((".", "!", "?")) else "."
+    return f"{value}{ending} Tests passed after the change: {ran}."
+
+
+def _places(activity: Activity) -> list[tuple[str, list[str]]]:
+    """The edited files of `activity` whose definitions the client named, each with the
+    names a record can state (`_NAME`), at most `_MAX_PLACES` files and `MAX_NAMES`
+    names of each. A path a record cannot state (`_PATH`) is left out with its names."""
+    places: list[tuple[str, list[str]]] = []
+    for path, names in activity.named:
+        stated = [n for n in dict.fromkeys(names) if _NAME.fullmatch(n)][:MAX_NAMES]
+        if stated and _PATH.fullmatch(path) and len(places) < _MAX_PLACES:
+            places.append((path, stated))
+    return places
+
+
+def written(
+    activity: Activity | None, repository: Sequence[str] = (), session: str = ""
+) -> dict[str, Any] | None:
+    """The record of a session whose client named the definitions its change is in,
+    stated without a model: "Fixed in" with those definitions beside their files, then
+    the test commands that passed. It says where the change is and which tests passed on
+    it, and neither what was asked nor the cause. It is read from no turn and cites none,
+    so the evidence projection links it as a fact the extractor left uncited: to the
+    turns that name its definitions or files, else to the whole window (`evidence.link`
+    fallback ledger). "Fixed in" is the phrase every record names its definitions after
+    (`_parts`), whatever kind of change the session made. Its files are the ones it
+    names. None when `activity` names no definition, and when the record fails a check a
+    model's record is held to (`_refused`)."""
+    places = _places(activity) if activity else []
+    if not activity or not places:
+        return None
+    stated = [" and ".join(f"`{n}`" for n in names) + f" in {path}" for path, names in places]
+    value = f"Fixed in {', '.join(stated)}."
+    files = [path for path, _ in places]
+    if _refused(value, files, activity):
+        return None
+    return {
+        "key": record_key(value, repository, session),
+        "value": _closed(value, activity),
+        "tags": [FIX_RECORD_TAG, "code"],
+        "entities": [e.lower() for path, names in places for e in (*names, path)][:6],
+        "files": files,
+        "source_message_indices": [],
+    }

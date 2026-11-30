@@ -2609,6 +2609,11 @@ settings:
   # loom.learnings_supporters. [live]
   # memory_extract_agent_learnings: false
 
+  # Whether a model reads a coding plugin's session capture (a `source:` tag). false:
+  # such a capture makes no model call, so no model extracts a fact from its turns (the
+  # lowest cost). [live]
+  # memory_extract_session_captures: true
+
   # Current messages totalling at most this many characters are extracted with the
   # compact system prompt (every rule, the schema anchors a short statement can match,
   # no structured-answer block); longer ones keep the full prompt. 0 turns it off.

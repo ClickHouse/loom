@@ -17,19 +17,6 @@ COVERAGE_ROW_PATHS = 50
 
 
 class CoverageMixin(CodeRepoBase):
-    async def live_coverage_pairs(self, org: str, ns: str) -> set[tuple[str, str]]:
-        """Every live (src_path, test_path) `coverage` row of the namespace —
-        what the next import tombstones when its run no longer has the pair."""
-        rows = await self._ch.query_all(
-            """
-            SELECT src_path, test_path FROM loom.code_test_map FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND method = 'coverage' AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns},
-        )
-        return {(str(r["src_path"]), str(r["test_path"])) for r in rows}
-
     async def live_coverage_files(self, org: str, ns: str) -> set[str]:
         """Every live `code_coverage_files` path of the namespace."""
         rows = await self._ch.query_all(

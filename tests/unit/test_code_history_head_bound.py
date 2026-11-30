@@ -435,22 +435,112 @@ async def test_publishing_never_fails_the_pass(chain: tuple[str, list[str]]) -> 
     await history_bound.publish(_cfg(git_dir), _Down(head, {}))
 
 
-def test_the_pass_publishes_the_bound_after_its_cursors_are_written() -> None:
-    from server.code.app.index import ingest_pass as w
+@pytest.mark.asyncio
+async def test_the_ingest_pass_publishes_the_bound_for_an_entry_with_no_ready_flip_owed(
+    chain: tuple[str, list[str]],
+) -> None:
+    """The entry is not self-service, so the post-steps end before the ready flip: the
+    row is written all the same."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
 
-    src = open(w.__file__, encoding="utf-8").read()
-    body = src[src.index("async def _post_steps(") :]
-    body = body[: body.index("\nasync def ", 1)]
-    assert "await history_bound.publish(plan.cfg, plan.repo)" in body
-    # before the early return that ends the step for an entry with no ready flip owed
-    assert body.index("history_bound.publish(") < body.index("if not (plan.self_service")
+    git_dir, (_, _, head) = chain
+    repo = _Ledger(head, {head: _COMMITTED + 2 * 3600 + 5})
+    plan = RepoPass(cfg=_cfg(git_dir), repo=repo, head=head, watermark=head, self_service=False)
+    await ingest_pass._post_steps(plan, CodeIngestResult())
+    assert repo.state[HISTORY_UNTIL_KEY] == {
+        "value": str(_COMMITTED + 2 * 3600 + 5),
+        "detail": head,
+    }
 
 
-def test_the_test_map_leg_resolves_the_bound_before_it_mines_co_change() -> None:
-    """The ingest pass publishes after its last leg, which can be after a
-    graph-statistics pass starts on the head that pass just wrote."""
+_SRC, _TEST, _LATER_TEST = "src/quota.py", "tests/test_quota.py", "tests/test_later.py"
+
+
+class _Checkout(CodeRepo):
+    """The real ledger, state and test-map statements over a kept store; the legs of
+    the graph-statistics pass that are not the test map have nothing to do."""
+
+    async def live_file_hashes(self, org: str, ns: str) -> dict[str, str]:
+        return {_SRC: "h", _TEST: "h"}
+
+    async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
+        return []
+
+
+@local
+@pytest.mark.asyncio
+async def test_the_test_map_leg_mines_inside_the_head_and_retires_what_it_no_longer_yields(
+    chain: tuple[str, list[str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changes 1 and 2 touch a source file and its test; changes 3 and 4, merged later,
+    touch the source file and the test of a later fix. A pass at the tip maps both
+    tests. The index is then placed at change 2's commit: the pass resolves the bound
+    for that head before it mines, so the later test is not mined again, and the row
+    it holds is retired. Back at the tip the row returns."""
+    from server.code.store import index as code_index
     from server.code.workers import graph_stats
 
-    src = open(graph_stats.__file__, encoding="utf-8").read()
-    body = src[src.index("async def _run_repo(") :]
-    assert body.index("await history_bound.publish(cfg, repo)") < body.index("pr_file_pairs(")
+    git_dir, (second, third, fourth) = chain
+    store = tmp_path / "store"
+    store.mkdir()
+    ch = clickhouse_local.KeptCH(
+        store,
+        clickhouse_local.ddl("code_pr_history"),
+        clickhouse_local.ddl("code_index_state"),
+        clickhouse_local.ddl("code_test_map"),
+    )
+    repo = _Checkout(ch)
+    ledger = [
+        (1, "e" * 40, _COMMITTED - 3600, _TEST),
+        (2, second, _COMMITTED + 1, _TEST),
+        (3, third, _COMMITTED + 3601, _LATER_TEST),
+        (4, fourth, _COMMITTED + 7201, _LATER_TEST),
+    ]
+    await ch.insert(
+        "loom.code_pr_history",
+        [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "pr_number": number,
+                "files": [_SRC, test],
+                "merge_commit_sha": sha,
+                "merged_at": datetime.fromtimestamp(merged, UTC),
+            }
+            for number, sha, merged, test in ledger
+        ],
+    )
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="m")
+    )
+    # the symbol statistics and their summaries are not this test's subject
+    monkeypatch.setattr(graph_stats, "_write_symbol_stats", nothing)
+    monkeypatch.setattr(graph_stats, "_publish_summaries", nothing)
+
+    async def mapped_at(head: str) -> tuple[set[tuple[str, str]], set[str], int]:
+        """After a pass with the index at `head`: the live co-change pairs, the tests
+        `code.test_gate` reads for the source file, and the rows the pass counted."""
+        await repo.set_state(ORG, NS, "git_head", head)
+        result = graph_stats.CodeGraphStatsResult()
+        await graph_stats._run_repo(_cfg(git_dir), result)
+        served = {r["test_path"] for r in await repo.test_map_for(ORG, NS, [_SRC])}
+        return await repo.live_test_pairs(ORG, NS, "pr_cooccurrence"), served, result.test_map_rows
+
+    # one path-convention row for the test named after the source file, plus the pairs
+    assert await mapped_at(fourth) == (
+        {(_SRC, _TEST), (_SRC, _LATER_TEST)},
+        {_TEST, _LATER_TEST},
+        3,
+    )
+    assert await mapped_at(second) == ({(_SRC, _TEST)}, {_TEST}, 2)
+    assert await mapped_at(fourth) == (
+        {(_SRC, _TEST), (_SRC, _LATER_TEST)},
+        {_TEST, _LATER_TEST},
+        3,
+    )

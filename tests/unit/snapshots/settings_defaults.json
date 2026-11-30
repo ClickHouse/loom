@@ -852,6 +852,7 @@
  "memory_extract_coverage_sweep_min_chars": 40,
  "memory_extract_existing_short_limit": 8,
  "memory_extract_observation_date_default": "request_time",
+ "memory_extract_session_captures": true,
  "memory_extract_size_segment_chars": 60000,
  "memory_extract_size_segment_max": 16,
  "memory_extract_size_segment_messages": 60,
