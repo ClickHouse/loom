@@ -7,7 +7,7 @@ description: Search indexed repositories over MCP, inspect definitions and calle
 
 Loom gives coding agents a shared index of your git repositories, served over MCP, so an
 agent asks a structure question and gets the lines that answer it instead of reading whole
-files. Needs a repository added and `LOOM_CODE_INGEST_ENABLED=true`. How the index is
+files. Needs a repository added. How the index is
 built and kept fresh is in [the code index overview](../features/code-index/overview.md);
 what it gives in each language is in [code index by language](code-intelligence-by-language.md).
 
@@ -126,8 +126,9 @@ placeholders below with your organization, indexed namespace and qualified funct
    `arguments: {"org": "<org>", "namespace": "<indexed namespace>", "name": "<qualified function name>", "depth": 1, "per_hop_limit": 20, "explain": true}`.
    Look for the checked caller in `impacted_symbols`: `qualified_name`, `path`,
    `hop: 1` and `tier`. This request resolves the supplied name; `files` would
-   seed every function in those files. `impacted_tests` lists mapped tests;
-   the op does not execute them.
+   seed every function in those files. `impacted_tests` lists the tests the
+   index links to the seed, each with the evidence in `why`; the op does not
+   execute them.
 4. Read `epistemic`, `causes`, `counts_floor` and `truncated` on both answers, and
    repeat the status request. Compare returned locations with source at the relevant
    tier's commit. Missing fields or watermarks, changed watermarks, a missing expected

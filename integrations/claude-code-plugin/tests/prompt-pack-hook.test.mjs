@@ -1,7 +1,8 @@
-// loom-prompt-pack as the host runs it: on, in an indexed checkout, against a
-// server that answers code.search, it injects the index's pointers — and it
-// never fails silently on its own code (a missing import once made every
-// prompt throw inside runHookMain, which swallows the error).
+// loom-prompt-pack as the host runs it: off unless asked for, and then it sends
+// no request at all; on, in an indexed checkout, against a server that answers
+// code.search, it injects the index's pointers — and it never fails silently
+// on its own code (a missing import once made every prompt throw inside
+// runHookMain, which swallows the error).
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -61,7 +62,16 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
         JSON.stringify({
           abstain: false,
           retrieval_confidence: 0.6,
-          results: [{ path: "src/Merge/Executor.h", start_line: 10, end_line: 40, symbol: "DB::Executor" }],
+          retrieval_risk: "low",
+          results: [
+            {
+              path: "src/Merge/Executor.h",
+              start_line: 10,
+              end_line: 40,
+              symbol: "DB::Executor",
+              kind: "class_skeleton",
+            },
+          ],
         }),
       );
     });
@@ -94,10 +104,124 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
   }
 });
 
+/** A checkout, a temp directory and a server that records every request it
+ *  gets and answers code.search with one definition. `cached` writes the
+ *  checkout's lookup as SessionStart leaves it: an indexed repository. */
+async function listening(t, { cached }) {
+  const dir = checkout();
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-pack-off-")));
+  if (cached) {
+    fs.writeFileSync(
+      cachePathFor(dir, tmp),
+      JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
+    );
+  }
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      seen.push(req.url);
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          abstain: false,
+          retrieval_confidence: 0.8,
+          retrieval_risk: "low",
+          repos: [],
+          results: [{ path: "src/parser.py", start_line: 10, end_line: 14, symbol: "combine", kind: "function" }],
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const ask = (switches) =>
+    run(
+      {
+        session_id: "s",
+        cwd: dir,
+        hook_event_name: "UserPromptSubmit",
+        prompt: "How are nested record prefixes combined before validation?",
+      },
+      hostEnv({
+        PATH: process.env.PATH,
+        HOME: tmp,
+        TMPDIR: tmp,
+        LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+        LOOM_API_KEY: "t",
+        LOOM_HOOK_DEBUG: "on",
+        ...switches,
+      }),
+    );
+  return { seen, ask };
+}
+
+const SILENT = { code: 0, out: "", err: "" };
+/** Every setting that leaves the prompt's code pointers off. */
+const POINTERS_OFF = [
+  ["no option and no variable", {}],
+  ["the option off", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
+  ["the variable off over the option", { LOOM_PROMPT_PACK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }],
+  ["only the pick asked for", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }],
+  [
+    "prompt_context off over the option",
+    { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
+  ],
+  ["LOOM_PROMPT_CONTEXT off over the variable", { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }],
+  [
+    "LOOM_PROMPT_CONTEXT off over both options",
+    {
+      LOOM_PROMPT_CONTEXT: "off",
+      CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true",
+      CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "true",
+    },
+  ],
+];
+
+for (const [name, switches] of POINTERS_OFF) {
+  test(`off, the hook sends no request, in an indexed checkout or one nothing looked up: ${name}`, async (t) => {
+    // An indexed checkout: no search. One with no cached lookup: no repository lookup either.
+    for (const cached of [true, false]) {
+      const { seen, ask } = await listening(t, { cached });
+      assert.deepEqual(await ask(switches), SILENT);
+      assert.deepEqual(seen, [], `cached=${cached}`);
+    }
+  });
+}
+
+/** Every setting that turns the prompt's code pointers on. */
+const POINTERS_ON = [
+  ["the option", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }],
+  ["the variable", { LOOM_PROMPT_PACK: "on" }],
+  ["the variable over the option", { LOOM_PROMPT_PACK: "on", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
+  [
+    "LOOM_PROMPT_CONTEXT on over its option",
+    { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "on", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
+  ],
+];
+
+for (const [name, switches] of POINTERS_ON) {
+  test(`on, the hook searches and sends the pointers, and looks an unknown checkout up: ${name}`, async (t) => {
+    const known = await listening(t, { cached: true });
+    const sent = await known.ask(switches);
+    assert.equal(sent.err, "");
+    assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(known.seen, ["/v1/code.search"]);
+    const unknown = await listening(t, { cached: false });
+    assert.deepEqual(await unknown.ask(switches), SILENT);
+    assert.deepEqual(unknown.seen, ["/v1/code.repos"]);
+  });
+}
+
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/code-query-wire.json", import.meta.url), "utf8"));
 const REPLIES = WIRE.responses;
 
-async function contractFixture(t, replies = REPLIES) {
+async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-query-tmp-")));
   fs.writeFileSync(
@@ -138,11 +262,13 @@ async function contractFixture(t, replies = REPLIES) {
     LOOM_API_KEY: "test-token",
     LOOM_PROMPT_PACK: "on",
     LOOM_HOOK_DEBUG: "on",
+    ...extraEnv,
   });
   let promptId = 0;
   return {
     seen,
     dir,
+    replies,
     ask: (prompt) =>
       run(
         { session_id: "contract", prompt_id: `p-${++promptId}`, cwd: dir, hook_event_name: "UserPromptSubmit", prompt },
@@ -185,6 +311,117 @@ test("a later prompt receives changed evidence even at the same indexed span", a
   replies["code.search"].results[0].signature = "(value, strict)";
   assert.match((await ask(prompt)).out, /value, strict/);
   assert.equal(seen.length, 2);
+});
+
+test("search pointers follow the index's own risk label unless a confidence is named", async (t) => {
+  const replies = structuredClone(REPLIES);
+  replies["code.search"].retrieval_risk = "medium";
+  const prompt = "How are nested record prefixes combined before validation?";
+  const quiet = await contractFixture(t, replies);
+  assert.equal((await quiet.ask(prompt)).out, "");
+  assert.equal(quiet.seen.length, 1);
+  const named = await contractFixture(t, replies, { LOOM_PROMPT_PACK_MIN_CONF: "0.4" });
+  assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
+});
+
+test("with the pick option on, a bug report's pointers are sent only on the model's high confidence", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  const question = "How are nested record prefixes combined before validation?";
+  const results = [1, 2, 3, 4].map((n) => ({
+    path: `src/parser${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `combine${n}`,
+    kind: "function",
+  }));
+  const answer = (pick) => ({
+    "code.search": { ...REPLIES["code.search"], results, ...(pick ? { pick_confidence: pick } : {}) },
+  });
+  const context = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
+
+  // off: the request and the answer are the ones without the option
+  const off = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
+  assert.match(context(await off.ask(report)), /src\/parser4\.py:10-14 combine4/);
+  assert.equal("rerank" in off.seen[0].body, false);
+
+  for (const option of [{ LOOM_PROMPT_PACK_PICK: "on" }, { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }]) {
+    const sure = await contractFixture(t, answer("high"), { ...option, LOOM_PROMPT_PACK_TOP_K: "4" });
+    const sent = context(await sure.ask(report));
+    assert.equal(sure.seen[0].body.rerank, "builtin:pick");
+    // at most three pointers of a picked answer, whatever the page holds
+    assert.match(sent, /src\/parser3\.py:10-14 combine3/);
+    assert.doesNotMatch(sent, /parser4/);
+    // a question is not a bug report: no pick is asked and the answer is sent as before
+    assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
+    assert.equal("rerank" in sure.seen[1].body, false);
+  }
+  // not sure, or a server that made no pick: nothing is sent for the report
+  for (const pick of ["medium", "low", ""]) {
+    const quiet = await contractFixture(t, answer(pick), { LOOM_PROMPT_PACK_PICK: "on" });
+    assert.deepEqual(await quiet.ask(report), { code: 0, out: "", err: "" }, pick);
+    assert.equal(quiet.seen[0].body.rerank, "builtin:pick");
+  }
+  // the environment outranks the install option
+  const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
+  const stays = await contractFixture(t, answer(""), env);
+  assert.match(context(await stays.ask(report)), /src\/parser1\.py:10-14 combine1/);
+  assert.equal("rerank" in stays.seen[0].body, false);
+});
+
+test("a search answer injects its pointers only when one of them is worth carrying", async (t) => {
+  const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
+  const prompt = "How are nested record prefixes combined before validation?";
+  const preambles = await contractFixture(
+    t,
+    answer([
+      { path: "src/parser.py", start_line: 1, end_line: 8, kind: "file_header" },
+      { path: "setup.py", start_line: 10, end_line: 30, kind: "other" },
+      { path: "src/parser.h", start_line: 1, end_line: 12, kind: "file_header" },
+    ]),
+  );
+  // No placeholder: the hook prints nothing at all.
+  assert.deepEqual(await preambles.ask(prompt), { code: 0, out: "", err: "" });
+  assert.deepEqual(
+    preambles.seen.map((s) => s.op),
+    ["code.search"],
+  );
+  // A confidence the caller names replaces the risk label, not this condition.
+  const named = await contractFixture(t, preambles.replies, { LOOM_PROMPT_PACK_MIN_CONF: "0" });
+  assert.equal((await named.ask(prompt)).out, "");
+
+  const tests = await contractFixture(
+    t,
+    answer([{ path: "tests/test_parser.py", start_line: 3, end_line: 9, symbol: "test_prefixes", kind: "function" }]),
+  );
+  assert.equal((await tests.ask(prompt)).out, "");
+  const context = async (fixture, ask) => JSON.parse((await fixture.ask(ask)).out).hookSpecificOutput.additionalContext;
+  assert.match(
+    await context(tests, "Which tests cover how nested record prefixes are combined?"),
+    /tests\/test_parser\.py:3-9 test_prefixes/,
+  );
+  // Documentation and source the hook does not hold to definitions are the file's content.
+  const pages = await contractFixture(
+    t,
+    answer([
+      { path: "docs/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
+      { path: "CHANGES", start_line: 1, end_line: 40, kind: "other" },
+    ]),
+  );
+  assert.match(
+    await context(pages, "Update the record settings page to mention the new prefix default"),
+    /- docs\/settings\/records\.md:12-40\n- CHANGES:1-40/,
+  );
+  const ruby = await contractFixture(
+    t,
+    answer([
+      { path: "app/services/record_parser.rb", start_line: 1, end_line: 120, kind: "other" },
+      { path: "app/services/record_parser.rb", start_line: 121, end_line: 240, kind: "other" },
+    ]),
+  );
+  assert.match(
+    await context(ruby, prompt),
+    /app\/services\/record_parser\.rb:1-120\n- app\/services\/record_parser\.rb:121-240/,
+  );
 });
 
 for (const kind of ["calls", "overrides", "inherits"]) {

@@ -360,7 +360,7 @@ async def _warm(args: argparse.Namespace) -> int:
     embedder = get_embedder()
     override = settings.code_ask_llm_model
     llm = get_llm_client_for_model(override) if override else get_llm_client()
-    abstain_threshold, noise_floor = await resolve_code_thresholds(org, ns)
+    abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
 
     hits = misses = abstains = 0
     for i, q in enumerate(questions, 1):
@@ -376,6 +376,7 @@ async def _warm(args: argparse.Namespace) -> int:
                 "token_budget": settings.code_ask_token_budget,
                 "abstain_threshold": abstain_threshold,
                 "noise_floor": noise_floor,
+                "confident_similarity": confident_similarity,
             },
         )
         if res.source == "cached":
@@ -442,6 +443,7 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.app.index.describe import _card_for, _describe_chunk
     from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.context_text import build_context_text, with_description
+    from server.code.domain.extract.lang_reference import unembedded_by_design
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
@@ -535,6 +537,8 @@ async def _describe(args: argparse.Namespace) -> int:
                 for r in rows
                 if str(r.get("context_source")) != "llm"
                 and str(r.get("kind")) in ("function", "class_skeleton")
+                # an embed-excluded path's chunk stays without a vector
+                and not unembedded_by_design(r.get("embed_last_error"))
             ]
             if not pending:
                 return
@@ -681,7 +685,7 @@ async def _repack(args: argparse.Namespace) -> int:
             # No hunks would read as "every function in these files changed".
             skipped += 1
             continue
-        hunks, names = _parse_unified_diff_full(diff)
+        hunks, names, _ = _parse_unified_diff_full(diff)
         rows = await repo.functions_for_paths(org, ns, files[:60], limit=400)
         touched: list[dict[str, Any]] = []
         for r in rows:

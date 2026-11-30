@@ -17,7 +17,9 @@ import logging
 import os
 import re
 import signal
+import struct
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -36,6 +38,10 @@ class GitError(RuntimeError):
 
 class ArgumentsTooLong(GitError):
     """A git command whose arguments are past the system's limit (E2BIG)."""
+
+
+class PathsTooLong(ArgumentsTooLong):
+    """One whose paths alone are past it, whatever else it is given."""
 
 
 class GrepTimedOut(GitError):
@@ -123,6 +129,10 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     add_git_config(env, "protocol.ssh.allow", "always")
     if is_local_remote(remote):
         add_git_config(env, "protocol.file.allow", "always")
+    if settings.code_git_ca_file:
+        # The system config this replaces is where a host trusts a private authority;
+        # the proxy's bundle, appended later, wins (git keeps a key's last value).
+        add_git_config(env, "http.sslCAInfo", settings.code_git_ca_file)
     if not token or not remote.startswith(("https://", "http://")):
         return env
     parts = remote.split("/")
@@ -299,10 +309,14 @@ async def _network_git(
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job
 
+    env = auth_env(token, remote)
+    # A fetch of fewer than `fetch.unpackLimit` objects (100 by default) is stored as
+    # loose objects, and a checkout shares only the mirror's packs.
+    add_git_config(env, "fetch.unpackLimit", "1")
     try:
         done = await run_job(
             argv,
-            env=auth_env(token, remote),
+            env=env,
             timeout_s=timeout_s,
             writable=[Path(git_dir)],
             stdin=stdin,
@@ -383,7 +397,7 @@ async def run_bounded(
 async def grep_paths(
     git_dir: str,
     rev: str,
-    literal: str,
+    literal: str | Sequence[str],
     pathspecs: tuple[str, ...],
     *,
     limit: int = 50,
@@ -391,10 +405,13 @@ async def grep_paths(
     literal_paths: bool = False,
     word: bool = False,
 ) -> list[str]:
-    """Paths at `rev` whose content contains `literal` (fixed string, case sensitive; as
-    a whole word with `word`), under `pathspecs` (file paths taken as written with
-    `literal_paths`, else pathspecs with their magic) — `git grep -l -F`. Exit 1 with
-    nothing on stderr is git's "no match", not an error."""
+    """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
+    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
+    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    Exit 1 with nothing on stderr is git's "no match", not an error."""
+    literals = [literal] if isinstance(literal, str) else list(literal)
+    # several are lines of source, which may hold a literal: an error names their count
+    shown = literal[:40] if isinstance(literal, str) else f"{len(literals)} literals"
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
@@ -407,8 +424,7 @@ async def grep_paths(
             "-z",
             "-F",
             *(["-w"] if word else []),
-            "-e",
-            literal,
+            *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),
             "--",
             *pathspecs,
@@ -418,13 +434,16 @@ async def grep_paths(
         )
     except OSError as e:  # an argument list past the system's limit, or no git to run
         if e.errno == errno.E2BIG:
-            raise ArgumentsTooLong(f"git grep {literal[:40]}: {len(pathspecs)} paths") from None
+            # an argument counts its bytes, its NUL and its pointer
+            alone = sum(len(os.fsencode(p)) + 1 + struct.calcsize("P") for p in pathspecs)
+            kind = PathsTooLong if alone > os.sysconf("SC_ARG_MAX") else ArgumentsTooLong
+            raise kind(f"git grep {shown}: {len(pathspecs)} paths") from None
         logger.warning("git grep did not start: %s", e)  # the cause, for the operator
-        raise GitError(f"git grep {literal[:40]} did not start") from None
+        raise GitError(f"git grep {shown} did not start") from None
     try:
         out, err = await communicate_or_kill(proc, timeout_s=timeout_s)
     except TimeoutError:
-        raise GrepTimedOut(f"git grep {literal[:40]} timed out") from None
+        raise GrepTimedOut(f"git grep {shown} timed out") from None
     if proc.returncode == 1 and not err.strip():
         return []
     if proc.returncode != 0:
@@ -1102,6 +1121,16 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+async def show_local_commit_file(
+    git_dir: str, commit: str, path: str, max_bytes: int
+) -> bytes | None:
+    """Read a bounded local blob and establish that its revision is a commit."""
+    if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
+        return None
+    env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    return await _capped_blob(git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env)
+
+
 async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
     """File contents at a commit; None when the path is no file there (absent, a
     directory, a submodule) or `sha` is not a revision. With `max_bytes`, a larger
@@ -1130,7 +1159,7 @@ async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> by
     return out
 
 
-async def _rev_parse(git_dir: str, spec: str) -> str | None:
+async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None:
     """The object `spec` names, or None when there is none; a timeout is an error."""
     proc = await asyncio.create_subprocess_exec(
         "git",
@@ -1142,7 +1171,7 @@ async def _rev_parse(git_dir: str, spec: str) -> str | None:
         spec,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env=auth_env(),
+        env=env,
     )
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
@@ -1151,12 +1180,15 @@ async def _rev_parse(git_dir: str, spec: str) -> str | None:
     return out.decode("utf-8", "replace").strip() if proc.returncode == 0 else None
 
 
-async def _capped_blob(git_dir: str, sha: str, path: str, max_bytes: int) -> bytes | None:
+async def _capped_blob(
+    git_dir: str, sha: str, path: str, max_bytes: int, *, env: dict[str, str] | None = None
+) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
+    env = auth_env() if env is None else env
     spec = f"{sha}:{path}"
     if "\n" in spec or spec.endswith("\r"):  # --batch reads lines, a CR before LF dropped
-        oid = await _rev_parse(git_dir, spec)
+        oid = await _rev_parse(git_dir, spec, env)
         if oid is None:
             return None
         spec = oid
@@ -1170,7 +1202,7 @@ async def _capped_blob(git_dir: str, sha: str, path: str, max_bytes: int) -> byt
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env=auth_env(),
+        env=env,
     )
     assert proc.stdin is not None and proc.stdout is not None
     whole = False  # every byte git writes was read: it exits on its own

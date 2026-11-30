@@ -4,13 +4,14 @@ lookup and the call graph around it, with the edge and candidate-site wire rows.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     field_validator,
     model_serializer,
     model_validator,
@@ -35,17 +36,29 @@ from server.code.domain.units import CodeUnit
 from server.operations.base import MCP_HIDDEN
 
 EDIT_TEST_CONTEXT_LINES = 10
+# not a setting: the request schema and exact clue batching share this maximum.
+EDIT_CONTEXT_MAX_NAMES = 8
+_EditName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
 
 
 class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     name: str = Field(
         default="",
-        description="Definition name, path:symbol, or path:line. File path with clues if known.",
+        description="Name, path:symbol, path:line, or file with clues.",
     )
     clues: list[GrepText] = Field(
         default_factory=list,
         max_length=255,
-        description="Literal fragments to find the edit target in a file or across the index.",
+        description="Text fragments or exact declarations.",
+    )
+    names: list[_EditName] = Field(
+        default_factory=list,
+        max_length=EDIT_CONTEXT_MAX_NAMES,
+        description="Exact names or locations.",
+    )
+    include_related_source: bool = Field(
+        default=True,
+        description="Set false after reading extra bodies.",
     )
 
 
@@ -90,7 +103,12 @@ class CodeSymbolInput(_CodeIdentity):
     # `lesson_namespaces` (over MCP the caller's memory home by default) and the
     # repository's team namespace, each with its `code_state` (`fresh`, `moved`, or
     # `changed` when this branch's body differs from the one the memory was written
-    # against). `lessons_unread: true` when the read, or one matched member's, failed or ran
+    # against), `rev` (the first 12 characters of the commit its link was anchored at),
+    # `first_written` (the day it was first written) and, when the memory was written
+    # against another path or symbol than the definition has now, `code_moved`: where it
+    # is (`path`, `symbol`, `start_line`, `end_line`) and what the memory's text still
+    # calls it (`was_path`, `was_symbol`).
+    # `lessons_unread: true` when the read, or one matched member's, failed or ran
     # past its bound; the lessons then served may be incomplete.
     include_lessons: bool = True
     # The memory namespaces whose linked memories `lessons` reads besides the repository's
@@ -172,6 +190,36 @@ class CodeSymbolInput(_CodeIdentity):
         return self
 
 
+class CodeEditContextTarget(BaseModel):
+    name: str
+    status: Literal["resolved", "ambiguous", "dependency", "not_found"]
+    # Zero-based offsets into the shared response definitions, in resolver order.
+    definition_indices: list[int] = Field(default_factory=list)
+    candidates: list[dict[str, Any]] = Field(default_factory=list)
+    resolved_by: str = ""
+    presence: list[dict[str, Any]] = Field(default_factory=list)
+    hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    documented_in: list[dict[str, Any]] = Field(default_factory=list)
+    trace_run_id: str = ""
+
+
+class CodeEditReadSite(BaseModel):
+    path: str
+    symbol: str
+    line: int
+
+
+class CodeEditReadSource(BaseModel):
+    # A member resolved from the receiver's declared type, with retained source.
+    qualified_name: str
+    path: str
+    start_line: int
+    end_line: int
+    commit: str
+    body: str
+    sites: list[CodeEditReadSite]
+
+
 class CodeSymbolOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -182,6 +230,10 @@ class CodeSymbolOutput(BaseModel):
         )
         if not data.get("lessons_left_out"):
             data.pop("lessons_left_out", None)
+        if not data.get("edit_targets"):
+            data.pop("edit_targets", None)
+        if not data.get("read_sources"):
+            data.pop("read_sources", None)
         return data
 
     # Up to 10 name matches, or the members matched by file clues, fitted to
@@ -205,16 +257,24 @@ class CodeSymbolOutput(BaseModel):
     # Id of this call's trace row; pass it to `code.outcome`. Empty when no trace
     # row was written (a miss or a presence answer).
     trace_run_id: str = ""
-    # uses=true: {path, line, text, scope, scope_start_line, scope_end_line, kind} per
-    # line mentioning the symbol's bare name, path/line ordered, the definition span(s)
-    # excluded. `kind` is a lexical label of the LINE — `code`, `comment`, `include` —
-    # not of the use. Empty and false when the flag is off. With `uses_brief` (or the
-    # deployment default) and one definition, the compact block {count, files, top,
-    # truncated, epistemic} or {count_floor, skipped: "hub", epistemic}; `uses_tokens`
-    # is what it cost out of token_budget (0 and off the wire when no block was built).
-    uses: list[dict[str, Any]] | dict[str, Any] = Field(default_factory=list)
+    # The lines mentioning the symbol's bare name for `uses: true`, or the compact block
+    # of `uses_brief`; off the wire when no uses read answered, so an empty list says
+    # the read found no line. A line is {path, line, text, scope, scope_start_line,
+    # scope_end_line, kind}, path/line ordered, the definition span(s) excluded; `kind`
+    # is a lexical label of the LINE — `code`, `comment`, `include` — not of the use.
+    # The block, for one definition, is {count, files, top, truncated, epistemic}, with a
+    # `note` when its read did not answer, or {count_floor, skipped: "hub", epistemic};
+    # `uses_tokens` is what it cost out of token_budget (0 and off the wire when no block
+    # was built).
+    uses: list[dict[str, Any]] | dict[str, Any] | None = None
     # True when `uses_limit` shortened the list or the token cap withheld `uses_brief`.
     uses_truncated: bool = False
+    # Why a requested `uses` is off the wire beside a resolved definition:
+    # `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed`
+    # or `unsearchable_name` (a one-character or lambda name). A block the token cap
+    # withheld is `uses_truncated`; "" and off the wire when a read answered, none was
+    # asked for, or no definition resolved (the empty `definitions` says so).
+    uses_skipped: str = ""
     # Estimated tokens the compact `uses` block cost out of `token_budget`.
     uses_tokens: int = 0
     # Which context key ranked the definitions when `near_paths` / `pr_number` was given
@@ -246,6 +306,10 @@ class CodeSymbolOutput(BaseModel):
     # Presence summary: {present, absent, unknown} lists of namespaces; also filled
     # from the entry's `depends_on` namespaces when the name is not defined here.
     summary: dict[str, list[str]] = Field(default_factory=dict)
+    # Per-requested-name resolution for batched edit context only. Definitions are shared.
+    edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
+    # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
+    read_sources: list[CodeEditReadSource] | None = None
 
 
 # ============================================================
@@ -494,11 +558,11 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # How many caller hops the radius walks from the seeds (1–2).
     depth: int = Field(default=2, ge=1, le=2)
     # Diff shape: repo-relative changed paths, and/or a unified diff whose
-    # hunk line ranges narrow the touched set from whole files to the
+    # changed lines narrow the touched set from whole files to the
     # symbols actually edited.
     files: list[str] = Field(default_factory=list, max_length=50)
-    # A unified diff (at most 200,000 chars); its hunk ranges pick the edited functions
-    # as seeds.
+    # A unified diff (at most 200,000 chars) against the revision the index holds; each
+    # changed line seeds the innermost function it sits in.
     diff: str = Field(default="", max_length=200_000)
     # Left out of `owners`: the change's own author(s) are not its reviewers.
     # GitHub logins as recorded on merged PRs.
@@ -534,18 +598,23 @@ class CodeImpactOutput(_LessonsOut):
     # carries `via: "registration"` — the seed is reached through a
     # registry; the key is absent otherwise.
     impacted_symbols: list[dict[str, Any]]
-    # Tests the test map ties to the seed and impacted paths:
-    # {test_path, src_path, confidence}.
+    # The test files code.test_gate lists for the same change at its default depth (2,
+    # whatever `depth` the radius is walked at), at most 30, strongest evidence first:
+    # each row as a code.test_gate `tests` row ({test_path, why, evidence,
+    # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
+    # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
+    # definition; a test-map row of a seed or impacted path is `why: "test_map"`
+    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
     co_change_files: list[dict[str, Any]]
-    # impacted/50 + tests/40, capped at 1. Kept for its consumers; as a
+    # impacted/50 + test-map rows/40, capped at 1. Kept for its consumers; as a
     # predictor of a revert or fix PR it is weak (within noise in a
     # calibration replay).
     blast_radius_score: float = 0.0
-    # Diff shape only: the symbols the change touches (hunk-overlap when a
-    # diff was given, else every function in the files), and the files that
+    # Diff shape only: the symbols the change touches (the functions its changed
+    # lines sit in when a diff was given, else every function in the files), and the files that
     # historically co-change with the touched set but are absent from it —
     # the "did you forget to update X?" list.
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)

@@ -18,6 +18,9 @@ pinned release and prove it works, give it the latest release's
 `https://github.com/ClickHouse/loom/releases/latest/download/agent-setup.txt` ([Set up
 Loom with your coding agent](agent-setup.md)).
 
+Already connected both clients? [Verify that a fresh Codex session can read a memory
+saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
+
 ## What you need
 
 ![Settings → Tokens: a new token and the Claude Code setup it prints](../images/dashboard-connect.png)
@@ -58,6 +61,16 @@ session. Loom's session primer arrives at the top, and from then on:
   a fact, when to search, and how to use the code index;
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
+Then set Loom up in each repository you work in: in a session there, run
+`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: Loom's
+code search is for a task that does not say where its code is.
+Without that block the agent rarely searches the index
+([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+The plugin adds recalled memory to the first prompt of a session and no code pointers;
+`--config prompt_pack=true` adds the code index's pointers to each prompt, and
+`--config prompt_context=false` stops everything it adds to a prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
+
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
 
@@ -80,6 +93,11 @@ until then the tools work but nothing is captured.
 The plugin's MCP entry points at `http://localhost:7777`. For another server, write its URL
 and your token to `~/.loom/config.json` and override the MCP entry in
 `~/.codex/config.toml`, as shown in [Codex: the server](../features/integrations/codex.md#the-server).
+
+Then set Loom up in each repository you work in: in a session there, run the
+`loom-setup` skill (`$loom-setup`). It writes the
+[instruction block](../features/integrations/claude-code.md#the-instruction-block) into
+the repository's `AGENTS.md`; without it the agent rarely searches Loom's code index.
 
 The Codex plugin ships the same hooks and skills; the differences are on the
 [Codex](../features/integrations/codex.md) page. Don't also run `codex mcp add loom` with
@@ -112,7 +130,7 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 ```
 
 Restart the client afterwards. `--client` also takes `claude-desktop`, `vscode`, `cline`,
-`windsurf`, `zed`, `gemini` and `opencode`; without it, `loom install` wires every client it finds. These clients
+`windsurf`, `zed`, `gemini`, `opencode` and `kiro`; without it, `loom install` wires every client it finds. These clients
 get the tools; transcript capture needs a hook, which [Cursor](../features/integrations/cursor.md)
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the

@@ -106,7 +106,19 @@ repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
-indirect_call` and a `via` source location.
+indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
+sites; those in a test module named after the definition's Python module
+(`test_app.py` or a `tests/app/` directory for `app.py`) are read first, so a
+definition with more test call sites than that keeps its own module's tests among
+the candidates.
+
+A definition with no test call site to show carries `tests` and
+`test_link_state` in place of `examples`. `tests` holds the first three test
+files [`code.test_gate`](#find-the-tests-a-change-obliges) lists for an edit of
+that definition, each with its `why`. `test_link_state` is `executed` or
+`unexecuted` when a verified coverage run measured the definition, else
+`linked` when a call chain links a test to it and `unlinked` when none does.
+`unlinked` is not proof that no test runs it.
 
 When an exact call expression such as `convert(row.value)` is absent,
 `related_on_miss: true` looks for its qualified argument in the same scope.
@@ -165,12 +177,36 @@ and document-section fallback. The Python index keeps decorators in their
 owning function's source chunk, so a hit inside a decorator can return the
 complete definition. No token budget is imposed on these grep bodies.
 
-`code.grep(context_lines=3)` adds up to three retained lines on either side of
+`code.grep(context_lines=3)` adds up to three source lines on either side of
 each match in `contexts`. Each window gives its path, inclusive source line
-range and exact text at the match's retained revision. Overlapping lines in the
-served page appear once. Conflicting lines and context with uncertain revision
-are left out and set `contexts_partial=true`. Windows stop at the edges of
-available source chunks. The option is available in matches mode.
+range and exact text at the match's indexed revision. Overlapping lines in the
+served page appear once. Around exact matches, Loom fills gaps in retained
+source from the verified Git blob for that revision when available. Lines
+within the requested window that cannot be verified set
+`contexts_partial=true`. The option is available in matches mode.
+
+With `include_body=false`, the windows also show where each match sits. For
+every Python definition holding a match, they cover its decorators, signature
+and docstring, so the contract of that code is in the excerpt. A docstring
+longer than 12 lines keeps its first 9 and last 3 lines. The window before a
+gap of three or more lines carries `docstring_elided` with the `start_line`
+and `end_line` left out; a shorter gap is shown. `end_line` is absent when the
+docstring's end was not read. A page adds at most 48 such lines beyond its
+match windows, in match order; a definition that does not fit keeps only its
+match windows. Definitions in other languages keep their match windows.
+
+Header lines come from the indexed source the search read. Lines it does not
+hold are read from the verified Git blob after the match windows, for the
+definitions the page's 48 lines can still show. With `deadline_ms`, no file is
+read for a header alone. A header that cannot be verified is not shown and
+does not set `contexts_partial`. Definitions that share a name, such as a
+property's getter and setter, can share one indexed range: a header is shown
+only when the lines read place the match inside the definition they start.
+
+Over MCP, an excerpt reply names the full ranges to read with
+`loom_code_read` in `next`. When a listed definition's first line or part of
+its docstring is not shown, `next` says so and asks for the full read before
+an edit.
 
 The default returns matching lines. Bodies are read only for the served page
 and must contain the matching line at its retained revision. Page reruns remove
@@ -238,6 +274,14 @@ example's `context` contains `commit`, `start_line`, `end_line` and `text`.
 Source must match the indexed revision of the usage site. An explicit token
 budget reserves room for the definition before adding usage context.
 
+A `code.symbol` reply carries `uses` only when a read of the uses answered, so an
+empty list means the read found no line and an absent key means no uses were read.
+When the request asked for uses and the reply has none, `uses_skipped` names why
+(`several_definitions`, `read_failed` or `unsearchable_name`), or `uses_truncated`
+is true where the token budget withheld the compact block. A compact block whose own
+read did not answer has `count: 0` with a `note`; without the `note`, the read found
+no site.
+
 `code.search` fields worth knowing: `path_prefix`, `path_globs` / `exclude_globs`
 (rg `-g`), `langs` (rg `-t`), `pattern` (constrains both legs to chunks containing it),
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
@@ -246,6 +290,11 @@ budget reserves room for the definition before adding usage context.
 For `code.search` and `code.grep` in matches mode, pass the returned `next_cursor` as
 `cursor` with the original search arguments to get the next page. Omit `cursor`
 when starting a new search with a different query, pattern or filters.
+
+When a cursor has no recorded filter scope, Loom restarts at the first page and
+includes a note. Clear any accumulated results before consuming that page. The
+HTTP `as_of.page_fallback` is `search_scope_unrecorded` for `code.search` and
+`path_scope_unrecorded` for `code.grep`.
 
 `code.grep` includes linked lessons when available. Set `include_lessons: false`
 for a follow-up lookup when the relevant notes are already in context.
@@ -260,6 +309,28 @@ Small finite budgets prioritize result heads over optional risk annotations.
 
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
+
+### Read caller lessons before editing a dependency
+
+Suppose an indexed Python test calls `App.mount`, a short method that forwards
+to `Receiver.register` in a different file. A lesson attached to `App.mount`
+says that mounts can repeat. Read the lesson before editing `Receiver.register`
+so the change preserves that behavior.
+
+1. In the repository's code namespace, call `code.edit_context` with the indexed
+   name or `path:line` of `Receiver.register` as `name` and set
+   `include_lessons: true`. Caller lessons require namespace-wide read access.
+   If the lesson is in another readable namespace, name it in `lesson_namespaces`.
+2. In the definition's `examples`, look for `evidence: "indirect_call"` and
+   the indexed name for `App.mount` in `via.symbol`. When Loom returns the
+   caller's verified source, `via.context` carries the excerpt and indexed commit.
+3. In the same definition's `lessons`, look for `code_state: "fresh"` and the
+   returned `via.symbol` in `linked_symbols`. Read the caller excerpt before
+   applying the lesson.
+
+Caller lessons must match the returned indexed revision and fit the time and
+token limits. Use `code.symbol` to inspect the caller directly when edit
+context omits its lessons.
 
 ## Follow a specification to code and back
 
@@ -352,7 +423,7 @@ exists. These call shapes are not captured output from a document/code qualifica
 | `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers                                                         |
 | `code.callees`          | what this calls, `depth` hops                                                                                                                 |
 | `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners                                    |
-| `code.test_gate`        | which tests a change obliges, and which touched functions no test reaches                                                                     |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to              |
 | `code.tests_for`        | which tests cover something                                                                                                                   |
 | `code.test_home`        | where a new test belongs                                                                                                                      |
 | `code.coverage_claim`   | "is this already tested?"                                                                                                                     |
@@ -370,7 +441,8 @@ on the answer ([overview.md](overview.md#reading-an-answer)).
 On the Python parser tier, `edge_kinds: ["reads"]` can follow member access
 through a top-level function's typed parameter or an imported value with a
 declared type.
-The graph records those accesses separately from function calls.
+The graph records those accesses separately from function calls. It prefers
+parser definitions for the same qualified name and can follow compiler-only definitions.
 
 **Example: impact of a diff.**
 
@@ -384,8 +456,11 @@ for row in r.get("co_change_missing", []):
     print("usually changes with this diff:", row)
 ```
 
-The diff shape returns the symbols the hunks overlap, the tests that reach them, and
+The diff shape returns the functions the changed lines sit in, the tests linked to them, and
 `co_change_missing`; `files` alone treats every function in those files as changed.
+`impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
+depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
+name the same tests; test-map rows of the impacted paths ride as `test_map` rows.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
@@ -393,7 +468,7 @@ only when they already exist there.
 
 ### Check function changes and API contracts
 
-Use `code.impact` to find indexed callers and tests that reach a proposed change.
+Use `code.impact` to find indexed callers and the tests linked to a proposed change.
 Read `epistemic` and `causes` before treating the result as a complete dependency
 list. Dynamic calls and consumers outside the indexed repositories can be missing.
 
@@ -406,6 +481,79 @@ the clients that use that interface.
 Report the indexed revision, the callers and tests found, the contract checks
 performed, and any consumers outside the available scope. A caller list identifies
 where to investigate; it does not establish that an API remains compatible.
+
+### Find the tests a change obliges
+
+`code.test_gate` takes `files` and/or a `diff` against the revision the index holds: the
+working tree against `HEAD`, a pull request against its merge base. Each changed line
+touches the innermost function or class it sits in, so a diff with three lines of context
+touches only the definitions it edits. Added lines that replace nothing touch the
+definition that holds the lines on both sides of them. When the diff carries its lines
+and not only its hunk headers, the added text decides two more cases: lines that are all
+decorators touch the definition below them, and in Python a run indented as deep as the
+line above it touches the definition that line ends. Text added directly above a
+definition is otherwise a new definition, which the index does not hold. A run added after
+a definition's last line and indented less than that line is not placed: the index holds
+no column for a definition, so the run may sit in that definition or in one around it (a
+method appended to a class whose last line is its last method's). A changed line outside
+every definition, or one that is not placed, touches nothing and adds `unmapped_changes`
+to `causes`; so does a changed source file that touches no definition.
+
+Each row of `tests` is one test file with the kind of evidence in `why`, strongest first:
+
+- `changed_test`: the file is in the diff. It says nothing about a touched definition; a
+  changed test runs.
+- `coverage`: an imported coverage run the index verified measured the file executing a
+  touched definition, named in `links_to`. `confidence` is the specificity of the test-map
+  row that says so: how few tests share the most specific line the file's tests run. When
+  a call chain links the file too, `evidence` names the chain's test and the row carries
+  its `hop`, `callers` and `via`.
+- `static_call`: a call chain links one of the file's tests to a touched definition
+  (`links_to`), with the nearest `hop` and how many of its tests do (`callers`).
+- `stem_partner`: the file's name holds the stem of an edited file (`test_foo.py` for
+  `foo.py`), among the test map's rows. It says nothing about a touched definition.
+- `test_map`: mined history ties the file to an edited file, and says nothing about a
+  touched definition.
+- `file_neighbor`: the file calls `callees` other definitions of the edited files and says
+  nothing about a touched definition. Neighbours are a lead when little else is known:
+  they are listed only while the other kinds leave fewer than four rows, and never more
+  than fill the list to four.
+
+A `static_call` row carries `via` when the chain does not start at the definition itself:
+`constructor` (the test calls the class of a touched `__init__` or `__new__`), `enclosing`
+(it calls the function a touched nested function is defined in) or `fixture` (it reaches
+through a fixture). Within a kind a file a call chain names a test in is first, the
+nearest hop before the others, then the file linked to more of the touched definitions,
+then the one with more tests doing so, then the more specific `coverage` row. A test file
+is listed once, under its strongest kind.
+
+The touched definitions land in two lists with different meanings:
+
+- `untested` holds the definitions an imported coverage run measured unexecuted, with the
+  run's `commit`. It is empty unless such a run exists at a revision the index verified.
+  The run is read against a definition's body: the lines after the first of every extent
+  a tier holds of it at the run's commit. The first line is the declaration, which runs
+  when the module is imported, under whichever test imports it first; whether it ran says
+  nothing about the body, so a definition the index holds only a one-line extent for is
+  never measured. The statements of a class body also run at import: a class reads
+  executed when a test is the first to import its module. Definitions that share a name in
+  one file, such as a property's getter and setter, are touched and measured apart.
+- `unlinked` holds the definitions no coverage run measured and no call chain links a test
+  to. It does not say that no test runs them: tests reach code through fixtures,
+  string-dispatched entry points and public APIs the call graph holds no edge for. A
+  `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
+
+`obligations` is true while `tests` or `untested` is non-empty. A green test says as much
+as its row's `why`: a `coverage` test was measured executing a touched definition; a
+`static_call` test is linked to one by a call chain and usually, not always, runs it; a
+`stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the
+changed code. `epistemic` is `measured` when a verified coverage run settled every touched
+definition, every changed line sat in one and every changed source file touched one, and
+`lower_bound` otherwise; the op never answers `exact`. `causes` lists what limits the
+answer under either value: the call graph's own causes limit `tests`, and `truncated` also
+says that the read of the coverage rows was cut. A change of test files only touches no
+source definition: it is `lower_bound` with no cause, because the gate lists the changed
+tests and does not look for the tests that use a changed test helper.
 
 ## History, PRs and releases
 
@@ -457,7 +605,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                    |
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                  |
 | `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                  |
-| `code.calibrate`        | admin  | refit the search's noise floor and abstain threshold                                                                                                   |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                |
 
 Adding, branching, restricting and removing repositories (`code.repo.add`,
 `code.repo.remote_branches`, `code.repo.add_branch`, `code.repo.set_access`,
