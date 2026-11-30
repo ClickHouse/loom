@@ -3193,6 +3193,7 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(
     assert (await _rows(ch, org))["office_city"]["status"] == "superseded"
     winner = (await _rows(ch, org))["office_location"]["id"]
     assert (await _undo(org, "office_city", winner)).restored
+    await after_write.drain()
     await _place(ch, org, "s3", "office_site", _vec((2140, 0.9), (2142, 0.436)), owed=True)
     monkeypatch.setitem(_SCRIPT, "office_site", ("update", 0.98))
     out = await run_pass()
