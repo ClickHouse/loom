@@ -5043,7 +5043,7 @@ _FEATURES = """class Features:
 _RENAMES = (
     "`rename` in db/base/schema.py left the new name out of its statement, so no backend "
     "renamed an index. Fixed in `rename` in db/base/schema.py, `Features` and `can_rename` "
-    "in db/mysql/features.py, `Features` in db/oracle/features.py."
+    "in db/local/features.py, `Features` in db/remote/features.py."
 )
 
 
@@ -5065,7 +5065,7 @@ async def test_a_fix_record_reads_fresh_once_trunk_shows_its_change_in_every_fil
     two files define, and beside an attribute that is no definition, is read at the head
     that shows the change, not at the one before it; neither name waits on."""
     repo = env
-    paths = ["db/base/schema.py", "db/mysql/features.py", "db/oracle/features.py"]
+    paths = ["db/base/schema.py", "db/local/features.py", "db/remote/features.py"]
     c1 = repo.commit(dict(zip(paths, [_SCHEMA, _FEATURES, _FEATURES], strict=True)))
     await _index(TRUNK, repo, c1, paths)
     mid = await _coding_session(monkeypatch, "s-1", _RENAMES, edited="/work/widgets/" + paths[0])
@@ -5086,8 +5086,8 @@ async def test_a_fix_record_reads_fresh_once_trunk_shows_its_change_in_every_fil
     await _pass()
     assert await _fix_links(mid) == [
         ("db/base/schema.py", "rename", "fresh", c2),
-        ("db/mysql/features.py", "", "fresh", c2),
-        ("db/oracle/features.py", "", "fresh", c2),
+        ("db/local/features.py", "", "fresh", c2),
+        ("db/remote/features.py", "", "fresh", c2),
     ]
     row = await _row(mid)
     assert (await _search(MEM, "no backend renamed an index")).get(row.memory_key) == "fresh"

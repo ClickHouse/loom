@@ -846,8 +846,11 @@ async def _shown(
         mid = r["memory_id"]
         if mid in before or mid in now or here is None:
             continue
-        if not await _as_first_read(files, r, here):
-            now.add(mid)
+        try:
+            if not await _as_first_read(files, r, here):
+                now.add(mid)
+        except code.ParseFailed:
+            continue  # the text it was first read against is not read: it waits on
     for mid in ids:
         if mid not in before | now and await links.holds_change(org, cns, head, heads[mid]):
             now.add(mid)
