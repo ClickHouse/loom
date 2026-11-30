@@ -125,14 +125,12 @@ replay is extracted under its own instructions and verified without the codebase
   `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_MESSAGES` and `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_CHARS`
   is one window), asked once more when the provider cut the reply, when it does not
   parse, or when every fact object in it was discarded;
+- one relation backfill call after an extraction whose reply left a fact with two or
+  more entities and no relation;
 - one `loom.verify_durable` call per verify model, when the extraction left a fact other
   than the fix record;
 - the coverage sweep and the extraction judge, when the namespace or the call turns them
   on.
-
-No relation backfill follows a session capture's extraction, as it follows a
-conversation's: the prompt asks for the triples, and a fact the reply leaves without one
-is written without.
 
 `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` turns all of them off: a session capture
 then makes no model call, the lowest-cost mode. Nothing the user stated (a rule, a
@@ -166,7 +164,8 @@ the files of the checkout that differ from their state when the session began, e
 the time it was last written. They are the files `git diff --name-only` lists against the
 newest commit made before the session began (so what the session committed counts) and
 the untracked files git does not ignore, without the ones last written before the
-session. A tracked file also carries `definitions`: at most four names of the
+session. A tracked file of code (by its extension: a document, configuration and a file
+without one carry none) also carries `definitions`: at most four names of the
 definitions its changed lines are in, read from `git diff -U0` against that commit (the
 definition git prints in each hunk header, and each added line that opens one). Git
 prints the nearest line above the change that starts in the first column, so a change
@@ -342,10 +341,13 @@ Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the ch
 It says where the change is and which tests passed on it. It does not say what was asked
 or what the cause was, and it quotes no turn of the session, whatever kind of change the
 session made: "Fixed in" is the phrase every record names its definitions after. It
-carries the tags `fix-record` and `code`, and is checked and keyed like the record a
-model writes. A name or a path that cannot stand in such a sentence (a space, a
-backtick) is left out, and a record left with no definition is not written. A default
-deployment does not use the names: its extractor writes the record, with the cause.
+cites no turn either, so it is linked to its evidence like any fact the extractor left
+uncited: to the turns that name its definitions or its files, else to the whole window,
+and counted in the `evidence.link` drop ledger as a fallback. It carries the tags
+`fix-record` and `code`, and is checked and keyed like the record a model writes. A name
+or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
+record left with no definition is not written. A default deployment does not use the
+names: its extractor writes the record, with the cause.
 
 #### The record and the code on trunk
 

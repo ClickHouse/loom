@@ -76,12 +76,19 @@ const HOOK_FEEDBACK_RE = /^[\w:]+ hook feedback:/;
 // load(`, `func (s *Server) Handle(`, `pub(crate) fn parse(`, `type Row struct {`).
 // A line without such a keyword names none (an import list, an assignment, a C
 // function), and neither does a sentence that starts with one ("class of 2020").
+// It is read only in a file of a language those keywords are of (DEFINITION_FILE_RE):
+// a line of a document or of configuration can have the same shape ("type error:
+// the value is null" in a README). The list errs short: a code file left out is
+// listed without its definitions.
+const DEFINITION_FILE_RE =
+  /\.(?:py|pyi|pyw|js|jsx|mjs|cjs|ts|tsx|mts|cts|go|rs|java|kt|kts|scala|swift|rb|php|cs|c|cc|cpp|cxx|h|hh|hpp|hxx)$/i;
 const DEFINITION_RE =
   /^\s*(?:(?:export|default|public|private|protected|internal|static|final|abstract|async|unsafe|const|inline|virtual|override|open|sealed|partial|data|pub(?:\([^)]*\))?)\s+)*(?:class|def|function\*?|func|fun|fn|interface|struct|trait|impl|enum|module|object|type|namespace)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_$][\w$]*)\s*(?:$|[(:{<=[]|(?:extends|implements|where|for|struct|interface)\b)/;
 
-/** The definitions a unified diff shows changed, by path as the diff names it
- *  (`+++ b/<path>`): for each hunk the definition git prints after its second
- *  `@@`, and each definition line among the hunk's added lines. A removed
+/** The definitions a unified diff shows changed, a Map by path as the diff names
+ *  it (`+++ b/<path>`; a Map, because a path can be `constructor`): for each hunk
+ *  the definition git prints after its second `@@`, and each definition line among
+ *  the hunk's added lines. Only a file DEFINITION_FILE_RE names has any. A removed
  *  definition line names nothing: the definition is gone. A hunk whose first
  *  changed line opens a definition is not inside the one above it, so that one
  *  is left out. Git prints the nearest line above the change that starts in the
@@ -89,7 +96,7 @@ const DEFINITION_RE =
  *  to module-level code below a function by that function. Names only, at most
  *  MAX_DEFINITIONS per file. Exported for tests. */
 export function changedDefinitions(diff) {
-  const out = {};
+  const out = new Map();
   let names = null;
   let header = true; // between `diff --git` and the file's first hunk
   let pending = "";
@@ -105,9 +112,12 @@ export function changedDefinitions(diff) {
       continue;
     }
     if (header) {
-      // The file as it is now. A deleted one (`+++ /dev/null`) and a path git
-      // quotes name nothing.
-      if (line.startsWith("+++ b/")) names = out[line.slice(6)] ??= new Set();
+      // The file as it is now. A deleted one (`+++ /dev/null`), a path git quotes
+      // and a file that is not code name nothing.
+      if (line.startsWith("+++ b/") && DEFINITION_FILE_RE.test(line)) {
+        names = new Set();
+        out.set(line.slice(6), names);
+      }
       if (!line.startsWith("@@ ")) continue;
       header = false;
     }
@@ -121,7 +131,7 @@ export function changedDefinitions(diff) {
       pending = "";
     }
   }
-  return Object.fromEntries(Object.entries(out).map(([path, set]) => [path, [...set]]));
+  return new Map([...out].map(([path, set]) => [path, [...set]]));
 }
 
 /** The files of the checkout at `cwd` that differ from their state when the
@@ -178,7 +188,7 @@ export function changedFiles(cwd, since, edited = []) {
     }
     if (file.mtimeMs < since) continue;
     if (file.isDirectory() || out.length >= MAX_CHANGED_FILES) return null;
-    const definitions = (named[rel] || []).map((name) => redactHead(name, MAX_DEFINITION_CHARS, token));
+    const definitions = (named.get(rel) ?? []).map((name) => redactHead(name, MAX_DEFINITION_CHARS, token));
     out.push({
       path: redactHead(rel, 1024, token),
       modified_at: new Date(file.mtimeMs).toISOString(),

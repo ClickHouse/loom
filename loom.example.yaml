@@ -2608,13 +2608,9 @@ settings:
   # loom.learnings_supporters. [live]
   # memory_extract_agent_learnings: false
 
-  # Whether a coding plugin's session capture (a `source:` tag) is read by a model.
-  # false is the lowest-cost mode: a session capture then makes no model call, so no
-  # rule, preference or decision the user stated and no cause of a bug is extracted from
-  # it. It leaves what needs no model: a fix record that names where the change is and
-  # which tests passed (when the client named the changed definitions), a user fact an
-  # assistant turn states as its premise, what the turns ask to forget, and the turns as
-  # evidence. [live]
+  # Whether a model reads a coding plugin's session capture (a `source:` tag). false:
+  # such a capture makes no model call, so no model extracts a fact from its turns (the
+  # lowest cost). [live]
   # memory_extract_session_captures: true
 
   # Current messages totalling at most this many characters are extracted with the

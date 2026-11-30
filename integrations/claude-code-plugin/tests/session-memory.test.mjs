@@ -557,11 +557,19 @@ test("changedDefinitions: the definition above each hunk and the ones a hunk add
     "@@ -1,2 +0,0 @@",
     "-def gone():",
     "-    pass",
+    "diff --git a/README.md b/README.md",
+    "--- a/README.md",
+    "+++ b/README.md",
+    "@@ -3 +3,2 @@ type error: the value is null",
+    "-function call(",
+    "+function call(args,",
+    "+class Parser:",
     "",
   ].join("\n");
-  assert.deepEqual(changedDefinitions(diff), {
+  assert.deepEqual(Object.fromEntries(changedDefinitions(diff)), {
     // The hunk that adds `parse_all` is not inside `parse_header`, the one above it.
     // A definition the change removed is not named, and neither is the one above it.
+    // A line of a document that reads like a definition names nothing.
     "http/parse.py": ["Parser", "parse_all", "new_name"],
     "srv/handler.go": ["Handle"],
   });
@@ -578,25 +586,39 @@ test("changedDefinitions: the definition above each hunk and the ones a hunk add
     ["class of 2020 students", undefined],
     ["type checking is slow here", undefined],
   ]) {
-    assert.deepEqual(changedDefinitions(`+++ b/f\n@@ -1 +1 @@ ${line}\n-a\n+b\n`).f?.[0], name, line);
+    assert.deepEqual(changedDefinitions(`+++ b/f.py\n@@ -1 +1 @@ ${line}\n-a\n+b\n`).get("f.py")[0], name, line);
   }
-  assert.deepEqual(changedDefinitions(""), {});
+  // Not a file of code: a document, configuration, a file without an extension.
+  for (const file of ["README.md", "ci/build.yaml", "CHANGELOG", "constructor"]) {
+    assert.equal(changedDefinitions(`+++ b/${file}\n@@ -1 +1 @@ def parse(line):\n-a\n+b\n`).size, 0, file);
+  }
+  assert.equal(changedDefinitions("").size, 0);
 });
 
 test("changedFiles: a tracked file names the definitions its changed lines are in", () => {
   const { dir, g } = checkout();
   const body = (ret) => `import os\n\n\nclass Parser:\n    def parse(self, line):\n        return ${ret}\n`;
   fs.writeFileSync(path.join(dir, "src/a.py"), body("None"));
+  fs.writeFileSync(path.join(dir, "constructor"), "one\n");
+  g("add", "constructor");
   g("commit", "-q", "-am", "a parser");
   const since = Date.now() - 60_000;
   const old = new Date(since - 600_000);
   fs.utimesSync(path.join(dir, "src/a.py"), old, old);
   fs.writeFileSync(path.join(dir, "src/a.py"), body("()"));
   fs.writeFileSync(path.join(dir, "src/new.py"), "def fresh():\n    pass\n");
-  const changed = () => Object.fromEntries(changedFiles(dir, since).map((c) => [c.path, c.definitions]));
+  // A file named as a property every object has is listed like any other.
+  fs.writeFileSync(path.join(dir, "constructor"), "two\n");
+  fs.writeFileSync(path.join(dir, "toString"), "one\n");
+  const changed = () => changedFiles(dir, since).map((c) => [c.path, c.definitions]);
   // git names the line above the change that starts in the first column: the class.
   // An untracked file has no diff, so it names none.
-  const named = { "src/a.py": ["Parser"], "src/new.py": undefined };
+  const named = [
+    ["constructor", undefined],
+    ["src/a.py", ["Parser"]],
+    ["src/new.py", undefined],
+    ["toString", undefined],
+  ];
   assert.deepEqual(changed(), named);
   // The user's diff prefixes do not change what is read.
   g("config", "diff.noprefix", "true");

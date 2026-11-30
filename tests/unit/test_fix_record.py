@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_bulk import MemorySetFromMessagesInput
+from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_observe import ObserveRecordInput
 from server.memory.app import extraction_queue, fix_records, observe, pipeline, pipeline_state
 from server.memory.app.extract.prompts import _extraction_base_prompt
@@ -965,12 +965,9 @@ async def test_a_session_whose_client_named_the_change_is_still_read_by_the_extr
     # without a model would say least about.
     state = _named_capture()
     state.messages[0]["content"] = _RULE
-    # Two entities and no triple: a conversation's fact would be asked for one.
     rule = {"key": "db_mocks", "value": "The user never mocks the database.", "tags": []}
-    reply = json.dumps({"facts": [{**rule, "entities": ["user", "database"]}, _record()]})
-    state, llm = await _captured(monkeypatch, state, [reply])
-    # One call, which is shown the user's turn and asked for the record with its cause;
-    # no relation backfill follows.
+    state, llm = await _captured(monkeypatch, state, [json.dumps({"facts": [rule, _record()]})])
+    # One call, which is shown the user's turn and asked for the record with its cause.
     assert len(llm.calls) == 1 and "never mock the database" in llm.calls[0].user
     assert "FIX RECORD" in llm.calls[0].system
     values = [f["value"] for f in state.extracted_facts]
@@ -993,17 +990,36 @@ async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     assert llm.calls == [] and (state.tokens_in, state.tokens_out) == (0, 0)
     (record,) = state.extracted_facts
     assert record["value"] == _STATED
-    # The steps that follow keep it, up to the write, and none of them asks a model.
+    # Every step that follows keeps it and none asks a model: it is written under the
+    # capture's identity with its own tags and the capture's, and its files.
+    sent: list[MemoryBulkSetInput] = []
+
+    async def _no_key(state: pipeline_state.WorkflowState, tokens: set[str]) -> set[str]:
+        return set()  # the namespace holds no memory under a name the record states
+
+    async def _policy(state: pipeline_state.WorkflowState) -> str:
+        return ""
+
+    async def _write(bulk: MemoryBulkSetInput) -> SimpleNamespace:
+        sent.append(bulk)
+        return SimpleNamespace(written=[])
+
     monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [llm])
-    for step in (
-        "loom.drop_session_echoes",
-        "loom.drop_activity_narration",
-        "loom.drop_non_durable",
-        "loom.verify_durable",
-        "loom.hash_dedup",
-    ):
+    monkeypatch.setattr(pipeline, "_existing_keys_named", _no_key)
+    monkeypatch.setattr(pipeline, "_conflict_policy", _policy)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _write)
+    after = [s.step_id for s in pipeline.DEFAULT_PIPELINE]
+    for step in after[after.index("loom.llm_extract") + 1 :]:
         state = await pipeline._REGISTRY[step](state, {})
-    assert [f["key"] for f in state.extracted_facts] == [record["key"]] and llm.calls == []
+    assert llm.calls == []
+    (bulk,) = sent
+    assert (bulk.org, bulk.namespace, bulk.agent, bulk.session_id) == ("o", "n", "a", "s")
+    (entry,) = bulk.entries
+    assert (entry.memory_key, entry.value) == (record["key"], _STATED)
+    # It cites no turn, so no role is attributed to it.
+    unattributed = "source_role:unattributed"
+    assert entry.tags == ["fix-record", "code", "source:claude-code", "repo:r1", unattributed]
+    assert entry.files == ["http/parse.py"] and entry.relations == []
     # Without the client's names nothing is written.
     state, llm = await _captured(monkeypatch, _capture(), [])
     assert llm.calls == [] and state.extracted_facts == []

@@ -690,9 +690,11 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   ignore, without the ones last written before the session. A file that a
   pull, a merge, a rebase or a branch switch rewrote during the session is
   among them. The definitions are read from `git diff -U0` against that
-  commit: the definition git prints in each hunk header, and each added line
-  that opens a definition (`class`, `def`, `function`, `func`, `fn` and the
-  like), at most four names of a file. Git prints the nearest line above the
+  commit, in a file whose extension is a programming language's (a document,
+  configuration and a file without an extension name none): the definition
+  git prints in each hunk header, and each added line that opens a definition
+  (`class`, `def`, `function`, `func`, `fn` and the like), at most four names
+  of a file. Git prints the nearest line above the
   change that starts in the first column, so a change inside a method is
   named by its class and a change to module-level code below a function by
   that function; a file left dirty before the session that the session wrote
@@ -700,7 +702,8 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   call for a session capture (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false`)
   states the fix record from them; a file with none (an untracked file, a
   language whose definitions git or that pattern does not name) is listed
-  without. That is at most five git calls of at most a second each. The
+  without. That is at most five git calls of at most a second each, made by
+  the hook before it hands the request to the flusher. The
   list is left out, and the server reads the session's edit-tool calls
   instead, when the transcript is longer than the 8 MB the hook reads (its
   tail shows neither when the session began nor every edit-tool call), the

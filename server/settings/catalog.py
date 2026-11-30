@@ -2141,13 +2141,8 @@ class ExtractionSettings(BaseModel):
     # Whether extraction files an assistant's rules about itself as learnings to review; a request
     # can only turn it off. Turn on once every replica's build erases loom.learnings_supporters.
     memory_extract_agent_learnings: Annotated[bool, LIVE] = False
-    # Whether a coding plugin's session capture (a `source:` tag) is read by a model.
-    # false is the lowest-cost mode: a session capture then makes no model call, so no
-    # rule, preference or decision the user stated and no cause of a bug is extracted
-    # from it. It leaves what needs no model: a fix record that names where the change
-    # is and which tests passed (when the client named the changed definitions), a user
-    # fact an assistant turn states as its premise, what the turns ask to forget, and
-    # the turns as evidence.
+    # Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a
+    # capture makes no model call, so no model extracts a fact from its turns (the lowest cost).
     memory_extract_session_captures: Annotated[bool, LIVE] = True
     # Current messages totalling at most this many characters are
     # extracted with the compact system prompt (every rule, the schema anchors a short

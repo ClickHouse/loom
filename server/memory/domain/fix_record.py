@@ -543,11 +543,13 @@ def written(
     """The record of a session whose client named the definitions its change is in,
     stated without a model: "Fixed in" with those definitions beside their files, then
     the test commands that passed. It says where the change is and which tests passed on
-    it, and neither what was asked nor the cause: it quotes no turn, so it cites none.
-    "Fixed in" is the phrase every record names its definitions after (`_parts`),
-    whatever kind of change the session made. Its files are the ones it names. None
-    when `activity` names no definition, and when the record fails a check a model's
-    record is held to (`_refused`)."""
+    it, and neither what was asked nor the cause. It is read from no turn and cites none,
+    so the evidence projection links it as a fact the extractor left uncited: to the
+    turns that name its definitions or files, else to the whole window (`evidence.link`
+    fallback ledger). "Fixed in" is the phrase every record names its definitions after
+    (`_parts`), whatever kind of change the session made. Its files are the ones it
+    names. None when `activity` names no definition, and when the record fails a check a
+    model's record is held to (`_refused`)."""
     places = _places(activity) if activity else []
     if not activity or not places:
         return None
