@@ -7,12 +7,18 @@
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
 // and local-only tasks skip it. Render the actual evidence without a cross-turn
-// cache; later prompts may follow working-tree or index changes. A search answer
-// of only tests the prompt did not ask for and source outside a definition
-// (leading comments and imports, module-level code) sends nothing.
+// cache; later prompts may follow working-tree or index changes. Of a search
+// answer only its places to edit are sent (`places` in lib/prompt-pack.mjs): a
+// definition in source, one pointer per place. A document, a numbered
+// migration, a generated or vendored file and a release script are sent only
+// when the prompt names the file, a test or a fixture only when the prompt
+// asks for tests, and source outside a definition (leading comments and
+// imports, module-level code) is not sent. A class and its own methods send
+// one pointer, and a range over 200 lines is sent as its first line and its
+// length. An answer with no place sends nothing.
 //
 // Below the pointers of a search answer goes one test line, when the first
-// pointer whose definition the prompt names is a Python file with exactly one
+// pointer sent whose definition the prompt names is a Python file with exactly one
 // tracked test file named after it, in a checkout that configures pytest
 // (`promptCheck` in lib/test-gate.mjs): that test's command and what its
 // output ends with. It costs no request, a session gets a test once, and the
@@ -60,8 +66,8 @@ import {
   lookupBody,
   packPayload,
   pickHolds,
+  places,
   renderPack,
-  worthSending,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -96,12 +102,17 @@ function requestLookup(op, body, options) {
 /** The most pointers a search answer sends: fewer for a picked one. */
 const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
 
-function renderLookup(lookup, body, response, repo) {
+/** The pointers a search answer sends for the prompt: none unless the answer
+ *  passes the gates, then its places to edit. */
+const sentPointers = (body, response, prompt) =>
+  accept(response, MIN_CONF) && pickHolds(body, response)
+    ? places(response, { query: body.query, prompt, cap: searchCap(body) })
+    : [];
+
+function renderLookup(lookup, body, response, repo, prompt) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.search")
-    return accept(response, MIN_CONF) && pickHolds(body, response) && worthSending(response, body.query)
-      ? renderPack(response, { cap: searchCap(body) }).text
-      : "";
+    return renderPack({ results: sentPointers(body, response, prompt) }, { cap: searchCap(body) }).text;
   if (lookup.op === "code.symbol") {
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
     const definition = response.definitions?.[0];
@@ -138,7 +149,7 @@ function renderLookup(lookup, body, response, repo) {
  *  bound. The test gate's library is loaded only for a prompt that has such a
  *  file, and the test is noted so the gate does not name it again. */
 async function testLine(res, body, prompt, root, payload, started) {
-  const rel = checkPointer(res, prompt, { cap: searchCap(body) });
+  const rel = checkPointer({ results: sentPointers(body, res, prompt) }, prompt, { cap: searchCap(body) });
   const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
@@ -192,7 +203,7 @@ async function main() {
     serverUrl: resolveServerUrl(),
     timeoutMs: left,
   });
-  const text = renderLookup(lookup, body, res, repo);
+  const text = renderLookup(lookup, body, res, repo, prompt);
   const check =
     TEST_LINE && text && lookup.op === "code.search" ? await testLine(res, body, prompt, root, payload, started) : "";
   scheduleExit(0);

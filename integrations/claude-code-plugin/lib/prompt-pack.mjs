@@ -2,7 +2,8 @@
 //
 // One bounded lookup per qualifying prompt: typed names use the corresponding
 // code operation; concepts use search. Render pointers, respect abstention and
-// confidence, and deduplicate only within this response so later edits stay visible.
+// confidence, send of a search answer only its places to edit, one per place,
+// and deduplicate only within this response so later edits stay visible.
 
 import { redactHead, redactSecrets } from "./loom-client.mjs";
 
@@ -299,9 +300,8 @@ export function accept(res, minConfidence = null) {
 // assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
 // paths, and its ranking applies no kind prior to such a query for that
 // reason. A unit of any other file is that file's content and counts whatever
-// its kind: a section of a document (`comment_block`), a line window of a file
-// the index reads as text, a notebook's cells, a component's template, a
-// schema, a shell script, configuration.
+// its kind: a line window of a file the index reads as text, a notebook's
+// cells, a component's template, a schema, a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
@@ -311,6 +311,22 @@ const DEFINITION_SOURCE_RE =
 // benchmarks with them.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+// What tests read, wherever it is kept: counted as a test is.
+const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures|testdata)\//;
+// Files a fix is not made in, whatever the query asks for: a document (the
+// index's document suffixes, a documentation directory, a change log), a
+// numbered migration file, a generated or vendored file (the indexer's own
+// denylist, and `extern` and `generated` directories), a release directory
+// and a packaging script. A framework's migration code (`migrations/state.py`)
+// is source: only a file named by its number is a migration.
+const NOT_SOURCE_RES = [
+  /(?:^|\/)(?:docs?|[Dd]ocumentation)\/|\.(?:md|mdx|markdown|rst|adoc)$/,
+  /(?:^|\/)(?:CHANGES|CHANGELOG|ChangeLog|HISTORY|NEWS|README)(?:\.txt)?$/,
+  /(?:^|\/)(?:migrations|migrate)\/\d[^/]*$/,
+  /(?:^|\/)(?:generated|node_modules|vendor|third[_-]party|extern|dist|build)\//,
+  /(?:_pb2(?:_grpc)?\.py|\.pb\.(?:go|cc|h)|\.min\.(?:js|css)|\.d\.ts|\.generated\.\w+)$/,
+  /(?:^|\/)release\/|(?:^|\/)(?:setup|fabfile|noxfile)\.py$/,
+];
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on
@@ -366,22 +382,79 @@ export function asksForTests(query) {
   return read.some((word) => TEST_WORDS.has(word));
 }
 
-/** Whether a search answer to `query` holds a pointer worth carrying. `accept`
- *  says the index holds code about the query; the model re-reads the pointers
- *  on every later request, so an answer of only these sends none: tests the
- *  query did not ask for, and in source the hook holds to definitions a file's
- *  preamble and, unless the query asks for tests, its module-level code.
- *  Documentation counts: the index ranks it below source for a query that does
- *  not ask for it, so documentation among the first three is what the index
- *  holds on the query. */
-export function worthSending(res, query) {
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether `text` names a unit's definition: the last segment of its name,
+ *  four characters or more, is a whole word of the text. A shorter name is a
+ *  word of too many prompts. */
+function namesDefinition(text, unit) {
+  const name = String(unit.symbol || "")
+    .split(/::|\./)
+    .pop();
+  return name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
+}
+
+/** Whether `text` names the file at `path`: by the path, or by its base name
+ *  where no directory stands before it (a path of another directory that ends
+ *  in the same base name names another file). */
+function namesFile(text, path) {
+  const end = "(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])";
+  const base = path.split("/").pop();
+  return (
+    new RegExp(`(?<![A-Za-z0-9_.-])${escapeRe(path)}${end}`).test(text) ||
+    (base !== "" && new RegExp(`(?<![A-Za-z0-9_./-])${escapeRe(base)}${end}`).test(text))
+  );
+}
+
+/** Whether a unit of a search answer is a place to edit for the prompt: a
+ *  unit of a file the prompt names, whatever the file; else never a unit of a
+ *  file a fix is not made in (`NOT_SOURCE_RES`), a test or a fixture only when
+ *  the query asks for tests, and in source the hook holds to definitions a
+ *  definition: not a file's preamble and, unless the query asks for tests,
+ *  not its module-level code. */
+function isPlace(unit, tests, prompt) {
+  const path = String(unit.path || "");
+  if (!path) return false;
+  if (namesFile(prompt, path)) return true;
+  if (NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
+  if (TEST_PATH_RE.test(path) || FIXTURE_PATH_RE.test(path)) return tests;
+  if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+  return tests && unit.kind === "other";
+}
+
+const firstLine = (unit) => Number(unit.start_line || 0);
+const lastLine = (unit) => Math.max(Number(unit.end_line || 0), firstLine(unit));
+/** Whether the range of `inner` lies inside the range of `outer`, in one file. */
+const within = (inner, outer) =>
+  inner.path === outer.path && firstLine(outer) <= firstLine(inner) && lastLine(inner) <= lastLine(outer);
+
+/**
+ * The pointers a search answer sends: its places to edit for the prompt
+ * (`isPlace`), in rank order, at most `cap`, and no range inside another. The
+ * model re-reads the pointers on every later request, so a unit that is not a
+ * place is not carried by one that is. Of a class and its own methods one
+ * stays: the innermost whose definition the prompt names, else the one ranked
+ * first. Methods of one class that the prompt names each stay: their ranges
+ * are apart. `query` is the text the search was asked with (it says whether
+ * tests were asked for), `prompt` the user's own text (it says what is named).
+ */
+export function places(res, { query, prompt = query, cap = 3 } = {}) {
   const tests = asksForTests(query);
-  return (res?.results || []).some((unit) => {
-    const path = String(unit.path || "");
-    if (TEST_PATH_RE.test(path)) return tests;
-    if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
-    return tests && unit.kind === "other";
-  });
+  const text = String(prompt || "");
+  const kept = [];
+  for (const unit of res?.results || []) {
+    if (!isPlace(unit, tests, text)) continue;
+    const nested = kept.filter((other) => within(other, unit) || within(unit, other));
+    if (!nested.length) kept.push(unit);
+    else if (
+      namesDefinition(text, unit) &&
+      !nested.some((other) => within(other, unit) && namesDefinition(text, other))
+    ) {
+      kept.splice(kept.indexOf(nested[0]), 1, unit);
+      for (const other of nested.slice(1)) kept.splice(kept.indexOf(other), 1);
+    }
+  }
+  return kept.slice(0, cap);
 }
 
 export function pointerOf(unit) {
@@ -389,6 +462,11 @@ export function pointerOf(unit) {
   const e = Number(unit.end_line || 0);
   return e > s ? `${unit.path}:${s}-${e}` : `${unit.path}:${s}`;
 }
+
+// A range of more lines than this is pointed at by its first line, the
+// definition's signature, and its length: a pointed range is read whole, and
+// the answer does not say which part of a long definition matched.
+export const LONG_RANGE_LINES = 200;
 
 /**
  * Render at most `cap` distinct pointers from this response.
@@ -402,9 +480,11 @@ export function renderPack(res, { cap = 3, header } = {}) {
     const ptr = pointerOf(u);
     if (!u.path || seenSet.has(ptr)) continue;
     seenSet.add(ptr);
+    const length = lastLine(u) - firstLine(u) + 1;
+    const long = length > LONG_RANGE_LINES;
     const sym = u.symbol ? ` ${u.symbol}` : "";
     const sig = u.signature ? ` — ${String(u.signature).slice(0, 80)}` : "";
-    lines.push(`- ${ptr}${sym}${sig}`);
+    lines.push(`- ${long ? `${u.path}:${firstLine(u)}` : ptr}${sym}${long ? ` (${length} lines)` : ""}${sig}`);
     if (lines.length >= cap) break;
   }
   if (!lines.length) return { text: "" };
@@ -418,12 +498,11 @@ export function renderPack(res, { cap = 3, header } = {}) {
 
 /**
  * The file a prompt's test line is about, or "": the path of the first
- * pointer `renderPack` sends whose definition the prompt names, when that
- * path is Python source outside the tests. A definition is named when the
- * last segment of its name, four characters or more, is a whole word of the
- * prompt. A pointer with no definition, or one the prompt does not name, is a
- * candidate the index ranked and says nothing about which file the prompt is
- * about; the first named one decides, so a later pointer is not tried.
+ * pointer sent (`places`) whose definition the prompt names, when that
+ * path is Python source outside the tests. A pointer with no definition, or
+ * one the prompt does not name, is a candidate the index ranked and says
+ * nothing about which file the prompt is about; the first named one decides,
+ * so a later pointer is not tried.
  */
 export function checkPointer(res, prompt, { cap = 3 } = {}) {
   const text = String(prompt || "");
@@ -432,12 +511,7 @@ export function checkPointer(res, prompt, { cap = 3 } = {}) {
     const ptr = pointerOf(u);
     if (!u.path || seen.has(ptr)) continue;
     seen.add(ptr);
-    const name = String(u.symbol || "")
-      .split(/::|\./)
-      .pop();
-    const word =
-      name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`);
-    if (word && word.test(text)) {
+    if (namesDefinition(text, u)) {
       const path = String(u.path);
       return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
     }

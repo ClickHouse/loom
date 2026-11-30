@@ -453,14 +453,23 @@ It skips explicit memory questions,
 local-only changes and self-contained requests. Ambiguous or empty typed answers do
 not trigger another automatic lookup. Search pointers are sent only when
 the index labels its own answer low-risk (or, with `LOOM_PROMPT_PACK_MIN_CONF`
-set, from that confidence) and never when it abstains. Under either gate one of the
-returned units must also be worth carrying, because the model re-reads the pointers on
-every later request. In Python, C and C++, TypeScript and JavaScript, Go, Rust and Java
-source a unit counts when it is a definition (a function or method, a class, a named
-symbol); the file's leading comments and imports and its module-level code do not, and
-neither does any unit of a source file the index could not parse. A unit of any other
-file counts: documentation, a notebook, a component file, SQL, shell, configuration,
-and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift). A test counts only
+set, from that confidence) and never when it abstains. Under either gate only the
+answer's places to edit are sent, one pointer per place, because the model re-reads the
+pointers on every later request: a unit that is not a place is not carried by one that
+is, and an answer with no place sends nothing. In Python, C and C++, TypeScript and
+JavaScript, Go, Rust and Java source a unit is a place when it is a definition (a
+function or method, a class, a named symbol); the file's leading comments and imports
+and its module-level code are not, and neither is any unit of a source file the index
+could not parse. A unit of any other file is a place: a notebook, a component file, SQL,
+shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift).
+A unit of a file a fix is not made in is a place only when the prompt names the file, by
+its path or by its base name: a document (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a
+`doc`, `docs` or `documentation` directory, a change log or README), a migration file
+named by its number under `migrations` or `migrate`, a generated or vendored file
+(`_pb2.py`, `.pb.go`, `.pb.cc`, `.pb.h`, `.min.js`, `.min.css`, `.d.ts`, `.generated.*`,
+and the directories `generated`, `node_modules`, `vendor`, `third_party`, `extern`,
+`dist` and `build`), a `release` directory, and `setup.py`, `fabfile.py` and
+`noxfile.py`. A test counts only
 when the request asks for tests. For such a request module-level code, and a unit of a
 source file the index could not parse, count too: a pytest fixture in `conftest.py` and
 a CI definition written as assignments are module-level code outside any test
@@ -468,9 +477,20 @@ directory. The hook reads whether a request asks for tests as the search ranking
 from every search term (a word or a part of an identifier) of a request of at most 48
 terms, and from the first 16 of a longer one, so an issue that names a test where the
 fault showed does not ask for tests. A test is a file under a `test`, `tests`,
-`__tests__`, `spec` or `specs` directory or with a test-style name, so source a
-framework keeps in a directory named `test` and design documents in a directory named
-`specs` count only when the request asks for tests.
+`__tests__`, `spec`, `specs`, `fixtures` or `testdata` directory or with a test-style
+name, so source a framework keeps in a directory named `test` and design documents in a
+directory named `specs` count only when the request asks for tests.
+No pointer's range lies inside another's. Of a class and its own methods one stays: the
+innermost whose definition the prompt names (the last segment of its name, four
+characters or more, as a whole word), else the one the index ranked first; methods the
+prompt names each stay. A range of more than 200 lines is sent as its first line, the
+definition's signature, with its length (`path:643 Permutation (372 lines)`): the answer
+does not say which part of a long definition matched.
+The low-risk label says the index holds code about the prompt, not that the pointers
+are where a fix is made, and no field of the answer tells the two apart: on replayed
+issue prompts neither a rule on the names the prompt mentions nor one on the first
+result's lead over the second kept the blocks that held the changed definition while
+dropping the others, so none is applied.
 The pointers are candidates, and
 the text does not tell the model to stop searching. The prompt waits for the lookup
 no longer than `LOOM_PROMPT_PACK_TIMEOUT_MS` (2.5 s), which the repository lookup and

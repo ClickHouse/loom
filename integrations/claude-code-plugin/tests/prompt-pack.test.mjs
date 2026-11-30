@@ -7,6 +7,7 @@ import {
   ISSUE_MIN_WORDS,
   ISSUE_WORD_PREFIXES,
   LONG_QUERY_LEXEMES,
+  LONG_RANGE_LINES,
   PICK,
   TEST_WORDS,
   accept,
@@ -17,12 +18,12 @@ import {
   lookupBody,
   memoryRequested,
   pickHolds,
+  places,
   renderPack,
   searchBody,
   searchQuery,
   shouldAsk,
   shouldRecall,
-  worthSending,
 } from "../lib/prompt-pack.mjs";
 
 // What the hook's rule shares with the index, checked against the server by
@@ -64,9 +65,11 @@ test("accept follows the index's own abstain and risk label, or a named confiden
 
 const unit = (kind, path) => ({ path, start_line: 1, end_line: 9, kind });
 const ASK = "where do we retry s3 uploads";
-/** Whether the hook sends the pointers of `results` for `prompt`: the gate reads the query the hook sent. */
-const speaks = (results, prompt = ASK) =>
-  worthSending({ results }, searchBody({ org: "o", namespace: "n" }, prompt).query);
+/** The pointers the hook sends of `results` for `prompt`: tests are read from the query the hook sent. */
+const sent = (results, prompt = ASK, cap = 3) =>
+  places({ results }, { query: searchBody({ org: "o", namespace: "n" }, prompt).query, prompt, cap });
+/** Whether the hook sends any pointer of `results` for `prompt`. */
+const speaks = (results, prompt = ASK) => sent(results, prompt).length > 0;
 
 test("in source held to definitions a definition speaks, and its preamble and module-level code do not", () => {
   for (const kind of INTENT.definition_kinds) assert.equal(speaks([unit(kind, "src/io/retry.py")]), true, kind);
@@ -74,12 +77,14 @@ test("in source held to definitions a definition speaks, and its preamble and mo
     for (const kind of ["other", "file_header"]) assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
   const silent = [unit("file_header", "src/io/retry.py"), unit("other", "setup.py"), unit("other", "src/io/retry.h")];
   assert.equal(speaks(silent), false);
-  // One pointer worth sending is enough: the block carries every returned pointer.
-  assert.equal(speaks([...silent, unit("function", "src/io/retry.py")]), true);
+  // What is not a place does not ride along with what is: the block carries the definition alone.
+  const definition = unit("function", "src/io/retry.py");
+  assert.deepEqual(sent([...silent, definition]), [definition]);
   assert.equal(speaks([]), false);
-  assert.equal(worthSending({}, ASK), false);
-  assert.equal(worthSending(null, ASK), false);
+  assert.deepEqual(places({}, { query: ASK }), []);
+  assert.deepEqual(places(null, { query: ASK }), []);
   assert.equal(speaks([{ path: "src/io/retry.py", start_line: 1 }]), false);
+  assert.equal(speaks([{ start_line: 1, kind: "function" }]), false);
 });
 
 test("a unit of any other file speaks with no definition in the answer", () => {
@@ -90,18 +95,115 @@ test("a unit of any other file speaks with no definition in the answer", () => {
     }
 });
 
-test("a documentation task with an answer of only documentation gets its pointers", () => {
-  // A request to change a page holds none of the words the index reads as asking for documentation.
-  const pages = [
-    unit("comment_block", "docs/operations/settings/merge-tree-settings.md"),
-    unit("file_header", "docs/operations/settings/index.md"),
-    unit("other", "docs/whats-new/changelog/index.rst"),
-  ];
-  assert.equal(speaks(pages, "update the MergeTree settings page to mention the new default"), true);
-  assert.equal(speaks(pages, "fix the hook table on the Claude Code integration page"), true);
+test("a file a fix is not made in is a place only for a prompt that names it", () => {
+  for (const path of INTENT.not_source_paths)
+    for (const kind of ["function", "class_skeleton", "comment_block", "other"]) {
+      assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
+      assert.equal(speaks([unit(kind, path)], "add a test for the s3 retry"), false, `${kind} ${path}`);
+      const named = unit(kind, path);
+      assert.deepEqual(sent([named], `the s3 retry in ${path} is wrong`), [named], `${kind} ${path}`);
+      assert.deepEqual(sent([named], `the s3 retry in ${path.split("/").pop()} is wrong`), [named], `${kind} ${path}`);
+    }
+  // A name that only looks like one of them is source: a framework's migration code, a module named for news.
+  for (const path of INTENT.source_paths) assert.equal(speaks([unit("function", path)]), true, path);
+  // The measured answers: a numbered migration, a release script and module-level code filled a slot each.
+  const field = { path: "pkg/db/models/fields/__init__.py", start_line: 968, end_line: 1028, symbol: "CharField" };
+  const form = { path: "pkg/forms/fields.py", start_line: 206, end_line: 237, symbol: "CharField" };
+  const migration = { path: "pkg/contrib/admin/migrations/0001_initial.py", start_line: 6, end_line: 47 };
+  assert.deepEqual(
+    sent(
+      [
+        { ...migration, symbol: "Migration", kind: "class_skeleton" },
+        { ...field, kind: "class_skeleton" },
+        { ...form, kind: "class_skeleton" },
+      ],
+      "makemigrations writes a wrong path for an inner class of CharField",
+    ).map((u) => u.path),
+    [field.path, form.path],
+  );
+  const solver = {
+    path: "pkg/solvers/solver.py",
+    start_line: 212,
+    end_line: 351,
+    symbol: "solve_all",
+    kind: "function",
+  };
+  assert.deepEqual(
+    sent(
+      [
+        solver,
+        { path: "release/fabfile.py", start_line: 172, end_line: 197, symbol: "gitrepos", kind: "function" },
+        { path: "pkg/core/symbol.py", start_line: 18, end_line: 31, symbol: "", kind: "other" },
+      ],
+      "solve_all with permute=True still drops a solution",
+    ),
+    [solver],
+  );
+  // Another file's path that ends in the same base name names another file, and so does a longer name.
+  const page = unit("comment_block", "docs/howto/retry.rst");
+  assert.equal(speaks([page], "the example in guides/retry.rst is wrong"), false);
+  assert.equal(speaks([page], "the example in retry.rst.in is wrong"), false);
+  assert.equal(speaks([page], "the example in my_retry.rst is wrong"), false);
+  assert.equal(speaks([page], "see /work/checkout/docs/howto/retry.rst, the example is wrong."), true);
+  // A file with no document suffix outside those directories is the file's content.
   assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
-  // Documentation kept under a test directory is a test path.
+  // Documentation kept under a test directory is a document, whatever the prompt asks for.
   assert.equal(speaks([unit("comment_block", "tests/README.md")]), false);
+  assert.equal(speaks([unit("comment_block", "tests/README.md")], "add a test for the s3 retry"), false);
+});
+
+test("a class and its own methods send one pointer, the innermost the prompt names", () => {
+  const at = (symbol, start_line, end_line, path = "pkg/ops/models.py") => ({
+    path,
+    start_line,
+    end_line,
+    symbol,
+    kind: symbol.includes("::") ? "function" : "class_skeleton",
+  });
+  const cls = at("RenameIndex", 879, 1025);
+  const forwards = at("RenameIndex::database_forwards", 934, 969);
+  const describe = at("RenameIndex::describe", 990, 998);
+  const symbols = (prompt, results = [cls, forwards, describe]) => sent(results, prompt).map((u) => u.symbol);
+  // The measured answer: three slots for one place. The prompt names the class alone.
+  assert.deepEqual(symbols("RenameIndex crashes when an unnamed index moves backward"), ["RenameIndex"]);
+  // No name in the prompt: the one ranked first, whichever it is.
+  assert.deepEqual(symbols("the rename operation crashes when an index moves backward"), ["RenameIndex"]);
+  assert.deepEqual(symbols("the rename operation crashes", [forwards, cls, describe]), [
+    "RenameIndex::database_forwards",
+    "RenameIndex::describe",
+  ]);
+  // A method the prompt names replaces its class, in the class's slot; two named methods are two places.
+  assert.deepEqual(symbols("RenameIndex: describe() returns the old name"), ["RenameIndex::describe"]);
+  assert.deepEqual(symbols("database_forwards and describe disagree on the name"), [
+    "RenameIndex::database_forwards",
+    "RenameIndex::describe",
+  ]);
+  // A class the prompt names takes the place of its unnamed methods, wherever it ranks.
+  assert.deepEqual(symbols("RenameIndex crashes", [forwards, describe, cls]), ["RenameIndex"]);
+  assert.deepEqual(symbols("describe() of RenameIndex is wrong", [describe, cls]), ["RenameIndex::describe"]);
+  // A range in another file, or beside it in the same file, is another place.
+  const other = at("RenameIndex", 879, 1025, "pkg/ops/fields.py");
+  const next = at("RenameModel", 1030, 1100);
+  assert.deepEqual(sent([cls, other, next], "the rename operation crashes"), [cls, other, next]);
+  // The same range twice is one pointer, and the cap counts places.
+  assert.deepEqual(sent([cls, { ...cls }, next], "the rename operation crashes"), [cls, next]);
+  assert.deepEqual(sent([cls, forwards, describe, other, next], "the rename operation crashes", 2), [cls, other]);
+});
+
+test("a range over the stated length is pointed at by its first line and its length", () => {
+  assert.equal(LONG_RANGE_LINES, 200);
+  const line = (unit) => renderPack({ results: [unit] }).text.split("\n")[1];
+  const cls = { path: "pkg/combinatorics/permutations.py", start_line: 643, end_line: 1014, symbol: "Permutation" };
+  assert.equal(line(cls), "- pkg/combinatorics/permutations.py:643 Permutation (372 lines)");
+  assert.equal(
+    line({ ...cls, signature: "class Permutation(Atom):" }),
+    "- pkg/combinatorics/permutations.py:643 Permutation (372 lines) — class Permutation(Atom):",
+  );
+  // A long function the fix is in keeps its range: 140 lines and 200 lines are read whole.
+  const solver = { path: "pkg/solvers/solver.py", start_line: 212, end_line: 351, symbol: "solve_all" };
+  assert.equal(line(solver), "- pkg/solvers/solver.py:212-351 solve_all");
+  assert.equal(line({ ...solver, end_line: 411 }), "- pkg/solvers/solver.py:212-411 solve_all");
+  assert.equal(line({ ...solver, end_line: 412 }), "- pkg/solvers/solver.py:212 solve_all (201 lines)");
 });
 
 test("a unit of a test file counts only when the prompt asks for tests", () => {
@@ -115,6 +217,8 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     "src/RetryTest.java",
     "src/gtest_retry.cpp",
     "src/retry-test.cpp",
+    "pkg/fixtures/retry.py",
+    "pkg/testdata/retry.go",
   ];
   for (const path of tests) {
     assert.equal(speaks([unit("function", path)]), false, path);

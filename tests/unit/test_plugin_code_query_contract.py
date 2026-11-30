@@ -16,8 +16,10 @@ from server.code.api.models_symbol import (
 )
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, shape
+from server.code.app.symbol import neighbours
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.index import verdicts
 from server.settings import Settings
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
@@ -153,6 +155,19 @@ def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():
         }
         assert kinds and kinds <= set(wire["test_intent_kinds"]), path
         assert not priors._noise_path(path), path
+
+
+def test_prompt_pack_calls_source_what_the_index_calls_source():
+    """The hook sends no pointer into a file a fix is not made in. The path rule is the
+    hook's own; where the index has a notion of source the two agree: a path the hook
+    keeps as source is source to the index and not one its ranking demotes, and a file
+    with one of the index's document suffixes is no source to the hook."""
+    wire = _intent()
+    for path in wire["source_paths"]:
+        assert verdicts.classify_path(path) == verdicts.PATH_CLASS_SRC, path
+        assert not priors._noise_path(path), path
+    for suffix in neighbours._DOC_SUFFIXES:
+        assert any(path.endswith(suffix) for path in wire["not_source_paths"]), suffix
 
 
 def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
