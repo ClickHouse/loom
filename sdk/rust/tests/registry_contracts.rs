@@ -5415,6 +5415,11 @@ fn conflicts_list() {
         "conflicts.list:total"
     );
     assert_eq!(
+        encoded["proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:proposals"
+    );
+    assert_eq!(
         encoded["keys"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:keys"
@@ -8446,6 +8451,11 @@ fn code_search() {
         encoded["retrieval_confidence"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "code.search:retrieval_confidence"
+    );
+    assert_eq!(
+        encoded["pick_confidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.search:pick_confidence"
     );
     assert_eq!(
         encoded["route_agreement"],

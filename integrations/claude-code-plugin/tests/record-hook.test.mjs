@@ -339,6 +339,9 @@ test("mergedAnswer: the gates that hold a stop as one block, each reason on its 
   assert.equal(mergedAnswer("Stop", [null, undefined, null]), null);
 });
 
+/** The install option that turns the prompt's code pointers on. */
+const POINTERS = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
+
 test("a prompt's hook prints what both lookups found and waits for neither the run's open nor the audit", async () => {
   const box = sandbox();
   indexed(box);
@@ -347,7 +350,11 @@ test("a prompt's hook prints what both lookups found and waits for neither the r
     now: ["code.search", "context.pack"],
   });
   try {
-    const r = await runLauncher(["UserPromptSubmit"], env(box, loom.url), payload("UserPromptSubmit", box, PROMPT));
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, POINTERS),
+      payload("UserPromptSubmit", box, PROMPT),
+    );
     assert.equal(r.code, 0);
     assert.equal(r.stderr, "");
     const out = JSON.parse(r.stdout).hookSpecificOutput;
@@ -790,7 +797,7 @@ test("the recall has the request bound: one that answers after the pointers' bou
     delays: { "context.pack": 1500 },
   });
   // The pointers' bound is long past when the recall answers; the request bound is not.
-  const bounds = { LOOM_PROMPT_PACK_TIMEOUT_MS: "300", LOOM_HOOK_TIMEOUT_MS: "30000" };
+  const bounds = { ...POINTERS, LOOM_PROMPT_PACK_TIMEOUT_MS: "300", LOOM_HOOK_TIMEOUT_MS: "30000" };
   try {
     const r = await runLauncher(
       ["UserPromptSubmit"],
@@ -821,6 +828,7 @@ test("the code pointers' repository lookup and their answer share one bound", as
     runLauncher(
       ["UserPromptSubmit"],
       env(box, loom.url, {
+        ...POINTERS,
         CLAUDE_PLUGIN_OPTION_MODE: "code",
         LOOM_PROMPT_PACK_TIMEOUT_MS: bound,
         LOOM_RUN_LEDGER: "off",

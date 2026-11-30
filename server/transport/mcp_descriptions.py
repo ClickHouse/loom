@@ -913,7 +913,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.proposals": (
         "List facts on trial (written with memory.set proposed=true) with the "
         "graded runs that relied on each — passes, fails — and what the "
-        "namespace's proposal policy says (`ready`: accept / reject)."
+        "namespace's proposal policy says (`ready`: accept / reject). "
+        "`count_only` answers just how many wait."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject a list of proposals. "

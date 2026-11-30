@@ -547,8 +547,23 @@ test("a checkout without the instruction block hears so once, and the hook write
   const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
   assert.match(
     out,
-    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
   );
+  // The block follows the prompt's code pointers: one written with them off is named
+  // as one to update in a session that has them on, and the reverse.
+  for (const [written, session] of [
+    [false, { LOOM_PROMPT_PACK: "on" }],
+    [true, {}],
+  ]) {
+    const other = checkout(t, "x/y", false);
+    fs.writeFileSync(path.join(other.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
+    const said = await startSession(loom.url, other.dir, other.home, { client: "codex", env: session });
+    assert.match(said, /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./);
+    const same = checkout(t, "x/y", false);
+    fs.writeFileSync(path.join(same.dir, "AGENTS.md"), `${instructionBlock(!written)}\n`);
+    const quiet = await startSession(loom.url, same.dir, same.home, { client: "codex", env: session });
+    assert.doesNotMatch(quiet, /instruction block/);
+  }
 });
 
 test("a session is not asked to set up a checkout where setup writes no block, or with the line switched off", async (t) => {

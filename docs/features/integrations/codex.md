@@ -142,6 +142,11 @@ With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each reposit
 writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
 the repository root; without that block the agent rarely searches Loom's code index. It
 writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
+Codex has no install option, so the variables decide
+[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK=on` adds the
+code index's pointers to each prompt, `LOOM_PROMPT_RECALL` sets the memory recall and
+`LOOM_PROMPT_CONTEXT=off` stops both. The block's text follows the pointers, so run the
+skill again after setting or unsetting `LOOM_PROMPT_PACK`.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
 checkout has none.
 

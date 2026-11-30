@@ -21,6 +21,16 @@
 // mode (`?mode=memory` on its URL, which is where the helper can read the
 // plugin's `mode` option) names no repository and looks none up.
 //
+// For Claude Code's plugin entry (its URL names `schema_profile=plugin`) it
+// also asks the server to mark no tool schema to load up front:
+// `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
+// (the instruction block names the search for a task that does not say where
+// its code is, or for one the prompt's pointers miss where they are on), and a
+// schema loaded up front is read on every request of a session that may never
+// call it; the tools stay listed for the client's tool search. An entry in
+// memory mode sends none: its listing holds no code tool and loads none up
+// front.
+//
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
 // session's token and server, to save that token or the first-session
@@ -72,6 +82,14 @@ export function entryMode(env = process.env) {
     .split("#")[0]
     .match(/[?&]mode=([^&]*)/);
   return pluginMode(named ? { CLAUDE_PLUGIN_OPTION_MODE: named[1] } : env);
+}
+
+/** `X-Loom-Tool-Loading: on-demand` for Claude Code's plugin entry, {} for
+ *  an entry on another profile (Codex's, a hand-wired one) or in memory mode. */
+export function loadingHeader(env = process.env) {
+  const url = String(env.CLAUDE_CODE_MCP_SERVER_URL || "").split("#")[0];
+  const plugin = /[?&]schema_profile=plugin(?:&|$)/.test(url) && entryMode(env) !== "memory";
+  return plugin ? { "X-Loom-Tool-Loading": "on-demand" } : {};
 }
 
 /** The session's indexed repository for the project directory `dir`: the
@@ -142,7 +160,7 @@ async function main() {
   } catch {
     out = headersFor(token);
   }
-  process.stdout.write(JSON.stringify(out) + "\n");
+  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader() }) + "\n");
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") main();

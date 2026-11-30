@@ -53,7 +53,8 @@ is JSON on stdin.
   working-memory note is written before the compaction's primer reads it.
 - **An event starts one process.** `loom-record` also runs, in the hook
   itself and side by side, the scripts whose answer the host waits for: a
-  prompt's two lookups (`loom-prompt-pack`, `loom-prompt-recall`), after a
+  prompt's two lookups (`loom-prompt-pack`, `loom-prompt-recall`; **What a
+  prompt gets**, below, says which are on), after a
   tool call the file context, the mentor hint, the blast radius and the tests
   line, each for the tools its row names, and at Stop the three gates. It
   prints what they answered as one answer, each script's text unchanged on a
@@ -70,10 +71,12 @@ is JSON on stdin.
   writes the run's begin to the session's run state (**loom-run**, below),
   with the checkout lookup the scripts share. Before a tool call the host
   starts the one script wired for the tool, the shunt or the file context.
-- **A prompt waits for the code pointers no longer than one bound**
-  (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms), which their repository lookup
+- **A prompt waits for the code pointers, where they are on, no longer than
+  one bound** (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms), which their repository lookup
   and their answer share: pointers that have not arrived by then are
-  skipped. The recall beside them has the request bound.
+  skipped. A prompt the listwise pick is asked for waits for a model call,
+  and its bound is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms). The recall
+  beside them has the request bound.
 - **It is safe without Loom.** No credential means no request (the only
   exception is the first-session sign-up below). A server that is down,
   slow, or answers 401/403/404 degrades to "nothing injected, nothing sent".
@@ -108,7 +111,7 @@ receives on stdout.
 | -------------------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
 | SessionStart                                                               | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                       | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                                           | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                           | each script's own                  |
-| UserPromptSubmit, in loom-record                                           | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search                                                                                                                                                                                                                                 | `LOOM_PROMPT_PACK=off`             |
+| UserPromptSubmit, in loom-record                                           | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request unless the pointers are on                                                                                                                      | off unless `LOOM_PROMPT_PACK=on`   |
 | UserPromptSubmit, in loom-record                                           | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                                | `LOOM_PROMPT_RECALL=off`           |
 | UserPromptSubmit, detached                                                 | loom-run              | prompt, session_id                 | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                     | `LOOM_RUN_LEDGER=off`              |
 | UserPromptSubmit, detached                                                 | loom-namespace-health | cwd, session_id                    | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                             | `LOOM_NAMESPACE_HEALTH=off`        |
@@ -189,7 +192,8 @@ record: the run and its usage counters.
 - **Memory mode sends no code request.** The headers helper names no
   repository and looks none up, so the file lookup has no team-rules
   namespace to ask and covers the person's own. A first prompt that names a
-  definition gets the recall the code pointers would otherwise answer.
+  definition gets the recall, which a session with the code plane leaves to
+  the code index.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
@@ -205,7 +209,7 @@ record: the run and its usage counters.
 | loom-mentor-hint      | memory and code together: a hint names the plane a session is not using             |
 | loom-namespace-health | memory                                                                              |
 | loom-prompt-pack      | code                                                                                |
-| loom-prompt-recall    | memory; where code runs, a prompt naming a definition is left to the code pointers  |
+| loom-prompt-recall    | memory; where code runs, a prompt naming a definition is left to the code index     |
 | loom-record           | ledger (keeps the run's begin); each script it starts checks its own plane          |
 | loom-run              | ledger                                                                              |
 | loom-session-brief    | memory                                                                              |
@@ -215,6 +219,39 @@ record: the run and its usage counters.
 | loom-usage            | ledger                                                                              |
 | loom-validate-gate    | memory                                                                              |
 | loom-working-memory   | memory                                                                              |
+
+## What a prompt gets
+
+Two lookups can answer a prompt before the model reads it. Each sends the
+first 2,000 characters of the prompt, secrets redacted, to the server and
+adds what comes back to the request. Three install options decide which run;
+a variable of the same meaning outranks its option, and a wiring with no
+install option (Codex, a hand-wired client) sets the variable.
+
+| Option           | Variable              | Default | What it does                                                                                                                                            |
+| ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt_pack`    | `LOOM_PROMPT_PACK`    | off     | On: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers. Needs the code plane and an indexed checkout.             |
+| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never. Needs the memory plane. |
+| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. The plugin adds nothing to a prompt and sends its text to no lookup.                         |
+
+- **The code pointers are opt-in.** With `prompt_pack` off the hook returns
+  before it reads the payload: it sends no request, the repository lookup
+  (`code.repos`) included, so a session that never uses the code index sends
+  no prompt text to it. The agent still has the code tools, and the
+  instruction block says when to search (**loom-session-start, setup
+  line**, below).
+- **`prompt_context` off is for a session whose prompt already carries
+  Loom's answer**: a pipeline that calls Loom through the SDK, puts the
+  pointers or the records into the prompt and then starts the agent. Set
+  `LOOM_PROMPT_CONTEXT=off` in that session's environment, or the option for
+  an install only such sessions use. The SessionStart primer is not a
+  prompt's context and has its own switch (`LOOM_INJECT_CONTEXT=false`); the
+  context a tool call gets (a file's memories, the blast radius, the tests
+  line) keeps its switches too.
+- **The instruction block follows the pointers.** SessionStart saves whether
+  the options turn them on, for the setup and status scripts, whose shell
+  gets no option. A block written for the other setting reads as outdated:
+  the setup line and `loom-status` say so, and `loom-setup` replaces it.
 
 ## Hooks
 
@@ -275,6 +312,16 @@ record: the run and its usage counters.
   toolset, the `plugin` profile and the `mode` option. That profile's startup
   instructions say how to route a lookup, so the checkout is one line (the
   code namespace, the fetch time of a stalled mirror, the memory tag). The
+  helper also sends the header `X-Loom-Tool-Loading: on-demand`. Nothing
+  asks every session for a Loom call (the instruction block names the search
+  for a task that does not say where its code is, or, where loom-prompt-pack
+  brings the index's pointers with the prompt, for a task they miss), so the
+  server marks no tool schema to load up front and its startup instructions
+  say nothing about the code tools (in code mode there are none); every tool
+  stays listed for the client's tool search, and the first Loom call of a
+  session costs one tool-search request. The header needs a server that
+  reads it: an older one keeps its own loading and its own startup
+  instructions. An entry in memory mode sends none. The
   tag is one short instruction to save memory about the repository with it:
   the server adds the tag to a save only on a bound connection, and the hook
   cannot see whether the helper sent the header, so the model is told to pass
@@ -295,8 +342,9 @@ record: the run and its usage counters.
   collection, or when the server does not answer.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
-  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes,
-  one `Loom:` line says so and names the command, at most once a day for
+  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes
+  for this session's setting of the prompt's code pointers, or holds the one
+  for the other setting, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
   sweep removes). The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
@@ -427,11 +475,22 @@ record: the run and its usage counters.
   PreCompact, Stop and SessionEnd post `observe.crystallize`.
 - **loom-prompt-recall.** Default `first`: one bounded `context.pack`
   (memories, decisions, procedures, the prompt as the query) on the first
-  qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` for every prompt.
+  qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
+  option `prompt_recall`) for every prompt, `off` for none, and
+  `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
+  the mode (**What a prompt gets**, above).
   Injects only unseen blocks, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), capped at
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1200).
-- **loom-prompt-pack.** On by default (`LOOM_PROMPT_PACK=off` turns it off).
+- **loom-prompt-pack.** Off by default: `LOOM_PROMPT_PACK=on` or the install
+  option `prompt_pack` turns it on, and `LOOM_PROMPT_CONTEXT=off` (the option
+  `prompt_context`) keeps it off (**What a prompt gets**, above). Off, it
+  sends no request. On, it sends a prompt of an indexed checkout to the index
+  and a prompt of a checkout no hook has looked up in the last ten minutes to
+  the repository lookup first (`code.repos`, which carries the remotes' owner
+  and name and no prompt text). The pointers held a definition the change
+  needed for part of the measured tasks only, and no rule the hook can apply
+  tells such a list from one that does not, which is why they are opt-in.
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
@@ -465,6 +524,28 @@ record: the run and its usage counters.
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms): when the lookup uses it
   up, no search is sent.
+  **The listwise pick** is off by default; with the pointers on,
+  `LOOM_PROMPT_PACK_PICK=on` or the install option `prompt_pack_pick` turns
+  it on. For a request that reads as
+  a bug report (twelve words or more, or the vocabulary of a failure, as the
+  search reads it) the search then carries `rerank: "builtin:pick"`: one call
+  of the server's pick model (`LOOM_CODE_SEARCH_PICK_MODEL`) reads the request
+  against one line for each of the first 100 ranked units and puts the
+  definitions it would change first, with how sure it is. The hook sends at
+  most 3 of those pointers, and only when the reply's `pick_confidence` is
+  `high` and the conditions above hold. A `medium` or `low` answer, a
+  failed call, a server with no pick model and a server too old to know the
+  option send no pointers for that request. Any other request is searched
+  and sent as without the option. The request waits for the model call, two
+  to three seconds on a provider's smallest model, up to
+  `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), and the server pays for the
+  call. The pick was measured on bug reports of public repositories a model
+  may know: there about three lists in ten were sent and about four in five
+  of them held a definition the fix changed, and about three quarters of
+  the pick's gain was on reports where the model could name the changed
+  function with no index, so the gain on private code is unconfirmed. The
+  predicted effect on a session's total cost is small, about 1% on the
+  measured tasks.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -543,7 +624,12 @@ record: the run and its usage counters.
   that failed, was piped or ran between `git stash` and `git stash pop`
   in the same command passes, in a Claude Code transcript or a Codex
   rollout; a pop in a later command rewrites the changed files, and that
-  stop is held. With no transcript the default holds no stop.
+  stop is held. A runner is one of the programs the README lists, or the
+  repository's own, started and not read: a script named `runtests`,
+  `run_tests` or `run-tests`, or `bin/test`, as the command's first word or
+  handed to an interpreter, and a package's test function called inside
+  the quotes of a `python -c` script. With no transcript the default holds
+  no stop.
   With LOOM_TEST_GATE=block nothing is printed at edit time, and a Claude
   Code stop passes only when its transcript already answers the ask to run
   the named tests (`runAnswered` in lib/test-gate.mjs); a Codex rollout
@@ -632,7 +718,8 @@ Install-time options (`claude plugin install loom@loom --config key=value`)
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url` and `token`
 (read by `lib/loom-client.mjs`), `mode` (also on the MCP URL, so it outranks
 `LOOM_MODE`; **Modes**, above),
-`local_first` and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
+`local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`, `prompt_context`
+(**What a prompt gets**, above) and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
 the file `LOOM_API_KEY_FILE` names (token only), then
 ~/.loom/config.json (`LOOM_CONFIG_FILE`), then ~/.loom/token
 (token only, with `LOOM_API_KEY_FILE` unset), then the plugin's `plugin-defaults.json`
@@ -675,10 +762,12 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                 | the collections line                                                                            |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
+| `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off                                                                                |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
-| `LOOM_PROMPT_PACK` (on), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                          | prompt-pack                   | per-prompt code pointers                                                                        |
+| `LOOM_PROMPT_PACK` (off), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                         | prompt-pack                   | per-prompt code pointers, opt-in; their confidence gate and count                               |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
+| `LOOM_PROMPT_PACK_PICK` (off), `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                      | prompt-pack                   | the listwise pick for a bug report, sent only on `high`; the bound of such a prompt             |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |
 | `LOOM_OBSERVE_SKIP_TOOLS`, `LOOM_OBSERVE_DEDUPE_S` (60)                                                                                       | capture                       | tools never observed; read dedupe window                                                        |
 | `LOOM_CAPTURE_CONVERSATIONS` (on), `LOOM_CONV_SETTLE_MS` (350)                                                                                | conversation                  | capture; wait for the last reply to flush                                                       |

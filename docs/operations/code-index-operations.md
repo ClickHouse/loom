@@ -250,7 +250,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   on a persistent volume so a rollout does not re-clone every mirror on every pod.
 - `backfill` parses, chunks, extracts symbols and edges, and embeds each file. It is
   resumable: re-run it after an interruption. `--phase index` then `--phase embed` splits
-  the work, since the unembedded rows are the embed phase's queue. `--commit <sha>` pins
+  the work, since the unembedded rows are the embed phase's queue. The embed phase copies
+  vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
+  `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -399,7 +401,8 @@ each commit into it from the entry's mirror, so a new leader starts from nothing
 With `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` on (off by default; turn it on once no
 older build serves, [upgrades](upgrades.md) step 8), the checkout's packs are hard links
 of the mirror's (each marked by a `.keep` file; an operator's own `.keep` stays),
-so a tier costs its working tree rather than a second copy of the repository; a
+so a tier costs its working tree rather than a second copy of the repository; the
+mirror's clone and fetches always write packs, never loose objects. A
 checkout that already holds its own copy, from an earlier version or an operator,
 drops it in the checkout gc of the tier's next pass with a new commit (for C/C++, the
 full-index worker's), which keeps the shared packs. That gc runs only with room for
@@ -1029,7 +1032,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. The
+every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
+or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
+rewrite gets
+`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
+leaves the large one, under the same room check as the gc (without room it logs a
+warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
@@ -1119,7 +1127,8 @@ line evidence. The import retains historical evidence until a complete run repla
 A namespace follows one branch, and a branch is indexed only when an entry names it. Add
 an entry with the same `repo` and a different `namespace` and `git_branch`; it shares the
 bare clone. Set `embed_reuse_from` to the main branch's namespace so identical chunks
-reuse embeddings. Then run `loom code init` and `loom code backfill` for the new
+reuse embeddings, whether they are embedded during the index or later by `--phase embed`
+and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
 
 ## Repairs

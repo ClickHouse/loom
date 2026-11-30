@@ -121,6 +121,35 @@ export function planeEnabled(plane, env = process.env) {
   return plane === "ledger" || mode === "both" || mode === plane;
 }
 
+// --- what a prompt gets -------------------------------------------------------
+// Two lookups can answer a prompt before the model reads it: the code index's
+// pointers (hooks/loom-prompt-pack.mjs) and the memory recall
+// (hooks/loom-prompt-recall.mjs). Each reads its switch here, the environment
+// above the install option, and `prompt_context` rules both out.
+
+/** Whether the plugin may add anything to a prompt: on unless
+ *  LOOM_PROMPT_CONTEXT, else the `prompt_context` option, turns it off, for a
+ *  session whose prompt already carries Loom's answer. */
+export function promptContextOn(env = process.env) {
+  return envSwitch("LOOM_PROMPT_CONTEXT", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT", true, env), env);
+}
+
+/** Whether a prompt is searched in the code index for pointers: off unless
+ *  LOOM_PROMPT_PACK, else the `prompt_pack` option, turns it on. */
+export function promptPointersOn(env = process.env) {
+  const asked = envSwitch("LOOM_PROMPT_PACK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK", false, env), env);
+  return asked && promptContextOn(env);
+}
+
+/** The prompt recall's mode, `first`, `on` or `off`: LOOM_PROMPT_RECALL, else
+ *  the `prompt_recall` option, else `first`. Any other value is `off`. */
+export function promptRecallMode(env = process.env) {
+  const v = String(env.LOOM_PROMPT_RECALL || env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || "first")
+    .trim()
+    .toLowerCase();
+  return promptContextOn(env) && (v === "on" || v === "first") ? v : "off";
+}
+
 // --- auth + scoping ----------------------------------------------------------
 
 // File-based config for a hosted/remote Loom: ~/.loom/config.json may hold
