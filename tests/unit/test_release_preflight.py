@@ -794,3 +794,55 @@ def test_release_sdk_inventory_rejects_changed_requirements_with_extra_name_reta
     assert result.returncode != 0
     assert "published Python requirements differ from the release tag" in result.stderr
     assert outputs == {}
+
+
+def test_the_typescript_sdk_checks_the_tag_version_before_packing() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    steps = workflow["jobs"]["build"]["steps"]
+    sync = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("name") == "Sync the TypeScript SDK version to the tag"
+    )
+    checks = next(i for i, step in enumerate(steps) if step.get("run") == "npm run check")
+    package = next(i for i, step in enumerate(steps) if step.get("name") == "Build the npm tarball")
+    assert sync < checks < package
+    assert "if" not in steps[checks]
+
+
+@pytest.mark.parametrize(("ready_on", "attempts"), [(1, 1), (3, 3), (0, 12)])
+def test_the_rust_sdk_install_waits_for_crates_io(
+    tmp_path: Path, ready_on: int, attempts: int
+) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-check.yml").read_text())
+    (step,) = workflow["jobs"]["sdk-rust"]["steps"]
+    calls = tmp_path / "calls"
+    stub = """
+cargo_attempts=0
+cargo() {
+  printf '%s\\n' "$*" >> "$CALLS"
+  if [ "$1" = add ]; then
+    cargo_attempts=$((cargo_attempts + 1))
+    [ "$cargo_attempts" -eq "$READY_ON" ]
+  fi
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$CALLS"; }
+"""
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "CALLS": str(calls),
+        "READY_ON": str(ready_on),
+        "CRATE_VERSION": "0.1.2",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", stub + "\n" + step["run"]], env=env, capture_output=True, text=True
+    )
+    assert (result.returncode == 0) == (ready_on > 0), result.stderr
+    commands = calls.read_text().splitlines()
+    assert (
+        commands.count("add --registry crates-io --features blocking clickhouse-loom@=0.1.2")
+        == attempts
+    )
+    assert commands.count("sleep 10") == attempts - 1
+    assert ("check --locked" in commands) == (ready_on > 0)

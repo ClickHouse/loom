@@ -279,8 +279,7 @@ jobs:
         run: npm ci --no-audit --no-fund
       # Lint, types, version across sources, README examples and unit tests
       # gate a registry publish.
-      - name: npm run check (before a registry publish)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Check the TypeScript SDK
         working-directory: sdk/typescript
         run: npm run check
       # ESM + CJS build, dist tests, publint and arethetypeswrong.

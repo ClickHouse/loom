@@ -132,10 +132,20 @@ jobs:
         env:
           CRATE_VERSION: ${{ inputs.rust_sdk_version }}
         run: |
-          project=$(mktemp -d)
+          project=$(mktemp -d "$RUNNER_TEMP/loom-rust-sdk.XXXXXX")
           cargo init --vcs none --name sdk_smoke "$project"
           cd "$project"
-          cargo add --registry crates-io --features blocking "clickhouse-loom@=$CRATE_VERSION"
+          # The public index can lag the publisher's view of the crate.
+          for attempt in {1..12}; do
+            if cargo add --registry crates-io --features blocking "clickhouse-loom@=$CRATE_VERSION"; then
+              break
+            fi
+            if [ "$attempt" -eq 12 ]; then
+              echo "::error::Cargo could not resolve clickhouse-loom $CRATE_VERSION from crates.io"
+              exit 1
+            fi
+            sleep 10
+          done
           cargo check --locked
 
   sdks:
