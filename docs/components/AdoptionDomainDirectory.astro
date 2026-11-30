@@ -35,7 +35,8 @@ const query = String(state.domain_q ?? "");
 const byName = state.domain_sort === "name";
 const searched = query.toLowerCase();
 const matching = (names ?? []).filter((domain) => domain.toLowerCase().includes(searched));
-if (byName) matching.sort((left, right) => left.localeCompare(right, "en"));
+if (byName)
+  matching.sort((left, right) => Number(left === "-") - Number(right === "-") || left.localeCompare(right, "en"));
 const lastPage = Math.max(1, Math.ceil(matching.length / pageSize));
 const page = Math.min(lastPage, Math.max(1, Number(state.domain_page) || 1));
 const offset = (page - 1) * pageSize;
@@ -63,9 +64,9 @@ const headers = [
     width: "18%",
     "aria-sort": byName || !ranked ? ("ascending" as const) : undefined,
   },
-  { label: "Attributed requests", scope: "col" as const, overflowMode: "wrap" as const },
+  { label: "Successful requests", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "Active users", scope: "col" as const },
-  { label: "Installations with attributed requests", scope: "col" as const, overflowMode: "wrap" as const },
+  { label: "Active installations", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "Loom version", scope: "col" as const },
   { label: "ClickHouse", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "Postgres", scope: "col" as const, overflowMode: "wrap" as const },
@@ -83,10 +84,10 @@ const headers = [
   {names === null ? (
     <Text size="sm" color="muted">Domain reporting is unavailable for this period.</Text>
   ) : total === 0 ? (
-    <Text size="sm" color="muted">No domains reported activity in this period.</Text>
+    <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">The directory groups published activity by namespace contact domain. Successful requests and active installations use the directory window, including live activity reported today. User counts use the latest measured UTC day and can reflect part of that day. Versions use each domain's latest active UTC day. A dash marks unavailable data.</Text>
+      <Text size="sm" color="muted">Each installation counts under its sole reported company domain. The — row includes installations with authentication off or without a single company domain. Requests include live activity reported today. User counts and versions use the latest measured or active UTC day for each row.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
@@ -112,7 +113,7 @@ const headers = [
             return {
               id: domain,
               items: [
-                { label: domain, dir: "ltr" },
+                { label: domain === "-" ? "—" : domain, title: domain === "-" ? "No company domain" : undefined, dir: "ltr" },
                 { label: formatted(row?.successful_requests), title: formatted(row?.successful_requests) },
                 { label: formatted(row?.active_accounts), ...(row?.day && { title: day(row.day) + " UTC" }) },
                 { label: formatted(row?.active_installations) },
@@ -127,7 +128,7 @@ const headers = [
         />
       ) : <Text size="sm" color="muted">No domains match your search.</Text>}
       <div class="directory-pagination">
-        {displayed.length > 0 && <Text size="sm" color="muted">{number.format(offset + 1)}–{number.format(offset + displayed.length)} of {number.format(matching.length)} domains</Text>}
+        {displayed.length > 0 && <Text size="sm" color="muted">{number.format(offset + 1)}–{number.format(offset + displayed.length)} of {number.format(matching.length)} rows</Text>}
         {lastPage > 1 && <form method="post" action={action} aria-label="Domain pages" class="page-links">
           <AdoptionState state={state} omit={["domain_page"]} />
           {page > 1 && <Button {...{ name: "domain_page", value: String(page - 1) }} htmlType="submit" type="secondary" iconLeft="chevron-left" label="Previous" />}
