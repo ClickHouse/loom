@@ -1185,9 +1185,12 @@ write and caps the rows one ranked search asks for.
 
 ## LangGraph.js
 
-`LoomStore` from `@clickhouse/loom/integrations/langgraph` extends `BaseStore` from
-`@langchain/langgraph-checkpoint`, an optional peer dependency (1.2.3 or later in the
-1.x line). Install it next to the SDK, and `@langchain/langgraph` to compile a graph.
+This example requires an SDK build that exports `@clickhouse/loom/integrations/langgraph`.
+The published `@clickhouse/loom@1.3.0` package does not have this export.
+
+`LoomStore` extends `BaseStore` from `@langchain/langgraph-checkpoint`, an optional
+peer dependency (1.2.3 or later in the 1.x line). Install it next to the SDK, and
+`@langchain/langgraph` to compile a graph.
 Keys and tags use the layout of the [Python store](#langgraph), so a Python graph and a
 TypeScript graph using the same Loom org, namespace and agent can read each other's items.
 
