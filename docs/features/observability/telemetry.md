@@ -113,11 +113,11 @@ self-hosted overview sums all directory rows in the same window. Search and
 pagination only affect the directory rows on screen. The one-year view uses the
 90-day directory.
 
-The directory assigns each installation to its sole reported company domain in
-the window. Common personal email providers are excluded when selecting the
-domain. The `—` row collects installations that run without authentication,
-report no company domain, or report several. The active-domain count excludes
-this row. An installation stays unassigned in a window that includes reports
+The directory assigns an installation to its sole reported email domain,
+including personal email providers. When several domains are reported, it uses
+the sole company domain if one is present. The `—` row collects installations
+with authentication off or without an unambiguous domain. The active-domain
+count excludes this row. An installation stays unassigned in a window that includes reports
 from before installation-wide attribution. Those requests still contribute to
 the usage totals. The warehouse retains the installation identifier and date
 of an unassigned snapshot for 410 days to preserve the day's attribution when
@@ -129,6 +129,10 @@ latest measured UTC day for each row. The Loom, ClickHouse, and Postgres
 columns use each row's latest active UTC day. The database columns show each
 active installation's latest hosting and version pair for that day, with
 duplicates removed. Older reports can supply a ClickHouse version alone.
+The **Active domains** growth chart uses the directory's assignments and counts
+each assigned domain once per daily, weekly, or monthly period with
+successful requests. The chart covers the directory window through the last
+completed UTC day.
 `loom_adoption_windows` contains one report per
 `(installation_id, window_start)`. The daily rollup adds request counts and
 uses the peak half-day distinct count for each installation.

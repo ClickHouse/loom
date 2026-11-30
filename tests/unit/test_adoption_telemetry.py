@@ -130,7 +130,10 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
     assert totals["current"]["days_reported"] == totals["current_complete"]["days_reported"] == 4
     assert totals["previous_complete"]["memory_requests"] == 12
 
-    assert [json.loads(row) for row in report["domain_directories"]] == [
+    directories = [json.loads(row) for row in report["domain_directories"]]
+    assert [
+        {"range_days": row["range_days"], "domains": row["domains"]} for row in directories
+    ] == [
         {"range_days": 30, "domains": ["today.example", "active.example", "-"]},
         {
             "range_days": 90,
@@ -143,6 +146,22 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
             ],
         },
     ]
+    [current] = [row for row in directories if row["range_days"] == 30]
+    days = {
+        row["period"]: row
+        for row in map(json.loads, current["active_domain_trends"])
+        if row["grain"] == "day"
+    }
+    assert days["2026-11-25"] == {
+        "grain": "day",
+        "period": "2026-11-25",
+        "period_end": "2026-11-26",
+        "companies": 1,
+        "days_reported": 1,
+        "complete_days_reported": 0,
+    }
+    assert days["2026-11-24"]["companies"] == 0
+    assert "2026-11-27" not in days
     directory_rows = [
         row for row in map(json.loads, report["domain_accounts"]) if row["range_days"] == 30
     ]
@@ -390,17 +409,37 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
     ]
     assert (morning_activity["operations"], morning_activity["active"]) == (63, 1)
 
-    directories = {
-        row["range_days"]: row["domains"] for row in map(json.loads, report["domain_directories"])
+    directory_rows = {
+        row["range_days"]: row for row in map(json.loads, report["domain_directories"])
     }
-    assert directories[30] == ["long-running.example", "names-only.example", "quiet.example", "-"]
+    directories = {days: row["domains"] for days, row in directory_rows.items()}
+    assert directories[30] == [
+        "gmail.com",
+        "long-running.example",
+        "names-only.example",
+        "quiet.example",
+        "-",
+    ]
     assert directories[90] == [
+        "gmail.com",
         "long-running.example",
         "previous.example",
         "names-only.example",
         "quiet.example",
         "-",
     ]
+    [week] = [
+        row
+        for row in map(json.loads, directory_rows[30]["active_domain_trends"])
+        if row["grain"] == "week" and row["period"] == "2026-11-23"
+    ]
+    assert week["companies"] == 2
+    [personal_domain_day] = [
+        row
+        for row in map(json.loads, directory_rows[30]["active_domain_trends"])
+        if row["grain"] == "day" and row["period"] == "2026-11-21"
+    ]
+    assert personal_domain_day["companies"] == 1
     company_metrics = {
         (row["range_days"], row["domain"]): (
             row["day"],
@@ -416,6 +455,7 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
     long_running = ("2026-11-26", 11, 63, 2, "1.2.3", "2026-08-19", "2026-11-27")
     names_only = (None, None, 20, 1, "1.1.0", "2026-11-24", "2026-11-26")
     quiet = (None, None, 8, 1, "1.1.0", "2026-11-20", "2026-11-20")
+    personal = ("2026-11-21", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21")
     assert company_metrics == {
         (30, "long-running.example"): long_running,
         (90, "long-running.example"): long_running,
@@ -423,8 +463,10 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
         (90, "names-only.example"): names_only,
         (30, "quiet.example"): quiet,
         (90, "quiet.example"): quiet,
-        (30, "-"): ("2026-11-21", 1, 165, 3, "1.0.0", "2026-10-07", "2026-11-23"),
-        (90, "-"): ("2026-11-21", 1, 165, 3, "1.0.0", "2026-11-18", "2026-11-23"),
+        (30, "gmail.com"): personal,
+        (90, "gmail.com"): personal,
+        (30, "-"): (None, None, 102, 2, "1.0.0", "2026-10-07", "2026-11-23"),
+        (90, "-"): (None, None, 102, 2, "1.0.0", "2026-11-18", "2026-11-23"),
         (90, "previous.example"): ("2026-10-07", 2, 50, 1, "1.1.0", "2026-10-07", "2026-10-07"),
     }
     version_only_rows = [
@@ -832,6 +874,10 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
                  [('local.example', 1, 12, NULL)]),
                 (4, 'personal', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 36, 2,
                  [('gmail.com', 2, 36, NULL)]),
+                (4, 'hotmail-only', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 12, 1,
+                 [('hotmail.com', 1, 12, NULL)]),
+                (4, 'personal-mixed', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 18, 2,
+                 [('gmail.com', 1, 7, NULL), ('hotmail.com', 1, 10, NULL)]),
                 (4, 'mixed', '{today}', '{today} 14:55:00', '1.3.0', '26.1.0', true, 15, 2,
                  [('mixed.example', 2, 9, NULL)]),
                 (4, 'auth-changed', '{today}', '{today} 14:50:00', '1.3.0', '26.1.0', false, 100, 0, []),
@@ -848,7 +894,7 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
     assert rows == [
         {
             "domain": "-",
-            "successful_requests": 423,
+            "successful_requests": 405,
             "active_installations": 5,
             "active_accounts": 10,
         },
@@ -857,6 +903,18 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             "successful_requests": 140,
             "active_installations": 1,
             "active_accounts": 4,
+        },
+        {
+            "domain": "gmail.com",
+            "successful_requests": 36,
+            "active_installations": 1,
+            "active_accounts": 2,
+        },
+        {
+            "domain": "hotmail.com",
+            "successful_requests": 12,
+            "active_installations": 1,
+            "active_accounts": 1,
         },
     ]
 

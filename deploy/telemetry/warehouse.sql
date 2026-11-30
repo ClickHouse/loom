@@ -355,6 +355,7 @@ SELECT
     argMax(clickhouse_hosting, ordering) AS clickhouse_hosting,
     argMax(postgres_version, ordering) AS postgres_version,
     argMax(postgres_hosting, ordering) AS postgres_hosting,
+    max(activity.day_complete) AS day_complete,
     max(activity.reported_at) AS reported_at
 FROM (
     SELECT *, tuple(day_complete, successful_requests, reported_at) AS ordering
@@ -404,12 +405,18 @@ FROM (
     WINDOW window_scope AS (PARTITION BY installation_id, range_days)
 ) AS activity
 LEFT JOIN (
-    SELECT installation_id, range_days, min(domain) AS domain
-    FROM loom_product_analytics.loom_adoption_disclosed_domain_daily AS disclosed
-    ARRAY JOIN [30, 90] AS range_days
-    WHERE day >= today_utc - range_days AND disclosed.domain NOT IN personal_domains
-    GROUP BY installation_id, range_days
-    HAVING min(disclosed.domain) = max(disclosed.domain)
+    SELECT installation_id, range_days,
+           multiIf(length(companies) = 1, companies[1],
+                   empty(companies) AND length(reported) = 1, reported[1], '') AS domain
+    FROM (
+        SELECT installation_id, range_days,
+               groupUniqArrayIf(2)(domain, domain NOT IN personal_domains) AS companies,
+               groupUniqArray(2)(domain) AS reported
+        FROM loom_product_analytics.loom_adoption_disclosed_domain_daily
+        ARRAY JOIN [30, 90] AS range_days
+        WHERE day >= today_utc - range_days
+        GROUP BY installation_id, range_days
+    )
 ) AS candidate USING (installation_id, range_days);
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
@@ -451,15 +458,41 @@ CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domains
 SQL SECURITY DEFINER AS
 SELECT domain FROM loom_product_analytics.public_adoption_domain_accounts WHERE range_days = 90;
 
+CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_assigned_domain_activity AS
+WITH toDate(now('UTC')) AS today_utc
+SELECT
+    range_days,
+    grain,
+    multiIf(grain = 'day', day, grain = 'week', toStartOfWeek(day, 1), toStartOfMonth(day)) AS period,
+    multiIf(grain = 'day', addDays(period, 1), grain = 'week', addWeeks(period, 1), addMonths(period, 1)) AS period_end,
+    uniqExactIf(domain, activity.successful_requests > 0 AND domain != '-') AS companies,
+    uniqExact(day) AS days_reported,
+    uniqExactIf(day, day_complete) AS complete_days_reported
+FROM loom_product_analytics.loom_adoption_installation_domains AS activity
+ARRAY JOIN ['day', 'week', 'month'] AS grain
+WHERE day >= today_utc - range_days AND day < today_utc
+GROUP BY range_days, grain, period;
+
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_directories
 SQL SECURITY DEFINER AS
-SELECT range_days,
-       arrayMap(entry -> entry.4, arraySort(arrayFilter(entry -> entry.1 = range_days, ranked))) AS domains
+SELECT directory.range_days AS range_days, directory.domains AS domains, trends.active_domain_trends AS active_domain_trends
 FROM (
-    SELECT groupArray((range_days, domain = '-', -toInt128(successful_requests), domain)) AS ranked
-    FROM loom_product_analytics.public_adoption_domain_accounts
-)
-ARRAY JOIN [30, 90] AS range_days;
+    SELECT range_days,
+           arrayMap(entry -> entry.4, arraySort(arrayFilter(entry -> entry.1 = range_days, ranked))) AS domains
+    FROM (
+        SELECT groupArray((range_days, domain = '-', -toInt128(successful_requests), domain)) AS ranked
+        FROM loom_product_analytics.public_adoption_domain_accounts
+    )
+    ARRAY JOIN [30, 90] AS range_days
+) AS directory
+LEFT JOIN (
+    SELECT range_days,
+           groupArray(formatRowNoNewline('JSONEachRow', grain, period, period_end, companies,
+               days_reported, complete_days_reported)) AS active_domain_trends
+    FROM loom_product_analytics.loom_adoption_assigned_domain_activity
+    GROUP BY range_days
+) AS trends USING (range_days)
+SETTINGS join_use_nulls = 0;
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_company_activity
 SQL SECURITY DEFINER AS

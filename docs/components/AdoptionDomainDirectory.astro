@@ -87,7 +87,7 @@ const headers = [
     <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">Each installation counts under its sole reported company domain. The — row includes installations with authentication off, older telemetry, or no single company domain. Requests include live activity reported today. User counts and versions use the latest measured or active UTC day for each row.</Text>
+      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. The — row contains unassigned activity. Requests include live activity reported today. User counts and versions use the latest measured or active UTC day for each row.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
