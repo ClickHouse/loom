@@ -51,7 +51,10 @@ end of this section are the exceptions. The plugin sends:
   80,000 characters of the session's Loom tool arguments and results, and with the paths
   and last-write times, never the content, of the checkout's files that changed since
   the session began: tracked files and untracked files git does not ignore, whatever
-  wrote them, at most 50 (`LOOM_SESSION_MEMORY=off` stops all of it);
+  wrote them, at most 50. A tracked file of code also carries the names of the
+  definitions its changed lines are in, at most four of 120 characters each, read from
+  the hunk headers and the added definition lines of `git diff -U0`
+  (`LOOM_SESSION_MEMORY=off` stops all of it);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary

@@ -9,9 +9,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
-import subprocess
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,6 +17,7 @@ from server.cli import code_backfill
 from server.code.store.index import CodeRepo
 from server.code.store.index.status import counts_fingerprint, parse_shared_coverage
 from server.core.ch import sequential_reads, sequential_reads_active
+from tests.unit.test_code_history_head_bound import chain as chain
 
 
 class _Replica:
@@ -378,42 +376,15 @@ def test_a_full_index_run_publishes_both_rows_at_its_new_watermark(
     assert parse_shared_coverage(state.get("coverage"), final) is not None
 
 
-def _commit(cwd: Path, committed: int) -> str:
-    """One more commit in the repository at `cwd`, made at `committed` unix seconds."""
-    stamp = f"{committed} +0000"
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@x",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@x",
-        "GIT_AUTHOR_DATE": stamp,
-        "GIT_COMMITTER_DATE": stamp,
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_SYSTEM": "/dev/null",
-    }
-
-    def git(*args: str) -> str:
-        done = subprocess.run(
-            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env
-        )
-        return done.stdout.strip()
-
-    git("init", "-q", "-b", "main")
-    git("commit", "-q", "--allow-empty", "-m", f"at {committed}")
-    return git("rev-parse", "HEAD")
-
-
 def test_a_backfill_of_an_older_commit_publishes_where_it_sits_in_the_ledger(
-    declared: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    declared: list[str], monkeypatch: pytest.MonkeyPatch, chain: tuple[str, list[str]]
 ) -> None:
     # `--commit` pins the run to a commit behind the branch. The replica that serves
     # the read still holds the watermark of the tip; the row is resolved for the
     # commit this run wrote. The ledger names none of its commits: its committer time.
-    pinned = _commit(tmp_path, 1_700_000_000)
-    tip = _commit(tmp_path, 1_700_003_600)
+    git_dir, (pinned, _, tip) = chain
     repo = _Namespace(_Replica({"git_head": tip, "backfill_cursor:index": ""}))
-    assert _index(monkeypatch, repo, commit=pinned, git_dir=str(tmp_path / ".git")) == 0
+    assert _index(monkeypatch, repo, commit=pinned, git_dir=git_dir) == 0
     state = _read_back(repo)
     assert state["git_head"]["value"] == pinned
     assert (state["history_until"]["value"], state["history_until"]["detail"]) == (
@@ -428,12 +399,11 @@ def test_a_backfill_of_an_older_commit_publishes_where_it_sits_in_the_ledger(
 def test_a_repair_and_a_twin_leave_the_bound_of_the_watermark_they_do_not_move(
     declared: list[str],
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    chain: tuple[str, list[str]],
     paths_file: str,
     suffix: str,
 ) -> None:
-    pinned = _commit(tmp_path, 1_700_000_000)
-    tip = _commit(tmp_path, 1_700_003_600)
+    git_dir, (pinned, _, tip) = chain
     repo = _Namespace(_Replica({"git_head": tip, "backfill_cursor:index": ""}, chunks=2))
     run = _index(
         monkeypatch,
@@ -441,7 +411,7 @@ def test_a_repair_and_a_twin_leave_the_bound_of_the_watermark_they_do_not_move(
         paths_file=paths_file,
         suffix=suffix,
         commit=pinned,
-        git_dir=str(tmp_path / ".git"),
+        git_dir=git_dir,
     )
     assert run == 0
     assert "history_until" not in _read_back(repo)

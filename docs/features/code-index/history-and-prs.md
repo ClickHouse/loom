@@ -57,7 +57,9 @@ A namespace at its branch tip reads the whole ledger: every change merged into t
 branch is inside the head. The row is resolved again on every ingest pass, so a change
 the ledger learns after the index reached its commit is inside the bound one pass later.
 The `code_graph_stats` pass resolves it too, before it mines the test map's co-change
-rows, and retires the rows the ledger inside the head no longer yields. A namespace
+rows, and retires the rows the ledger inside the head no longer yields. A pass reads
+20,000 co-change pairs at most, the most co-changed first; a ledger that yields that many
+is read in part, so the pass adds the pairs it read and retires nothing. A namespace
 neither a pass nor a backfill has published for is unbounded. `pr_leg_before` on
 `code.search` pins the history leg to an earlier instant on top of the bound.
 
@@ -357,7 +359,8 @@ tracker-only parts as missing.
   ([the bound](#history-stays-inside-the-indexed-head)). Review comments and the issue
   mirror are not bounded: they follow the forge. A test-map row mined from a later
   change stays until the next `code_graph_stats` pass
-  (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it.
+  (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it, and is not retired in
+  a namespace whose history inside the head yields 20,000 co-change pairs or more.
 - **Anonymous GitHub access** covers public repositories at the public rate limit; review
   comments and the issue mirror need a token.
 - **Open PRs are not indexed code.** `code.pr_check` sees an open PR's title and files,

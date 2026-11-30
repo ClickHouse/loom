@@ -20,6 +20,7 @@ import pytest
 from server.code.app.index import history_bound
 from server.code.store.index import CodeRepo
 from server.code.store.index.sql import HISTORY_UNTIL_KEY
+from server.core.ch import sequential_reads_active
 from tests.unit import clickhouse_local
 
 local = pytest.mark.skipif(
@@ -436,6 +437,20 @@ async def test_publishing_never_fails_the_pass(chain: tuple[str, list[str]]) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_stored_head_that_is_not_an_object_id_never_reaches_git(
+    chain: tuple[str, list[str]], tmp_path: Path
+) -> None:
+    """The head comes from a state row. One that git would read as an option is
+    refused before git runs: no row, and git writes nothing."""
+    git_dir, _ = chain
+    written = tmp_path / "written"
+    repo = _Ledger(f"--output={written}", {})
+    await history_bound.publish(_cfg(git_dir), repo)
+    assert HISTORY_UNTIL_KEY not in repo.state and repo.writes == 0
+    assert not written.exists()
+
+
+@pytest.mark.asyncio
 async def test_the_ingest_pass_publishes_the_bound_for_an_entry_with_no_ready_flip_owed(
     chain: tuple[str, list[str]],
 ) -> None:
@@ -459,7 +474,13 @@ _SRC, _TEST, _LATER_TEST = "src/quota.py", "tests/test_quota.py", "tests/test_la
 
 class _Checkout(CodeRepo):
     """The real ledger, state and test-map statements over a kept store; the legs of
-    the graph-statistics pass that are not the test map have nothing to do."""
+    the graph-statistics pass that are not the test map have nothing to do. The pass
+    publishes the bound and then mines: a replica behind that write would serve the
+    pair read unbounded, so the read asks for sequential consistency."""
+
+    async def pr_file_pairs(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
+        assert sequential_reads_active(), "the pair read can lag the bound just published"
+        return await super().pr_file_pairs(org, ns, **kw)
 
     async def live_file_hashes(self, org: str, ns: str) -> dict[str, str]:
         return {_SRC: "h", _TEST: "h"}
@@ -477,7 +498,8 @@ async def test_the_test_map_leg_mines_inside_the_head_and_retires_what_it_no_lon
     touch the source file and the test of a later fix. A pass at the tip maps both
     tests. The index is then placed at change 2's commit: the pass resolves the bound
     for that head before it mines, so the later test is not mined again, and the row
-    it holds is retired. Back at the tip the row returns."""
+    it holds is retired. Back at the tip the row returns. A ledger that fills the pair
+    read is read in part: at either head the pass adds what it read and retires nothing."""
     from server.code.store import index as code_index
     from server.code.workers import graph_stats
 
@@ -544,3 +566,10 @@ async def test_the_test_map_leg_mines_inside_the_head_and_retires_what_it_no_lon
         {_TEST, _LATER_TEST},
         3,
     )
+    monkeypatch.setattr(graph_stats, "_CO_CHANGE_PAIRS", 1)
+    for head in (fourth, second):
+        assert await mapped_at(head) == (
+            {(_SRC, _TEST), (_SRC, _LATER_TEST)},
+            {_TEST, _LATER_TEST},
+            2,
+        )

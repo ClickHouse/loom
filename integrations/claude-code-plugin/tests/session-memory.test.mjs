@@ -629,6 +629,30 @@ test("changedFiles: a tracked file names the definitions its changed lines are i
   assert.deepEqual(changed(), named);
 });
 
+test("changedFiles: the user's diff settings do not change the definitions named", () => {
+  const { dir, g } = checkout();
+  const body = (a, b) => `def alpha():\n    return ${a}\n\n\ndef beta():\n    return ${b}\n`;
+  fs.writeFileSync(path.join(dir, "src/a.py"), body(1, 2));
+  g("commit", "-q", "-am", "two functions");
+  const since = Date.now() - 60_000;
+  const old = new Date(since - 600_000);
+  fs.utimesSync(path.join(dir, "src/a.py"), old, old);
+  fs.writeFileSync(path.join(dir, "src/a.py"), body(10, 20));
+  const named = () => changedFiles(dir, since).map((c) => [c.path, c.definitions]);
+  assert.deepEqual(named(), [["src/a.py", ["alpha", "beta"]]]);
+  // Hunks that the setting would join are read apart: the second names its own function.
+  g("config", "diff.interHunkContext", "10");
+  assert.deepEqual(named(), [["src/a.py", ["alpha", "beta"]]]);
+  // A textconv program is not run: what it prints is not the file.
+  g("config", "diff.interHunkContext", "0");
+  fs.writeFileSync(path.join(dir, ".gitattributes"), "*.py diff=shown\n");
+  g("config", "diff.shown.textconv", "echo def shown:;:");
+  assert.deepEqual(
+    named().filter(([file]) => file !== ".gitattributes"),
+    [["src/a.py", ["alpha", "beta"]]],
+  );
+});
+
 test("changedFiles: null when the session's change is not known from the checkout", () => {
   const { dir, g } = checkout();
   const since = Date.now() - 60_000;

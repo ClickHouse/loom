@@ -111,7 +111,7 @@ class _Repo(CodeRepo):
     async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
         return []
 
-    async def pr_file_pairs(self, org: str, ns: str) -> list[dict[str, Any]]:
+    async def pr_file_pairs(self, org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return []
 
     async def live_test_pairs(self, org: str, ns: str, method: str) -> set[tuple[str, str]]:
