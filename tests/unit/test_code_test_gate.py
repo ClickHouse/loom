@@ -236,11 +236,123 @@ def test_file_neighbours_fill_a_short_list_and_take_no_rows_place() -> None:
         ("tests/test_n02.py", "file_neighbor"),
     ]
     assert g.tests_total == 4 and g.tests[1]["callees"] == 30
-    # With nothing else known the four neighbours that call the most of the file are the lead.
-    assert [r["test_path"] for r in gate().tests] == [f"tests/test_n0{i}.py" for i in range(4)]
+    # With nothing else known the four neighbours that call the most of the file are the
+    # lead, and the other twenty-six are counted.
+    alone = gate()
+    assert [r["test_path"] for r in alone.tests] == [f"tests/test_n0{i}.py" for i in range(4)]
+    assert (alone.tests_unnamed, g.tests_unnamed) == (26, 0)
     # Four tests a call chain links leave room for none.
     linked = {f"t{i}": _node(f"test_{i}", f"tests/test_linked_{i}.py", 1, ["s1"]) for i in range(4)}
     assert {r["why"] for r in gate(impacted=linked).tests} == {"static_call"}
+
+
+def test_the_file_named_after_an_edited_module_leads_the_rows_the_index_derives() -> None:
+    """`tests/test_state.py` is named after the edited module. Three of its tests call the
+    touched class and thirty of another file's do: the named file is still first, behind
+    the changed test and the measured one, and keeps the fields of its call chain."""
+    impacted = {
+        **{f"o{i}": _node(f"test_o{i}", "tests/test_ops.py", 1, ["s1"]) for i in range(30)},
+        **{f"s{i}": _node(f"test_s{i}", "tests/test_state.py", 1, ["s1"]) for i in range(3)},
+    }
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["pkg/state.py", "pkg/other.py", "tests/test_edited.py"],
+            touched=[_touched("s1", "pkg/state.py", "State")],
+            impacted=impacted,
+            test_map=[],
+            named={"tests/test_state.py": "pkg/state.py", "tests/test_other.py": "pkg/other.py"},
+            measured={"s1": {"executed": True, "commit": "c1"}},
+            coverage=[{"test_path": "tests/test_ran.py", "roots": ["s1"], "confidence": 0.5}],
+        )
+    )
+    assert [(r["test_path"], r["why"], r.get("named_for", "")) for r in g.tests] == [
+        ("tests/test_edited.py", "changed_test", ""),
+        ("tests/test_ran.py", "coverage", ""),
+        ("tests/test_state.py", "static_call", "pkg/state.py"),
+        ("tests/test_other.py", "stem_partner", "pkg/other.py"),
+        ("tests/test_ops.py", "static_call", ""),
+    ]
+    chained, by_name = g.tests[2], g.tests[3]
+    assert (chained["hop"], chained["callers"], chained["links_to"]) == (1, 3, ["State"])
+    assert by_name["evidence"] == "named after pkg/other.py"
+    assert by_name["src_path"] == "pkg/other.py" and "hop" not in by_name
+    assert by_name["run"] == "pytest tests/test_other.py" and g.tests_unnamed == 0
+
+
+def _leads(**kw: Any) -> tg.Gate:
+    return tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/a.py"],
+            touched=[_touched("s1", "src/a.py", "Base")],
+            impacted=kw.get("impacted", {}),
+            test_map=kw.get("test_map", []),
+            neighbors=kw.get("neighbors", []),
+            named=kw.get("named", {}),
+        )
+    )
+
+
+def _chains(callers: list[int], hop: int = 2) -> dict[str, dict[str, Any]]:
+    """One test file per entry, with that many tests reaching the change at `hop`."""
+    return {
+        f"f{f}t{t}": _node(f"test_{f}_{t}", f"tests/test_f{f:02}.py", hop, ["s1"])
+        for f, n in enumerate(callers)
+        for t in range(n)
+    }
+
+
+def test_a_change_with_nothing_but_leads_names_four_and_counts_the_rest() -> None:
+    """A base class every test reaches through its subclasses: thirty-six test files, none
+    of which calls it. The four with the most tests on the chain are named."""
+    g = _leads(impacted=_chains([9, 7, 6, 6, *[4] * 3, *[1] * 29]))
+    assert [(r["test_path"], r["callers"]) for r in g.tests] == [
+        ("tests/test_f00.py", 9),
+        ("tests/test_f01.py", 7),
+        ("tests/test_f02.py", 6),
+        ("tests/test_f03.py", 6),
+    ]
+    assert (g.tests_total, g.tests_unnamed, g.obligations) == (4, 32, True)
+    # Four leads or fewer are all named.
+    few = _leads(impacted=_chains([2, 1, 1, 1]))
+    assert (len(few.tests), few.tests_unnamed) == (4, 0)
+
+
+def test_the_cut_does_not_fall_between_leads_of_one_strength() -> None:
+    """Seven files that each call one other definition of the edited file: the first four
+    by path are no better a lead than the other three, so none is named."""
+    ones = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
+    g = _leads(neighbors=ones)
+    assert (g.tests, g.tests_total, g.tests_unnamed, g.obligations) == ([], 0, 7, False)
+    # The files the order does tell apart from the first one left out stay.
+    g = _leads(neighbors=[{"path": "tests/test_most.py", "callees": 5}, *ones])
+    assert [r["test_path"] for r in g.tests] == ["tests/test_most.py"]
+    assert g.tests_unnamed == 7
+    g = _leads(impacted=_chains([3, 2, 2, 2, 2, 1]))
+    assert [r["test_path"] for r in g.tests] == ["tests/test_f00.py"] and g.tests_unnamed == 5
+    # Chains come before neighbours, and every neighbour is counted.
+    g = _leads(
+        impacted=_chains([3, 2]), neighbors=[{"path": "tests/test_most.py", "callees": 5}, *ones]
+    )
+    assert [r["why"] for r in g.tests] == ["static_call", "static_call", "file_neighbor"]
+    assert g.tests_unnamed == 7
+
+
+def test_a_row_that_is_not_a_lead_keeps_the_whole_list() -> None:
+    """The cut is for a change with nothing but leads. A test that calls the touched
+    definition itself, a file named after the edited module or a test-map row keeps every
+    row, and neighbours then only fill the list to four."""
+    far = _chains([2] * 10)
+    ones = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
+    direct = _leads(impacted={**far, "d": _node("test_d", "tests/test_direct.py", 1, ["s1"])})
+    assert (len(direct.tests), direct.tests_unnamed) == (11, 0)
+    assert direct.tests[0]["test_path"] == "tests/test_direct.py"
+    named = _leads(impacted=far, neighbors=ones, named={"tests/test_a.py": "src/a.py"})
+    assert (len(named.tests), named.tests_unnamed) == (11, 0)
+    assert named.tests[0]["named_for"] == "src/a.py"
+    mapped = {"test_path": "tests/test_history.py", "src_path": "src/a.py", "confidence": 0.3}
+    filled = _leads(test_map=[mapped], neighbors=ones)
+    assert [r["why"] for r in filled.tests] == ["test_map", *["file_neighbor"] * 3]
+    assert filled.tests_unnamed == 0
 
 
 def test_static_rows_put_the_file_with_more_links_and_more_tests_first() -> None:
@@ -399,6 +511,9 @@ class _Repo:
             "sX": [_edge("tT", "sX", "TEST_F(Parts, x)", "src/tests/gtest_parts.cpp")],
         }
         self.neighbors: list[dict[str, Any]] = []
+        self.named_paths: list[str] = []
+        self.named_stems: list[str] = []
+        self.neighbor_limit = 0
         self.neighbor_ids: list[str] = []
         self.neighbor_definitions: dict[str, str] = {}
         self.coverage_files: dict[str, dict[str, Any]] = {}
@@ -429,7 +544,12 @@ class _Repo:
     async def test_files_calling(self, org, ns, definitions, *, limit):
         self.neighbor_ids = list(definitions)
         self.neighbor_definitions = dict(definitions)
+        self.neighbor_limit = limit
         return self.neighbors[:limit]
+
+    async def test_paths_named(self, org, ns, stems, *, limit=2000):
+        self.named_stems = list(stems)
+        return self.named_paths
 
     async def test_map_for(self, org, ns, paths, *, limit=30):
         return [
@@ -608,6 +728,43 @@ async def test_a_method_edit_touches_the_method_only_and_a_neighbour_does_not_li
     # the file's test is named, and the method is still one the index links no test to
     assert [u["qualified_name"] for u in out.unlinked] == ["pkg.w::Widget::render"]
     assert out.obligations is True and out.untested == []
+
+
+def _widget_repo() -> _Repo:
+    """`pkg/widget.py`, whose `render` one test of another file calls."""
+    repo = _py_repo()
+    repo.symbols = [{**s, "path": "pkg/widget.py"} for s in repo.symbols]
+    repo.callers = {"mR": [_edge("t1", "mR", "tests.test_views::test_page", "tests/test_views.py")]}
+    return repo
+
+
+async def test_the_gate_names_the_test_file_named_after_the_edited_module(intel) -> None:
+    repo = _widget_repo()
+    repo.named_paths = ["tests/test_widget.py", "tests/widget/test_draw.py"]
+    out = await _gate(intel, repo, diff=_one_line("pkg/widget.py", 30))
+    assert repo.named_stems == ["widget"]
+    assert [(t["test_path"], t["why"], t.get("named_for", "")) for t in out.tests] == [
+        ("tests/test_widget.py", "stem_partner", "pkg/widget.py"),
+        ("tests/test_views.py", "static_call", ""),
+    ]
+    assert out.tests[0]["run"] == "pytest tests/test_widget.py"
+    # a name is about the file: the method is linked by the call chain alone
+    assert out.unlinked == [] and out.tests_unnamed == 0
+    # two files carry the name and neither shares more directories with the module
+    repo.named_paths = ["tests/a/test_widget.py", "tests/b/test_widget.py"]
+    out = await _gate(intel, repo, diff=_one_line("pkg/widget.py", 30))
+    assert [t["test_path"] for t in out.tests] == ["tests/test_views.py"]
+
+
+async def test_the_gate_counts_the_neighbours_it_does_not_name(intel) -> None:
+    repo = _widget_repo()
+    repo.callers = {}
+    repo.neighbors = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
+    out = await _gate(intel, repo, diff=_one_line("pkg/widget.py", 30))
+    assert repo.neighbor_limit == tg.NEIGHBOR_ROWS
+    assert (out.tests, out.tests_total, out.tests_unnamed) == ([], 0, 7)
+    assert out.obligations is False and out.tests_capped is False
+    assert [u["qualified_name"] for u in out.unlinked] == ["pkg.w::Widget::render"]
 
 
 async def test_a_module_level_line_touches_nothing_and_says_so(intel) -> None:

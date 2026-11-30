@@ -53,7 +53,7 @@ from server.code.app.symbol.test_links import (
     touched_of,
 )
 from server.code.domain.index.epistemic import envelope as _envelope
-from server.code.domain.index.test_gate import NEIGHBOR_FILL, is_test_path
+from server.code.domain.index.test_gate import NEIGHBOR_ROWS, is_test_path
 from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
@@ -213,7 +213,7 @@ async def _test_links(
         definitions,
         depth=LINK_DEPTH,
         read_limit=READ_LIMIT,
-        neighbors=NEIGHBOR_FILL,
+        neighbors=NEIGHBOR_ROWS,
     )
     return touched, links
 

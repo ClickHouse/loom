@@ -4,6 +4,12 @@
 // inside a loom-indexed repository to the code ops, and answer a GitHub
 // issue search from the tracker record. Policy: lib/code-shunt.mjs.
 //
+// Claude Code starts it before a Read or a Grep, and before a shell command
+// only when the command runs `gh` (hooks.json): any other shell command is a
+// read or a search the agent chose, waits for no process and is never
+// refused. The shell rules below are for Codex, which reads files through
+// its shell and starts the script before every shell command.
+//
 // Input: the host's PreToolUse JSON on stdin (tool_name, tool_input, cwd,
 // session_id). Output: nothing (the call proceeds) or one `deny` whose
 // reason carries the index's answer: the declarations of the lines a read
@@ -513,8 +519,9 @@ async function main() {
   if (localFirstOn()) return;
   // A shell command with no read, search or issue search in it has nothing to
   // judge: it costs no git call while the checkout's shared entry is fresh.
-  // One that has lapsed is renewed here, as by any other call: the file
-  // context reads it before an edit and never looks it up.
+  // One that has lapsed is renewed here, as by any other call: where this
+  // hook runs before every shell command, the file context then finds it
+  // fresh and waits for no lookup of its own.
   const command = tool === "Bash" ? commandText(input) : "";
   const search = tool === "Bash" && SHUNT_TRACKER ? ghIssueSearchInCommand(command) : null;
   const bulks = tool === "Bash" && SHUNT_BASH ? parseBashBulkSegments(command) : [];

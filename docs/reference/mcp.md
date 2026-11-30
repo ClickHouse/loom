@@ -286,9 +286,15 @@ What a client gets with and without a plugin is in
   names that repository's code namespace. A code namespace that ends in a commit hash
   is also named by the same name with a longer or shorter hash (7 to 40 hexadecimal
   characters, one a prefix of the other), when the caller can read exactly one such
-  namespace; one the caller cannot read is never resolved to or counted. Any other
-  unknown name is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the
-  caller may be told of (`did_you_mean`). Over HTTP a namespace is taken as given.
+  namespace; one the caller cannot read is never resolved to or counted. While the
+  read check of any such namespace cannot run, the call resolves to none of them: it
+  is refused as an unknown name, and the refusal does not suggest the unchecked
+  namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
+  that ends in such a word or number is matched the same way. Any other unknown name
+  is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
+  told of (`did_you_mean`). A token whose claim covers every namespace is not
+  refused on the name it gives, so its call runs on that name and nothing is
+  resolved. Over HTTP a namespace is taken as given.
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which

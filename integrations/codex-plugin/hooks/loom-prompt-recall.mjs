@@ -4,7 +4,10 @@
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the plane-tagged blocks the session has not seen, only when
-// memory is not abstaining and its retrieval_confidence clears the bar.
+// memory is not abstaining and its retrieval_confidence clears the bar. Whole
+// records (one is cut, at a sentence and with its key, only when it is the one
+// record there is to give), and none that states code as it was before a
+// change the checkout's HEAD already holds (lib/prompt-recall.mjs).
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -15,7 +18,9 @@
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
-//   LOOM_PROMPT_RECALL_MAX_CHARS=1200  injected text cap
+//   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
+//                                      out, and the first is cut to the cap, at a sentence,
+//                                      when none fits
 
 import fs from "node:fs";
 import {
@@ -32,7 +37,14 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
-import { acceptPack, recallBody, recallPayload, renderRecall } from "../lib/prompt-recall.mjs";
+import {
+  acceptPack,
+  DEFAULT_MAX_CHARS,
+  heldCommits,
+  recallBody,
+  recallPayload,
+  renderRecall,
+} from "../lib/prompt-recall.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -42,7 +54,7 @@ const ENABLED = planeEnabled("memory") && MODE !== "off";
 const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
-const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", 1200, { min: 200 }));
+const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200 }));
 
 // context.pack's `deadline_ms` takes no more than a minute.
 const MAX_DEADLINE_MS = 60000;
@@ -103,7 +115,11 @@ async function main() {
   }
 
   const sp = sessionStatePath("prompt-recall", payload.session_id);
-  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS });
+  // The commits the pack lists that HEAD has, asked of git together and beside
+  // the event's other scripts: the prompt waits a second for them at most.
+  const held = await heldCommits(res, payload.cwd || process.cwd());
+  const holds = (commit) => held.has(commit);
+  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS, holds });
   writeJsonFile(sp, nextSeen);
   scheduleExit(0);
   return text ? recallPayload(text) : undefined;

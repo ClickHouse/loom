@@ -95,12 +95,14 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   assert.deepEqual(code.ops, [...CODE, ...LEDGER].sort());
   // Memory only: no code request.
   assert.deepEqual(memory.ops, [...LEDGER, ...MEMORY].sort());
-  // What the hooks add to the first request is smaller in each one-plane mode.
-  const first = (s) => Buffer.byteLength(s.startText) + Buffer.byteLength(s.promptContext);
-  assert.ok(first(memory) < first(both), `memory ${first(memory)} >= both ${first(both)}`);
-  assert.ok(first(code) < first(both), `code ${first(code)} >= both ${first(both)}`);
-  assert.match(code.startText, /^# Loom code index: example\/app @ main[^\n]*loom_code_\* calls\.\n$/);
+  // What the hooks add to the first request of a session with nothing to recall.
+  // Where the session lists code tools, its MCP connection carries the indexed
+  // checkout: the server names the namespace on a code call and tags a save, so
+  // the session is told neither. A memory-only connection carries no checkout,
+  // and its session is told the tag.
+  for (const s of [both, unset, code]) assert.equal(s.startText + s.promptContext, "");
   assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
+  assert.equal(memory.promptContext, "");
 });
 
 test("the pointers switch is prompt_pack; prompt_context stops the lookup and leaves the switch as it is", () => {

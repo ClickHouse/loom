@@ -548,7 +548,9 @@ def _rank_unchanged(live: dict[str, Any], rank: float, in_degree: int, out_degre
 
 
 async def _run_repo(org: str, ns: str, result: CodeGraphStatsResult) -> None:
+    from server.code.app.index import history_bound
     from server.code.domain.index.pagerank import degrees, pagerank
+    from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo, build_row
     from server.embedding.embedder import get_embedder
 
@@ -560,6 +562,11 @@ async def _run_repo(org: str, ns: str, result: CodeGraphStatsResult) -> None:
     if not file_hashes:
         return
     known = set(file_hashes)
+    # The co-change rows below are mined inside the indexed head. The ingest pass
+    # publishes that bound after its last leg, which can be after this pass starts.
+    cfg = repo_for_namespace(org, ns)
+    if cfg is not None:
+        await history_bound.publish(cfg, repo)
 
     raw_includes = await repo.include_edges(org, ns)
     edges = _resolve_includes(raw_includes, known)

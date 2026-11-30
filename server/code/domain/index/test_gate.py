@@ -9,13 +9,21 @@ and no static link).
 
 Why evidence order: a test file that is itself in the diff is an obligation on its own
 evidence (you edited it, run it); a coverage run measured its tests executing the
-definition; a static call chain names a test that reaches the definition; a stem partner
-(`foo.py` → `test_foo.py`) is the repository's own naming convention about the file; a
-test-map row is mined history about the file; a file neighbour is a test that calls other
-definitions of the edited file and says nothing about this one, so neighbours only fill a
-short list. A test file is listed once, under its strongest kind, so a kind about the
-definition comes before a kind about the file: the row then names the test and the
-definition it links to.
+definition; the one test file named after an edited module (`test_foo.py` for `foo.py`)
+is where the repository itself keeps the module's tests; a static call chain names a test
+that reaches the definition; a stem partner among the test map's rows holds an edited
+file's stem in its name; a test-map row is mined history about the file; a file neighbour
+is a test that calls other definitions of the edited file and says nothing about this
+one, so neighbours only fill a short list. A test file is listed once, under its
+strongest kind, so a kind about the definition comes before a kind about the file: the
+row then names the test and the definition it links to, and a row named after an edited
+module says so in `named_for` whatever its kind.
+
+A chain of two or more calls and a neighbour are leads, not links: a base class every
+test reaches through its subclasses, a file half the suite calls into. When a change has
+nothing but leads, at most `SHORT_LIST` of them are named, the strongest first, and
+`tests_unnamed` counts the rest. The cut never falls between leads the order cannot tell
+apart: seven files that each call one definition of the file name none.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -54,10 +62,15 @@ EXECUTED = "executed"
 UNEXECUTED = "unexecuted"
 LINKED = "linked"
 UNLINKED = "unlinked"
-# File neighbours are added only while the list is shorter than this: they say nothing
-# about the touched definitions, so they are a lead when little else is known and never
-# take a row's place.
-NEIGHBOR_FILL = 4
+# The order of a row named after an edited module (`named_for`) that is neither a changed
+# test nor a measured one: ahead of every other row the index derives.
+_NAMED_ORDER = _ORDER[COVERAGE] + 0.5
+# A short list. File neighbours are added only while the list is shorter than this: they
+# say nothing about the touched definitions, so they are a lead when little else is known
+# and never take a row's place. A change with nothing but leads names at most this many.
+SHORT_LIST = 4
+# Neighbour files read: enough to count the ones a reply does not name.
+NEIGHBOR_ROWS = 200
 # Definitions a row names in `links_to`.
 _LINKS_SHOWN = 10
 
@@ -178,8 +191,11 @@ class GateInputs:
     # code_test_map rows for the change's source paths
     test_map: list[dict[str, Any]]
     # {path, callees}: test files calling other definitions of the edited files, most
-    # first; `NEIGHBOR_FILL` of them are enough
+    # first, at most `NEIGHBOR_ROWS`
     neighbors: list[dict[str, Any]] = field(default_factory=list)
+    # test file -> the edited Python module it is named after
+    # (`test_conventions.named_test_path`)
+    named: dict[str, str] = field(default_factory=dict)
     # touched symbol_id -> {executed, commit}: what a verified coverage run measured
     measured: dict[str, dict[str, Any]] = field(default_factory=dict)
     # {test_path, roots, confidence}: test files a verified coverage run measured executing
@@ -195,6 +211,8 @@ class Gate:
     untested: list[dict[str, Any]] = field(default_factory=list)
     unlinked: list[dict[str, Any]] = field(default_factory=list)
     tests_total: int = 0
+    # leads left out of `tests` by the cut at `SHORT_LIST`
+    tests_unnamed: int = 0
     untested_total: int = 0
     unlinked_total: int = 0
     # touched source definitions no verified coverage run measured
@@ -243,9 +261,19 @@ def static_test_files(
     return [{"path": p, **f} for p, f in files.items()], linked
 
 
-def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, Any]], set[str]]:
+def _is_lead(row: dict[str, Any]) -> bool:
+    """Whether a row is a lead and not a link: a neighbour, which is about the file, or a
+    chain of two or more calls, which reaches a touched definition through another one."""
+    return row["why"] == FILE_NEIGHBOR or (
+        row["why"] == STATIC_CALL and int(row.get("hop") or 0) > 1
+    )
+
+
+def _test_rows(
+    inp: GateInputs, names: dict[str, str]
+) -> tuple[list[dict[str, Any]], set[str], int]:
     """(one row per test file under its strongest evidence, the touched symbol ids a
-    static call chain links a test to)."""
+    static call chain links a test to, the leads left unnamed: see `SHORT_LIST`)."""
     rows: dict[str, dict[str, Any]] = {}
     rank: dict[str, tuple[int, int]] = {}  # test_path -> (touched definitions linked, tests)
 
@@ -302,14 +330,18 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
             f["path"], STATIC_CALL, evidence=named, links_to=_links_to(f["roots"], names), **fields
         ):
             rank[f["path"]] = (len(f["roots"]), int(f["callers"]))
-    # 4. stem partners of changed source files, by the repository's own naming
+    # 4. the test file named after a changed module; a row it already has says so too
+    for tp, src in inp.named.items():
+        add(tp, STEM_PARTNER, evidence=f"named after {src}", src_path=src)
+        rows[tp]["named_for"] = src
+    # 5. stem partners of changed source files among the test map's rows
     src_changed = [p for p in inp.changed_paths if not is_test_path(p)]
     for t in inp.test_map:
         tp = str(t.get("test_path") or "")
         partners = stem_partners(tp, src_changed)
         if partners:
             add(tp, STEM_PARTNER, evidence=f"stem of {partners[0]}", src_path=partners[0])
-    # 5. the mined test map, most confident first
+    # 6. the mined test map, most confident first
     for t in sorted(inp.test_map, key=lambda r: -float(r.get("confidence") or 0.0)):
         add(
             str(t.get("test_path") or ""),
@@ -318,10 +350,12 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
             src_path=str(t.get("src_path") or ""),
             confidence=round(float(t.get("confidence") or 0.0), 3),
         )
-    # 6. tests that call other definitions of the edited files, while the list is short:
-    # about the file, not about any touched definition
-    for n in inp.neighbors:
-        if len(rows) >= NEIGHBOR_FILL:
+    # 7. tests that call other definitions of the edited files, while the list is short:
+    # about the file, not about any touched definition. Beside a stronger row they fill
+    # the list; with nothing but leads every one is a candidate for the cut below.
+    leads = all(_is_lead(r) for r in rows.values())
+    for n in inp.neighbors if len(rows) < SHORT_LIST else ():
+        if not leads and len(rows) >= SHORT_LIST:
             break
         callees = int(n.get("callees") or 0)
         add(
@@ -330,14 +364,16 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
             evidence=f"calls {callees} other definition(s) of the edited files",
             callees=callees,
         )
-    # Within a kind: a file a call chain names a test in, the nearest hop first, then the
-    # file that links to more of the touched definitions, then the one with more tests doing
-    # so (a module's own test file calls it from many tests, a bystander from one), then the
-    # more specific map row: the file whose tests run lines few other tests reach.
-    ordered = sorted(
-        rows.values(),
-        key=lambda r: (
-            _ORDER[r["why"]],
+
+    def order(r: dict[str, Any]) -> tuple[Any, ...]:
+        """A row named after an edited module stands at `_NAMED_ORDER` unless its kind is
+        stronger. Within a kind: a file a call chain names a test in, the nearest hop
+        first, then the file that links to more of the touched definitions, then the one
+        with more tests doing so (a module's own test file calls it from many tests, a
+        bystander from one), then the more specific map row: the file whose tests run
+        lines few other tests reach. The path only makes the order total."""
+        return (
+            min(_ORDER[r["why"]], _NAMED_ORDER) if "named_for" in r else _ORDER[r["why"]],
             "hop" not in r,
             int(r.get("hop") or 0),
             -rank.get(r["test_path"], (0, 0))[0],
@@ -345,14 +381,21 @@ def _test_rows(inp: GateInputs, names: dict[str, str]) -> tuple[list[dict[str, A
             -int(r.get("callees") or 0),
             -float(r.get("confidence") or 0.0),
             r["test_path"],
-        ),
-    )
-    return ordered, linked
+        )
+
+    ordered = sorted(rows.values(), key=order)
+    if not leads or len(ordered) <= SHORT_LIST:
+        return ordered, linked, 0
+    # Nothing but leads, and more than a short list of them: the strongest are named, and
+    # none of those the order tells apart from the first one left out by its path alone.
+    tied = order(ordered[SHORT_LIST])[:-1]
+    kept = [r for r in ordered[:SHORT_LIST] if order(r)[:-1] != tied]
+    return kept, linked, len(ordered) - len(kept)
 
 
 def build_gate(inp: GateInputs) -> Gate:
     names = {str(s.get("symbol_id") or ""): str(s.get("qualified_name") or "") for s in inp.touched}
-    ordered, linked = _test_rows(inp, names)
+    ordered, linked, unnamed = _test_rows(inp, names)
 
     # A touched source definition is `untested` only when a coverage run measured it
     # unexecuted, and `unlinked` when no run measured it and no call chain links a test to
@@ -389,6 +432,7 @@ def build_gate(inp: GateInputs) -> Gate:
         untested=untested[:lim],
         unlinked=unlinked[:lim],
         tests_total=len(ordered),
+        tests_unnamed=unnamed,
         untested_total=len(untested),
         unlinked_total=len(unlinked),
         unmeasured=unmeasured,
