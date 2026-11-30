@@ -144,10 +144,10 @@ const INSTRUCTION_RE =
 // A prompt that opens as a card of `label: value` lines, up to the value of its request
 // field: an optional lead-in line that has no label and ends in a file path and a colon,
 // one to twelve fields whose value is one word, as many as can be, a request label, and
-// a YAML block marker when one follows the label. The file path is the line's last word:
-// names joined by single slashes, the last one dotted, so a word with a scheme or `//` is none.
+// a YAML block marker when one follows the label. The file path is the line's last word; one
+// that opens with `//` or has a colon before its first slash (`https:`, `user@host:`, not `C:`) is none.
 const CARD_REQUEST_RE =
-  /^(?:(?![ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t])(?:[^\n]*[ \t])?[\w.~-]*\/(?:[\w.-]+\/)*[\w.-]*\.[A-Za-z]\w*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?:[|>][-+1-9]{0,2}[ \t\r]*\n\s*)?(?=\S)/i;
+  /^(?:(?![ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t])(?:[^\n]*[ \t])?(?!\/\/|[^ \t\n\/]{2,}:)[^ \t\n]*\/[\w.-]*\.[A-Za-z]\w*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?:[|>][-+1-9]{0,2}[ \t\r]*\n\s*)?(?=\S)/i;
 
 /** The text to search the index with: the request inside a wrapper block, or
  *  the value of the request field of a card of labelled lines, when there is

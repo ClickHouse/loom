@@ -482,10 +482,14 @@ text. A YAML block marker after the label (`|`, `>-`) and quotes around the whol
 not part of the value. The lines above it are left out whatever they hold (`file: src/a.py`,
 or `task: T-123` above a `problem_statement:` line). One line may stand above the labelled
 lines and is left out too: a lead-in that has no label of its own and ends in a file path and
-a colon (`Fix the issue described in ../task.yaml:`). A prompt with any other first line (a
-question that ends in a colon, in a URL or in a dotted name with no path, such as `Node.js:`
-or `ci.yml:`, a labelled line of prose), with a labelled line of prose above the request, or
-with the labelled lines further down, is searched as written.
+a colon (`Fix the issue described in ../task.yaml:`). The file path is the line's last word.
+A word that opens with `//` or has a colon before its first slash is not one: a URL with a
+scheme (`https://example.org/api.json:`) or a remote (`git@example.org:team/app.git:`), but
+not a drive letter (`C:/work/task.yaml:`). A URL with no scheme (`example.org/api.json:`)
+reads as a file path. A prompt with any other first line (a question that ends in a colon,
+in such a word or in a dotted name with no path, such as `Node.js:` or `ci.yml:`, a labelled
+line of prose), with a labelled line of prose above the request, or with the labelled lines
+further down, is searched as written.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
 even if the answer is empty or abstains. A clear named definition, caller or impact
