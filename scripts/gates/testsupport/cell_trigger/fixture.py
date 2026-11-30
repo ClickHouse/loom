@@ -667,7 +667,7 @@ def native_failure_metadata(error: BaseException, *, files: tuple[str, ...] = FI
 
 
 class Owner:
-    def __init__(self, spec: dict, owned, note) -> None:
+    def __init__(self, spec: dict, owned, note, *, started: float | None = None) -> None:
         self.spec, self.owned, self.note = spec, owned, note
         self.leaders: list[dict] = []
         self.failures: list[list] = []
@@ -680,7 +680,7 @@ class Owner:
         self.stopping = False
         self.terminal_reporting = False
         self.blocked = False
-        self.started = time.monotonic()
+        self.started = time.monotonic() if started is None else started
         self.serial = 0
         self.sampled = 0.0
         self.guard_stop = threading.Event()
@@ -1162,7 +1162,7 @@ class Owner:
                     self.select(error)
 
 
-def runtime(spec: dict) -> int:
+def runtime(spec: dict, *, started: float | None = None) -> int:
     """The separately admitted path; never called by inert controls."""
     from native import Fixture
 
@@ -1203,7 +1203,7 @@ def runtime(spec: dict) -> int:
         return retained if retained is not None else first
 
     try:
-        owner = Owner(spec, None, note)
+        owner = Owner(spec, None, note, started=started)
         owner.phase = "ownership"
         owner.owned = load_owned(Path(spec["helper_path"]))
         for signum in (signal.SIGINT, signal.SIGTERM):

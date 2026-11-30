@@ -84,8 +84,11 @@ def census(monkeypatch, tmp_path):
 
 
 def test_nightly_work_deadline_leaves_time_for_owned_cleanup(census):
-    owner, _, clock = census
-    clock.now = owner.started + 137 * 60 - 1
+    original, owned, clock = census
+    started = clock.now
+    clock.now += 13 * 60
+    owner = fixture.Owner(original.spec, owned, original.note, started=started)
+    clock.now = started + 137 * 60 - 1
     owner.sampled = clock.now
     owner.monitor()
 
