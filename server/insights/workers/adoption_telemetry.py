@@ -134,13 +134,13 @@ async def run_pass() -> None:
     installation_id = uuid5(NAMESPACE_URL, f"loom/adoption/v1/{UUID(authority['deployment_id'])}")
     pass_context.record_outcome("adoption_telemetry", {"installation_id": str(installation_id)})
 
-    postgres = await _postgres_metadata()
+    metadata = {"auth_required": settings.auth_actually_required(), **await _postgres_metadata()}
     restricted = configured_restricted_pairs()
     start, end = _reporting_window()
     cursor = start.isoformat()
     if pass_context.resume_cursor() < cursor:
         report = await window_report(start, end, installation_id, restricted=restricted, ch=ch)
-        report.update(postgres)
+        report.update(metadata)
         if await _send_report(report, "window_start"):
             pass_context.set_cursor(cursor)
 
@@ -154,7 +154,7 @@ async def run_pass() -> None:
             {"installation_id": str(installation_id), "snapshot": "read_limit"},
         )
         return
-    snapshot.update(postgres)
+    snapshot.update(metadata)
     await _send_report(snapshot, "observed_at")
 
 
