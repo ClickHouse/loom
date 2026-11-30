@@ -46,8 +46,9 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
 elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
-  # umbrella root tsconfig: index member projects instead of loading the root
-  read -r -a PROJECTS <<<"$discovered"
+  # umbrella root tsconfig: index member projects instead of loading the root.
+  # One path per line (a member directory may contain a space).
+  mapfile -t PROJECTS <<<"$discovered"
   WORKSPACES=""
   SCIP_TS_PATHS=0
 fi
@@ -138,8 +139,27 @@ JSONEOF
   done
   local ws=()
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
-  NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-    "$SCIP_TYPESCRIPT" index "${ws[@]}" "${targets[@]}" --output "$WORK/index.scip" >&2
+  # One indexer process per member: scip-typescript walks every target in a
+  # single process and shares its source-file cache across them, so passing
+  # the whole umbrella as arguments keeps the same heap growth the root
+  # pass already hits. Isolated runs drop that cache between members.
+  local parts=() target part i=0
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    : >"$WORK/index.scip"
+    return
+  fi
+  for target in "${targets[@]}"; do
+    part="$WORK/index.part.$i.scip"
+    NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2
+    parts+=("$part")
+    i=$((i + 1))
+  done
+  if [[ ${#parts[@]} -eq 1 ]]; then
+    mv "${parts[0]}" "$WORK/index.scip"
+  else
+    "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" "${parts[@]}"
+  fi
 }
 
 cd "$CHECKOUT"
@@ -157,7 +177,7 @@ if [[ "$BASE" != "--full" ]]; then
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
     if [[ -n "$filtered" ]]; then
-      read -r -a PROJECTS <<<"$filtered"
+      mapfile -t PROJECTS <<<"$filtered"
     fi
   fi
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then

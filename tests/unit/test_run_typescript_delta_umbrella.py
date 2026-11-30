@@ -13,15 +13,19 @@ _SCRIPT = (
 )
 
 _FAKE_SCIP = """#!/usr/bin/env bash
-echo "args $*" >>"$CALLS"
+{
+  printf 'run'
+  for a in "$@"; do printf '\\t%s' "$a"; done
+  printf '\\n'
+} >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# Forward discover/filter to the real helper; stub only the converter.
-if [[ "${1-}" == *scip_ts_projects.py ]]; then
-  exec "$REAL_PYTHON" "$@"
-fi
+# Forward discover/filter/merge to the real helpers; stub only the converter.
+case "${1-}" in
+  *scip_ts_projects.py|*scip_merge_indexes.py) exec "$REAL_PYTHON" "$@" ;;
+esac
 while [[ $# -gt 0 ]]; do [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"; shift; done
 """
 
@@ -57,6 +61,7 @@ def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "calls"
+    calls.unlink(missing_ok=True)
     for name, body in (("scip-typescript", _FAKE_SCIP), ("python", _FAKE_PYTHON)):
         dest = bin_dir / name
         dest.write_text(body)
@@ -84,14 +89,33 @@ def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
     return calls.read_text() if calls.exists() else ""
 
 
+def _runs(log: str) -> list[list[str]]:
+    """Indexer invocations, each a list of argv (tabs, so a path may contain a space)."""
+    runs = []
+    for line in log.splitlines():
+        if line.startswith("run"):
+            runs.append(line.split("\t")[1:])
+    return runs
+
+
+def _targets(runs: list[list[str]]) -> list[str]:
+    out = []
+    for run in runs:
+        assert run[0] == "index"
+        output_at = run.index("--output")
+        # One process per member: a single target between `index` and `--output`.
+        assert output_at == 2, run
+        out.append(run[1])
+    return out
+
+
 def test_umbrella_root_is_indexed_as_member_projects(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, "--full", head)
-    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
-    assert args[1:4] == ["index", "packages/app", "packages/lib"]
-    assert "--pnpm-workspaces" not in args
-    assert "--infer-tsconfig" not in args
+    runs = _runs(log)
+    assert _targets(runs) == ["packages/app", "packages/lib"]
+    assert all("--pnpm-workspaces" not in run and "--infer-tsconfig" not in run for run in runs)
 
 
 def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
@@ -102,9 +126,7 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "touch app")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
-    assert "packages/app" in args
-    assert "packages/lib" not in args
+    assert _targets(_runs(log)) == ["packages/app"]
 
 
 def test_delta_with_shared_config_indexes_every_member(tmp_path: Path) -> None:
@@ -119,8 +141,7 @@ def test_delta_with_shared_config_indexes_every_member(tmp_path: Path) -> None:
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "app and package")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
-    assert args[1:4] == ["index", "packages/app", "packages/lib"]
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
 
 
 def test_inline_jsonc_umbrella_is_expanded(tmp_path: Path) -> None:
@@ -140,8 +161,7 @@ def test_inline_jsonc_umbrella_is_expanded(tmp_path: Path) -> None:
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "jsonc root")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, "--full", head)
-    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
-    assert args[1:4] == ["index", "packages/app", "packages/lib"]
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
 
 
 def test_explicit_tsconfig_file_is_passed_to_the_indexer(tmp_path: Path) -> None:
@@ -164,9 +184,7 @@ def test_explicit_tsconfig_file_is_passed_to_the_indexer(tmp_path: Path) -> None
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, "--full", head)
-    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
-    assert "packages/app/tsconfig.build.json" in args
-    assert "packages/app/tsconfig.scip.json" not in args
+    assert _targets(_runs(log)) == ["packages/app/tsconfig.build.json"]
     assert not (repo / "packages/app/tsconfig.scip.json").exists()
 
 
@@ -182,5 +200,67 @@ def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: 
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mixed")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    args = next(line for line in log.splitlines() if line.startswith("args ")).split()
-    assert args[1:4] == ["index", "packages/app", "packages/lib"]
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+
+
+def test_member_path_with_a_space_survives_full_and_delta_passes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "packages/my app"}, {"path": "packages/lib"}],
+            }
+        ),
+        "packages/my app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/my app/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    assert _targets(_runs(log)) == ["packages/my app", "packages/lib"]
+
+    base = head
+    (repo / "packages/my app/src/a.ts").write_text("export const a = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "touch spaced")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/my app"]
+
+
+def test_full_pass_starts_one_indexer_process_per_member(tmp_path: Path) -> None:
+    """A full pass must not hand every member to one scip-typescript process.
+
+    The pinned indexer shares its source-file cache across targets in one
+    process; isolating runs is what drops that heap between members.
+    """
+    repo = tmp_path / "repo"
+    references = []
+    files: dict[str, str] = {}
+    names = [f"packages/pkg{i:02d}" for i in range(24)]
+    for name in names:
+        references.append({"path": name})
+        files[f"{name}/tsconfig.json"] = json.dumps({"include": ["src"]})
+        files[f"{name}/src/index.ts"] = "export const n = 1;\n"
+    files["tsconfig.json"] = json.dumps({"files": [], "references": references})
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    runs = _runs(log)
+    assert len(runs) == 24
+    assert _targets(runs) == names

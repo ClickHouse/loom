@@ -268,9 +268,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         projects = select_projects_for_delta(list(args.projects), changed)
-    sys.stdout.write(" ".join(projects))
-    if projects:
-        sys.stdout.write("\n")
+    # One path per line so a member whose path contains a space is not split
+    # by the shell when it loads the list.
+    for project in projects:
+        sys.stdout.write(f"{project}\n")
     return 0
 
 
