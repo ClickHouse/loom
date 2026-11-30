@@ -1625,6 +1625,7 @@
             "namespace",
             "top_pct",
             "limit",
+            "max_usd",
             "suffix",
             "concurrency"
            ]
@@ -1705,7 +1706,22 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "max chunks (0 = all in pct)",
+           "help": "most chunks this run describes (0 = all in pct); a rerun skips described chunks",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--max-usd"
+           ],
+           "dest": "max_usd",
+           "action": "_StoreAction",
+           "default": 0.0,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:float",
+           "required": false,
+           "help": "stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a description model the price table lists",
            "metavar": null
           },
           {

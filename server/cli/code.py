@@ -248,7 +248,19 @@ def _add_describe_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
     p_desc = csub.add_parser("describe", help="LLM contextual one-liners for top-PageRank chunks.")
     _add_common(p_desc)
     p_desc.add_argument("--top-pct", type=float, default=20.0)
-    p_desc.add_argument("--limit", type=int, default=0, help="max chunks (0 = all in pct)")
+    p_desc.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="most chunks this run describes (0 = all in pct); a rerun skips described chunks",
+    )
+    p_desc.add_argument(
+        "--max-usd",
+        type=float,
+        default=0.0,
+        help="stop before a description that would take this run's provider spend past "
+        "this many dollars (0 = no cap); needs a description model the price table lists",
+    )
     p_desc.add_argument(
         "--suffix",
         default="",

@@ -11,6 +11,7 @@ import os
 import pathlib
 import sys
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
@@ -435,6 +436,73 @@ async def _answers_purge(args: argparse.Namespace) -> int:
     return 0
 
 
+@dataclass
+class _DescribeRun:
+    """One `loom code describe` run: its bounds, what it did and what it spent."""
+
+    limit: int  # most descriptions to start; 0 = no bound
+    max_usd: float  # most dollars to spend; 0 = no cap
+    embed_model: str
+    started: int = 0
+    finished: int = 0
+    described: int = 0
+    current: int = 0
+    pending: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    embed_tokens: int = 0
+    usd: float = 0.0
+    dearest: float = 0.0  # the most one definition has cost: what a call in flight reserves
+    unpriced: set[str] = field(default_factory=set)
+    stopped: str = ""  # the bound that refused a description
+
+    def admit(self) -> bool:
+        """Count one more description as started, or name the bound that refuses it. No
+        await separates the check from the count, so concurrent calls cannot pass a bound
+        together."""
+        if self.stopped:
+            return False
+        in_flight = self.started - self.finished
+        if self.limit and self.started >= self.limit:
+            self.stopped = f"--limit {self.limit}"
+        elif self.max_usd and self.unpriced:
+            self.stopped = f"--max-usd, no price for {', '.join(sorted(self.unpriced))}"
+        elif self.max_usd and self.usd + (in_flight + 1) * self.dearest > self.max_usd:
+            self.stopped = f"--max-usd {self.max_usd:g}"
+        else:
+            self.started += 1
+            return True
+        return False
+
+    def settle(self, spent: Any, described: bool) -> None:
+        """Count one finished description and the usage its provider calls reported."""
+        from server.observability.cost_accumulator import is_priced
+
+        self.finished += 1
+        self.described += described
+        self.tokens_in += spent.llm_input_tokens
+        self.tokens_out += spent.llm_output_tokens
+        self.embed_tokens += spent.embed_tokens
+        self.usd += spent.cost_usd
+        self.dearest = max(self.dearest, spent.cost_usd)
+        models = set(spent.by_model) | ({self.embed_model} if spent.embed_tokens else set())
+        self.unpriced |= {m for m in models if not is_priced(m)}
+
+    def summary(self) -> str:
+        cost = (
+            f"no price for {', '.join(sorted(self.unpriced))}"
+            if self.unpriced
+            else f"${self.usd:.4f}"
+        )
+        return (
+            f"describe complete: {self.described} described, {self.current} current, "
+            f"{self.pending - self.described} remaining"
+            + (f" (stopped at {self.stopped})" if self.stopped else "")
+            + f"; {self.tokens_in} input + {self.tokens_out} output tokens, "
+            f"{self.embed_tokens} embedding tokens, {cost}"
+        )
+
+
 async def _describe(args: argparse.Namespace) -> int:
     """Generate contextual one-liners for chunks in the top PageRank files
     and re-embed them (context_text changes with the description).
@@ -448,12 +516,20 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client
+    from server.observability import cost_accumulator
 
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
     embedder = get_embedder()
     llm = get_llm_client()
+    if args.max_usd and not cost_accumulator.is_priced(llm.model):
+        print(
+            f"--max-usd needs a price for the description model, and the price table "
+            f"has none for {llm.model!r}",
+            file=sys.stderr,
+        )
+        return 2
 
     ranked = await repo.top_summaries(org, ns, embedder.model_name, limit=100000)
     n_files = max(1, int(len(ranked) * args.top_pct / 100.0))
@@ -473,82 +549,101 @@ async def _describe(args: argparse.Namespace) -> int:
     )
 
     sem = asyncio.Semaphore(max(1, args.concurrency))
-    done = 0
-    stop = False
+    run = _DescribeRun(args.limit, args.max_usd, embedder.model_name)
+    first_settled = asyncio.Event()
+
+    async def _write(path: str, live: dict[str, Any], card: str) -> bool:
+        chunk = Chunk(
+            path=path,
+            scope=str(live.get("scope") or ""),
+            kind=str(live.get("kind")),
+            start_line=int(live.get("start_line") or 0),
+            end_line=int(live.get("end_line") or 0),
+            content=str(live.get("content") or ""),
+        )
+        desc = await _describe_chunk(llm, chunk, card=card)
+        if not desc:
+            return False
+        # the ingest's own head lines (signature, calls, callers) stay
+        ctx = (
+            with_description(
+                str(live.get("context_text") or ""), scope=chunk.scope, description=desc
+            )
+            if live.get("context_text")
+            else build_context_text(
+                path=path, scope=chunk.scope, description=desc, content=chunk.content
+            )
+        )
+        try:
+            vec = await embedder.embed(ctx)
+        except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
+            print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
+            return False
+        row = CodeRepo.moved_of(
+            "code_chunks",
+            live,
+            context_description=desc,
+            context_source="llm",
+            context_text=ctx,
+            embedding=vec,
+            embedding_dim=len(vec),
+        )
+        await repo.insert_rows("code_chunks", [row])
+        return True
 
     async def _one(path: str, live: dict[str, Any], card: str) -> None:
-        nonlocal done, stop
-        if stop:
-            return
         async with sem:
-            chunk = Chunk(
-                path=path,
-                scope=str(live.get("scope") or ""),
-                kind=str(live.get("kind")),
-                start_line=int(live.get("start_line") or 0),
-                end_line=int(live.get("end_line") or 0),
-                content=str(live.get("content") or ""),
-            )
-            desc = await _describe_chunk(llm, chunk, card=card)
-            if not desc:
+            if run.max_usd and run.started and not run.finished:
+                # the first description runs alone: its cost is what each later call reserves
+                await first_settled.wait()
+            if not run.admit():
                 return
-            # the ingest's own head lines (signature, calls, callers) stay
-            ctx = (
-                with_description(
-                    str(live.get("context_text") or ""), scope=chunk.scope, description=desc
-                )
-                if live.get("context_text")
-                else build_context_text(
-                    path=path, scope=chunk.scope, description=desc, content=chunk.content
-                )
-            )
-            try:
-                vec = await embedder.embed(ctx)
-            except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
-                print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
-                return
-            row = CodeRepo.moved_of(
-                "code_chunks",
-                live,
-                context_description=desc,
-                context_source="llm",
-                context_text=ctx,
-                embedding=vec,
-                embedding_dim=len(vec),
-            )
-            await repo.insert_rows("code_chunks", [row])
-            done += 1
-            if done % 200 == 0:
-                print(f"  {done} chunks described", flush=True)
-            if args.limit and done >= args.limit:
-                stop = True
+            described = False
+            # the provider clients report this definition's usage here
+            with cost_accumulator.isolated_op() as spent:
+                try:
+                    described = await _write(path, live, card)
+                finally:
+                    run.settle(spent, described)
+                    first_settled.set()
+            if described and run.described % 200 == 0:
+                print(f"  {run.described} chunks described", flush=True)
 
     # files are read and described several at a time: one file's reads are a
     # round trip each, so a serial walk of a large repository is read-bound
     files = asyncio.Semaphore(max(1, args.concurrency))
 
     async def _file(path: str) -> None:
-        if stop:
-            return
         async with files:
             rows = await repo.live_chunks_for_path(org, ns, path, embedder.model_name)
-            pending = [
+            wanted = [
                 r
                 for r in rows
-                if str(r.get("context_source")) != "llm"
-                and str(r.get("kind")) in ("function", "class_skeleton")
+                if str(r.get("kind")) in ("function", "class_skeleton")
                 # an embed-excluded path's chunk stays without a vector
                 and not unembedded_by_design(r.get("embed_last_error"))
             ]
-            if not pending:
+            pending = [r for r in wanted if str(r.get("context_source")) != "llm"]
+            run.current += len(wanted) - len(pending)
+            run.pending += len(pending)
+            # a stopped run still reads every file: the summary counts what is left
+            if not pending or run.stopped:
                 return
             card = await _card_for(repo, org, ns, embedder.model_name, path, True)
         await asyncio.gather(*(_one(path, r, card) for r in pending))
 
     await asyncio.gather(*(_file(p) for p in target_paths))
-    print(f"describe complete: {done} chunks")
-    await _compact_after_bulk(done, embedder.model_name)
-    _note(described=done, files=len(target_paths))
+    print(run.summary())
+    await _compact_after_bulk(run.described, embedder.model_name)
+    _note(
+        described=run.described,
+        current=run.current,
+        remaining=run.pending - run.described,
+        files=len(target_paths),
+        input_tokens=run.tokens_in,
+        output_tokens=run.tokens_out,
+        cost_usd=run.usd,
+    )
     return 0
 
 

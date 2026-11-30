@@ -322,7 +322,18 @@ Then:
   searches then read `medium` or `high`, and the coding-agent plugins send no search
   pointers for them.
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks.
+  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  stops before a call that would take the run's spend past D dollars: it counts each
+  call in flight, and the next one, at the cost of the dearest description so far, and
+  runs the first description alone to learn that cost. Only a description that costs
+  more than every earlier one can take the run past D, by that difference. It refuses a
+  description model the server's price table does not list. The last line counts the
+  chunks described, already described and remaining in the selected files, the tokens
+  the provider calls reported and their price from the price table (tokens only for a
+  model the table does not list):
+  `describe complete: 40 described, 310 current, 1150 remaining (stopped at --limit 40); 52114 input + 1876 output tokens, 9120 embedding tokens, $0.0127`.
+  A run that was bounded or interrupted is resumed by running the command again, which
+  skips the chunks already described.
 - `loom code stats` prints the watermarks (`git_head`, `scip_commit`, …) and live row
   counts; `POST /v1/code.index_status` answers the same from the API.
 
