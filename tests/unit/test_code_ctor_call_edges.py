@@ -711,6 +711,33 @@ async def test_a_skipped_file_withdraws_the_claim_a_clean_full_run_made(intel) -
     assert out.causes == [ep.CAUSE_CTOR]
 
 
+async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    # one process, no cache clear: a clean full run set the bit and the first answer is
+    # exact; a later delta marks src/new.cpp stale, then a converting delta clears it
+    repo = _ReadRepo(state={"scip_ctor_calls": "1"}, scip_paths={"src/A.cpp"})
+
+    async def callers() -> Any:
+        with (
+            patch.object(intel, "CodeRepo", return_value=repo),
+            patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
+        ):
+            return await intel.handle_code_callers(
+                CodeCallersInput(
+                    org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
+                )
+            )
+
+    assert (await callers()).epistemic == "exact"
+    repo.stale_marks = {"src/new.cpp"}
+    out = await callers()
+    assert out.epistemic == "lower_bound" and out.causes == [ep.CAUSE_CTOR]
+    repo.stale_marks = set()
+    assert (await callers()).epistemic == "exact"
+    assert repo.state_reads == 1  # all three answers went through the one cached probe
+
+
 async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel) -> None:
     from server.code.api.models_symbol import CodeCallersInput
     from server.code.domain.extract.extractor_stamp import stage_stamps

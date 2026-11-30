@@ -148,12 +148,28 @@ _CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool]] = TtlCache(3600.0)
 
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
-    One code_index_state read, cached 1 h per namespace like the `overrides` probe. The
-    compiler tier says so when a full index converted with its source was applied
+    The compiler tier says so when a full index converted with its source was applied
     (`scip_ctor_calls`) and no compiler-tier file is marked stale, since a file whose
-    document a run skipped may hold the only factory call and has no edge to show it;
-    the parser tier when the namespace's edge stage has converged on
-    the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
+    document a run skipped may hold the only factory call and has no edge to show it.
+    The marks are read on every call the bit is set, outside the cache: a delta may mark
+    a file at any time, and a cached yes would outlive the mark. A failed marks read
+    says no, for that call only."""
+    scip_bit, ts_ok = await _ctor_state(repo, org, ns)
+    if not scip_bit:
+        return False, ts_ok
+    try:
+        marked = await repo.scip_stale_marks(org, ns, "clang")
+    except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
+        logger.debug("scip stale-marks read skipped: %s", e)
+        return False, ts_ok
+    return not marked, ts_ok
+
+
+async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
+    """(`scip_ctor_calls` set, parser tier carries constructor calls): one
+    code_index_state read, cached 1 h per namespace like the `overrides` probe. The
+    parser tier carries them when the namespace's edge stage has converged on the
+    running extractor stamp (or was indexed by it). Fail closed to (False, False): an
     error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S."""
     hit = _CTOR_CACHE.get((org, ns))
     if hit is not None:
@@ -164,9 +180,7 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
         from server.code.domain.extract.extractor_stamp import stage_stamps
 
         state = await repo.all_state(org, ns)
-        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1" and not (
-            await repo.scip_stale_marks(org, ns, "clang")
-        )
+        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
         edge_stamp = state_value(state, "extractor_stamp_edge")
         ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
         cov = (scip_ok, ts_ok)
