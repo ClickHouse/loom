@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 18
     env:
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+      RUSTUP_TOOLCHAIN: 1.99.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +33,8 @@ jobs:
           path: release-baseline
           persist-credentials: false
           sparse-checkout: sdk/rust
+      - name: Install the supported Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Install cargo-semver-checks
         working-directory: ${{ runner.temp }}
         run: |
