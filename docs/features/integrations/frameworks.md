@@ -1261,7 +1261,15 @@ the ranked-search cap and an optional `SessionCapture`.
 ## Strands Agents
 
 `LoomMemoryStore` implements the `MemoryStore` protocol (`add` / `search`) that the
-Strands Memory Manager folds into the model input before each call.
+Strands Memory Manager uses to recall memories before each model call. The adapters
+can import without Strands, but these examples use its Memory Manager. Pass your
+configured Strands `model` to the agent.
+
+For Python, install both SDKs:
+
+```sh
+pip install 'clickhouse-loom==1.3.0' 'strands-agents==1.68.0'
+```
 
 ```python
 from loom import Agent
@@ -1271,19 +1279,31 @@ from strands.memory import MemoryManager
 
 async with Agent(org="acme", namespace="support", agent="assistant") as loom_agent:
     store = LoomMemoryStore(loom_agent, tags=["customer"])
-    agent = StrandsAgent(memory_manager=MemoryManager(stores=[store], add_tool_config=True))
-    agent("Which seat should I pick for my December trip?")
+    agent = StrandsAgent(
+        model=model,
+        memory_manager=MemoryManager(stores=[store], add_tool_config=True),
+    )
+    await agent.invoke_async("Which seat should I pick for my trip?")
 ```
 
-The TypeScript version behaves the same and does not depend on the Strands SDK:
+For TypeScript, use Node.js 22 or later and install both SDKs:
+
+```sh
+npm install @clickhouse/loom@1.3.0 @strands-agents/sdk@1.27.0
+```
 
 ```ts
 import { Datapack } from "@clickhouse/loom";
 import { LoomMemoryStore } from "@clickhouse/loom/integrations/strands";
+import { Agent as StrandsAgent, MemoryManager } from "@strands-agents/sdk";
 
-const agent = new Datapack("acme", "support", { baseUrl, apiKey }).agent("assistant");
-const store = new LoomMemoryStore(agent, { tags: ["customer"] });
-// new MemoryManager({ stores: [store] })
+const loomAgent = new Datapack("acme", "support", { baseUrl, apiKey }).agent("assistant");
+const store = new LoomMemoryStore(loomAgent, { tags: ["customer"] });
+const agent = new StrandsAgent({
+  model,
+  memoryManager: new MemoryManager({ stores: [store], addToolConfig: true }),
+});
+await agent.invoke("Which seat should I pick for my trip?");
 ```
 
 - **`add`** writes `memory.set` under a content-addressed key,
