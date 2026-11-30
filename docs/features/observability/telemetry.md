@@ -115,9 +115,9 @@ without a reported contact domain. The one-year view uses the 90-day directory.
 The directory counts requests and active installations from all disclosed
 activity. Snapshots and completed daily reports provide active users and serving
 processes for the latest measured UTC day. The Loom, ClickHouse, and Postgres
-columns use each domain's latest active UTC day. The database columns list the
-distinct hosting and version pairs reported that day. Older reports can supply
-a ClickHouse version alone.
+columns use each domain's latest active UTC day. The database columns show each
+active installation's latest hosting and version pair for that day, with
+duplicates removed. Older reports can supply a ClickHouse version alone.
 Only standard namespaces with a contact domain in the same report contribute to
 those counts.
 `loom_adoption_windows` contains one report per

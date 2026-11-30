@@ -136,8 +136,8 @@ requires attributed successful requests in a report or eligible snapshot. The fi
 activity date can precede the selected window.
 The public response contains counts and version labels. Account identifiers and
 serving process names stay on the installation.
-The domain directory also publishes distinct ClickHouse and Postgres hosting and
-version pairs reported on the latest active day. Deploy the site with support
+The domain directory publishes each installation's latest ClickHouse and Postgres
+hosting and version pairs on the domain's latest active day. Deploy the site with support
 for missing daily measurements before applying the warehouse SQL. The saved
 Query API query reads the added view columns through its existing projection.
 Upgrade reporting workers once the collector and warehouse accept the new fields.
