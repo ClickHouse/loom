@@ -54,7 +54,6 @@ router = APIRouter()
 
 _EMAIL_ATOM = r"(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]|[^\x00-\x7f])+"
 _SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
-_SIGNUP_EMAIL_DOMAIN = re.compile(r".+\.(?:[a-z]{2,63}|xn--[a-z0-9-]+)")
 
 
 async def provision_account(
@@ -223,8 +222,11 @@ def _valid_signup_email(email: str) -> bool:
         ascii_domain = idna.encode(domain, uts46=True).decode("ascii")
     except idna.IDNAError:
         return False
-    return local_bytes + 1 + len(ascii_domain) <= 254 and bool(
-        _SIGNUP_EMAIL_DOMAIN.fullmatch(ascii_domain)
+    _, dot, suffix = ascii_domain.rpartition(".")
+    return (
+        bool(dot)
+        and local_bytes + 1 + len(ascii_domain) <= 254
+        and (suffix.startswith("xn--") or (len(suffix) >= 2 and suffix.isalpha()))
     )
 
 
