@@ -411,6 +411,7 @@ SELECT
     uniqExact(daily.installation_id) AS reporting,
     uniqExactIf(daily.installation_id, daily.successful_requests > 0) AS active,
     sum(daily.successful_requests) AS operations,
+    sum(ifNull(attributed.operations, 0)) AS attributed_operations,
     sum(daily.requests) AS requests,
     sum(daily.server_errors) AS server_errors,
     quantileExactOrNullIf(0.5)(daily.total_namespaces, daily.successful_requests > 0) AS median_total_namespaces,
@@ -431,6 +432,12 @@ SELECT
     sum(daily.output_tokens) AS output_tokens,
     sum(daily.embedding_tokens) AS embedding_tokens
 FROM loom_product_analytics.loom_external_adoption_daily AS daily
+LEFT JOIN (
+    SELECT day, installation_id, sum(disclosed_requests) AS operations
+    FROM loom_product_analytics.loom_adoption_domain_daily
+    WHERE day BETWEEN today_utc - 730 AND today_utc AND disclosed_requests > 0
+    GROUP BY day, installation_id
+) AS attributed USING (day, installation_id)
 ARRAY JOIN [30, 90, 365] AS range_days
 WHERE daily.day >= today_utc - 2 * range_days AND daily.day <= today_utc
 GROUP BY range_days, comparison;

@@ -121,6 +121,10 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
     assert totals["current"]["memory_requests"] == 18
     assert totals["current"]["last_reported"] == "2026-11-27"
     assert totals["current_complete"]["memory_requests"] == 13
+    assert totals["current_complete"]["operations"] == 13
+    assert totals["current_complete"]["attributed_operations"] == 12
+    assert totals["current"]["attributed_operations"] == 17
+    assert totals["previous_complete"]["attributed_operations"] == 12
     assert totals["current_complete"]["last_reported"] == "2026-11-26"
     assert totals["current"]["days_reported"] == totals["current_complete"]["days_reported"] == 4
     assert totals["previous_complete"]["memory_requests"] == 12

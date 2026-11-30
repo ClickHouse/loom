@@ -223,6 +223,19 @@ export function selfHostedOverview(activity, summary, start, today) {
   };
 }
 
+export function completedRequestAttribution(totals, days) {
+  const row = totals?.find(({ range_days, comparison }) => range_days === days && comparison === "current_complete");
+  const { operations, attributed_operations: attributed } = row ?? {};
+  if (
+    !Number.isSafeInteger(operations) ||
+    !Number.isSafeInteger(attributed) ||
+    attributed < 0 ||
+    attributed > operations
+  )
+    return null;
+  return { attributed, unattributed: operations - attributed };
+}
+
 export function adoptionGrowthForRange(rows, filters, today) {
   const start = daysBefore(today, filters.days);
   return (rows ?? [])

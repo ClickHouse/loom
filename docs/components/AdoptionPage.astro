@@ -11,6 +11,7 @@ import type { readAdoptionPage } from "../lib/adoption-request.mjs";
 import {
   adoptionGrowthForRange,
   adoptionPaths,
+  completedRequestAttribution,
   daysBefore,
   periodOffset,
   selfHostedOverview,
@@ -62,6 +63,7 @@ const summary = selfHosted.totals?.find(
   ({ range_days, comparison }) => range_days === days && comparison === "current",
 );
 const overview = selfHostedOverview(selfHosted.activity, summary, cutoff, today);
+const requestAttribution = completedRequestAttribution(selfHosted.totals, days);
 const activeDomains = {
   id: "adoption-active-domains",
   label: "Active domains",
@@ -221,6 +223,7 @@ const directory = {
           {[activeDomains, ...overview.stats].map((stat) => <AdoptionOverviewStat {...stat} value={showCount(stat.value)} />)}
         </div>
         <div class="coverage">
+          {requestAttribution && <Text size="sm" color="muted">Completed UTC days · {showCount(requestAttribution.attributed)} requests attributed to contact domains · {showCount(requestAttribution.unattributed)} requests without published domain attribution</Text>}
           {overview.coverage && <Text size="sm" color="muted">{overview.coverage}</Text>}
           {summary?.last_reported === today && <Text size="sm" color="muted">Totals include completed reporting windows today.</Text>}
           {observation && <Text size="sm" color="muted">Earliest retained report {showDay(observation.day)} UTC · Loom {observation.loom_version} · ClickHouse {observation.clickhouse_version}</Text>}
