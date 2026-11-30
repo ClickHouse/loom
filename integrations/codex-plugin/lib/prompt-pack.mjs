@@ -311,21 +311,20 @@ const DEFINITION_SOURCE_RE =
 // benchmarks with them.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// What tests read, wherever it is kept: counted as a test is.
-const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures|testdata)\//;
 // Files a fix is not made in, whatever the query asks for: a document (the
 // index's document suffixes, a change log, a text file of a documentation
 // directory), a numbered migration file, and at the top of a repository its
 // `extern` and `release` directories and its packaging scripts. A framework's
 // migration code (`migrations/state.py`) is source: only a file named by its
-// number is a migration. Generated and vendored files need no rule here: the
-// indexer's denylist keeps them out of the index.
+// number is a migration. Generated and vendored files need no rule here (the
+// indexer's denylist keeps them out of the index), and a fixture kept with
+// the tests is a test.
 const NOT_SOURCE_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
   /(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|README)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/.*\.txt$/i,
   /(?:^|\/)(?:migrations|migrate)\/\d[^/]*$/,
-  /^(?:extern|release)\/|(?:^|\/)(?:setup|fabfile|noxfile)\.py$/,
+  /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/,
 ];
 
 // The index ranks tests first for a query that holds one of these words. The
@@ -394,29 +393,31 @@ function namesDefinition(text, unit) {
   return name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
 }
 
-/** Whether `text` names the file at `path`: by the path, or by its base name
- *  where no directory stands before it (`./` is none). A path of another
- *  directory that ends in the same base name names another file, so a file at
- *  the top of the repository is named by its bare name alone. */
+/** Whether `text` names the file at `path`, as the path spells it: by the
+ *  path, or by a base name with an extension where no directory stands before
+ *  it (`./` is none). A path of another directory that ends in the same base
+ *  name names another file, so a file at the top of the repository is named
+ *  by its bare name alone; a base name with no extension (`CHANGES`) is a
+ *  word of too many prompts. */
 function namesFile(text, path) {
   const names = (name, before) =>
     new RegExp(`(?<![${before}])(?:\\./)?${escapeRe(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
   const base = path.split("/").pop();
-  return (path.includes("/") && names(path, "A-Za-z0-9_.-")) || (base !== "" && names(base, "A-Za-z0-9_./-"));
+  return (path.includes("/") && names(path, "A-Za-z0-9_.-")) || (base.includes(".") && names(base, "A-Za-z0-9_./-"));
 }
 
 /** Whether a unit of a search answer is a place to edit. A file a fix is not
  *  made in (`NOT_SOURCE_RES`) is one only when `text` names the file, and a
- *  test or a fixture when it does or when the query asks for tests. In source
- *  the hook holds to definitions a place is a definition, whatever names the
- *  file: not a file's preamble and, unless the query asks for tests, not its
+ *  test when it does or when the query asks for tests. In source the hook
+ *  holds to definitions a place is a definition, whatever names the file: not
+ *  a file's preamble and, unless the query asks for tests, not its
  *  module-level code. */
 function isPlace(unit, tests, text) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
   if (!named && NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
-  if (TEST_PATH_RE.test(path) || FIXTURE_PATH_RE.test(path)) {
+  if (TEST_PATH_RE.test(path)) {
     if (tests) return true;
     if (!named) return false;
   }
@@ -515,27 +516,18 @@ export function renderPack(res, { cap = 3, header } = {}) {
 }
 
 /**
- * The file a prompt's test line is about, or "": the path of the first
- * pointer sent (`places`) whose definition the prompt names, when that
+ * The file a prompt's test line is about, or "": the path of the first of
+ * the pointers sent (`places`) whose definition the prompt names, when that
  * path is Python source outside the tests. A pointer with no definition, or
  * one the prompt does not name, is a candidate the index ranked and says
  * nothing about which file the prompt is about; the first named one decides,
  * so a later pointer is not tried.
  */
-export function checkPointer(res, prompt, { cap = 3 } = {}) {
+export function checkPointer(pointers, prompt) {
   const text = String(prompt || "");
-  const seen = new Set();
-  for (const u of res?.results || []) {
-    const ptr = pointerOf(u);
-    if (!u.path || seen.has(ptr)) continue;
-    seen.add(ptr);
-    if (namesDefinition(text, u)) {
-      const path = String(u.path);
-      return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
-    }
-    if (seen.size >= cap) break;
-  }
-  return "";
+  const named = (pointers || []).find((unit) => namesDefinition(text, unit));
+  const path = String(named?.path || "");
+  return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
 }
 
 export function packPayload(text) {

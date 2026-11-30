@@ -105,8 +105,11 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
       // Named, the file is a place as source is: in a language held to definitions, by its definitions.
       const named = unit(kind, path);
       const place = INTENT.definition_kinds.includes(kind) || !HELD.some((suffix) => path.endsWith(suffix));
-      for (const name of [path, path.split("/").pop()])
-        assert.deepEqual(sent([named], `the s3 retry in ${name} is wrong`), place ? [named] : [], `${kind} ${path}`);
+      // A name is a path, or a base name with an extension: a bare word such as CHANGES names no file.
+      for (const name of [path, path.split("/").pop()]) {
+        const kept = place && (name.includes("/") || name.includes(".")) ? [named] : [];
+        assert.deepEqual(sent([named], `the s3 retry in ${name} is wrong`), kept, `${kind} ${name}`);
+      }
     }
   // A name that only looks like one of them is source: a framework's migration code, a module named for news.
   for (const path of INTENT.source_paths) assert.equal(speaks([unit("function", path)]), true, path);
@@ -155,7 +158,8 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   assert.equal(speaks([packaging], "setup.py drops the s3 extra"), true);
   assert.equal(speaks([packaging], "the build in ./setup.py drops the s3 extra"), true);
   // A longer path names its own file, not the file a part of it spells.
-  assert.equal(speaks([unit("other", "CHANGES")], "the list in CHANGES/1.2.rst is stale"), false);
+  assert.equal(speaks([unit("other", "docs/CHANGES")], "the list in docs/CHANGES/1.2.rst is stale"), false);
+  assert.equal(speaks([unit("other", "CHANGES")], "BREAKING CHANGES in the retry default are not applied"), false);
   // A named file lifts the rule on its path, not the rule on definitions, and a named test needs no request for tests.
   assert.equal(speaks([unit("file_header", "src/io/retry.py")], "fix the retry in src/io/retry.py"), false);
   assert.equal(speaks([unit("function", "specs/retry_cases.py")], "the s3 upload fails"), false);
@@ -298,8 +302,6 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     "src/RetryTest.java",
     "src/gtest_retry.cpp",
     "src/retry-test.cpp",
-    "pkg/fixtures/retry.py",
-    "pkg/testdata/retry.go",
   ];
   for (const path of tests) {
     assert.equal(speaks([unit("function", path)]), false, path);
@@ -375,7 +377,7 @@ test("renderPack caps and deduplicates one answer without hiding later evidence"
 test("the test line is about the file of the first pointer whose definition the prompt names", () => {
   const unit = (path, symbol, start_line = 10) => ({ path, start_line, end_line: start_line + 9, symbol });
   const solver = unit("pkg/solvers/solver.py", "pkg.solvers.solver::solve_all");
-  const file = (results, prompt, options) => checkPointer({ results }, prompt, options);
+  const file = (results, prompt) => checkPointer(results, prompt);
   assert.equal(file([solver], "solve_all(x, permute=True) drops a solution"), "pkg/solvers/solver.py");
   // A method is named by its own name, and a dotted name by its last part.
   assert.equal(
@@ -401,12 +403,9 @@ test("the test line is about the file of the first pointer whose definition the 
   assert.equal(file([unnamed, solver], "solve_all drops a solution"), "pkg/solvers/solver.py");
   const other = unit("src/fields/Fields.cpp", "DB::CharField");
   assert.equal(file([other, solver], "CharField and solve_all"), "");
-  // Only the pointers that were sent are read: the cap, with a repeated pointer counted once.
-  assert.equal(file([unnamed, unnamed, solver], "solve_all drops a solution", { cap: 2 }), "pkg/solvers/solver.py");
-  assert.equal(file([unnamed, unit("pkg/b.py", "pkg.b::Other"), solver], "solve_all", { cap: 2 }), "");
   // A name with characters a pattern reads is matched as text.
   assert.equal(file([unit("pkg/ops.py", "pkg.ops::a+b$")], "why does a+b$ fail"), "pkg/ops.py");
-  for (const none of [null, {}, { results: [] }]) assert.equal(checkPointer(none, "solve_all"), "");
+  for (const none of [null, undefined, []]) assert.equal(checkPointer(none, "solve_all"), "");
 });
 
 test("shared qualification skips self-contained tasks while keeping memory and mixed questions", () => {

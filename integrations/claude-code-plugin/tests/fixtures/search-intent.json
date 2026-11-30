@@ -168,17 +168,17 @@
     "docs/howto/writing-migrations.txt",
     "doc/whatsnew/v0.12.0.rst",
     "notes/design.markdown",
-    "django/contrib/admin/migrations/0001_initial.py",
+    "pkg/contrib/admin/migrations/0001_initial.py",
     "db/migrate/20240101120000_add_uploads.rb",
     "schemas/migrations/042_uploads.sql",
     "release/fabfile.py",
     "setup.py",
     "noxfile.py",
-    "extern/agg24-svn/include/agg_dda_line.h"
+    "extern/raster/include/line_interpolator.h"
   ],
   "source_paths": [
-    "django/db/migrations/operations/models.py",
-    "django/db/migrations/state.py",
+    "pkg/db/migrations/operations/models.py",
+    "pkg/db/migrations/state.py",
     "src/migrations.py",
     "src/news_feed.py",
     "src/history.py",
@@ -188,13 +188,15 @@
     "src/builder/build.py",
     "src/autodoc/directive.py",
     "pkg/setup_tools.py",
-    "src/vendors/stripe.py",
+    "src/vendors/billing.py",
     "scripts/release/prepare.py",
     "pkg/release/release.py",
     "docs/_ext/retry_directive.py",
     "tools/build/rules.py",
     "pkg/extern/client.py",
-    "src/generated_names.py"
+    "src/generated_names.py",
+    "app/setup.py",
+    "src/lib/fixtures/loader.py"
   ],
   "other_paths": [
     ".cursor/rules/style.mdc",

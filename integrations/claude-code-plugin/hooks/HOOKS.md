@@ -617,12 +617,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   prompt names the file: a document (`.md`, `.mdx`, `.markdown`, `.rst`,
   `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or
   `documentation` directory), a migration file named by its number under
-  `migrations` or `migrate`, the `extern` and `release` directories at the top
-  of the repository, and `setup.py`, `fabfile.py` and `noxfile.py`. Generated
+  `migrations` or `migrate`, and at the top of the repository the `extern` and `release` directories and `setup.py`, `fabfile.py` and `noxfile.py`. Generated
   and vendored files are kept out of the index by its denylist. A file is
-  named by its path, or by its base name where no directory stands before it,
-  so a file at the top of the repository is named by its bare name or
-  `./name`. Naming a file
+  named by its path, or by a base name with an extension where no directory stands before it, spelled as the path spells it, so a file at the top of the repository is named by its bare name or `./name`, and `CHANGES` as a word names no file. Naming a file
   lifts the rule on its path, not the rule on definitions. A test counts when
   the request asks for tests or the prompt names the test's file. For a request that
   asks for tests module-level code, and a unit of a source file the index
@@ -632,8 +629,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   ranking does: from every search term (a word or a part of an identifier) of
   a request of at most 48 terms, and from the first 16 of a longer one, so an
   issue that names a test where the fault showed does not ask for tests. A
-  test is a file under a `test`, `tests`, `__tests__`, `spec`, `specs`,
-  `fixtures` or `testdata` directory or with a test-style name, so source a
+  test is a file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a
   framework keeps in a directory named `test` and design documents in a
   directory named `specs` count only for such a request or by name.
   **One pointer per place.** No pointer's range lies inside another's. A

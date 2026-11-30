@@ -11,7 +11,7 @@
 // answer only its places to edit are sent (`places` in lib/prompt-pack.mjs): a
 // definition in source, one pointer per place. A document, a numbered
 // migration, a top-level `extern` or `release` directory and a packaging
-// script are sent only when the prompt names the file, a test or a fixture when it does or when
+// script are sent only when the prompt names the file, a test when it does or when
 // the prompt asks for tests, and source outside a definition (leading
 // comments and imports, module-level code) is not sent. A class and its own
 // methods send one pointer, a range over 200 lines gives way to a definition
@@ -148,7 +148,7 @@ function renderLookup(lookup, body, response, repo) {
  *  prompt's bound. The test gate's library is loaded only for a prompt that has
  *  such a file, and the test is noted so the gate does not name it again. */
 async function testLine(pointers, body, prompt, root, payload, started) {
-  const rel = checkPointer({ results: pointers }, prompt, { cap: pointers.length });
+  const rel = checkPointer(pointers, prompt);
   const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
