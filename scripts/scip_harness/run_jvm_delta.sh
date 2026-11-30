@@ -143,6 +143,23 @@ if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
 fi
 
+# A window with no JVM change at all: every module would skip, and without a
+# batch the watermark never reaches head — each pass would rebuild the root
+# build and walk the modules again. The pass uploads one empty delta (the
+# python tier's mechanism); the worker advances the watermark itself.
+if [[ -n "$BASE" ]]; then
+  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml')
+  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+    echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
+    if [[ -n "${DELTA_OUT_DIR:-}" ]]; then exit 0; fi
+    : >"$WORK/index.scip"
+    convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
+      --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
+      --source-root "$CHECKOUT" --producer scip-jvm
+    exit 0
+  fi
+fi
+
 if [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
@@ -214,7 +231,10 @@ run_module() {
       echo "skip $dir: scip-java failed: $(tail -1 "$work/scip-java.log")" >&2
     fi
     # The module's maven coordinate: what its Scala symbols carry (the
-    # scip-java ones carry their own, from its run).
+    # scip-java ones carry their own, from its run). Plain concatenation —
+    # a backslash-escaped quote inside an f-string is a syntax error on
+    # every Python the harness may run under, and the shell's single-quoted
+    # string cannot carry a single quote.
     local coord pkg ver
     coord=$("$PYTHON" -c '
 import sys, xml.etree.ElementTree as ET
@@ -224,7 +244,7 @@ try:
     g = root.findtext(f"{ns}groupId") or root.findtext(f"{ns}parent/{ns}groupId") or ""
     a = root.findtext(f"{ns}artifactId") or ""
     v = root.findtext(f"{ns}version") or root.findtext(f"{ns}parent/{ns}version") or "0.0.0"
-    print(f"{g or \"jvm\"}:{a or \"index\"}", v)
+    print((g or "jvm") + ":" + (a or "index"), v)
 except Exception:
     print("jvm:index", "0.0.0")
 ' "$CHECKOUT/$dir/pom.xml" 2>/dev/null || true)

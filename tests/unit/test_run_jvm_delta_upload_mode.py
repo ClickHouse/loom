@@ -68,8 +68,10 @@ def _commit(work: Path, text: str, name: str) -> str:
     return _git(work, "rev-parse", "HEAD")
 
 
-def _repos(tmp_path: Path, name: str, text: str) -> dict[str, object]:
-    """A bare clone at c1 and a checkout cloned from it, plus the stub bins."""
+def _repos(tmp_path: Path, name: str, text: str, second_file: str = "") -> dict[str, object]:
+    """A bare clone at c1 and a checkout cloned from it, plus the stub bins.
+    `second_file`: the file the second commit touches instead of `name` (a
+    docs-only window exercises the watermark's advance path)."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -78,7 +80,7 @@ def _repos(tmp_path: Path, name: str, text: str) -> dict[str, object]:
     subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
     checkout = tmp_path / "checkout"
     subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
-    c2 = _commit(work, text.upper(), name)
+    c2 = _commit(work, text.upper(), second_file or name)
     _git(work, "push", "-q", str(bare), "main")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -331,3 +333,73 @@ def test_an_unreadable_registry_stops_the_identity_read(monkeypatch) -> None:
 
     with pytest.raises(SystemExit, match=r"^run_jvm_delta: .*could not be read; retry$"):
         exec(_ident_snippet(), {})
+
+
+def _coord_snippet() -> str:
+    """The coordinate reader the script runs per module, as written in it."""
+    text = _SCRIPT.read_text()
+    start = text.index("-c '") + len("-c '")
+    return text[start : text.index("\n' ", start)]
+
+
+@pytest.mark.parametrize(
+    ("pom", "want"),
+    [
+        ("tests/fixtures/scip_jvm/reactor/java-mod/pom.xml", "com.example:java-mod 0.1.0"),
+        ("tests/fixtures/scip_jvm/reactor/pom.xml", "com.example:reactor 0.1.0"),
+    ],
+)
+def test_the_coordinate_reader_reads_a_module_pom(monkeypatch, capsys, pom: str, want: str) -> None:
+    """The snippet is real Python the script runs per module — a fake `python`
+    in the other tests never executes it, so this one does."""
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["reader", str(Path(__file__).resolve().parents[2] / pom)])
+    exec(_coord_snippet(), {})
+    assert capsys.readouterr().out.strip() == want
+
+
+def test_the_coordinate_reader_falls_back_on_an_unreadable_pom(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    import sys
+
+    broken = tmp_path / "pom.xml"
+    broken.write_text("<project")
+    monkeypatch.setattr(sys, "argv", ["reader", str(broken)])
+    exec(_coord_snippet(), {})
+    assert capsys.readouterr().out.strip() == "jvm:index 0.0.0"
+
+
+@pytest.fixture
+def docs_repos(tmp_path: Path) -> dict[str, object]:
+    return _repos(tmp_path, "a.java", "class A {}\n", second_file="readme.txt")
+
+
+def test_a_window_without_jvm_changes_advances_the_watermark_with_an_empty_delta(
+    docs_repos,
+) -> None:
+    """Every module would skip (nothing JVM changed), and without a batch the
+    watermark never reaches head — each pass would rebuild the root build and
+    walk the modules again. The pass uploads one empty delta, the mechanism
+    the python tier uses."""
+    r = docs_repos
+    out, calls = _run(r, wm=str(r["c1"]), head=str(r["c2"]), bare=str(r["bare"]))
+    assert "no jvm changes" in out
+    assert "scip-java" not in calls  # nothing was indexed
+    assert "--changed-files" in calls  # the empty delta carried the window
+    assert "changed " not in calls
+
+
+def test_a_window_without_jvm_changes_writes_no_delta_in_worker_mode(docs_repos) -> None:
+    r = docs_repos
+    # the worker's mode: the caller has already brought the checkout to head
+    checkout = Path(str(r["checkout"]))
+    _git(checkout, "fetch", "-q", "origin")
+    _git(checkout, "checkout", "-q", "--force", str(r["c2"]))
+    out_dir = Path(str(r["calls"])).parent / "deltas"
+    done = _script(r, str(r["checkout"]), str(r["c1"]), str(r["c2"]), DELTA_OUT_DIR=str(out_dir))
+    done.check_returncode()
+    assert not any(out_dir.glob("*.json"))  # the worker advances the watermark itself
+    calls = Path(str(r["calls"]))
+    assert not calls.exists() or calls.read_text() == ""

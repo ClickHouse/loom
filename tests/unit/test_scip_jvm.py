@@ -30,7 +30,9 @@ _SCALA = "scip maven com.example:mini 0.1.0 "  # the SemanticDB converter's sche
 _DEFS = {
     _JAVA + "example/App#": ("src.main.java.example.App::App", "class"),
     _JAVA + "example/App#main().": ("src.main.java.example.App::App.main", "function"),
-    _JAVA + "example/App#`<init>`().": ("src.main.java.example.App::App.`<init>`", "function"),
+    # a constructor is named for its class — the fast tier's Java lane names
+    # constructor_declaration by the class, and the tiers fold by qualified name
+    _JAVA + "example/App#`<init>`().": ("src.main.java.example.App::App.App", "function"),
     _JAVA + "example/Greeter#greet().": (
         "src.main.java.example.Greeter::Greeter.greet",
         "function",
@@ -65,7 +67,7 @@ def jvm_map():
         (
             _JAVA + "example/App#`<init>`().",
             (
-                "src.main.java.example.App::App.`<init>`",
+                "src.main.java.example.App::App.App",
                 "function",
                 _JAVA + "example/App#`<init>`().",
             ),

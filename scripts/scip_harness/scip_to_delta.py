@@ -484,15 +484,22 @@ def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
         return None
     chain: list[str] = []
     shape = ""
+    type_name = ""
     for match in matches:
         name = match.group("quoted") or match.group("plain")
         if match.group("disamb") is not None:
+            # a constructor is named for its class: the fast tier's Java lane
+            # names constructor_declaration by the class, and the tiers fold
+            # by qualified name
+            if name == "<init>" and type_name:
+                name = type_name
             chain.append(name)
             shape = "function"
         elif match.group("term") == "/":
             continue
         elif match.group("term") == "#":
             chain.append(name)
+            type_name = name
             shape = "class"
         else:
             chain.append(name)
