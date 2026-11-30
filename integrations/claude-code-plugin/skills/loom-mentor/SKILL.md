@@ -1,8 +1,11 @@
 ---
 name: loom-mentor
 description: >
-  Use when unsure which Loom operation serves documents, issues, tasks or
-  records.
+  Use when Loom should serve documents, issue history, queued work,
+  typed records, decisions or procedures and you do not know which operation
+  does, when a Loom hint names a plane or op you do not know how to use, or
+  when the user asks what Loom can do or whether they use it well. A hint that
+  names its op needs no skill. NOT for code questions or the shape of a write.
 ---
 
 # loom-mentor — the store's advice, and where each plane lives

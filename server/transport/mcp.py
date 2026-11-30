@@ -141,8 +141,8 @@ def _capabilities(
     """The server's capabilities in an `initialize` or `server/discover` answer: the
     three primitives, and the skills extension for a client that declares it. A
     plugin connection in code mode lists no prompt and no resource whatever the
-    request (`_list_result`), so it declares tools alone: a client adds its own
-    resource tools to every request of a session whose server declares resources."""
+    request (`_list_result`), so it declares tools alone: Claude Code adds its
+    resource tools to a session when a connected server declares resources."""
     by_url = not lists_follow_code_scope(toolset, schema_profile)
     code_mode = by_url and code_only_listing(toolset, schema_profile)
     lists: dict[str, Any] = {} if code_mode else {"prompts": {}, "resources": {}}

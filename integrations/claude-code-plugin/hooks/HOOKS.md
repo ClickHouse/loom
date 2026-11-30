@@ -179,11 +179,11 @@ code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists       | Ops a session can send                                     |
-| -------- | -------------------- | ---------------------------------- | ---------------------------------------------------------- |
-| `both`   | memory, code, ledger | every tool of the `coding` toolset | every op in the events table                               |
-| `memory` | memory, ledger       | the listing without its code tools | no `code.*`                                                |
-| `code`   | code, ledger         | four code tools, bound or unbound  | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists           | Ops a session can send                                     |
+| -------- | -------------------- | -------------------------------------- | ---------------------------------------------------------- |
+| `both`   | memory, code, ledger | every tool of the `coding` toolset     | every op in the events table                               |
+| `memory` | memory, ledger       | the listing without its code tools     | no `code.*`                                                |
+| `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints
@@ -215,13 +215,6 @@ record: the run and its usage counters.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
-- **Code mode lists the code tools the plugin's text names**:
-  `loom_code_search`, `loom_code_callers` and `loom_code_impact` (the
-  instruction block) and `loom_code_symbol` (the code shunt's answers). The
-  client puts every listed tool's name in every request, so a hook text that
-  names another code tool adds it to the server's roster
-  (`MCP_PLUGIN_CODE_OPS`). A server that knows no such roster lists every
-  code tool of the toolset.
 
 | Script                | Plane                                                                               |
 | --------------------- | ----------------------------------------------------------------------------------- |

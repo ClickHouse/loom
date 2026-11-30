@@ -229,11 +229,10 @@ def test_a_listing_of_the_code_tools_alone_is_served_the_code_skill_privately() 
 # ---- a connection that names the plugin profile, and the setting ----
 
 
-def _unserved(**connection: Any) -> None:
-    """The answers the transport gives without skills. A plugin connection in code
-    mode declares tools alone."""
-    capabilities = _rpc("initialize", DECLARES, **connection)["result"]["capabilities"]
-    assert capabilities == PRIMITIVES or capabilities == {"tools": {}}
+def _unserved(declares: dict[str, Any], **connection: Any) -> None:
+    """The answers the transport gives without skills, under the capabilities the
+    connection declares."""
+    assert _rpc("initialize", DECLARES, **connection)["result"]["capabilities"] == declares
     for method in ("skills/list", "skills/get"):
         error = _rpc(method, {"uri": MEMORY}, **connection)["error"]
         assert error == {"code": METHOD_NOT_FOUND, "message": f"Method not found: {method!r}"}
@@ -243,15 +242,16 @@ def _unserved(**connection: Any) -> None:
 
 @pytest.mark.parametrize("profile", PLUGIN_PROFILES)
 def test_a_plugin_connection_is_served_no_skill(profile: str) -> None:
-    _unserved(schema_profile=profile)
+    # In code mode it lists no prompt and no resource, and declares neither.
+    _unserved({"tools": {}} if profile == "plugin-code" else PRIMITIVES, schema_profile=profile)
 
 
 def test_with_the_setting_off_no_connection_is_served_a_skill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "mcp_skills_enabled", False)
-    _unserved()
-    _unserved(toolset=None)
+    _unserved(PRIMITIVES)
+    _unserved(PRIMITIVES, toolset=None)
 
 
 # ---- the endpoint: the URL a plugin ships, and the bearer ----
