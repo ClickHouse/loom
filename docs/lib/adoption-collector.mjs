@@ -69,9 +69,7 @@ function hasValidDatabaseMetadata(report) {
     isHosting("clickhouse_hosting") &&
     isHosting("postgres_hosting") &&
     (!Object.hasOwn(report, "postgres_version") ||
-      (Object.hasOwn(report, "postgres_hosting") &&
-        matches(versionPattern, report.postgres_version) &&
-        matches(postgresVersionPattern, report.postgres_version)))
+      (matches(versionPattern, report.postgres_version) && matches(postgresVersionPattern, report.postgres_version)))
   );
 }
 

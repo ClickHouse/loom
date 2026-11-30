@@ -84,6 +84,8 @@ for that window. A missing report leaves its activity unknown.
 
 The ClickHouse label follows the connected server's Cloud mode. Loom labels known
 managed Postgres endpoints as `cloud` and defaults other endpoints to `oss`.
+When the Postgres connection string leaves the host unspecified, Loom reports
+the version without a hosting label.
 Set `LOOM_ADOPTION_TELEMETRY_POSTGRES_HOSTING` to `cloud` or `oss` for a custom
 endpoint. Database hostnames and connection strings stay on the installation.
 

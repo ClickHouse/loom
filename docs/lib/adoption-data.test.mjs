@@ -275,6 +275,7 @@ test("reads measured company activity and excludes smoke versions and private fi
       ["cloud", "26.1"],
     ],
     postgres_versions: [
+      ["", "16.8"],
       ["cloud", ""],
       ["oss", "17.5"],
     ],

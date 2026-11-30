@@ -348,7 +348,7 @@ FROM (
         arraySort(groupUniqArrayIf((clickhouse_hosting, clickhouse_version), disclosed_requests > 0))
             AS clickhouse_versions,
         arraySort(groupUniqArrayIf((postgres_hosting, postgres_version),
-            disclosed_requests > 0 AND postgres_hosting != '')) AS postgres_versions
+            disclosed_requests > 0 AND (postgres_hosting != '' OR postgres_version != ''))) AS postgres_versions
     FROM (
         SELECT day, installation_id, domain, disclosed_requests,
                NULL AS accounts, NULL AS processes,

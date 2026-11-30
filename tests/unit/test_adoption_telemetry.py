@@ -28,11 +28,12 @@ def test_adoption_is_enabled_with_automatic_postgres_hosting_by_default() -> Non
         ("postgresql:///loom?host=local&host=db.pg.clickhouse.cloud", "cloud"),
         ("postgresql://primary.neon.tech,secondary.neon.tech/loom", "cloud"),
         ("postgresql://localhost/loom", "oss"),
+        ("postgresql://loom@/loom", None),
         ("postgresql://db.pg.clickhouse.cloud.example/loom", "oss"),
         ("postgresql://db.neon.tech,self-hosted.example/loom", "oss"),
     ],
 )
-def test_postgres_hosting_checks_managed_endpoint_suffix(dsn: str, hosting: str) -> None:
+def test_postgres_hosting_checks_managed_endpoint_suffix(dsn: str, hosting: str | None) -> None:
     assert adoption_telemetry._postgres_hosting(dsn) == hosting
 
 
@@ -43,6 +44,16 @@ async def test_postgres_version_timeout_keeps_the_reportable_hosting_label(
     monkeypatch.setattr(settings, "adoption_telemetry_postgres_hosting", "cloud")
     monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(side_effect=TimeoutError))
     assert await adoption_telemetry._postgres_metadata() == {"postgres_hosting": "cloud"}
+
+
+async def test_postgres_version_is_reported_with_implicit_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "adoption_telemetry_postgres_hosting", "auto")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql:///loom")
+    monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(return_value="17.5"))
+    assert await adoption_telemetry._postgres_metadata() == {"postgres_version": "17.5"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -790,7 +801,7 @@ def test_public_domain_directory_uses_latest_snapshot_until_daily_report() -> No
                  [('live.example', 3, 5, 1)]),
                 (4, 'a', '{today}', '{today} 01:25:00', '1.3.0', 'cloud', '26.1.1', 'oss', '18.1',
                  [('shared.example', 1, 3, 1)]),
-                (4, 'z', '{today}', '{today} 01:20:00', '1.2.0', '', '26.1.0', '', '',
+                (4, 'z', '{today}', '{today} 01:20:00', '1.2.0', '', '26.1.0', '', '16.8',
                  [('shared.example', 1, 2, 1)]),
                 (4, 'measured', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
                  [('live.example', 3, 20, 2)]),
@@ -849,4 +860,4 @@ def test_public_domain_directory_uses_latest_snapshot_until_daily_report() -> No
         ["", "26.1.0"],
         ["cloud", "26.1.1"],
     ]
-    assert domain_rows["shared.example"]["postgres_versions"] == [["oss", "18.1"]]
+    assert domain_rows["shared.example"]["postgres_versions"] == [["", "16.8"], ["oss", "18.1"]]

@@ -74,7 +74,7 @@ test("rejects extra fields, malformed identities and windows, and oversized requ
   const invalid = [
     { ...report, prompt: "private text" },
     { ...report, clickhouse_hosting: "managed.example" },
-    { ...report, postgres_version: "17.5" },
+    { ...report, postgres_version: "0.0.0-smoke" },
     { ...report, postgres_hosting: "cloud", postgres_version: "17.5 (package build)" },
     { ...report, postgres_hosting: "oss", postgres_dsn: "postgresql://db.example/loom" },
     { ...report, schema_version: 4 },
@@ -237,7 +237,6 @@ test("accepts a live domain snapshot before the UTC day ends", async () => {
     loom_version: "1.3.0",
     clickhouse_version: "26.10.2.551",
     clickhouse_hosting: "oss",
-    postgres_hosting: "cloud",
     postgres_version: "18.1",
     domain_activity: [{ domain: "client.example", active_accounts: 6, successful_requests: 25, serving_processes: 2 }],
   };

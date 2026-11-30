@@ -42,9 +42,11 @@ _MANAGED_POSTGRES_SUFFIXES = (
 _POSTGRES_VERSION = re.compile(r"^\d+(?:\.\d+){0,2}(?:(?:beta|rc)\d+|devel)?(?=\s|$)")
 
 
-def _postgres_hosting(dsn: str) -> str:
+def _postgres_hosting(dsn: str) -> str | None:
     parsed = urlsplit(dsn)
     host_spec = parsed.netloc.rsplit("@", 1)[-1] or parse_qs(parsed.query).get("host", [""])[-1]
+    if not host_spec:
+        return None
     hosts = (
         unquote(endpoint).partition(":")[0].lower().rstrip(".") for endpoint in host_spec.split(",")
     )
@@ -54,10 +56,9 @@ def _postgres_hosting(dsn: str) -> str:
 async def _postgres_metadata() -> dict[str, str]:
     if settings.storage_authority != "postgres":
         return {}
-    hosting = settings.adoption_telemetry_postgres_hosting
-    metadata = {
-        "postgres_hosting": _postgres_hosting(settings.pg_dsn) if hosting == "auto" else hosting
-    }
+    configured = settings.adoption_telemetry_postgres_hosting
+    hosting = _postgres_hosting(settings.pg_dsn) if configured == "auto" else configured
+    metadata = {"postgres_hosting": hosting} if hosting else {}
     try:
         # A slow Postgres must not hold up the ClickHouse activity reports.
         async with asyncio.timeout(2):
