@@ -479,3 +479,88 @@ export function parseBashBulkSegments(command) {
   }
   return out;
 }
+
+// Programs that write no file. `sed` and `find` are among them only without
+// the options that write (below); `git` only for the subcommands that read.
+const READ_PROGRAMS = new Set([
+  "awk",
+  "basename",
+  "bat",
+  "cat",
+  "cd",
+  "cmp",
+  "column",
+  "cut",
+  "diff",
+  "dirname",
+  "du",
+  "echo",
+  "egrep",
+  "fgrep",
+  "file",
+  "find",
+  "git",
+  "grep",
+  "head",
+  "less",
+  "ls",
+  "more",
+  "nl",
+  "printf",
+  "pwd",
+  "rg",
+  "sed",
+  "sort",
+  "stat",
+  "tac",
+  "tail",
+  "tr",
+  "tree",
+  "true",
+  "uniq",
+  "wc",
+  "which",
+]);
+const GIT_READS = new Set(["blame", "diff", "grep", "log", "ls-files", "rev-parse", "show", "status"]);
+// What a redirect that writes no file looks like: to the null device, or one
+// stream into another.
+const NO_FILE_REDIRECT = /\d*>>?\s*\/dev\/null|\d*>&\d+/g;
+
+/**
+ * True when `command` is certain to have written no file: every part of it,
+ * across `;`, `&&`, `||`, `|` and newlines, starts one of READ_PROGRAMS, and
+ * nothing is redirected to a file. A hook that acts on changed files asks git
+ * for them only after a command this is false for.
+ *
+ * Deliberately narrow, the other way round from the shunt's parser: a false
+ * positive loses a changed file's tests line, a false negative costs one git
+ * call. So a substitution, a subshell, a brace group, a background job, a
+ * program this list does not hold (a test run, an interpreter, `xargs`) and an
+ * empty command are all "may have written". Quoted text is the program's own
+ * (`awk 'NR>=10'`, `grep "a > b"`), except a substitution inside double
+ * quotes, which the shell runs.
+ */
+export function readsOnly(command) {
+  const c = String(command || "");
+  if (!c.trim()) return false;
+  // Single quotes hold no substitution; double quotes do.
+  if (/`|\$\(/.test(c.replace(/'[^']*'/g, ""))) return false;
+  const bare = c.replace(/"[^"]*"|'[^']*'/g, "").replace(NO_FILE_REDIRECT, " ");
+  if (/[>(){}]|&(?!&)/.test(bare.replace(/&&/g, " "))) return false;
+  const parts = splitOutsideQuotes(c.replace(NO_FILE_REDIRECT, " "), [...LIST_SEPARATORS, "|"]);
+  return parts.every((part) => {
+    // A leading `VAR=value` sets the environment of the program after it.
+    const words = tokens(part.trim()).filter((w, i, all) => !all.slice(0, i + 1).every((x) => /^\w+=/.test(x)));
+    if (!words.length) return !part.trim();
+    const [program, ...rest] = words;
+    if (!READ_PROGRAMS.has(program)) return false;
+    // `git -C <dir> <subcommand>`: the option's value is not the subcommand.
+    if (program === "git") {
+      const sub = rest.find((w, i) => !w.startsWith("-") && !["-C", "-c"].includes(rest[i - 1]));
+      return GIT_READS.has(sub || "");
+    }
+    if (program === "sed") return !rest.some((w) => /^-[A-Za-z]*i|^--in-place/.test(w));
+    if (program === "find") return !rest.some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(w));
+    return true;
+  });
+}

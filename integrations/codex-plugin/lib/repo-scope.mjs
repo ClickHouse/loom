@@ -4,15 +4,20 @@
 // cache file: $TMPDIR/loom-shunt-<sha1(root)[0:12]>.json.
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unresolved:true} |
-// {ts, indexed:true, org, namespace, repo, branch, prefixes, asOf, fetchedAt}.
+// {ts, indexed:true, org, namespace, repo, branch, prefixes, asOf, fetchedAt,
+// status}.
 // A definite answer is trusted CACHE_TTL_MS; an unresolved one (the server
 // did not answer) UNRESOLVED_TTL_MS, then the next caller retries.
+//
+// One process asks at a time (`lookupIndexedRepo`): a session's first hook
+// and its MCP headers helper start in the same instant with nothing cached,
+// and the second takes the first's answer from the cache.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { git, postBounded, resolveCodeRepo, resolveToken, shuntCachePath } from "./loom-client.mjs";
 import { repoSlug } from "./code-shunt.mjs";
-import { readPrivateFile, writeJsonFile } from "./tmp-state.mjs";
+import { readJsonFile, readPrivateFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 export const CACHE_TTL_MS = 10 * 60 * 1000;
 /** The repository lookup (`code.repos` + `code.index_status`)
@@ -156,6 +161,46 @@ export function scopeHeader(entry) {
   return { [SCOPE_HEADER]: `${entry.org}/${entry.namespace}` };
 }
 
+// --- what the connection carries ------------------------------------------------
+// The headers helper notes the scope it gave the checkout's MCP connection
+// ("" for none), and the SessionStart hook, which cannot see the connection,
+// reads the note to tell whether its session has to be told the namespace.
+
+/** A note older than this is another session's connection. */
+export const HEADER_NOTE_MS = 15 * 1000;
+/** How long the hook waits for the note: the helper takes the hook's answer
+ *  from the cache within one poll of a shared lookup, and notes it at once. */
+const HEADER_NOTE_WAIT_MS = 3 * 20;
+
+function headerNotePath(key, tmp) {
+  return tmpStatePath("mcp-scope", key, { tmp });
+}
+
+/** Note that the checkout's connection was given `entry`'s scope, or none. */
+export function noteHeaderScope(key, entry, { tmp = os.tmpdir(), now = Date.now() } = {}) {
+  writeJsonFile(headerNotePath(key, tmp), { scope: scopeHeader(entry)[SCOPE_HEADER] || "", at: now });
+}
+
+/** Whether a connection made in the last HEADER_NOTE_MS carries `entry`'s
+ *  scope: the helper's note for the checkout says so. */
+export function headerCarries(key, entry, { tmp = os.tmpdir(), now = Date.now() } = {}) {
+  const scope = scopeHeader(entry)[SCOPE_HEADER];
+  const note = readJsonFile(headerNotePath(key, tmp), {});
+  const age = now - Number(note.at);
+  return Boolean(scope) && note.scope === scope && age >= 0 && age < HEADER_NOTE_MS;
+}
+
+/** `headerCarries`, waited for a moment: a helper that takes this process's
+ *  answer from the cache notes it a poll later. */
+export async function awaitHeaderCarries(key, entry, { tmp = os.tmpdir() } = {}) {
+  const deadline = Date.now() + HEADER_NOTE_WAIT_MS;
+  for (;;) {
+    if (headerCarries(key, entry, { tmp })) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 /** One `git remote -v` line's name and fetch URL. */
 function remoteLines(root) {
   const out = [];
@@ -234,32 +279,141 @@ function hitEntry(ts, match, st) {
     matchedVia: match.via || "",
     checkoutSlug: match.checkoutSlug || "",
     primaryNamespace: primaryNamespaceOf(hit),
+    // What the primer reads of the status answer, kept for a process that
+    // takes this entry from the cache; null when the server did not answer it.
+    status: st
+      ? {
+          repo: typeof st.repo === "string" ? st.repo : "",
+          git_head: st.git_head || "",
+          clone_fetched_at: st.clone_fetched_at || "",
+          fetch_overdue: st.fetch_overdue === true,
+        }
+      : null,
   };
 }
 
+// --- one lookup at a time -------------------------------------------------------
+// A claim is a file that says which process is asking about a checkout, and
+// until when. It is taken with an exclusive create, so of two processes that
+// start together one asks and the other waits for the cache entry.
+const CLAIM_POLL_MS = 20;
+/** Past the asker's own bound: its last request may still be answered. */
+const CLAIM_GRACE_MS = 500;
+/** No lookup is given longer, so a claim that says more is not one of ours. */
+const CLAIM_MAX_MS = 60 * 1000;
+/** A hit this young is the session's own: its headers helper and its first
+ *  hook start together, and the one that asks second takes the first's
+ *  answer even when the first has already finished. A miss is asked again. */
+const RECENT_HIT_MS = 5000;
+
+function claimPath(key, tmp) {
+  return tmpStatePath("lookup", key, { tmp });
+}
+
+/** Whether the claim at `file` is held: its time has not passed and its
+ *  process is still running. */
+function claimHeld(file) {
+  const claim = readJsonFile(file, {});
+  const left = Number(claim.until) - Date.now();
+  if (!(left > 0 && left <= CLAIM_MAX_MS)) return false;
+  try {
+    process.kill(Number(claim.pid), 0);
+    return true;
+  } catch {
+    // No such process, or one of another user under a reused id: the asker is gone.
+    return false;
+  }
+}
+
+/** Take the lookup of `key` for `ms`: true when this process holds it. */
+function takeClaim(key, ms, tmp) {
+  const file = claimPath(key, tmp);
+  if (claimHeld(file)) return false;
+  // A claim that reads as one and is not held was left by a process that
+  // died: it is replaced. A file that does not read (a claim being written,
+  // a file that is not ours) is left, and the create below fails on it.
+  if (readJsonFile(file, null)) removeFile(file);
+  try {
+    // An exclusive create follows no link and replaces no file.
+    const until = Date.now() + Math.min(ms, CLAIM_MAX_MS - CLAIM_GRACE_MS) + CLAIM_GRACE_MS;
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, until }), { flag: "wx", mode: 0o600 });
+    return true;
+  } catch {
+    // Another process took it in between, or tmp cannot be written.
+    return false;
+  }
+}
+
+/** The entry another process's lookup of `key` writes, waited for while that
+ *  process holds its claim and until `deadline`: an entry written since
+ *  `since`, so not one an earlier lookup left. null when no definite answer
+ *  came, and this process asks for itself. The claim is read after the first
+ *  wait: one being written in this instant does not read as held yet. */
+async function awaitedEntry(key, { since, deadline, tmp }) {
+  const file = claimPath(key, tmp);
+  for (let waited = false; ; waited = true) {
+    const entry = readCache(key, Date.now(), tmp);
+    if (entry && !entry.unresolved && entry.ts >= since) return entry;
+    if (Date.now() >= deadline || (waited && !claimHeld(file))) return null;
+    await new Promise((r) => setTimeout(r, CLAIM_POLL_MS));
+  }
+}
+
 /**
- * One lookup for the checkout at `root`, no cache read: one `code.repos`
- * naming the checkout's candidates, then one `code.index_status` for the
- * hit. Writes the shared cache. Returns {entry, status, remotes}.
+ * One lookup for the checkout at `root`: one `code.repos` naming the
+ * checkout's candidates, then one `code.index_status` for the hit. Writes
+ * the shared cache. Returns {entry, status, remotes}; `status` is what the
+ * entry keeps of the status answer.
+ *
+ * It takes no entry cached before the call, except a hit of the last few
+ * seconds (RECENT_HIT_MS). While another process is asking about the same
+ * checkout it waits for that answer instead of asking again, no longer than
+ * its own bound, and asks when none came.
  */
-export async function lookupIndexedRepo(
+export async function lookupIndexedRepo(root, opts = {}) {
+  const { env = process.env, tmp = os.tmpdir() } = opts;
+  const remotes = checkoutRemotes(root, env);
+  const key = scopeKey(root, env);
+  const bearer = opts.token === undefined ? resolveToken() : opts.token;
+  // Without a candidate or a token nothing is asked, so there is nothing to share.
+  if (!key || !remotes.length || !bearer) return askIndexedRepo(root, remotes, bearer, opts);
+  const since = Date.now();
+  const recent = readCache(key, since, tmp);
+  if (recent?.indexed && since - recent.ts < RECENT_HIT_MS) {
+    return { entry: recent, status: recent.status || null, remotes };
+  }
+  const budget = opts.timeoutMs ?? resolveTimeoutMs(env);
+  let mine = takeClaim(key, budget, tmp);
+  if (!mine) {
+    const entry = await awaitedEntry(key, { since, deadline: since + budget, tmp });
+    if (entry) return { entry, status: entry.status || null, remotes };
+    mine = takeClaim(key, budget, tmp);
+  }
+  try {
+    const timeoutMs = Math.max(MIN_STATUS_MS, since + budget - Date.now());
+    return await askIndexedRepo(root, remotes, bearer, { ...opts, timeoutMs });
+  } finally {
+    if (mine) removeFile(claimPath(key, tmp));
+  }
+}
+
+/** The lookup's requests, and its cache write. */
+async function askIndexedRepo(
   root,
+  remotes,
+  bearer,
   {
     env = process.env,
     now = Date.now,
     tmp = os.tmpdir(),
     consumer = "claude-code-shunt",
     post = postBounded,
-    token = undefined,
     timeoutMs = undefined,
   } = {},
 ) {
-  const remotes = checkoutRemotes(root, env);
   const slugs = remotes.map((r) => r.slug);
   const branch = root ? git(["rev-parse", "--abbrev-ref", "HEAD"], root) : "";
-  const bearer = token === undefined ? resolveToken() : token;
   let entry = { ts: now(), indexed: false };
-  let status = null;
   if (slugs.length && bearer) {
     // Name the repository so the server answers with that
     // entry alone, give the once-per-window lookup its own bound, and never
@@ -282,7 +436,7 @@ export async function lookupIndexedRepo(
       entry = { ts: now(), indexed: false, unresolved: true };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
-      status = await post(
+      const status = await post(
         "code.index_status",
         { org: match.hit.org, namespace: match.hit.namespace, consumer },
         { token: bearer, timeoutMs: left },
@@ -292,7 +446,7 @@ export async function lookupIndexedRepo(
   }
   const key = scopeKey(root, env);
   if (key) writeCache(key, entry, tmp);
-  return { entry, status, remotes };
+  return { entry, status: entry.status || null, remotes };
 }
 
 /**

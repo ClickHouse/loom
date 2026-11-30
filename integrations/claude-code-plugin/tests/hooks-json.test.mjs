@@ -8,15 +8,18 @@ import { fileURLToPath } from "node:url";
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
+import { hostStarts } from "./hook-if.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(path.join(here, "..", "hooks", "hooks.json"), "utf8"));
 
-/** The script names hooks.json wires under `event`, for `tool` when it names one. */
-function wired(event, tool) {
+/** The script names hooks.json wires under `event`, for `tool` when it names
+ *  one, and of those the ones the host starts for `input` when it is given. */
+function wired(event, tool, input) {
   return manifest.hooks[event]
     .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
     .flatMap((g) => g.hooks)
+    .filter((h) => input === undefined || hostStarts(h, tool, input))
     .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1]);
 }
 
@@ -49,6 +52,41 @@ test("the host starts at most one process per event, and per tool call before an
     assert.deepEqual(wired(event), ["loom-record"], event);
   }
   for (const tool of TOOLS) assert.deepEqual(wired("PostToolUse", tool), ["loom-record"], tool);
+});
+
+test("before a shell command the host starts a process only for one that runs gh", () => {
+  // The shunt reads a shell command for one thing under Claude Code, a GitHub
+  // issue search the tracker record answers. Its reads and searches are the
+  // Read and Grep tools': a shell command the agent chose is never refused,
+  // and waits for no process.
+  const before = (command) => wired("PreToolUse", "Bash", { command });
+  for (const command of [
+    'grep -n "DeconstructibleInstances" tests/migrations/test_writer.py',
+    "sed -n '120,160p' django/db/models/base.py",
+    "cat src/app.py",
+    "cd /work/testbed && git diff --stat; ls",
+    "python -m pytest tests/test_app.py -q",
+    "sed -i s/a/b/ src/app.py",
+    "echo gh issue list",
+  ]) {
+    assert.deepEqual(before(command), [], command);
+  }
+  for (const command of [
+    'gh issue list --search "crash on startup"',
+    "cd /repo && gh search issues crash --repo acme/app",
+    "GH_PAGER=cat gh issue list --search crash | head",
+  ]) {
+    assert.deepEqual(before(command), ["loom-code-shunt"], command);
+  }
+  // The Read and Grep tools start it for every call: no `if` narrows them.
+  assert.deepEqual(wired("PreToolUse", "Read", { file_path: "/repo/src/app.py" }), ["loom-code-shunt"]);
+  assert.deepEqual(wired("PreToolUse", "Grep", { pattern: "x", path: "/repo" }), ["loom-code-shunt"]);
+  // The one `if` in the wiring, in the form the host reads: one permission rule.
+  const narrowed = Object.values(manifest.hooks)
+    .flat()
+    .flatMap((g) => g.hooks.map((h) => [g.matcher, h.if]))
+    .filter(([, rule]) => rule !== undefined);
+  assert.deepEqual(narrowed, [["Bash", "Bash(gh *)"]]);
 });
 
 test("a script the launcher runs is never wired beside it", () => {
@@ -84,13 +122,28 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("NotebookEdit", "both"), []);
   assert.deepEqual(after("PowerShell", "both"), ["loom-test-gate"]);
   // After a read the file context adds the file's memory to the tool result:
-  // the reads the shunt judges.
-  const shunt = manifest.hooks.PreToolUse.find((g) => g.hooks.some((h) => h.args[0].endsWith("loom-code-shunt.mjs")));
+  // the Read and Grep tools the shunt judges, and a shell command's reads.
+  const shunt = manifest.hooks.PreToolUse.find(
+    (g) => g.hooks.some((h) => h.args[0].endsWith("loom-code-shunt.mjs")) && g.hooks.every((h) => !h.if),
+  );
   const fileContext = WAITED.PostToolUse.find((row) => row.script === "loom-file-context");
-  assert.equal(fileContext.tools, shunt.matcher);
+  assert.equal(shunt.matcher, "Read|Grep");
+  assert.equal(fileContext.tools, `${shunt.matcher}|Bash`);
   // The launcher waits for its answer as long as the script, started alone, holds a read's result.
   assert.equal(fileContext.waitMs, 2 * READ_LOOKUP_TIMEOUT_MS);
   assert.deepEqual(after("Bash", "both"), ["loom-file-context", "loom-test-gate"]);
+  // The tests line is for a file the command changed: a command that only reads
+  // loads no test gate, and in code mode no script at all.
+  const shell = (command, mode) =>
+    waitedScripts("PostToolUse", { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode });
+  for (const reads of ['grep -n "f1" src/app.py', "sed -n '1,40p' src/app.py | head", "cd src && git diff --stat"]) {
+    assert.deepEqual(shell(reads, "code"), [], reads);
+    assert.deepEqual(shell(reads, "both"), ["loom-file-context"], reads);
+  }
+  for (const writes of ["sed -i s/1/2/ src/app.py", "python - <<'E'\nopen('a.py','w').write('x')\nE", "pytest -q"]) {
+    assert.deepEqual(shell(writes, "code"), ["loom-test-gate"], writes);
+    assert.deepEqual(shell(writes, "both"), ["loom-file-context", "loom-test-gate"], writes);
+  }
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
@@ -103,10 +156,21 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("mcp__plugin_loom_loom__loom_code_grep", "code"), []);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
-  const at = (event, mode) => waitedScripts(event, {}, { LOOM_MODE: mode });
-  assert.deepEqual(at("Stop", "both"), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
-  assert.deepEqual(at("Stop", "code"), ["loom-test-gate"]);
+  const at = (event, mode, env = {}) => waitedScripts(event, {}, { LOOM_MODE: mode, ...env });
+  // No stop is the test gate's unless the install asks for it: in code mode a Stop loads no script.
+  assert.deepEqual(at("Stop", "both"), ["loom-validate-gate", "loom-namespace-health"]);
+  assert.deepEqual(at("Stop", "code"), []);
   assert.deepEqual(at("Stop", "memory"), ["loom-validate-gate", "loom-namespace-health"]);
+  for (const asked of [
+    { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true" },
+    { LOOM_TEST_GATE: "stop" },
+    { LOOM_TEST_GATE: "block" },
+  ]) {
+    assert.deepEqual(at("Stop", "both", asked), ["loom-test-gate", "loom-validate-gate", "loom-namespace-health"]);
+    assert.deepEqual(at("Stop", "code", asked), ["loom-test-gate"]);
+    assert.deepEqual(at("Stop", "memory", asked), ["loom-validate-gate", "loom-namespace-health"]);
+  }
+  assert.deepEqual(at("Stop", "code", { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true", LOOM_TEST_GATE: "off" }), []);
   // A payload that names no tool starts no script wired for one.
   assert.deepEqual(waitedScripts("PostToolUse", parsePayload("not json"), { LOOM_MODE: "both" }), []);
   assert.deepEqual(at("SessionEnd", "both"), []);
@@ -152,17 +216,15 @@ test("the launcher's event is the one it is wired under: its scripts read theirs
   }
 });
 
-test("the SessionEnd hook declares a timeout: Claude Code gives the event 1.5 s by default", () => {
-  // The launcher runs the event's five recording scripts in its own process
-  // and waits for them: a slow server or a loaded machine passes the default
-  // budget, and a launcher killed there leaves their requests unsent. A
-  // `timeout` raises the event budget to match (docs: hooks-guide,
-  // limitations), up to 60 s.
+test("the SessionEnd hook asks for no longer budget: it hands the event off and exits", () => {
+  // Claude Code gives the event's hooks 1.5 s between them and ends the ones
+  // still running. The launcher starts one detached process and returns, so
+  // it needs no more, and what that process sends is not the host's to end
+  // (tests/record-hook.test.mjs).
   const hooks = manifest.hooks.SessionEnd.flatMap((g) => g.hooks);
   assert.equal(hooks.length, 1);
-  for (const h of hooks) {
-    assert.ok(Number.isInteger(h.timeout) && h.timeout >= 5 && h.timeout <= 60, `${h.args[0]}: timeout=${h.timeout}`);
-  }
+  assert.equal(hooks[0].timeout, undefined);
+  assert.deepEqual(waitedScripts("SessionEnd", {}, {}), []);
 });
 
 test("the Codex hooks.json carries only the fields Codex's strict parser accepts", () => {

@@ -14,6 +14,7 @@ import {
   checkoutDir,
   codeArbitration,
   codeScopeLine,
+  headerMay,
   indexStatusBody,
   localFirstBlock,
   opensConversation,
@@ -26,7 +27,14 @@ import {
   wantsRuns,
 } from "../lib/session-start.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
-import { readCache, writeCache } from "../lib/repo-scope.mjs";
+import {
+  HEADER_NOTE_MS,
+  headerCarries,
+  lookupIndexedRepo,
+  noteHeaderScope,
+  readCache,
+  writeCache,
+} from "../lib/repo-scope.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -364,7 +372,7 @@ const REPOS = {
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
  *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer. */
-async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
+async function fakeLoom({ pack = () => ({}), repos = REPOS, status = {}, delayMs = 0 } = {}) {
   const ops = [];
   const packs = [];
   const srv = http.createServer((req, res) => {
@@ -378,12 +386,14 @@ async function fakeLoom({ pack = () => ({}), repos = REPOS } = {}) {
         op === "code.repos"
           ? repos
           : op === "code.index_status"
-            ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1 }
+            ? { repo: "x/y", git_head: "abc", branch: "main", path_prefixes: ["src"], indexed_files: 1, ...status }
             : op === "context.pack"
               ? pack(packs.at(-1))
               : {};
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      }, delayMs);
     });
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -530,6 +540,256 @@ test("the plugin's session whose helper read a cached miss, and sent no header, 
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
   assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`));
   assert.equal(readCache(dir, Date.now(), home).indexed, true);
+});
+
+test("headerMay: the plugin's own entry, at a start the helper runs at, reading the folder the hook reads", () => {
+  const env = { CLAUDE_PLUGIN_ROOT: "/p", CLAUDE_PROJECT_DIR: "/work/app" };
+  const at = (source, extra = {}, cwd = "/work/app") => headerMay({ source, cwd }, { ...env, ...extra });
+  assert.equal(at("startup"), true);
+  assert.equal(at("resume"), true);
+  // A cleared or compacted session keeps the connection it has, whatever that carries.
+  for (const source of ["clear", "compact", undefined]) assert.equal(at(source), false, String(source));
+  assert.equal(at("startup", { LOOM_MCP_CODE_SCOPE: "off" }), false);
+  // The helper reads the client's project folder: another one is another checkout's header.
+  assert.equal(at("startup", {}, "/work/other"), false);
+  assert.equal(at("startup", { CLAUDE_PROJECT_DIR: "" }), false);
+  assert.equal(at("startup", { CLAUDE_PROJECT_DIR: "/work/app/" }), true);
+  // Another wiring's entry is not the plugin's.
+  assert.equal(at("startup", { CLAUDE_PLUGIN_ROOT: "" }), false);
+});
+
+test("headerCarries: the helper's note of the scope it gave the checkout's connection, while it is this session's", (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-note-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const entry = { indexed: true, org: "o", namespace: "code-x" };
+  const key = "/work/app";
+  // No note: the helper did not run, or has not got there yet.
+  assert.equal(headerCarries(key, entry, { tmp }), false);
+  noteHeaderScope(key, entry, { tmp });
+  assert.equal(headerCarries(key, entry, { tmp }), true);
+  // Another checkout's note, another namespace, an entry with no index.
+  assert.equal(headerCarries("/work/other", entry, { tmp }), false);
+  assert.equal(headerCarries(key, { ...entry, namespace: "code-y" }, { tmp }), false);
+  assert.equal(headerCarries(key, { indexed: false }, { tmp }), false);
+  assert.equal(headerCarries(key, null, { tmp }), false);
+  // A note from before this session's connection.
+  const now = Date.now();
+  assert.equal(headerCarries(key, entry, { tmp, now: now + HEADER_NOTE_MS - 1000 }), true);
+  assert.equal(headerCarries(key, entry, { tmp, now: now + HEADER_NOTE_MS + 1000 }), false);
+  // A helper that sent no scope says so, over an earlier note that it did.
+  for (const none of [null, { indexed: false }, { indexed: false, unresolved: true }]) {
+    noteHeaderScope(key, entry, { tmp });
+    noteHeaderScope(key, none, { tmp });
+    assert.equal(headerCarries(key, entry, { tmp }), false, JSON.stringify(none));
+  }
+});
+
+test("the plugin's new session on a connection that carries the checkout is told neither its namespace nor its tag", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  // What Claude Code gives the hooks of a session it starts: the folder it was
+  // started in, which its MCP headers helper reads too.
+  const started = (dir, env = {}, source = "startup") => ({
+    env: { ...PLUGIN, CLAUDE_PROJECT_DIR: dir, ...env },
+    source,
+  });
+  const HIT = { indexed: true, org: "o", namespace: "code-x" };
+  // A checkout whose connection the helper gave `entry`'s scope a moment ago; "no helper" leaves no note.
+  const connected = (entry = HIT, slug) => {
+    const box = checkout(t, slug);
+    if (entry !== "no helper") noteHeaderScope(box.dir, entry, { tmp: box.home });
+    return box;
+  };
+  const told = new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`);
+  {
+    const { home, dir } = connected();
+    assert.equal(await startSession(loom.url, dir, home, started(dir)), "");
+    assert.deepEqual([...new Set(loom.ops)].filter((op) => op !== "health").sort(), [
+      "code.index_status",
+      "code.repos",
+      "collection.list",
+      "context.pack",
+      "task.counts",
+    ]);
+    // A resumed process connects again.
+    noteHeaderScope(dir, HIT, { tmp: home });
+    assert.equal(await startSession(loom.url, dir, home, started(dir, {}, "resume")), "");
+    // A cleared or compacted session keeps the connection it has: the note is another connection's.
+    for (const source of ["clear", "compact"]) {
+      noteHeaderScope(dir, HIT, { tmp: home });
+      assert.match(await startSession(loom.url, dir, home, started(dir, {}, source)), told, source);
+    }
+  }
+  // Index only: nothing at all.
+  {
+    const { home, dir } = connected();
+    assert.equal(await startSession(loom.url, dir, home, started(dir, { CLAUDE_PLUGIN_OPTION_MODE: "code" })), "");
+  }
+  // The header switched off, or a helper that reads another folder: both lines, whatever the note says.
+  for (const env of [{ LOOM_MCP_CODE_SCOPE: "off" }, { CLAUDE_PROJECT_DIR: os.tmpdir() }]) {
+    const { home, dir } = connected();
+    assert.match(await startSession(loom.url, dir, home, started(dir, env)), told, JSON.stringify(env));
+  }
+  // No helper ran, it sent no scope (no token, a lookup of its own that found no index or got
+  // no answer), or it sent another repository's: both lines.
+  for (const sent of ["no helper", null, { indexed: false }, { ...HIT, namespace: "code-other" }]) {
+    const { home, dir } = connected(sent);
+    assert.match(await startSession(loom.url, dir, home, started(dir)), told, JSON.stringify(sent));
+  }
+  // A note from an earlier session's connection is not this one's.
+  {
+    const { home, dir } = checkout(t);
+    noteHeaderScope(dir, HIT, { tmp: home, now: Date.now() - HEADER_NOTE_MS - 1000 });
+    assert.match(await startSession(loom.url, dir, home, started(dir)), told);
+  }
+  // A checkout no index holds has no header to carry: it is told so, and its tag.
+  {
+    const { home, dir } = connected(HIT, "z/w");
+    const out = await startSession(loom.url, dir, home, started(dir));
+    assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\. ${TAG_OWN}\n$`));
+  }
+});
+
+test("a stalled mirror is said on a connection that carries the checkout, with the line it reads with", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({ status: { fetch_overdue: true, clone_fetched_at: "2026-09-24T13:17:00+00:00" } });
+  t.after(loom.close);
+  noteHeaderScope(dir, { indexed: true, org: "o", namespace: "code-x" }, { tmp: home });
+  const out = await startSession(loom.url, dir, home, {
+    env: { ...PLUGIN, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_OPTION_MODE: "code" },
+    source: "startup",
+  });
+  assert.match(
+    out,
+    new RegExp(
+      `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so the index may be BEHIND[^\n]*\n$`,
+    ),
+  );
+});
+
+test("the session's first hook and its MCP headers helper, started together, ask the server once", async (t) => {
+  // Slow enough that both have started before either is answered.
+  const loom = await fakeLoom({ delayMs: 400 });
+  t.after(loom.close);
+  const helper = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
+  const headers = (dir, home) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [helper], {
+        cwd: home,
+        env: hostEnv({
+          PATH: process.env.PATH,
+          HOME: home,
+          TMPDIR: home,
+          LOOM_BASE_URL: loom.url,
+          LOOM_API_KEY: TOKEN,
+          CLAUDE_CODE_MCP_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=code#${dir}`,
+        }),
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      let out = "";
+      child.stdout.on("data", (c) => (out += c));
+      child.on("close", () => resolve(JSON.parse(out)));
+    });
+  const primer = (dir, home) =>
+    startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PROJECT_DIR: dir, CLAUDE_PLUGIN_OPTION_MODE: "code" },
+      source: "startup",
+    });
+  const asked = (op, from = 0) => loom.ops.slice(from).filter((o) => o === op).length;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  // The helper asks, and the hook takes its answer: the connection carries
+  // the checkout and the helper has said so, and the session is told nothing.
+  {
+    const { home, dir } = checkout(t);
+    const sent = headers(dir, home);
+    await pause(150);
+    const [carried, out] = await Promise.all([sent, primer(dir, home)]);
+    assert.equal(carried["X-Loom-Code-Scope"], "o/code-x");
+    assert.equal(out, "");
+    assert.deepEqual([asked("code.repos"), asked("code.index_status")], [1, 1], loom.ops.join(", "));
+    // The claim is let go with the answer.
+    assert.deepEqual(
+      fs.readdirSync(home).filter((name) => name.startsWith("loom-lookup-")),
+      [],
+    );
+  }
+  // The hook asks, and the helper takes its answer. The helper notes its header
+  // a moment after the hook has the answer: a hook that does not see the note in
+  // time tells the session both lines, which is the only thing it may get wrong.
+  {
+    const { home, dir } = checkout(t);
+    const from = loom.ops.length;
+    const told = primer(dir, home);
+    await pause(150);
+    const [carried, out] = await Promise.all([headers(dir, home), told]);
+    assert.equal(carried["X-Loom-Code-Scope"], "o/code-x");
+    assert.ok(out === "" || new RegExp(`^${SCOPE_OWN}\n$`).test(out), out);
+    assert.deepEqual(
+      [asked("code.repos", from), asked("code.index_status", from)],
+      [1, 1],
+      loom.ops.slice(from).join(", "),
+    );
+  }
+});
+
+test("a lookup waits for another process's answer no longer than its own bound, and asks when none comes", async (t) => {
+  const { home, dir } = checkout(t);
+  const answers = [];
+  const post = async (op) => {
+    answers.push(op);
+    return op === "code.repos" ? REPOS : { repo: "x/y", git_head: "abc", path_prefixes: [] };
+  };
+  const lookup = (timeoutMs) => lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post, timeoutMs });
+  const claim = fs.readdirSync(home).filter((name) => name.startsWith("loom-lookup-"));
+  assert.deepEqual(claim, []);
+  const first = await lookup(1000);
+  assert.equal(first.entry.indexed, true);
+  assert.deepEqual(answers, ["code.repos", "code.index_status"]);
+  // A hit of the last few seconds is the session's own: a second lookup takes it and asks nothing.
+  assert.equal((await lookup(1000)).entry.indexed, true);
+  assert.equal(answers.length, 2);
+  const file = path.join(
+    home,
+    fs.readdirSync(home).find((name) => name.startsWith("loom-shunt-")),
+  );
+  const held = file.replace("loom-shunt-", "loom-lookup-");
+  // A claim another live process holds and never answers: this process stands in for it.
+  fs.rmSync(file);
+  fs.writeFileSync(held, JSON.stringify({ pid: process.pid, until: Date.now() + 30000 }), { mode: 0o600 });
+  const started = Date.now();
+  const second = await lookup(1000);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 900 && waited < 3000, `waited ${waited} ms`);
+  assert.equal(second.entry.indexed, true);
+  assert.equal(answers.length, 4, "it asked for itself when its bound passed");
+  // The other process's claim is not this one's to remove.
+  assert.ok(fs.existsSync(held));
+  // A claim whose process is gone, or whose time has passed, holds nobody.
+  for (const stale of [
+    { pid: 2 ** 22 - 1, until: Date.now() + 30000 },
+    { pid: process.pid, until: Date.now() - 1 },
+  ]) {
+    fs.rmSync(file);
+    fs.writeFileSync(held, JSON.stringify(stale), { mode: 0o600 });
+    const from = Date.now();
+    assert.equal((await lookup(1000)).entry.indexed, true);
+    assert.ok(Date.now() - from < 500, JSON.stringify(stale));
+    assert.ok(!fs.existsSync(held), "the lookup that replaced the claim let it go");
+  }
+  // An answer the other process writes while this one waits is taken, and nothing is asked.
+  fs.rmSync(file);
+  fs.writeFileSync(held, JSON.stringify({ pid: process.pid, until: Date.now() + 30000 }), { mode: 0o600 });
+  const before = answers.length;
+  const waiting = lookup(5000);
+  setTimeout(
+    () => writeCache(dir, { ts: Date.now(), indexed: true, org: "o", namespace: "code-shared", status: null }, home),
+    100,
+  );
+  const shared = await waiting;
+  assert.equal(shared.entry.namespace, "code-shared");
+  assert.equal(shared.status, null);
+  assert.equal(answers.length, before);
+  fs.rmSync(held);
 });
 
 test("a checkout without the instruction block hears so once, and the hook writes nothing to it", async (t) => {

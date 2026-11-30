@@ -9,10 +9,11 @@
 // first-session notices. Each part is one plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
-// and the notices run in every mode. Where the code plane runs the checkout's
-// line is always there (outside an indexed checkout it says why no index was
-// looked up), so a start that prints nothing is a fault (no token, no answer
-// from the server) unless LOOM_CODE_MAP is off and nothing else has text.
+// and the notices run in every mode. Where the code plane runs, a checkout
+// with no index is told why none was looked up, and an indexed one is told
+// its namespace and tag unless the MCP connection carries them (`headerMay`
+// in lib/session-start.mjs): the plugin's session in an indexed checkout,
+// with no memory to prime, prints nothing.
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -50,6 +51,7 @@ import {
   checkoutDir,
   codeArbitration,
   codeScopeLine,
+  headerMay,
   indexStatusBody,
   localFirstBlock,
   renderPrimer,
@@ -60,7 +62,7 @@ import {
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
+import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, scopeKey, writeCache } from "../lib/repo-scope.mjs";
 import { setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
@@ -136,7 +138,9 @@ async function main() {
     memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
-    code && envSwitch("LOOM_CODE_MAP", true) ? buildCodeBlock(scope, token, checkoutDir(payload)) : null,
+    code && envSwitch("LOOM_CODE_MAP", true)
+      ? buildCodeBlock(scope, token, checkoutDir(payload), headerMay(payload))
+      : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     conversationTools ? recordingState(scope, token) : null,
@@ -160,8 +164,9 @@ async function main() {
     renderPrimer({
       notices: [firstSessionNotice, versionLine, dup, optionNotice, setup],
       project: scope.project,
-      // The tag is for a memory save: a session that lists no memory tool is not told it.
-      repo: memory ? scope.repo : null,
+      // The tag is for a memory save: a session that lists no memory tool is not told
+      // it, nor one whose connection the header binds, where the server adds it.
+      repo: memory && !codeIndex?.bound ? scope.repo : null,
       rendered: result && typeof result.rendered === "string" ? result.rendered : "",
       codeBlock: codeIndex?.text || "",
       lines: [taskLine, briefsLine, collectionsText],
@@ -270,9 +275,10 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The primer's code block as {text, indexed}: `indexed` is true when this
- *  hook's lookup found the checkout in an index. */
-async function buildCodeBlock(scope, token, cwd) {
+/** The primer's code block as {text, indexed, bound}: `indexed` is true when
+ *  this hook's lookup found the checkout in an index, `bound` when the MCP
+ *  connection carries that repository (`may`: `headerMay`). */
+async function buildCodeBlock(scope, token, cwd, may) {
   const serverUrl = resolveServerUrl();
   // `cwd` is the payload's checkout (checkoutDir), never this process's own
   // directory: the hook's process.cwd() is the plugin's, not the project's.
@@ -303,6 +309,9 @@ async function buildCodeBlock(scope, token, cwd) {
     consumer: "claude-code-session-start",
     timeoutMs: requestTimeoutMs(),
   });
+  // Whether the headers helper gave the session's connection this repository.
+  const key = may && entry.indexed ? scopeKey(root) : null;
+  const bound = key ? await awaitHeaderCarries(key, entry) : false;
   if (entry.unresolved) {
     const text =
       "# Loom code index: the repository lookup did not answer within the hook's bound; " +
@@ -310,11 +319,11 @@ async function buildCodeBlock(scope, token, cwd) {
     return { text, indexed: false };
   }
   if (!entry.indexed) return { text: notIndexedLine(remotes), indexed: false };
-  return { text: await indexedBlock(scope, token, { entry, status, remotes }), indexed: true };
+  return { text: await indexedBlock(scope, token, { entry, status, remotes, bound }), indexed: true, bound };
 }
 
 /** The code block of a checkout the lookup found in an index. */
-async function indexedBlock(scope, token, { entry, status, remotes }) {
+async function indexedBlock(scope, token, { entry, status, remotes, bound }) {
   const serverUrl = resolveServerUrl();
   const hit = {
     org: entry.org,
@@ -326,12 +335,15 @@ async function indexedBlock(scope, token, { entry, status, remotes }) {
   // The scope line rides whenever the checkout matched a readable repository,
   // even if index_status is unreachable: the namespace is the fact the model
   // needs on a direct loom_code_* call no header bound.
-  // A match through anything but origin says so first.
+  // A match through anything but origin says so first. A connection the
+  // header binds needs neither line; a stalled mirror is still said, after
+  // the line it reads with.
   const ownEntry = ownsMcpEntry();
+  const quiet = bound && status?.fetch_overdue !== true;
   const scopeLines = (...after) =>
     [
-      matchNoteLine(entry, remotes),
-      [codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
+      quiet ? "" : matchNoteLine(entry, remotes),
+      [quiet ? "" : codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
       // Team rules are memory the pre-edit lookup delivers.
       planeEnabled("memory") ? teamRulesLine(hit) : "",
     ]
