@@ -614,16 +614,21 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   A unit of any other file is a place: a notebook, a component file, SQL,
   shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP,
   C#, Swift). A unit of a file a fix is not made in is a place only when the
-  prompt names the file, by its path or by its base name: a document (`.md`,
-  `.mdx`, `.markdown`, `.rst`, `.adoc`, a `doc`, `docs` or `documentation`
-  directory, a change log or README), a migration file named by its number
-  under `migrations` or `migrate`, a generated or vendored file (`_pb2.py`,
-  `.pb.go`, `.pb.cc`, `.pb.h`, `.min.js`, `.min.css`, `.d.ts`, `.generated.*`,
-  and the directories `generated`, `node_modules`, `vendor`, `third_party`,
-  `extern`, `dist` and `build`), a `release` directory, and `setup.py`,
-  `fabfile.py` and `noxfile.py`. A test counts only when the request asks for
-  tests. For such a request module-level code, and a unit of a source file the
-  index could not parse, count too: a pytest fixture in `conftest.py` and a CI
+  request names the file: a document (`.md`, `.mdx`, `.markdown`, `.rst`,
+  `.adoc`, a change log or README, and a file of a `doc`, `docs` or
+  `documentation` directory in none of the languages above), a migration file
+  named by its number under `migrations` or `migrate`, a generated or vendored
+  file (`_pb2.py`, `.pb.go`, `.pb.cc`, `.pb.h`, `.min.js`, `.min.css`,
+  `.d.ts`, `.generated.*`, and the directories `generated`, `node_modules`,
+  `vendor`, `third_party`, `extern`, `dist` and `build`), the `release`
+  directory at the top of the repository, and `setup.py`, `fabfile.py` and
+  `noxfile.py`. A file is named by its path, or by its base name where no
+  directory stands before it, in the request the index was searched with: a
+  sentence that only tells the agent how to work names nothing. Naming a file
+  lifts the rule on its path, not the rule on definitions. A test counts when
+  the request asks for tests or names the test's file. For a request that
+  asks for tests module-level code, and a unit of a source file the index
+  could not parse, count too: a pytest fixture in `conftest.py` and a CI
   definition written as assignments are module-level code outside any test
   directory. The hook reads whether a request asks for tests as the search
   ranking does: from every search term (a word or a part of an identifier) of
@@ -632,21 +637,19 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   test is a file under a `test`, `tests`, `__tests__`, `spec`, `specs`,
   `fixtures` or `testdata` directory or with a test-style name, so source a
   framework keeps in a directory named `test` and design documents in a
-  directory named `specs` count only when the request asks for tests.
-  **One pointer per place.** No pointer's range lies inside another's. Of a
-  class and its own methods one stays: the innermost whose definition the
-  prompt names (the last segment of its name, four characters or more, as a
-  whole word), else the one the index ranked first. Methods the prompt names
-  each stay. A range of more than 200 lines is sent as its first line, the
-  definition's signature, with its length
-  (`path:643 Permutation (372 lines)`): the answer does not say which part of
-  a long definition matched.
-  The low-risk label says the index holds code about the prompt, not that
-  the pointers are where a fix is made, and no field of the answer tells the
-  two apart: on replayed issue prompts neither a rule on the names the prompt
-  mentions nor one on the first result's lead over the second kept the blocks
-  that held the changed definition while dropping the others, so none is
-  applied.
+  directory named `specs` count only for such a request or by name.
+  **One pointer per place.** No pointer's range lies inside another's. A
+  range and the ranges the answer holds inside it (a class and its own
+  methods) are one place: each innermost definition the request names stays
+  (the last segment of its name, four characters or more, as a whole word),
+  else the one the index ranked first. A range of more than 200 lines gives
+  way to a definition the answer holds inside it, which is the part of it the
+  search matched; with none, it is sent as its first line, the definition's
+  signature, with its length (`path:643 Permutation (372 lines)`). For a
+  picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
+  first result: when that is no place, nothing is sent. The low-risk label
+  says the index holds code about the prompt, not that the pointers are where
+  a fix is made, and no field of the answer tells the two apart.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
   confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends

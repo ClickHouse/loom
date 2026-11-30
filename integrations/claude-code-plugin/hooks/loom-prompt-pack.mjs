@@ -11,11 +11,12 @@
 // answer only its places to edit are sent (`places` in lib/prompt-pack.mjs): a
 // definition in source, one pointer per place. A document, a numbered
 // migration, a generated or vendored file and a release script are sent only
-// when the prompt names the file, a test or a fixture only when the prompt
-// asks for tests, and source outside a definition (leading comments and
-// imports, module-level code) is not sent. A class and its own methods send
-// one pointer, and a range over 200 lines is sent as its first line and its
-// length. An answer with no place sends nothing.
+// when the prompt names the file, a test or a fixture when it does or when
+// the prompt asks for tests, and source outside a definition (leading
+// comments and imports, module-level code) is not sent. A class and its own
+// methods send one pointer, a range over 200 lines gives way to a definition
+// the answer holds inside it, and is otherwise sent as its first line and
+// its length. An answer with no place sends nothing.
 //
 // Below the pointers of a search answer goes one test line, when the first
 // pointer sent whose definition the prompt names is a Python file with exactly one
@@ -68,6 +69,7 @@ import {
   pickHolds,
   places,
   renderPack,
+  searchQuery,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -103,10 +105,17 @@ function requestLookup(op, body, options) {
 const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
 
 /** The pointers a search answer sends for the prompt: none unless the answer
- *  passes the gates, then its places to edit. */
+ *  passes the gates, then its places to edit. What the prompt names is read
+ *  from its request, as the search is: not from a sentence that tells the
+ *  agent how to work. */
 const sentPointers = (body, response, prompt) =>
   accept(response, MIN_CONF) && pickHolds(body, response)
-    ? places(response, { query: body.query, prompt, cap: searchCap(body) })
+    ? places(response, {
+        query: body.query,
+        text: searchQuery(prompt),
+        cap: searchCap(body),
+        picked: Boolean(body.rerank),
+      })
     : [];
 
 function renderLookup(lookup, body, response, repo, prompt) {

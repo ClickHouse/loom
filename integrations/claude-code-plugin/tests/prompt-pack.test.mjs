@@ -64,10 +64,15 @@ test("accept follows the index's own abstain and risk label, or a named confiden
 });
 
 const unit = (kind, path) => ({ path, start_line: 1, end_line: 9, kind });
+// The suffixes of the languages the hook holds to definitions.
+const HELD = INTENT.definition_source_paths.map((path) => path.slice(path.lastIndexOf(".")).toLowerCase());
 const ASK = "where do we retry s3 uploads";
 /** The pointers the hook sends of `results` for `prompt`: tests are read from the query the hook sent. */
 const sent = (results, prompt = ASK, cap = 3) =>
-  places({ results }, { query: searchBody({ org: "o", namespace: "n" }, prompt).query, prompt, cap });
+  places(
+    { results },
+    { query: searchBody({ org: "o", namespace: "n" }, prompt).query, text: searchQuery(prompt), cap },
+  );
 /** Whether the hook sends any pointer of `results` for `prompt`. */
 const speaks = (results, prompt = ASK) => sent(results, prompt).length > 0;
 
@@ -100,9 +105,11 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
     for (const kind of ["function", "class_skeleton", "comment_block", "other"]) {
       assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
       assert.equal(speaks([unit(kind, path)], "add a test for the s3 retry"), false, `${kind} ${path}`);
+      // Named, the file is a place as source is: in a language held to definitions, by its definitions.
       const named = unit(kind, path);
-      assert.deepEqual(sent([named], `the s3 retry in ${path} is wrong`), [named], `${kind} ${path}`);
-      assert.deepEqual(sent([named], `the s3 retry in ${path.split("/").pop()} is wrong`), [named], `${kind} ${path}`);
+      const place = INTENT.definition_kinds.includes(kind) || !HELD.some((suffix) => path.endsWith(suffix));
+      for (const name of [path, path.split("/").pop()])
+        assert.deepEqual(sent([named], `the s3 retry in ${name} is wrong`), place ? [named] : [], `${kind} ${path}`);
     }
   // A name that only looks like one of them is source: a framework's migration code, a module named for news.
   for (const path of INTENT.source_paths) assert.equal(speaks([unit("function", path)]), true, path);
@@ -145,6 +152,24 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   assert.equal(speaks([page], "the example in retry.rst.in is wrong"), false);
   assert.equal(speaks([page], "the example in my_retry.rst is wrong"), false);
   assert.equal(speaks([page], "see /work/checkout/docs/howto/retry.rst, the example is wrong."), true);
+  // A file at the top of the repository is named by its bare name, not by a path that ends in it.
+  const packaging = unit("function", "setup.py");
+  assert.equal(speaks([packaging], "the build in examples/demo/setup.py fails on the s3 extra"), false);
+  assert.equal(speaks([packaging], "setup.py drops the s3 extra"), true);
+  // A sentence that tells the agent how to work names nothing: the request does.
+  assert.equal(speaks([packaging], "The build drops the s3 extra. Do not edit setup.py."), false);
+  // A named file lifts the rule on its path, not the rule on definitions, and a named test needs no request for tests.
+  assert.equal(speaks([unit("file_header", "src/io/retry.py")], "fix the retry in src/io/retry.py"), false);
+  assert.equal(speaks([unit("function", "specs/retry_cases.py")], "the s3 upload fails"), false);
+  assert.equal(speaks([unit("function", "specs/retry_cases.py")], "specs/retry_cases.py fails on the s3 upload"), true);
+  assert.equal(
+    speaks([unit("file_header", "specs/retry_cases.py")], "specs/retry_cases.py fails on the s3 upload"),
+    false,
+  );
+  // Source kept in a documentation directory is source; what else is kept there is a document.
+  assert.equal(speaks([unit("function", "docs/_ext/retry_directive.py")]), true);
+  for (const path of ["docs/howto/writing-migrations.txt", "doc/_static/conf.py.txt", "Docs/api/uploads.yaml"])
+    assert.equal(speaks([unit("other", path)]), false, path);
   // A file with no document suffix outside those directories is the file's content.
   assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
   // Documentation kept under a test directory is a document, whatever the prompt asks for.
@@ -164,23 +189,34 @@ test("a class and its own methods send one pointer, the innermost the prompt nam
   const forwards = at("RenameIndex::database_forwards", 934, 969);
   const describe = at("RenameIndex::describe", 990, 998);
   const symbols = (prompt, results = [cls, forwards, describe]) => sent(results, prompt).map((u) => u.symbol);
+  const orders = [
+    [cls, forwards, describe],
+    [cls, describe, forwards],
+    [forwards, describe, cls],
+    [describe, cls, forwards],
+  ];
   // The measured answer: three slots for one place. The prompt names the class alone.
-  assert.deepEqual(symbols("RenameIndex crashes when an unnamed index moves backward"), ["RenameIndex"]);
+  for (const results of orders)
+    assert.deepEqual(symbols("RenameIndex crashes when an unnamed index moves backward", results), ["RenameIndex"]);
   // No name in the prompt: the one ranked first, whichever it is.
   assert.deepEqual(symbols("the rename operation crashes when an index moves backward"), ["RenameIndex"]);
   assert.deepEqual(symbols("the rename operation crashes", [forwards, cls, describe]), [
     "RenameIndex::database_forwards",
-    "RenameIndex::describe",
   ]);
-  // A method the prompt names replaces its class, in the class's slot; two named methods are two places.
-  assert.deepEqual(symbols("RenameIndex: describe() returns the old name"), ["RenameIndex::describe"]);
+  // A method the prompt names stands for its class, whatever the order of the answer.
+  for (const results of orders) {
+    assert.deepEqual(symbols("RenameIndex: describe() returns the old name", results), ["RenameIndex::describe"]);
+    assert.deepEqual(symbols("database_forwards crashes on an unnamed index", results), [
+      "RenameIndex::database_forwards",
+    ]);
+  }
+  // Two methods the prompt names are two places.
   assert.deepEqual(symbols("database_forwards and describe disagree on the name"), [
     "RenameIndex::database_forwards",
     "RenameIndex::describe",
   ]);
-  // A class the prompt names takes the place of its unnamed methods, wherever it ranks.
-  assert.deepEqual(symbols("RenameIndex crashes", [forwards, describe, cls]), ["RenameIndex"]);
-  assert.deepEqual(symbols("describe() of RenameIndex is wrong", [describe, cls]), ["RenameIndex::describe"]);
+  // Methods of a class the answer does not hold are apart: each is a place.
+  assert.deepEqual(sent([forwards, describe], "the rename operation crashes"), [forwards, describe]);
   // A range in another file, or beside it in the same file, is another place.
   const other = at("RenameIndex", 879, 1025, "pkg/ops/fields.py");
   const next = at("RenameModel", 1030, 1100);
@@ -188,6 +224,41 @@ test("a class and its own methods send one pointer, the innermost the prompt nam
   // The same range twice is one pointer, and the cap counts places.
   assert.deepEqual(sent([cls, { ...cls }, next], "the rename operation crashes"), [cls, next]);
   assert.deepEqual(sent([cls, forwards, describe, other, next], "the rename operation crashes", 2), [cls, other]);
+  // A range over the stated length gives way to the definition the answer holds inside it, named or not.
+  const long = at("Permutation", 643, 1014, "pkg/combinatorics/permutations.py");
+  const product = at("Permutation::__mul__", 900, 930, "pkg/combinatorics/permutations.py");
+  const cycles = at("Permutation::cyclic_form", 940, 975, "pkg/combinatorics/permutations.py");
+  for (const results of [
+    [long, product, cycles],
+    [product, long, cycles],
+  ])
+    assert.deepEqual(sent(results, "Permutation multiplication gives the wrong order"), [product]);
+  assert.deepEqual(sent([long, product, cycles], "Permutation.cyclic_form drops fixed points"), [cycles]);
+  assert.deepEqual(sent([long], "Permutation multiplication gives the wrong order"), [long]);
+});
+
+test("a picked answer is sent only when its first result is a place", () => {
+  const first = {
+    path: "pkg/contrib/admin/migrations/0001_initial.py",
+    start_line: 6,
+    end_line: 47,
+    symbol: "Migration",
+  };
+  const second = {
+    path: "pkg/solvers/solver.py",
+    start_line: 212,
+    end_line: 351,
+    symbol: "solve_all",
+    kind: "function",
+  };
+  const query = "solve_all drops a solution";
+  // The server's confidence is in its first pick: the results below it are not sent in its place.
+  assert.deepEqual(places({ results: [{ ...first, kind: "class_skeleton" }, second] }, { query, picked: true }), []);
+  assert.deepEqual(places({ results: [{ ...first, kind: "class_skeleton" }, second] }, { query }), [second]);
+  assert.deepEqual(places({ results: [second, { ...first, kind: "class_skeleton" }] }, { query, picked: true }), [
+    second,
+  ]);
+  assert.deepEqual(places({ results: [] }, { query, picked: true }), []);
 });
 
 test("a range over the stated length is pointed at by its first line and its length", () => {

@@ -363,6 +363,13 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
     assert.deepEqual(await quiet.ask(report), { code: 0, out: "", err: "" }, pick);
     assert.equal(quiet.seen[0].body.rerank, "builtin:pick");
   }
+  // The confidence is in the first pick: when that is no place to edit, the picks below it are not sent for it.
+  const migration = { ...results[0], path: "app/migrations/0001_initial.py" };
+  const reply = { "code.search": { ...answer("high")["code.search"], results: [migration, ...results.slice(1)] } };
+  const misplaced = await contractFixture(t, reply, { LOOM_PROMPT_PACK_PICK: "on" });
+  assert.deepEqual(await misplaced.ask(report), { code: 0, out: "", err: "" });
+  const unpicked = await contractFixture(t, reply);
+  assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
   // the environment outranks the install option
   const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
   const stays = await contractFixture(t, answer(""), env);
@@ -434,6 +441,8 @@ test("a search answer injects only its places to edit, one pointer per place", a
     { LOOM_PROMPT_PACK_TOP_K: "5" },
   );
   assert.equal(await context(mixed, prompt), `${LEAD}\n- src/records.py:879-1025 RecordIndex`);
+  // A file named only in a sentence that tells the agent how to work is not named by the request.
+  assert.equal((await pages.ask(`${prompt} Do not edit docs/settings/records.md.`)).out, "");
   // Source the hook does not hold to definitions is the file's content.
   const ruby = await contractFixture(
     t,

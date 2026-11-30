@@ -314,19 +314,23 @@ const TEST_PATH_RE =
 // What tests read, wherever it is kept: counted as a test is.
 const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures|testdata)\//;
 // Files a fix is not made in, whatever the query asks for: a document (the
-// index's document suffixes, a documentation directory, a change log), a
-// numbered migration file, a generated or vendored file (the indexer's own
-// denylist, and `extern` and `generated` directories), a release directory
+// index's document suffixes, a change log), a numbered migration file, a
+// generated or vendored file (the indexer's own denylist, and `extern` and
+// `generated` directories), the release directory at the top of a repository
 // and a packaging script. A framework's migration code (`migrations/state.py`)
 // is source: only a file named by its number is a migration.
 const NOT_SOURCE_RES = [
-  /(?:^|\/)(?:docs?|[Dd]ocumentation)\/|\.(?:md|mdx|markdown|rst|adoc)$/,
-  /(?:^|\/)(?:CHANGES|CHANGELOG|ChangeLog|HISTORY|NEWS|README)(?:\.txt)?$/,
+  /\.(?:md|mdx|markdown|rst|adoc)$/i,
+  /(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|README)(?:\.txt)?$/i,
   /(?:^|\/)(?:migrations|migrate)\/\d[^/]*$/,
   /(?:^|\/)(?:generated|node_modules|vendor|third[_-]party|extern|dist|build)\//,
   /(?:_pb2(?:_grpc)?\.py|\.pb\.(?:go|cc|h)|\.min\.(?:js|css)|\.d\.ts|\.generated\.\w+)$/,
-  /(?:^|\/)release\/|(?:^|\/)(?:setup|fabfile|noxfile)\.py$/,
+  /^release\/|(?:^|\/)(?:setup|fabfile|noxfile)\.py$/,
 ];
+// A documentation directory holds documents, and source too (a build
+// extension, an example module): only its files in no language the hook holds
+// to definitions are documents.
+const DOCS_DIR_RE = /(?:^|\/)(?:docs?|documentation)\//i;
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on
@@ -395,66 +399,84 @@ function namesDefinition(text, unit) {
 }
 
 /** Whether `text` names the file at `path`: by the path, or by its base name
- *  where no directory stands before it (a path of another directory that ends
- *  in the same base name names another file). */
+ *  where no directory stands before it. A path of another directory that ends
+ *  in the same base name names another file, so a file at the top of the
+ *  repository is named by its bare name alone. */
 function namesFile(text, path) {
-  const end = "(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])";
+  const names = (name, before) =>
+    new RegExp(`(?<![${before}])${escapeRe(name)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])`).test(text);
   const base = path.split("/").pop();
-  return (
-    new RegExp(`(?<![A-Za-z0-9_.-])${escapeRe(path)}${end}`).test(text) ||
-    (base !== "" && new RegExp(`(?<![A-Za-z0-9_./-])${escapeRe(base)}${end}`).test(text))
-  );
+  return (path.includes("/") && names(path, "A-Za-z0-9_.-")) || (base !== "" && names(base, "A-Za-z0-9_./-"));
 }
 
-/** Whether a unit of a search answer is a place to edit for the prompt: a
- *  unit of a file the prompt names, whatever the file; else never a unit of a
- *  file a fix is not made in (`NOT_SOURCE_RES`), a test or a fixture only when
- *  the query asks for tests, and in source the hook holds to definitions a
- *  definition: not a file's preamble and, unless the query asks for tests,
- *  not its module-level code. */
-function isPlace(unit, tests, prompt) {
+/** Whether a unit of a search answer is a place to edit. A file a fix is not
+ *  made in (`NOT_SOURCE_RES`, a document of a documentation directory) is
+ *  one only when `text` names the file, and a test or a fixture when it does
+ *  or when the query asks for tests. In source the hook holds to definitions
+ *  a place is a definition, whatever names the file: not a file's preamble
+ *  and, unless the query asks for tests, not its module-level code. */
+function isPlace(unit, tests, text) {
   const path = String(unit.path || "");
   if (!path) return false;
-  if (namesFile(prompt, path)) return true;
-  if (NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
-  if (TEST_PATH_RE.test(path) || FIXTURE_PATH_RE.test(path)) return tests;
-  if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
+  const held = DEFINITION_SOURCE_RE.test(path);
+  const named = namesFile(text, path);
+  if (!named && (NOT_SOURCE_RES.some((pattern) => pattern.test(path)) || (!held && DOCS_DIR_RE.test(path))))
+    return false;
+  if (TEST_PATH_RE.test(path) || FIXTURE_PATH_RE.test(path)) {
+    if (tests) return true;
+    if (!named) return false;
+  }
+  if (DEFINITION_KINDS.has(unit.kind) || !held) return true;
   return tests && unit.kind === "other";
 }
 
 const firstLine = (unit) => Number(unit.start_line || 0);
 const lastLine = (unit) => Math.max(Number(unit.end_line || 0), firstLine(unit));
+const lineCount = (unit) => lastLine(unit) - firstLine(unit) + 1;
 /** Whether the range of `inner` lies inside the range of `outer`, in one file. */
 const within = (inner, outer) =>
   inner.path === outer.path && firstLine(outer) <= firstLine(inner) && lastLine(inner) <= lastLine(outer);
 
+// A range of more lines than this is pointed at by its first line, the
+// definition's signature, and its length: a pointed range is read whole, and
+// the answer does not say which part of a long definition matched. Where the
+// answer also holds a definition inside the range, that is the part.
+export const LONG_RANGE_LINES = 200;
+
 /**
- * The pointers a search answer sends: its places to edit for the prompt
- * (`isPlace`), in rank order, at most `cap`, and no range inside another. The
- * model re-reads the pointers on every later request, so a unit that is not a
- * place is not carried by one that is. Of a class and its own methods one
- * stays: the innermost whose definition the prompt names, else the one ranked
- * first. Methods of one class that the prompt names each stay: their ranges
- * are apart. `query` is the text the search was asked with (it says whether
- * tests were asked for), `prompt` the user's own text (it says what is named).
+ * The pointers a search answer sends: its places to edit (`isPlace`), in rank
+ * order, at most `cap`, and no range inside another. The model re-reads the
+ * pointers on every later request, so a unit that is not a place is not
+ * carried by one that is. A range and the ranges inside it (a class and its
+ * own methods) are one place and send one pointer: each innermost definition
+ * `text` names, else the one ranked first; a range over `LONG_RANGE_LINES`
+ * gives way to what the answer holds inside it. `query` is the text the
+ * search was asked with (it says whether tests were asked for) and `text`
+ * the request it was cut from (it says what is named). For a `picked` answer
+ * the server's confidence is in its first result: when that is no place,
+ * nothing is sent.
  */
-export function places(res, { query, prompt = query, cap = 3 } = {}) {
+export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const tests = asksForTests(query);
-  const text = String(prompt || "");
-  const kept = [];
-  for (const unit of res?.results || []) {
-    if (!isPlace(unit, tests, text)) continue;
-    const nested = kept.filter((other) => within(other, unit) || within(unit, other));
-    if (!nested.length) kept.push(unit);
-    else if (
-      namesDefinition(text, unit) &&
-      !nested.some((other) => within(other, unit) && namesDefinition(text, other))
-    ) {
-      kept.splice(kept.indexOf(nested[0]), 1, unit);
-      for (const other of nested.slice(1)) kept.splice(kept.indexOf(other), 1);
-    }
+  const request = String(text || "");
+  const results = res?.results || [];
+  if (picked && results.length && !isPlace(results[0], tests, request)) return [];
+  const seen = new Set();
+  const ranked = results.filter((unit) => {
+    const pointer = pointerOf(unit);
+    if (seen.has(pointer) || !isPlace(unit, tests, request)) return false;
+    seen.add(pointer);
+    return true;
+  });
+  const sent = new Set();
+  for (const outer of ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other)))) {
+    const inner = ranked.filter((unit) => unit !== outer && within(unit, outer));
+    const group = lineCount(outer) > LONG_RANGE_LINES && inner.length ? inner : [outer, ...inner];
+    const named = group.filter((unit) => namesDefinition(request, unit));
+    const innermost = named.filter((unit) => !named.some((other) => other !== unit && within(other, unit)));
+    for (const unit of innermost.length ? innermost : [ranked.find((unit) => group.includes(unit))]) sent.add(unit);
   }
-  return kept.slice(0, cap);
+  return ranked.filter((unit) => sent.has(unit)).slice(0, cap);
 }
 
 export function pointerOf(unit) {
@@ -462,11 +484,6 @@ export function pointerOf(unit) {
   const e = Number(unit.end_line || 0);
   return e > s ? `${unit.path}:${s}-${e}` : `${unit.path}:${s}`;
 }
-
-// A range of more lines than this is pointed at by its first line, the
-// definition's signature, and its length: a pointed range is read whole, and
-// the answer does not say which part of a long definition matched.
-export const LONG_RANGE_LINES = 200;
 
 /**
  * Render at most `cap` distinct pointers from this response.
@@ -480,7 +497,7 @@ export function renderPack(res, { cap = 3, header } = {}) {
     const ptr = pointerOf(u);
     if (!u.path || seenSet.has(ptr)) continue;
     seenSet.add(ptr);
-    const length = lastLine(u) - firstLine(u) + 1;
+    const length = lineCount(u);
     const long = length > LONG_RANGE_LINES;
     const sym = u.symbol ? ` ${u.symbol}` : "";
     const sig = u.signature ? ` — ${String(u.signature).slice(0, 80)}` : "";

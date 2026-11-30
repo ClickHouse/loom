@@ -160,6 +160,8 @@
     "CHANGES",
     "ChangeLog",
     "HISTORY.md",
+    "Changelog.txt",
+    "Docs/Guide.MD",
     "docs/guide/install.mdx",
     "docs/howto/retry.rst",
     "docs/howto/retry.adoc",
@@ -196,7 +198,10 @@
     "src/builder/build.py",
     "src/autodoc/directive.py",
     "pkg/setup_tools.py",
-    "src/vendors/stripe.py"
+    "src/vendors/stripe.py",
+    "scripts/release/prepare.py",
+    "pkg/release/release.py",
+    "docs/_ext/retry_directive.py"
   ],
   "other_paths": [
     ".cursor/rules/style.mdc",
