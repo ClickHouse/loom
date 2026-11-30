@@ -310,8 +310,9 @@ export function blockItems(b) {
  *  and a record that states code as it was before a change the checkout holds
  *  (`change` is the pack's entry for the record, `holds` asks the checkout for
  *  a commit). A fix record whose commit the checkout holds is its "Fixed in"
- *  clause in one line. `later`: the record's session changed the code it names
- *  and the checkout is not known to hold that change, so it follows the rest. */
+ *  clause in one line, under the line's own labels. `later`: the record's
+ *  session changed the code it names and the checkout is not known to hold
+ *  that change, so it follows the rest. */
 function promptRecord(item, change, holds) {
   if (PASSAGE.test(item.cite)) return null;
   const commit = change && COMMIT_ID.test(String(change.commit || "")) ? change.commit : "";
@@ -321,9 +322,13 @@ function promptRecord(item, change, holds) {
     .join(" ")
     .trim();
   if (!fixed) return null;
+  // The line's own labels (its source, writer and dates) stay; only what it
+  // says of the change is restated.
+  const end = item.text.indexOf("] ");
+  const labels = (end < 0 ? `- [${item.cite}` : item.text.slice(0, end)).replace(/ changed_in=\S+$/, "");
   return {
     cite: item.cite,
-    text: `- [${item.cite} fixed_in=${commit.slice(0, 12)}, which this checkout holds] ${fixed}`,
+    text: `${labels} fixed_in=${commit.slice(0, 12)}, which this checkout holds] ${fixed}`,
     later: false,
   };
 }

@@ -135,7 +135,7 @@ test("a record of code as it was before a change the checkout holds is not recal
   assert.doesNotMatch(text, /drops the last row|dropped a row/, "the defect the checkout no longer has is not stated");
   assert.ok(
     text.includes(
-      "- [memory:ns/fix fixed_in=111111111111, which this checkout holds] " +
+      "- [memory:ns/fix source=fact fixed_in=111111111111, which this checkout holds] " +
         "Fixed in `load` in src/a.py. Tests passed after the change: `pytest -q`.",
     ),
     "a fix record is its past fix, in one line",

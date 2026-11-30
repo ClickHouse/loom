@@ -119,7 +119,9 @@ test("a record of code before a commit in the checkout's history is not recalled
   const text = JSON.parse(out).hookSpecificOutput.additionalContext;
   assert.doesNotMatch(text, /drops the last row|dropped a row/);
   assert.ok(
-    text.includes(`- [memory:n/fix fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``),
+    text.includes(
+      `- [memory:n/fix source=fact fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``,
+    ),
   );
   assert.match(text, /never flushes/);
 });
