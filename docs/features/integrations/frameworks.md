@@ -1160,8 +1160,9 @@ pip install 'clickhouse-loom==1.3.0' 'langgraph==1.2.24'
 ```
 
 In this example, `builder` is the application's `StateGraph`, `input_state` is the
-state to pass to the graph, and `protection` is its `SessionProtection` for this
-conversation. Pass the store to `compile` so nodes can reach it through `get_store()`.
+state to pass to the graph, `user_id` is the user's identifier string, and `protection`
+is the application's `SessionProtection` for this conversation. Pass the store to
+`compile` so nodes can reach it through `get_store()`.
 
 ```python
 from loom import Agent
