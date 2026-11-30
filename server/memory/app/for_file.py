@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
 from server.core.ch_params import chunks
+from server.core.datetimes import naive_utc_now
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
