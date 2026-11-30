@@ -141,14 +141,26 @@ const WRAPPED_OPEN_RE = /<(question|task|issue|request|query|problem)>/gi;
 const INSTRUCTION_RE =
   /\b(do not|don't|never)\s+(edit|modify|change|write|run|build)\b|\b(end|finish|format)\s+your\s+(reply|answer|response)\b|\breply\s+with\b|\bJSON\s+list\b|\bfor example\s+\[/i;
 
-/** The text to search the index with: the request inside a wrapper block when
- *  there is one, without the sentences that only instruct the agent (how to
- *  work, how to format the answer) — their words match CI scripts and tests,
- *  not the code the request is about. */
+// A prompt that opens as a card of `label: value` lines, up to the value of its request
+// field: an optional lead-in line that has no label and ends in a file path and a colon,
+// one to twelve fields whose value is one word, as many as can be, a request label, and
+// a YAML block marker when one follows the label. The file path is the line's last word; one
+// that opens with `//` or has a colon before its first slash (`https:`, `user@host:`, not `C:`) is none.
+const CARD_REQUEST_RE =
+  /^(?:(?![ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t])(?:[^\n]*[ \t])?(?!\/\/|[^ \t\n\/]{2,}:)[^ \t\n]*\/[\w.-]*\.[A-Za-z]\w*:[ \t\r]*\n)?(?:[ \t]*[A-Za-z_][\w-]*[ \t]*:[ \t]+\S+[ \t\r]*\n){1,12}[ \t]*(?:question|task|issue|request|query|problem)(?:[ _](?:statement|description|text|body))?[ \t]*:\s*(?:[|>][-+1-9]{0,2}[ \t\r]*\n\s*)?(?=\S)/i;
+
+/** The text to search the index with: the request inside a wrapper block, or
+ *  the value of the request field of a card of labelled lines, when there is
+ *  one, without the sentences that only instruct the agent (how to work, how
+ *  to format the answer) — their words match CI scripts and tests, not the
+ *  code the request is about. A card's lead-in and other fields are not
+ *  searched either: a file name there stops the index ranking definitions
+ *  ahead of a file's other chunks, a word like `manual` reads as asking for
+ *  documentation, and an id or a commit hash takes a search term. */
 export function searchQuery(prompt) {
   const p = String(prompt || "");
-  const wrapped = wrappedBlock(p);
-  const body = wrapped !== null && wrapped.length >= MIN_PROMPT_CHARS ? wrapped : p;
+  const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
+  const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
   const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
   const q = kept.join(" ").replace(/\s+/g, " ").trim();
   return q.length >= MIN_PROMPT_CHARS ? q : p.trim();
@@ -169,6 +181,21 @@ function wrappedBlock(p) {
     unclosed.add(name);
   }
   return null;
+}
+
+// A value that is one quoted scalar: the quote that opens it closes it at the end, and
+// inside it a double quote is escaped and a single quote is doubled.
+const QUOTED_VALUE_RE = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')$/s;
+
+/** The trimmed value of the request field of a prompt that opens as a card of
+ *  labelled lines, to the end of the prompt and without the quotes around it,
+ *  or null. */
+function cardRequest(p) {
+  const head = p.trimStart();
+  const open = CARD_REQUEST_RE.exec(head);
+  if (!open) return null;
+  const value = head.slice(open[0].length).trim();
+  return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
@@ -387,6 +414,36 @@ export function renderPack(res, { cap = 3, header } = {}) {
   const lead =
     header || "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
   return { text: `${lead}\n${lines.join("\n")}` };
+}
+
+/**
+ * The file a prompt's test line is about, or "": the path of the first
+ * pointer `renderPack` sends whose definition the prompt names, when that
+ * path is Python source outside the tests. A definition is named when the
+ * last segment of its name, four characters or more, is a whole word of the
+ * prompt. A pointer with no definition, or one the prompt does not name, is a
+ * candidate the index ranked and says nothing about which file the prompt is
+ * about; the first named one decides, so a later pointer is not tried.
+ */
+export function checkPointer(res, prompt, { cap = 3 } = {}) {
+  const text = String(prompt || "");
+  const seen = new Set();
+  for (const u of res?.results || []) {
+    const ptr = pointerOf(u);
+    if (!u.path || seen.has(ptr)) continue;
+    seen.add(ptr);
+    const name = String(u.symbol || "")
+      .split(/::|\./)
+      .pop();
+    const word =
+      name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`);
+    if (word && word.test(text)) {
+      const path = String(u.path);
+      return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+    }
+    if (seen.size >= cap) break;
+  }
+  return "";
 }
 
 export function packPayload(text) {

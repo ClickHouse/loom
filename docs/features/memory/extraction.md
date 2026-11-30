@@ -119,6 +119,29 @@ asked again, and the coverage sweep reads the capture only when the namespace or
 turns it on. `loom.verify_durable` judges what remains by the same rules. A trajectory
 replay is extracted under its own instructions and verified without the codebase rules.
 
+**The model calls of a session capture** are these:
+
+- one extraction call for each window (a capture within
+  `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_MESSAGES` and `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_CHARS`
+  is one window), asked once more when the provider cut the reply, when it does not
+  parse, or when every fact object in it was discarded;
+- one relation backfill call after an extraction whose reply left a fact with two or
+  more entities and no relation;
+- one `loom.verify_durable` call per verify model, when the extraction left a fact other
+  than the fix record;
+- the coverage sweep and the extraction judge, when the namespace or the call turns them
+  on.
+
+`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` turns all of them off: a session capture
+then makes no model call, the lowest-cost mode. Nothing the user stated (a rule, a
+preference, a decision) and nothing the session worked out (the cause of a bug, a
+pitfall) is extracted from it. It leaves what needs no model: a
+[fix record stated from the client's names](#the-record-without-a-model), a user fact an
+assistant turn states as its premise, what its turns ask to forget, and its turns as
+evidence and verbatim chunks. An embedding is not one of these calls: the capture's turns
+are still embedded to read the memories near them, and what it stores is embedded as it
+is written. Other captures (a conversation, a trajectory replay) are extracted as before.
+
 ### The fix record
 
 A session that changed code and saw its tests pass leaves one more memory, the fix record:
@@ -142,7 +165,15 @@ the files of the checkout that differ from their state when the session began, e
 the time it was last written. They are the files `git diff --name-only` lists against the
 newest commit made before the session began (so what the session committed counts) and
 the untracked files git does not ignore, without the ones last written before the
-session. Paths and times are sent, never content. From that list:
+session. A tracked file of code (by its extension: a document, configuration and a file
+without one carry none) also carries `definitions`: at most four names of the
+definitions its changed lines are in, read from `git diff -U0` against that commit (the
+definition git prints in each hunk header, and each added line that opens one). Git
+prints the nearest line above the change that starts in the first column, so a change
+inside a method is named by its class unless the repository sets a diff driver for the
+language, and a change to module-level code below a function is named by that function.
+A file left dirty before the session that the session wrote again names the definitions
+of both changes. Paths, times and names are sent, never content. From that list:
 
 - one of the files must not be a test (a `tests/` or `spec/` directory, a test-named
   file), and the record must name one of those. A file a test run itself wrote and git
@@ -286,15 +317,47 @@ without a model:
   that those tests exercise the changed definitions.
 
 A record that fails a check is not written. Its cause, the text before "Fixed in", stays
-among the capture's facts as an ordinary one, since the extractor was told to state it
-nowhere else. A cause that holds a code fence or a line that starts with `-` or `+` is
-not kept either.
+among the capture's facts, since the extractor was told to state it nowhere else, and is
+tagged as a claim the session's change ended
+([facts the session's change ended](#facts-the-sessions-change-ended)). A cause that
+holds a code fence or a line that starts with `-` or `+` is not kept either.
 
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
 session's tool calls are what vouch for this one. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
 trajectory replay, is judged like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
+
+#### The record without a model
+
+On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
+for the record. When the capture's client named the definitions the change is in (the
+`definitions` of its `changed_files`), the record is stated from them, at most six files
+and four names of each, and from the commands that passed:
+
+```text
+Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
+`pytest tests/test_parse.py -q`.
+```
+
+The files stated are the ones a call of the session's edit tool names, when the session
+made such a call: a file that a pull, a merge or a branch switch rewrote during the
+session is among the changed files with the definitions of other people's commits, and
+is left out. A session with no edit-tool call wrote its change with a command, and every
+changed file's names are stated. A session whose edit-tool calls name none of the changed
+files (an edit put back) states no record.
+
+It says where the change is and which tests passed on it. It does not say what was asked
+or what the cause was, and it quotes no turn of the session, whatever kind of change the
+session made: "Fixed in" is the phrase every record names its definitions after. It
+cites no turn either, so it is linked to its evidence like any fact the extractor left
+uncited: to the turns that name its definitions or its files, else to the whole window,
+and counted in the `evidence.link` drop ledger as a fallback. It carries the tags
+`fix-record` and `code`, and is checked, keyed and
+[marked](#facts-the-sessions-change-ended) like the record a model writes. A name
+or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
+record left with no definition is not written. A default deployment does not use the
+names: its extractor writes the record, with the cause.
 
 #### The record and the code on trunk
 
@@ -320,6 +383,86 @@ else that lands first is taken for the change, and the record's own change then 
 session merged it before it ended) waits for the next edit of those definitions, and is
 linked to its files until then. A record rewritten after its names were linked is
 linked like any rewritten memory, at the head of that time.
+
+#### Facts the session's change ended
+
+Most of what a capture keeps holds after its session's own change: how a behaviour is
+reached, what has to change together, an invariant and its reason. Two kinds of fact do
+not: the cause of a bug the session then fixed, which is stated as the code was before
+the session's edits, in the present tense, and the fix record, which says what the
+session changed. Once that change is in a checkout, such a fact describes code that is
+no longer there.
+
+The extractor reads the claim beside the session's change, so it decides: the
+coding-session prompt asks it to tag a claim that the session's edits made untrue with
+`session-change`, and no claim that still holds with them applied. The tag stays on a
+fact whose own text names a file the session changed (a file that is no test), which is
+the evidence of a change that the session's tool calls give, and is taken off any other.
+A file that only a turn the fact cites names does not count: the claim may be about
+another file. The fix record gets the tag too, and so does the cause of a record that is
+not written, each when its own text names such a file. A record that names only a test
+file among the session's edits, which a capture without `changed_files` can write, is
+not marked. The changed files are the ones the fix record reads, `changed_files` or the
+session's edit-tool calls, whether or not a test run passed after them. The text names a
+file by a path relative to the repository, or by the path from the root of the file
+system that the session's edit tool was given for it. A fact about a changed file that
+the extractor did not tag is not marked.
+
+A capture's client that knows which commit holds the session's change sends it as the
+tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none), and
+the marked facts carry it, no other fact of the capture. The
+Claude Code plugin sends the checkout's `HEAD` when the session changed files, nothing in
+the checkout is modified or untracked at its end, and `HEAD`'s history has a commit made
+since the session began that touches every file the session's edit tool wrote. A session
+that commits its change on one branch and ends on another that lacks it sends no commit,
+and neither does one whose transcript shows no edit-tool call, which is every Codex
+session: the hook does not read Codex's patch tool.
+
+No read leaves such a memory out: a checkout is the caller's, and Loom does not see it.
+[`context.pack`](../../reference/operations/context.md#contextpack) says what it knows:
+
+- the line of a marked memory carries `changed_in=<commit>` (twelve characters), or
+  `changed_in=unknown` when no commit was sent, and the memories block opens with one
+  sentence on what the label means;
+- `section_meta.memories.session_changes` lists, by citation, each marked record it
+  serves: `commit`, and for a fix record `fixed`, what to state of it in a checkout that
+  has the commit: its text from "Fixed in" on, or the excerpt its line shows when the
+  excerpt does not hold the whole record. `<` and `>` are escaped in it as in the line.
+
+A client that holds the checkout decides with them. Before a prompt, the plugins ask git
+whether `HEAD` has the commit in its history (`git merge-base --is-ancestor`, once for
+each commit, a second at most for all of them; a commit git does not answer for in that
+time counts as one `HEAD` does not have): a marked fact whose commit it has is not added
+to the prompt, a fix record
+whose commit it has is added as its `fixed` text in one line (`fixed_in=<commit>, which
+this checkout holds`), and a marked record with no commit, or one the checkout does not
+have, is added after the records that are not marked. `memory.search` and `loom_search`
+serve the memory as written.
+
+What the mark does not cover:
+
+- The tag is the extractor's reading of the session. A cause it does not tag is served
+  as written in every checkout.
+- No test run has to pass for the mark. A session whose last test run after its change
+  failed is marked like any other: a claim the extractor tagged there carries the mark,
+  and the commit when the session committed its work, so a prompt in a checkout with
+  that commit does not get it, although no run shows the defect gone.
+- A session that ends with a modified or untracked file names no commit, and its marked
+  facts read `changed_in=unknown`. So does one that ends on a branch without its own
+  commit, one whose change is spread over commits of which none touches every file its
+  edit tool wrote, and one that changed files only through a command. A later capture
+  of the same session that states a fact in the same words reinforces the stored row
+  and leaves its tags as they are, so it does not add the commit.
+- The plugin names `HEAD` from the files a commit touches, not from their content. A
+  session that commits its change on one branch and ends on another, where a commit
+  made since the session began touches every file its edit tool wrote, names that
+  branch's tip, which may lack the change.
+- The commit is the one the session made. A change that reaches a later checkout as
+  another commit (a squash merge, an amended or rebased commit) is not in that
+  checkout's history, so the record is added as written, after the unmarked ones.
+- `changed_files` holds every file written in the checkout during the session, also by
+  a pull, a merge, a rebase or a branch switch, so a tagged fact about such a file is
+  marked as well.
 
 #### Two records of the same code
 
@@ -725,6 +868,7 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 | Setting                                                   | Effect                                                                                         |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL`                     | The extraction model. Run `make bench-quick` before changing it.                               |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`                    | `false`: a plugin's session capture makes no model call (the lowest-cost mode).                |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`                       | The models `loom.verify_durable` asks; a model whose provider key is missing is skipped.       |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S`                    | Per verifier call; a timeout keeps every fact.                                                 |
 | `LOOM_MEMORY_EXTRACT_SIZE_SEGMENT_*`                      | When a long session is split into fixed windows, and their size.                               |

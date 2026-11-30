@@ -182,8 +182,9 @@ async def _plane_namespace(
     """For a code/tracker tool's inaccessible `namespace`: the namespace it
     resolves to (and the resolution noted for the result),
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
-    exists (the caller refuses as before). A resolution the caller cannot
-    read either is refused on the real namespace. Beside it, whether that
+    exists (the caller refuses as before). A repository's name the caller
+    cannot read is refused on the real namespace; a commit-hash near miss
+    resolves only to a namespace the caller reads. Beside it, whether that
     refusal was made because a read it needed failed."""
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
@@ -204,9 +205,20 @@ async def _plane_namespace(
             return _not_accessible_result(tool_name, auth, to, unverified=unverified), unverified
         nr.RESOLVED.set({"from": ns, "to": to})
         return to, False
+    # The same name with a longer or shorter commit hash. Only what the caller reads
+    # counts, so a namespace it cannot read neither resolves nor changes the answer.
+    checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
+    near = [c for c, (allowed, _) in checks.items() if allowed]
+    # A check that could not run leaves the matches unknown: the call resolves to none,
+    # and the refusal, the one an unconfigured name gets, names no unchecked match.
+    unchecked = {c for c, (_, unverified) in checks.items() if unverified}
+    if len(near) == 1 and not unchecked:
+        nr.RESOLVED.set({"from": ns, "to": near[0]})
+        return near[0], False
     if registry_unread():
         return None, False  # a code name not listed yet is no unknown name: refuse as before
-    return nr.unknown_result(ns, nr.suggest(ns, nr.suggestable(org, auth.can_access))), False
+    names = [s for s in nr.suggestable(org, auth.can_access) if s not in unchecked]
+    return nr.unknown_result(ns, nr.suggest(ns, names)), bool(unchecked)
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:

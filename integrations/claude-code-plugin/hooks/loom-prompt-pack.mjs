@@ -11,6 +11,15 @@
 // of only tests the prompt did not ask for and source outside a definition
 // (leading comments and imports, module-level code) sends nothing.
 //
+// Below the pointers of a search answer goes one test line, when the first
+// pointer whose definition the prompt names is a Python file with exactly one
+// tracked test file named after it, in a checkout that configures pytest
+// (`promptCheck` in lib/test-gate.mjs): that test's command and what its
+// output ends with. It costs no request, a session gets a test once, and the
+// test gate does not name it again at edit time. Otherwise nothing is said
+// about tests, and nothing where LOOM_TEST_GATE says off or block: the line is
+// the test gate's.
+//
 //   LOOM_PROMPT_PACK=on             enable
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
@@ -31,6 +40,7 @@
 import {
   envNumber,
   envSwitch,
+  gateAdvises,
   gitToplevel,
   planeEnabled,
   postBounded,
@@ -45,6 +55,7 @@ import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import {
   PICK_CAP,
   accept,
+  checkPointer,
   codeLookup,
   lookupBody,
   packPayload,
@@ -66,6 +77,8 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 const PICK_ON = envSwitch("LOOM_PROMPT_PACK_PICK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK", false));
 // A picked answer waits for the server's model call.
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
+// The test line is the test gate's: sent in the modes that name a test at edit time.
+const TEST_LINE = gateAdvises();
 
 /** The checkout's indexed repository: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates). */
@@ -80,11 +93,14 @@ function requestLookup(op, body, options) {
   return postBounded("code.search", body, options);
 }
 
+/** The most pointers a search answer sends: fewer for a picked one. */
+const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
+
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.search")
     return accept(response, MIN_CONF) && pickHolds(body, response) && worthSending(response, body.query)
-      ? renderPack(response, { cap: body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K }).text
+      ? renderPack(response, { cap: searchCap(body) }).text
       : "";
   if (lookup.op === "code.symbol") {
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
@@ -115,6 +131,21 @@ function renderLookup(lookup, body, response, repo) {
       header: `Loom code.callers returned indexed relationships (showing at most ${TOP_K}); ${precision}${bounded}:`,
     },
   ).text;
+}
+
+/** The test line for a search answer whose pointers were sent, or "": for the
+ *  file `checkPointer` reads from them, inside what is left of the prompt's
+ *  bound. The test gate's library is loaded only for a prompt that has such a
+ *  file, and the test is noted so the gate does not name it again. */
+async function testLine(res, body, prompt, root, payload, started) {
+  const rel = checkPointer(res, prompt, { cap: searchCap(body) });
+  const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  if (!rel || left <= 0) return "";
+  const { promptCheck, remember } = await import("../lib/test-gate.mjs");
+  const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
+  if (!check) return "";
+  remember(payload.session_id, "named", [check.test]);
+  return check.text;
 }
 
 async function main() {
@@ -162,8 +193,10 @@ async function main() {
     timeoutMs: left,
   });
   const text = renderLookup(lookup, body, res, repo);
+  const check =
+    TEST_LINE && text && lookup.op === "code.search" ? await testLine(res, body, prompt, root, payload, started) : "";
   scheduleExit(0);
-  return text ? packPayload(text) : undefined;
+  return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }
 
 runHookMain(main);

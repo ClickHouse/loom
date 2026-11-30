@@ -160,6 +160,28 @@ def test_mirror_test_paths_finds_the_modules_named_after_a_source_module() -> No
     assert tcv.mirror_test_paths("src/pkg/io.py", ["tests/test_io.py"]) == []
 
 
+def test_named_test_path_is_the_one_file_that_carries_the_modules_name() -> None:
+    tests = [
+        "tests/migrations/test_state.py",
+        "tests/model_regress/test_state.py",
+        "tests/state/test_views.py",  # a directory named after the module names no file
+        "tests/support/state.py",  # nor does the bare name
+    ]
+    # of two files with the name, the one that shares more directories with the module
+    assert tcv.named_test_path("django/db/migrations/state.py", tests) == (
+        "tests/migrations/test_state.py"
+    )
+    # neither shares more with this module: the name alone does not say which tests it
+    assert tcv.named_test_path("django/contrib/sessions/state.py", tests) == ""
+    assert tcv.named_test_path("src/_pytest/capture.py", ["testing/test_capture.py"]) == (
+        "testing/test_capture.py"
+    )
+    assert tcv.named_test_path("pkg/state.py", tests[2:]) == ""
+    # `test_fields.py` is the test of a `fields.py`, not of the package `fields/`
+    assert tcv.named_test_path("pkg/fields/__init__.py", ["tests/test_fields.py"]) == ""
+    assert tcv.named_test_path("pkg/io.py", ["tests/test_io.py"]) == ""
+
+
 def test_a_module_named_like_a_test_keeps_its_name() -> None:
     # one affix is read: `test_unittest` carries `unittest`, not `unit`
     tests = ["testing/test_unittest.py", "testing/test_unit.py", "testing/test_doctest.py"]
@@ -527,6 +549,23 @@ async def test_a_test_that_builds_the_class_is_exact_evidence_for_its_constructo
     assert row["evidence"] == (
         "tests.test_w::test_builds reaches it in 1 hop(s), by building its class"
     )
+
+
+@pytest.mark.asyncio
+async def test_the_call_chain_leg_reads_the_walk_alone(plane) -> None:
+    """The claim takes the call chains of the links code.test_gate reads and none of the
+    gate's other reads: no file neighbours and no test file named after the module."""
+
+    class Repo(_PyRepo):
+        async def test_files_calling(self, org, ns, definitions, *, limit):
+            raise AssertionError("the claim reads no file neighbours")
+
+        async def test_paths_named(self, org, ns, stems, *, limit=2000):
+            raise AssertionError("the claim's call-chain leg reads no file names")
+
+    plane(Repo({"render": [("t1", "tests.test_w::test_render", "calls")]}))
+    [row] = (await _claim("pkg.w::Widget::render")).tests
+    assert row["methods"] == [h.METHOD_CALLS_EDGE] and row["test_path"] == W_T
 
 
 @pytest.mark.asyncio

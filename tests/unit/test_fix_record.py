@@ -4,6 +4,7 @@ record is checked against before it is written."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_bulk import MemorySetFromMessagesInput
+from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_observe import ObserveRecordInput
 from server.memory.app import extraction_queue, fix_records, observe, pipeline, pipeline_state
 from server.memory.app.extract.prompts import _extraction_base_prompt
@@ -492,7 +493,7 @@ def test_a_record_names_no_file_created_after_the_last_test_run() -> None:
     both = f"{_WRONG} Fixed in `parse_header` in http/parse.py and `fold` in http/fold.py."
     kept, dropped = fix_record.settle([_record(both)], activity)
     assert [f["_fix_record"] for f in dropped] == ["names a file created after the last test run"]
-    assert kept == [{"key": "fix_record", "value": _WRONG, "tags": ["code"]}]
+    assert kept == [{"key": "fix_record", "value": _WRONG, "tags": ["code", "session-change"]}]
     # The record of the files the run passed on is written.
     kept, dropped = fix_record.settle([_record()], activity)
     assert dropped == [] and kept[0]["files"] == ["http/request.py", "http/parse.py"]
@@ -559,8 +560,10 @@ def test_a_record_the_session_does_not_bear_out_is_left_out_and_its_cause_kept(
 ) -> None:
     kept, dropped = fix_record.settle([_record(value, key="request_init_none_header")], activity)
     assert [f["_fix_record"] for f in dropped] == [why]
-    # The cause is an ordinary fact under the extractor's key, for the verifier to judge.
-    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": ["code"]}]
+    # The cause is a fact under the extractor's key, for the verifier to judge, tagged
+    # as true of the code before the session's change.
+    marked = ["code", "session-change"]
+    assert kept == [{"key": "request_init_none_header", "value": cause, "tags": marked}]
 
 
 def test_a_record_that_states_no_cause_leaves_nothing() -> None:
@@ -628,7 +631,7 @@ def test_one_record_per_session_and_it_is_the_last() -> None:
     kept, dropped = fix_record.settle([first, _record()], _ACTIVITY, ["repo:r1"], "s-1")
     # The earlier one stays as its cause, in its place.
     assert [(f["key"], f["tags"]) for f in kept] == [
-        ("fix_record", ["code"]),
+        ("fix_record", ["code", "session-change"]),
         (fix_record.record_key(_CAUSE, ["repo:r1"], "s-1"), ["fix-record", "code"]),
     ]
     assert kept[0]["value"] == "`parse_header` in http/parse.py returned None."
@@ -736,11 +739,13 @@ async def test_a_capture_of_a_tested_change_writes_its_record(
 async def test_a_capture_without_a_tested_change_is_not_asked_and_writes_no_record(
     monkeypatch: pytest.MonkeyPatch, steps: list[dict[str, Any]]
 ) -> None:
-    # The extractor returns a record all the same: its cause is a fact like any other.
+    # The extractor returns a record all the same: its cause is a fact like any other,
+    # marked when the session changed a file it names.
     state, llm = await _extracted(monkeypatch, steps)
     assert llm.calls[0].system == _CODING_SESSION_SYSTEM_PROMPT
+    marked = ["session-change"] if any(s["kind"] == "file_edit" for s in steps) else []
     assert [(f["key"], f["value"], f["tags"]) for f in state.extracted_facts] == [
-        ("request_init_none_header", _WRONG, ["code"])
+        ("request_init_none_header", _WRONG, ["code", *marked])
     ]
 
 
@@ -815,10 +820,11 @@ async def test_the_cause_of_a_record_that_is_refused_is_extracted_and_judged(
     listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py\n- `test_empty_header`"
     state, _ = await _extracted(monkeypatch, [_edit(), _run(_PASS)], reply=_reply(listed))
     (cause,) = state.extracted_facts
+    # The cause names a file the session went on to change, and is marked as such.
     assert (cause["key"], cause["value"], cause["tags"]) == (
         "request_init_none_header",
         _WRONG,
-        ["code"],
+        ["code", "session-change"],
     )
     # No longer a record, so the verifier is shown it.
     llm = ScriptedLLM([json.dumps({"verdicts": [{"i": 0, "keep": True, "why": "a cause"}]})])
@@ -861,6 +867,229 @@ async def test_the_verifier_is_not_shown_the_record(monkeypatch: pytest.MonkeyPa
     llm.replies.append(json.dumps(verdicts))
     replay = await pipeline._REGISTRY["loom.verify_durable"](replay, {})
     assert replay.extracted_facts == [] and "Fixed in" in llm.calls[1].user
+
+
+_NAMED = fix_record.Activity(
+    edited=("http/parse.py",),
+    commands=(_RUN,),
+    named=(("http/parse.py", ("parse_header", "Parser")),),
+)
+_FIXED = "Fixed in `parse_header` and `Parser` in http/parse.py."
+_STATED = f"{_FIXED} Tests passed after the change: `{_RUN}`."
+
+
+def test_a_record_is_stated_from_the_definitions_the_client_named() -> None:
+    record = fix_record.written(_NAMED, ["repo:r1"], "s")
+    # Where the change is and which tests passed: no turn is quoted, so none is cited.
+    assert record is not None and record["value"] == _STATED
+    assert record["tags"] == ["fix-record", "code"] and record["files"] == ["http/parse.py"]
+    assert record["entities"] == ["parse_header", "parser", "http/parse.py"]
+    assert record["source_message_indices"] == []
+    # Keyed like a record the extractor wrote: by its definitions, repository and session.
+    assert record["key"] == fix_record.record_key(_FIXED, ["repo:r1"], "s")
+    assert record["key"] != fix_record.written(_NAMED, ["repo:r1"], "s2")["key"]
+    # The code link pass holds the same names back as for any record.
+    assert fix_record.waiting_names(record["tags"], record["value"]) == {"parse_header", "Parser"}
+    # As many names of a file as the wire takes, each as long as the wire takes.
+    names = tuple(f"load_{i}" for i in range(fix_record.MAX_NAMES + 1))
+    many = fix_record.written(dataclasses.replace(_NAMED, named=(("http/parse.py", names),)))
+    assert many is not None and f"`load_{fix_record.MAX_NAMES - 1}`" in many["value"]
+    assert f"`load_{fix_record.MAX_NAMES}`" not in many["value"]
+    sent = MemorySetFromMessagesInput.model_json_schema()["$defs"]["_ChangedFile"]["properties"]
+    assert sent["definitions"]["maxItems"] == fix_record.MAX_NAMES
+    assert sent["definitions"]["items"]["maxLength"] == fix_record.NAME_CHARS
+    longest = "load_" + "n" * (fix_record.NAME_CHARS - 5)
+    for name, stated in ((longest, True), (longest + "n", False)):
+        one = dataclasses.replace(_NAMED, named=(("http/parse.py", (name,)),))
+        assert (fix_record.written(one) is not None) is stated
+
+
+@pytest.mark.parametrize(
+    "activity",
+    [
+        None,
+        fix_record.Activity(edited=("http/parse.py",), commands=(_RUN,)),
+        # Names and paths a record cannot state between backticks.
+        dataclasses.replace(_NAMED, named=(("http/parse.py", ("a`b", "two words")),)),
+        dataclasses.replace(_NAMED, named=(("http/pa rse.py", ("parse_header",)),)),
+        # Only a file the session created after its last test run.
+        dataclasses.replace(_NAMED, created=("http/parse.py",)),
+    ],
+)
+def test_no_record_is_stated_without_a_definition_a_record_may_name(
+    activity: fix_record.Activity | None,
+) -> None:
+    assert fix_record.written(activity, ["repo:r1"], "s") is None
+
+
+def test_the_definitions_of_a_changed_file_that_is_no_test_are_kept_beside_it() -> None:
+    changed = [
+        fix_record.Change("src/a.py", _AT.replace(second=5), ("Parser",)),
+        fix_record.Change("src/b.py", _AT.replace(second=5)),
+        fix_record.Change("tests/test_a.py", _AT.replace(second=5), ("test_parse",)),
+    ]
+    activity = fix_record.session_activity([_at(_run(_PASS), 6)], changed)
+    assert activity is not None and activity.named == (("src/a.py", ("Parser",)),)
+
+
+def test_a_file_the_sessions_edit_tool_did_not_write_names_no_definition() -> None:
+    # The edit tool wrote one file. A pull during the session rewrote seven more, which
+    # the client lists among the changed files with the definitions of other commits.
+    at = _AT.replace(second=5)
+    pulled = [fix_record.Change(f"http/a{i}.py", at, (f"Pulled{i}",)) for i in range(7)]
+    own = fix_record.Change("http/parse.py", at, ("parse_header",))
+    ran = _at(_run(_PASS), 6)
+    activity = fix_record.session_activity([_at(_edit(), 4), ran], [*pulled, own])
+    assert activity is not None and activity.named == (("http/parse.py", ("parse_header",)),)
+    # Every changed file is still one a model's record may name.
+    assert len(activity.edited) == 8
+    record = fix_record.written(activity, ["repo:r1"], "s")
+    assert record is not None and record["files"] == ["http/parse.py"]
+    assert record["value"].startswith("Fixed in `parse_header` in http/parse.py. Tests passed")
+    # The tool may be given the path as the client lists it.
+    relative = fix_record.session_activity([_at(_edit("http/parse.py"), 4), ran], [*pulled, own])
+    assert relative is not None and relative.named == activity.named
+    # A file of the same name in another folder is not the one the tool wrote.
+    nested = fix_record.Change("vendor/http/parse.py", at, ("Vendored",))
+    both = fix_record.session_activity([_at(_edit(), 4), ran], [own, nested])
+    assert both is not None and both.named == activity.named
+    # An edit put back leaves no file of the tool's among the changed ones: no record
+    # is stated from the files something else wrote.
+    undone = fix_record.session_activity([_at(_edit("/work/repo/http/x.py"), 4), ran], pulled)
+    assert undone is not None and undone.named == ()
+    assert fix_record.written(undone, ["repo:r1"], "s") is None
+    # A session with no edit tool call wrote its change with a command: every file's
+    # names are kept, six files of them stated.
+    by_command = fix_record.session_activity([ran], [*pulled, own])
+    assert by_command is not None and len(by_command.named) == 8
+    stated = fix_record.written(by_command, ["repo:r1"], "s")
+    assert stated is not None and stated["files"] == [f"http/a{i}.py" for i in range(6)]
+
+
+async def _captured(
+    monkeypatch: pytest.MonkeyPatch, state: pipeline_state.WorkflowState, replies: list[str]
+) -> tuple[pipeline_state.WorkflowState, ScriptedLLM]:
+    """`state` through the extract step, its session's observations one passing test run
+    seen after the client's changed files were written."""
+    llm = ScriptedLLM(replies, repeat_last=bool(replies))
+
+    async def _steps(state: pipeline_state.WorkflowState) -> list[dict[str, Any]]:
+        return [_at(_run(_PASS), 6)]
+
+    async def _inherit(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(fix_records, "session_steps", _steps)
+    monkeypatch.setattr("server.memory.app.coverage_sweep_gate.resolve", _inherit)
+    monkeypatch.setattr("server.memory.app.extract.extract._extractor_client", lambda **_: llm)
+    return await pipeline._REGISTRY["loom.llm_extract"](state, {}), llm
+
+
+def _named_capture() -> pipeline_state.WorkflowState:
+    state = _capture()
+    at = _AT.replace(second=5).isoformat() + "Z"
+    state.changed_files = [("http/parse.py", at, ("parse_header", "Parser"))]
+    return state
+
+
+_RULE = "Fix the empty-header crash. In this repo never mock the database."
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_client_named_the_change_is_still_read_by_the_extractor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One prompt that holds a standing rule, a passing test run and a client that named
+    # the changed definitions: the commonest session, and the one a record stated
+    # without a model would say least about.
+    state = _named_capture()
+    state.messages[0]["content"] = _RULE
+    rule = {"key": "db_mocks", "value": "The user never mocks the database.", "tags": []}
+    state, llm = await _captured(monkeypatch, state, [json.dumps({"facts": [rule, _record()]})])
+    # One call, which is shown the user's turn and asked for the record with its cause.
+    assert len(llm.calls) == 1 and "never mock the database" in llm.calls[0].user
+    assert "FIX RECORD" in llm.calls[0].system
+    values = [f["value"] for f in state.extracted_facts]
+    assert values == [rule["value"], f"{_CAUSE} Tests passed after the change: `{_RUN}`."]
+    assert _STATED not in values
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline.settings, "memory_extract_session_captures", False)
+    # With the client's names a record says where the change is and which tests passed,
+    # whatever the user's turns were about: it quotes none of them. The rule the user
+    # stated is not extracted.
+    state = _named_capture()
+    state.messages[0]["content"] = "Explain the header parser."
+    state.messages.append({"role": "user", "content": _RULE})
+    state, llm = await _captured(monkeypatch, state, [])
+    assert llm.calls == [] and (state.tokens_in, state.tokens_out) == (0, 0)
+    (record,) = state.extracted_facts
+    assert record["value"] == _STATED
+    # Every step that follows keeps it and none asks a model: it is written under the
+    # capture's identity with its own tags and the capture's, and its files.
+    sent: list[MemoryBulkSetInput] = []
+
+    async def _no_key(state: pipeline_state.WorkflowState, tokens: set[str]) -> set[str]:
+        return set()  # the namespace holds no memory under a name the record states
+
+    async def _policy(state: pipeline_state.WorkflowState) -> str:
+        return ""
+
+    async def _write(bulk: MemoryBulkSetInput) -> SimpleNamespace:
+        sent.append(bulk)
+        return SimpleNamespace(written=[])
+
+    monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [llm])
+    monkeypatch.setattr(pipeline, "_existing_keys_named", _no_key)
+    monkeypatch.setattr(pipeline, "_conflict_policy", _policy)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _write)
+    after = [s.step_id for s in pipeline.DEFAULT_PIPELINE]
+    for step in after[after.index("loom.llm_extract") + 1 :]:
+        state = await pipeline._REGISTRY[step](state, {})
+    assert llm.calls == []
+    (bulk,) = sent
+    assert (bulk.org, bulk.namespace, bulk.agent, bulk.session_id) == ("o", "n", "a", "s")
+    (entry,) = bulk.entries
+    assert (entry.memory_key, entry.value) == (record["key"], _STATED)
+    # It cites no turn, so no role is attributed to it. It names a file the session
+    # changed, so it is marked like the record a model writes.
+    unattributed = "source_role:unattributed"
+    marked = ["fix-record", "code", "session-change"]
+    assert entry.tags == [*marked, "source:claude-code", "repo:r1", unattributed]
+    assert entry.files == ["http/parse.py"] and entry.relations == []
+    # Without the client's names nothing is written.
+    state, llm = await _captured(monkeypatch, _capture(), [])
+    assert llm.calls == [] and state.extracted_facts == []
+    # No other capture is a session capture: a conversation is still extracted.
+    chat = _capture()
+    chat.extra_tags = []
+    _, llm = await _captured(monkeypatch, chat, [json.dumps({"facts": []})])
+    assert len(llm.calls) >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_record_stated_without_a_model_carries_the_commit_of_its_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline.settings, "memory_extract_session_captures", False)
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    state = _named_capture()
+    state.extra_tags.append(f"change:{commit}")
+    state, llm = await _captured(monkeypatch, state, [])
+    assert llm.calls == []
+    (record,) = state.extracted_facts
+    assert record["tags"] == ["fix-record", "code", "session-change", f"change:{commit}"]
+    # Only the marked record carries the commit: it is taken off the capture's tags.
+    assert state.extra_tags == ["source:claude-code", "repo:r1"]
+    # A capture that leaves no record keeps no commit on its tags either.
+    bare = _capture()
+    bare.extra_tags.append(f"change:{commit}")
+    bare, _ = await _captured(monkeypatch, bare, [])
+    assert bare.extracted_facts == [] and bare.extra_tags == ["source:claude-code", "repo:r1"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1223,7 +1452,11 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
         session_id="s-1",
         messages=[{"role": "user", "content": "x"}],
         changed_files=[
-            {"path": "src/a.py", "modified_at": "2024-01-01T10:00:05.250Z"},
+            {
+                "path": "src/a.py",
+                "modified_at": "2024-01-01T10:00:05.250Z",
+                "definitions": ["Parser"],
+            },
             {"path": "tests/test_a.py", "modified_at": "2024-01-01T12:00:03+02:00"},
         ],
     )
@@ -1233,13 +1466,13 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
     assert again.changed_files == sent.changed_files
     pins = _extract_request_pins(again)
     assert pins["changed_files"] == [
-        ("src/a.py", "2024-01-01T10:00:05.250Z"),
-        ("tests/test_a.py", "2024-01-01T12:00:03+02:00"),
+        ("src/a.py", "2024-01-01T10:00:05.250Z", ("Parser",)),
+        ("tests/test_a.py", "2024-01-01T12:00:03+02:00", ()),
     ]
     state = _capture("s-1")
     state.changed_files = pins["changed_files"]
     assert fix_records._changed(state) == [
-        fix_record.Change("src/a.py", datetime(2024, 1, 1, 10, 0, 5, 250000)),
+        fix_record.Change("src/a.py", datetime(2024, 1, 1, 10, 0, 5, 250000), ("Parser",)),
         fix_record.Change("tests/test_a.py", datetime(2024, 1, 1, 10, 0, 3)),
     ]
 
@@ -1248,7 +1481,7 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
 
     monkeypatch.setattr(fix_records, "session_steps", _steps)
     assert await fix_records.activity_of(state) == fix_record.Activity(
-        edited=("src/a.py",), commands=(_RUN,)
+        edited=("src/a.py",), commands=(_RUN,), named=(("src/a.py", ("Parser",)),)
     )
     # A capture that reports none is read by its edit tool's calls, and one whose time
     # cannot be read writes no record.
@@ -1256,5 +1489,5 @@ async def test_the_changed_files_a_capture_reports_reach_the_rule_as_utc_times(
         org="o", namespace="n", agent="a", messages=[{"role": "user", "content": "x"}]
     )
     assert _extract_request_pins(unsent)["changed_files"] is None
-    state.changed_files = [("src/a.py", "yesterday")]
+    state.changed_files = [("src/a.py", "yesterday", ())]
     assert await fix_records.activity_of(state) is None
