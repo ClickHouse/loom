@@ -107,11 +107,9 @@ class ContextPackInput(_Identity):
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
     include_decisions: bool = True
-    # How long the caller waits for the answer, in ms: a section still running after
-    # three quarters of it is stopped and left out, and the answer says `partial`.
-    # None or 0 = no deadline. The quarter the sections do not get pays for the round
-    # trip, the request's admission and the answer.
-    deadline_ms: int | None = Field(default=None, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
+    # How long the caller waits for the answer, in ms (0 = no deadline): a section still
+    # running after three quarters of it is left out, and the answer says `partial`.
+    deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
 
 
 class ContextBlock(BaseModel):

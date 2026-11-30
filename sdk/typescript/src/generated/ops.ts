@@ -2387,7 +2387,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor">;
   include_decisions?: boolean;
-  deadline_ms?: number | null;
+  deadline_ms?: number;
 }
 
 export interface ContextBlock {

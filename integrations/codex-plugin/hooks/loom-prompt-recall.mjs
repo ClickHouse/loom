@@ -90,7 +90,7 @@ async function main() {
 
   const scope = resolveScope(payload.cwd || process.cwd());
   // One number for both ends: the hook stops waiting at `bound`, and the server
-  // answers inside it with the sections that finished by then (`deadline_ms`).
+  // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
   const res = await postBounded(
     "context.pack",

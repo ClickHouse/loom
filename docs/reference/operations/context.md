@@ -103,7 +103,7 @@ Retrieve task context by passing the task as `query`.
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
 | `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
-| `deadline_ms` | `int \| None` | `None` | How long the caller waits for the answer, in ms: a section still running after three quarters of it is stopped and left out, and the answer says `partial`. |
+| `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

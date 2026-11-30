@@ -1,5 +1,5 @@
-"""`deadline_ms` on context.pack: the sections that finished are served inside the bound,
-and a section still running then is stopped and named."""
+"""`deadline_ms` on context.pack: the sections that finished by three quarters of it are
+served, and a section still running then is left out and named."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.app import context_pack
 from server.memory.app.context_pack import handle_context_pack
@@ -54,37 +55,28 @@ def _sections(out: ContextPackOutput) -> list[str]:
     return [b.section for b in out.blocks]
 
 
-async def test_a_slow_section_is_left_out_and_the_finished_one_is_served_inside_the_bound(
+async def test_a_slow_section_is_left_out_and_the_finished_one_is_served_before_the_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     legs = _Legs(monkeypatch)
     legs.release["memories"].set()  # procedures never finishes
-    # The handler's first call imports what it needs: not part of a request's wait.
-    await handle_context_pack(_request(deadline_ms=200))
-    legs.stopped.clear()
+    # The transport took the request 44.8 s ago, its token check and admission since then:
+    # of the three quarters of a minute the sections have, 0.2 s are left.
+    request_work.begin().began -= 44.8
     loop = asyncio.get_running_loop()
     started = loop.time()
 
-    out = await handle_context_pack(_request(deadline_ms=1000))
+    out = await handle_context_pack(_request(deadline_ms=60000))
 
-    waited_ms = (loop.time() - started) * 1000
-    assert waited_ms < 1000, "the answer arrives inside the caller's bound"
+    waited = loop.time() - started
+    assert waited >= 0.19, "the sections have three quarters of the deadline"
+    assert waited < 15, "and the last quarter is left to the answer's way back"
     assert _sections(out) == ["memories"]
     assert out.sections["memories"] == _RECORD
     assert out.blocks[0].citations == ["memories:ns/fix_record_serializer"]
     assert out.partial is True
-    assert out.partial_reason == "deadline 1000 ms: procedures not finished"
-    assert legs.stopped == ["procedures"], "the slow section does not outlive the request"
-
-
-async def test_the_sections_run_for_three_quarters_of_the_deadline() -> None:
-    loop = asyncio.get_running_loop()
-    before = loop.time()
-    until = context_pack._sections_until(_request(deadline_ms=1000))
-    assert until is not None
-    assert before + 0.75 <= until <= loop.time() + 0.75
-    assert context_pack._sections_until(_request()) is None
-    assert context_pack._sections_until(_request(deadline_ms=0)) is None
+    assert out.partial_reason == "deadline 60000 ms: procedures not finished"
+    assert legs.stopped == ["procedures"], "the slow section's task is cancelled"
 
 
 async def test_a_stopped_memories_section_names_the_decisions_it_would_have_written(

@@ -8826,7 +8826,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
-    deadline_ms: NotRequired[Optional[int]]
+    deadline_ms: NotRequired[int]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -8870,7 +8870,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
-    deadline_ms: NotRequired[Optional[int]]
+    deadline_ms: NotRequired[int]
 
 
 class ContextPackOutput(TypedDict, total=False):

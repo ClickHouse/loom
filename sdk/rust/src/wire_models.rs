@@ -2216,9 +2216,9 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
+        deserialize_with = "present_value"
     )]
-    pub deadline_ms: Option<Option<Integer>>,
+    pub deadline_ms: Option<Integer>,
 }
 impl Default for ContextPackInput {
     fn default() -> Self {
@@ -2354,11 +2354,7 @@ impl ContextPackInput {
         self
     }
     pub fn deadline_ms(mut self, deadline_ms: impl Into<Integer>) -> Self {
-        self.deadline_ms = Some(Some(deadline_ms.into()));
-        self
-    }
-    pub fn deadline_ms_null(mut self) -> Self {
-        self.deadline_ms = Some(None);
+        self.deadline_ms = Some(deadline_ms.into());
         self
     }
     pub async fn send(

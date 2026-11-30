@@ -303,7 +303,10 @@ async def test_one_request_runs_one_inference_for_a_query_several_legs_embed(
         first, second = await asyncio.gather(
             e.embed("where is the bound set"), e.embed("where is the  bound set")
         )
-        third = await e.embed("where is the bound set")
+        # `local` is this alias: the same weights, so the same cache entries
+        third = await local_mod.LocalEmbedder(spec="local:bge-small").embed(
+            "where is the bound set"
+        )
     finally:
         genai._identity.set(None)
         query_cache._cache._store.clear()

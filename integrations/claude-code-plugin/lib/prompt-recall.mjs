@@ -332,8 +332,8 @@ export function recallBody(scope, payload, prompt, { budget = 600, topK = 3, dea
     body.session_id = sessionId;
     body.run_id = sessionRunId(sessionId);
   }
-  // How long the hook waits: the server answers inside it with the sections
-  // that finished, where a slower pack would be dropped whole.
+  // How long the hook waits: the server answers with the sections that finished
+  // by three quarters of it, where a slower pack would be dropped whole.
   if (deadlineMs > 0) body.deadline_ms = deadlineMs;
   return body;
 }

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.naming import SENTINEL as _WM_SENTINEL
@@ -949,24 +950,26 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
         return None
 
 
-# Of a request's `deadline_ms`, the share its sections run for. The rest pays for the round
-# trip, the request's admission and the answer: a client whose bound is five round trips
-# (the coding-agent plugins') keeps more than one of them.
+# Of a request's `deadline_ms`, the share its sections have, counted from the request's
+# arrival. The caller has its answer inside the deadline when the round trip and the
+# pack's assembly fit in the rest; nothing here bounds those two.
 _SECTION_SHARE = 0.75
 
 
 def _sections_until(input: ContextPackInput) -> float | None:
-    """The loop time at which the sections stop, counted from now; None without a deadline."""
+    """The loop time at which the sections stop; None without a deadline."""
     if not input.deadline_ms:
         return None
-    return asyncio.get_running_loop().time() + input.deadline_ms * _SECTION_SHARE / 1000.0
+    left = input.deadline_ms * _SECTION_SHARE / 1000.0 - request_work.age_s()
+    return asyncio.get_running_loop().time() + left
 
 
 async def _sections_by(
     until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
 ) -> list[Any]:
     """Each section's result at loop time `until`, in the dict's order. A section still
-    running then is cancelled, yields None and is named in `cut`; none outlives the call."""
+    running then yields None and is named in `cut`, and its task is cancelled; an inference
+    thread or a ClickHouse statement it started is not stopped with it."""
     tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
         left = max(0.0, until - asyncio.get_running_loop().time())

@@ -78,6 +78,9 @@ class LocalEmbedder:
         self.alias = _alias(spec)
         self.model_name = spec
         self.hf_model_id, self.dim = LOCAL_EMBEDDING_MODELS[self.alias]
+        # The query cache's model names the weights, not the spec: `local` and
+        # `local:<default alias>` share entries, and none outlives a change of the default.
+        self._cache_model = f"local:{self.alias}@{local_models.PINNED[self.alias].revision}"
         self._embedder: _TextEmbedding | None = None  # lazy; loaded on first embed
         self._lock = asyncio.Lock()
 
@@ -110,7 +113,7 @@ class LocalEmbedder:
         context.pack (memories, procedures) and the legs of one search embed the
         same text at the same moment, and an inference holds every thread this
         process has, so the second one waits for the first instead of running."""
-        vec, _ = await cached_embed(self.model_name, text, self._embed_one, dim=self.dim)
+        vec, _ = await cached_embed(self._cache_model, text, self._embed_one, dim=self.dim)
         return vec
 
     async def _embed_one(self, text: str) -> list[float]:
