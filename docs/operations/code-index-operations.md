@@ -1,9 +1,9 @@
 # Code index operations
 
-This page covers how to enable the code index workers, configure repositories and keep
-the index current; the code index runs only when an operator enables its workers and
-configures repositories. Every `code_*` worker except `code_coverage_notify` and
-`code_backport_gaps` is off by default. What the `code.*` operations answer is in the
+This page covers how to configure repositories, enable the code index workers and keep
+the index current; the code index runs once an operator configures a repository. The
+`code_ingest` poller is on by default; the [workers reference](../reference/workers.md)
+lists every worker's default. What the `code.*` operations answer is in the
 [code index overview](../features/code-index/overview.md); how the index is built is in
 [code index architecture](../architecture/code-index-architecture.md).
 
@@ -250,7 +250,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   on a persistent volume so a rollout does not re-clone every mirror on every pod.
 - `backfill` parses, chunks, extracts symbols and edges, and embeds each file. It is
   resumable: re-run it after an interruption. `--phase index` then `--phase embed` splits
-  the work, since the unembedded rows are the embed phase's queue. `--commit <sha>` pins
+  the work, since the unembedded rows are the embed phase's queue. The embed phase copies
+  vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
+  `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -283,6 +285,22 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass is done, so a resumed run, or a rerun after an interrupted pass, still
   runs it. `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect
   their directory agrees on.
+- A failed insert of rows the index phase buffered, for example one that ran past
+  `LOOM_CH_TIMEOUT_WRITE_S`, stops the run. The round of files that write belongs to
+  finishes, no later round or batch starts (under `--workers`, the batches already
+  running beside it finish), no watermark is written, and the command exits 1. Its last
+  lines on stderr name the pass, the tables and how many rows the failed writes left
+  out, then the command to run again. The count is an upper bound, because a write the
+  client gave up on can still have landed. The cursor stays before that batch and an
+  edge pass stopped this way stays owed, so the re-run resumes there, keeps the rows
+  already in the index and writes the rest. One failed write can drop rows of several
+  files, so it is not a file error: with no row left out, a run of 100 files or more
+  exits 0 with up to 1% of its files failing, a smaller run with none. The record of a
+  file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is written on its own, and a failure there
+  is that file's error. Any other failed write ends the command with the error itself
+  and no such lines: the closing write of a round that a held model call or a signal
+  had already stopped, a cursor or watermark write, and the insert of
+  `--dialect-folder-pass`.
 - `backfill-prs` loads merged-PR history from GitHub, resumable by cursor and bounded by
   GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12). `backfill-reviews`
   adds inline review comments, `backfill-assignees` requested reviewers, and
@@ -294,8 +312,15 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 
 Then:
 
-- `POST /v1/code.calibrate` (`ADMIN`) derives the code index's abstention thresholds from
-  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image).
+- `POST /v1/code.calibrate` (`ADMIN`) derives the code index's abstention thresholds, and
+  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from
+  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image). Run it for
+  every code namespace, and again after a change of embedding model. A namespace
+  without its own calibration (`calibration.get` reads `source: cluster`) reads code
+  on the embedder's boot calibration, which is derived from prose. On an embedding
+  model that scores a right code hit lower than a right prose answer, answerable
+  searches then read `medium` or `high`, and the coding-agent plugins send no search
+  pointers for them.
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks.
 - `loom code stats` prints the watermarks (`git_head`, `scip_commit`, …) and live row
@@ -314,7 +339,7 @@ cadence setting and default is in the [workers reference](../reference/workers.m
 
 | Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED`               | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes. |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Builds self-service first indexes. |
 | `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                               |
 | `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub                                                                                                                                                                                                                                                                                                                                                                   |
 | `code_graph_stats`     | `LOOM_CODE_GRAPH_STATS_ENABLED`          | weekly: PageRank over the include graph, per-file degrees, the test ↔ source map                                                                                                                                                                                                                                                                                                                     |
@@ -330,7 +355,13 @@ after a merge. It runs the same ingest pass immediately for that namespace on th
 that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`), so
 triggers landing on different replicas coalesce into one pass. It answers 404 for a
 namespace no entry configures, so the pusher never decides what gets indexed. It works
-with the poller disabled.
+with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a
+deployment that no CI job has refreshed is the `code_repos_untriggered` health error
+([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments)).
+After the pass it rechecks the memories linked to the namespace's code under the link
+worker's per-repository lease, with no model call, so link state does not wait for the
+`memory_code_links` interval; a busy lease or a failed recheck is logged and left to
+that worker.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -367,6 +398,21 @@ the rest of the C/C++ toolchain but no scip-clang: point `LOOM_CODE_SCIP_CLANG_P
 your own build, or the C/C++ tier records `scip-clang missing` as a skip. Each worker
 initializes a missing or empty working tree directory as a Git repository and fetches
 each commit into it from the entry's mirror, so a new leader starts from nothing.
+With `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` on (off by default; turn it on once no
+older build serves, [upgrades](upgrades.md) step 8), the checkout's packs are hard links
+of the mirror's (each marked by a `.keep` file; an operator's own `.keep` stays),
+so a tier costs its working tree rather than a second copy of the repository; the
+mirror's clone and fetches always write packs, never loose objects. A
+checkout that already holds its own copy, from an earlier version or an operator,
+drops it in the checkout gc of the tier's next pass with a new commit (for C/C++, the
+full-index worker's), which keeps the shared packs. That gc runs only with room for
+the checkout's own bytes plus `code_mirror_gc_margin_gb`; on a fuller volume the copy
+stays until there is room, so free space, or remove the checkout to have the next pass
+recreate it shared. The checkout stays a standalone repository. Hard links need the
+checkout on the mirror's filesystem, and the kernel refuses a link to another user's
+pack file the server cannot write (`fs.protected_hardlinks`): there the checkout keeps
+its own copy, gc'd every `code_mirror_gc_interval_h` as before, and the log says so
+once.
 An existing checkout must be the root of a standalone Git working tree, with its
 `.git` directory inside the checkout. Compiler Git jobs need writable metadata
 there. Linked worktrees, external Git metadata, regular files, bare repositories and
@@ -801,8 +847,13 @@ sandbox. `seccomp=unconfined` and `apparmor=unconfined` also work where the host
 restrict user namespaces, but they drop the whole profile.
 
 **Without the sandbox** Loom probes once per process, logs a warning and reports
-`repo_jobs_unsandboxed` in `/v1/health` and `loom doctor`. With
-`LOOM_CODE_SANDBOX_REQUIRED=true` every repository job is refused (above). Otherwise:
+`repo_jobs_unsandboxed` in `/v1/health` and `loom doctor`. With no repository configured
+and no `LOOM_CODE_SANDBOX_REQUIRED`, `loom doctor` prints the probe's warning and lists
+no problem, and a server process probes only when it serves an add from the page. Until
+then its `/v1/health` says nothing of the sandbox, so after a refused add replicas
+differ, and the Repositories page offers the add whenever one that has not probed
+answers. With `LOOM_CODE_SANDBOX_REQUIRED=true` every repository job is refused (above).
+Otherwise:
 
 - operator repositories (`LOOM_CODE_REPOS_JSON`) keep every tier, and their build steps
   run as plain processes on the host, as before;
@@ -981,7 +1032,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. The
+every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
+or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
+rewrite gets
+`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
+leaves the large one, under the same room check as the gc (without room it logs a
+warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
@@ -1071,7 +1127,8 @@ line evidence. The import retains historical evidence until a complete run repla
 A namespace follows one branch, and a branch is indexed only when an entry names it. Add
 an entry with the same `repo` and a different `namespace` and `git_branch`; it shares the
 bare clone. Set `embed_reuse_from` to the main branch's namespace so identical chunks
-reuse embeddings. Then run `loom code init` and `loom code backfill` for the new
+reuse embeddings, whether they are embedded during the index or later by `--phase embed`
+and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
 
 ## Repairs
@@ -1160,6 +1217,16 @@ has a gold question set; it is never run in CI, whose embedder is fake
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges the `loom.code_*` tables. An entry that is still configured is re-indexed
   from scratch on the next pass, so retire it first.
+- **Writes during an erasure.** While an erasure that may reach a code namespace is
+  unfinished, the ingest pass, the compiler tiers, the summary, embed recovery, coverage
+  import and graph stats workers skip it and `code.refresh` answers `ERASURE_RUNNING`. The
+  purge refuses with `OVERLOADED` while work begun before the erasure was recorded may
+  still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
+  worker's pass that may have begun before then (an enabled worker with no finished pass
+  yet counts), until that pass's deadline; a worker status that cannot be read refuses
+  too. The recovery worker retries the erasure; once it has given up, repeat the request. This is
+  best effort: a statement already sent, or a writer of an older build, can still leave
+  rows, and `verify.residue` then fails the saga so it is repeated.
 
 ## When a tier fails
 

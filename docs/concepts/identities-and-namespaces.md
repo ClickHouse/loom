@@ -117,10 +117,14 @@ refuses joins.
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
 namespace's org, names the namespace literally (not through `*`), holds a role there that
-reaches the operation's role, and the token's own subject holds a live direct grant. No
-org-readable rule, public visibility, wildcard, inherited service-account grant,
-`org_admin` or `platform_admin` bypasses it, and a refusal does not reveal whether the
-namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
+reaches the operation's role, and the token's own subject holds a live direct grant.
+An authenticated platform administrator using its own unscoped authority can also read
+registered repositories, including restricted ones, subject to deployment tenancy and
+the restricted serving kill switch. This does not extend to scoped or delegated tokens,
+impersonation, writes or other namespace kinds
+([repository read authority](../architecture/security.md#restricted-namespaces)). No
+org-readable rule, public visibility, wildcard, inherited service-account grant or
+`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace exists. Fan-outs, context packs and rollups skip restricted namespaces the
 caller cannot read, and each admitted request is audited. The step-by-step setup is in
 [Tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
@@ -291,6 +295,10 @@ than `namespace`:
   search](#governed-definitions-in-search)).
 - A `context.pack` leg the scope cannot bound (conversations, which carry no user, and
   the runs manifest, which reads every session of a user) answers nothing.
+- `context.pack` keeps its memories, decisions and procedures sections to the request's
+  `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
+  session names the reader (its working memory and the pack's ledger rows), and those
+  sections read the rows of every session.
 - `namespace.inventory` counts memories and runs, and the agents, authors and subjects on
   its memory rows, inside the scope; documents and members namespace-wide (as `knowledge.*`
   and `grants.list` read them), and lists records (one per key, whoever wrote it last)

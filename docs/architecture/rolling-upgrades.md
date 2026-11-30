@@ -941,6 +941,66 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     cards, and its `loom code reembed` and provider rebuild embed the marked rows under the
     target model. A chunk N-1 embedded keeps its vector until its content changes.
 
+64. **A compiler tier's checkout shares its mirror's packs** by hard link, each kept by
+    a `.keep` file, only with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, off by default.
+    N-1's git jobs mount the checkout writable and no shared pack read-only, so they
+    could write the mirror's packs: turn it on only once no N-1 replica serves, and
+    before a rollback turn it off and remove the tier checkouts, which N-1 recreates
+    with its own objects. Off, N's checkout holds its own objects as N-1's does. In
+    `tests/unit/test_code_compiler_checkout.py`, a pass of N, then N-1's fetch,
+    `checkout --force` with the mirror out of sight and gc command, then N again, run
+    on one repository volume with no checkout file shared, and a pass of N with the
+    setting on then shares the packs.
+
+65. **A code namespace being erased** (`server/code/app/index/erasing.py`): N's code
+    writers skip a namespace an unfinished erasure may reach, and N's `code_index.purge`
+    refuses, retryably, while work begun before the erasure was recorded may still write
+    it. N-1's writers do neither and N-1's purge does not wait, so an erasure during the
+    rollout can leave rows written after its purge, as before; `verify.residue` fails
+    the saga on those in `code_chunks` and `code_summaries`, and it is repeated. No gate
+    holds the rollout.
+
+66. **A definition renamed as it moves to another file or scope**
+    (`server/code/domain/successor.py::elsewhere`): the builds differ in which of these
+    the link recheck follows, never in the link rows. One host rechecks a repository at
+    a time, so a range is read by one build, and a link one build followed is read by
+    the other as any followed link. Where N follows a definition and N-1 does not (its
+    tokens in a range of more than 32 changed files or past new definitions in its own
+    scope, its tokens under a name the file had for another text, a text nearly its own
+    under another name, a definition under 30 tokens that went with its scope or under a
+    name that holds its own), N-1 reads the link `missing` or `unresolved`. N weighs an
+    `unresolved` link again from the commit its code was last read at, at its next
+    recheck within 30 days or when its file changes. A `missing` link is never handed to
+    a definition added since, so a link N-1 read `missing` during the rollout stays
+    `missing` under N until its own name returns. Where both follow and differ (N takes
+    the definition's tokens under another name before a definition of its own name with
+    an edit), the link is where the build that read the range put it. `wide_ranges` is a
+    number in the `memory_code_links` pass outcome, which every build serves as stored.
+    No gate holds the rollout.
+
+67. **A memory's text revised after a rename** (`server/memory/app/code_renames.py::revise`):
+    N's link pass marks as due (`policy_due`, an existing column) a link that reads
+    `moved`, and a link to a definition that lands at another path or name reading
+    `changed`, and its policy step revises the memory's text where the swap is certain.
+    A build that marks neither, or only the `moved` one, clears in its policy step a
+    mark N wrote without revising what it does not revise, so a rename followed during
+    the rollout can leave its memory's text as written: `namespace.validate` lists the
+    edit of a `moved` link, as before. A link that read `moved` before N served is
+    marked only when a recheck next rewrites it (its file changed and its lines shifted,
+    for one): until then its memory's text stays as written and listed, and no backfill
+    marks it. A link that read `changed` at its new place before N served is marked
+    only when it moves again, and so is one whose mark an older build's recheck dropped
+    as it rewrote the link outside a `revise` namespace. The revision is a
+    `memory.update_by_id` write, which N-1 reads as any other version; N also writes the
+    row's `files`, an existing column. N links the revised memory itself, and writes a
+    `changed` link under the revised text with the baseline it had: rows of the link
+    table as any other, under the inputs hash of the memory as it is, so N-1's linker
+    finds the memory linked and makes no link again. Under the Postgres authority N
+    writes those rows also while the revision's publication is pending, and its policy
+    step leaves them until ClickHouse holds the head; an N-1 policy step that reads the
+    old head in that window drops them, and the linker then makes them `fresh`.
+    `renamed` is one more number in the pass outcome. No gate holds the rollout.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
