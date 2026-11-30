@@ -513,8 +513,11 @@ restores that, with a local store.
 
 `LoomMemory` implements AutoGen's `Memory` protocol (`autogen_core.memory`), which an
 `AssistantAgent` takes as `memory=[...]`. Install with
-`pip install 'clickhouse-loom[autogen]==1.3.0' autogen-agentchat` (`autogen-core` 0.7;
-`AssistantAgent` comes from `autogen-agentchat`, which the extra does not install).
+`pip install 'clickhouse-loom[autogen]' autogen-agentchat`. The Loom extra installs
+`autogen-core`; `autogen-agentchat` provides `AssistantAgent`.
+
+Run this example inside an async function. `model_client` is the application's
+AutoGen model client, and `protection` is its `SessionProtection` for the conversation.
 
 ```python
 from autogen_agentchat.agents import AssistantAgent
@@ -522,12 +525,13 @@ from autogen_core.memory import MemoryContent, MemoryMimeType
 from loom import Agent
 from loom.integrations.autogen import LoomMemory
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+async with Agent(org="acme", namespace="support", session_protection=protection) as loom_agent:
     memory = LoomMemory(loom_agent, user_id="alice")
     await memory.add(
         MemoryContent(content="Alice prefers aisle seats", mime_type=MemoryMimeType.TEXT)
     )
     assistant = AssistantAgent("assistant", model_client=model_client, memory=[memory])
+    result = await assistant.run(task="Which seat should I book?")
 ```
 
 | AutoGen          | Loom                                                                                                                                                                                                                                                                        |
