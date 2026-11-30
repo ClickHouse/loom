@@ -311,18 +311,17 @@ const DEFINITION_SOURCE_RE =
 // benchmarks with them.
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// Files a fix is not made in, whatever the query asks for: a document (the
-// index's document suffixes, a change log, a text file of a documentation
-// directory), a numbered migration file, and at the top of a repository its
+// Files a fix is not made in: a document (the index's document suffixes, a
+// change log, a text file of a documentation directory that is not a build
+// file), a numbered migration file, and at the top of a repository its
 // `extern` and `release` directories and its packaging scripts. A framework's
 // migration code (`migrations/state.py`) is source: only a file named by its
-// number is a migration. Generated and vendored files need no rule here (the
-// indexer's denylist keeps them out of the index), and a fixture kept with
-// the tests is a test.
+// number is a migration. Generated and vendored files need no rule here: the
+// indexer's denylist keeps them out of the index.
 const NOT_SOURCE_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
-  /(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|README)(?:\.txt)?$/i,
-  /(?:^|\/)(?:docs?|documentation)\/.*\.txt$/i,
+  /(?:^|\/)(?:CHANGES|CHANGELOG|ChangeLog|Changelog|HISTORY|NEWS|README)(?:\.txt)?$/,
+  /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
   /(?:^|\/)(?:migrations|migrate)\/\d[^/]*$/,
   /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/,
 ];
@@ -394,33 +393,34 @@ function namesDefinition(text, unit) {
 }
 
 /** Whether `text` names the file at `path`, as the path spells it: by the
- *  path, or by a base name with an extension where no directory stands before
- *  it (`./` is none). A path of another directory that ends in the same base
- *  name names another file, so a file at the top of the repository is named
- *  by its bare name alone; a base name with no extension (`CHANGES`) is a
- *  word of too many prompts. */
+ *  path or a tail of two or more of its segments, by its base name after
+ *  `./`, or by a bare base name that has an extension. Before a bare base
+ *  name no directory stands: a path of another directory that ends in the
+ *  same name names another file. A base name with no extension (`CHANGES`)
+ *  is a word of too many prompts. */
 function namesFile(text, path) {
-  const names = (name, before) =>
-    new RegExp(`(?<![${before}])(?:\\./)?${escapeRe(name)}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
-  const base = path.split("/").pop();
-  return (path.includes("/") && names(path, "A-Za-z0-9_.-")) || (base.includes(".") && names(base, "A-Za-z0-9_./-"));
+  const has = (before, name) => new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
+  const segments = path.split("/");
+  for (let first = 0; first < segments.length - 1; first++)
+    if (has("A-Za-z0-9_.-", escapeRe(segments.slice(first).join("/")))) return true;
+  const base = segments.at(-1);
+  return has("A-Za-z0-9_./-", `\\./${escapeRe(base)}`) || (base.includes(".") && has("A-Za-z0-9_./-", escapeRe(base)));
 }
 
-/** Whether a unit of a search answer is a place to edit. A file a fix is not
- *  made in (`NOT_SOURCE_RES`) is one only when `text` names the file, and a
- *  test when it does or when the query asks for tests. In source the hook
- *  holds to definitions a place is a definition, whatever names the file: not
- *  a file's preamble and, unless the query asks for tests, not its
- *  module-level code. */
+/** Whether a unit of a search answer is a place to edit. A test is one when
+ *  the query asks for tests, whatever it is, or when `text` names its file;
+ *  any other file a fix is not made in (`NOT_SOURCE_RES`) only when `text`
+ *  names it. In source the hook holds to definitions a place is a
+ *  definition, whatever names the file: not a file's preamble and, unless
+ *  the query asks for tests, not its module-level code. */
 function isPlace(unit, tests, text) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
-  if (!named && NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
   if (TEST_PATH_RE.test(path)) {
     if (tests) return true;
     if (!named) return false;
-  }
+  } else if (!named && NOT_SOURCE_RES.some((pattern) => pattern.test(path))) return false;
   if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
   return tests && unit.kind === "other";
 }
@@ -449,12 +449,13 @@ export const LONG_RANGE_LINES = 200;
  * first of the range and the ranges inside it. `query` is the text the search
  * was asked with (it says whether tests were asked for) and `text` the prompt
  * (it says what is named). For a `picked` answer the server's confidence is
- * in its first result: when that is no place, nothing is sent.
+ * in its first result, and the pick was measured on its first `cap`: when
+ * the first is no place nothing is sent, and no result below them is.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const tests = asksForTests(query);
   const prompt = String(text || "");
-  const results = res?.results || [];
+  const results = (res?.results || []).slice(0, picked ? cap : undefined);
   if (picked && results.length && !isPlace(results[0], tests, prompt)) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {
@@ -478,7 +479,9 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
   const sent = new Set(
     ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other))).flatMap(standFor),
   );
-  return ranked.filter((unit) => sent.has(unit)).slice(0, cap);
+  // Two ranges that overlap without one holding the other can each be stood for by a unit inside both.
+  const apart = (unit) => ![...sent].some((other) => other !== unit && within(unit, other));
+  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
 }
 
 export function pointerOf(unit) {

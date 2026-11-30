@@ -196,7 +196,8 @@
     "pkg/extern/client.py",
     "src/generated_names.py",
     "app/setup.py",
-    "src/lib/fixtures/loader.py"
+    "src/lib/fixtures/loader.py",
+    "bin/history.py"
   ],
   "other_paths": [
     ".cursor/rules/style.mdc",

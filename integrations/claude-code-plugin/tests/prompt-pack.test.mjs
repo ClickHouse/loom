@@ -177,9 +177,19 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
     assert.equal(speaks([unit("function", path)]), true, path);
   // A file with no document suffix outside those directories is the file's content.
   assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
-  // Documentation kept under a test directory is a document, whatever the prompt asks for.
-  assert.equal(speaks([unit("comment_block", "tests/README.md")]), false);
-  assert.equal(speaks([unit("comment_block", "tests/README.md")], "add a test for the s3 retry"), false);
+  assert.equal(speaks([unit("other", "docs/requirements.txt")], "which version of the docs builder do we pin"), true);
+  assert.equal(speaks([unit("function", "bin/history")], "the history command drops the last entry"), true);
+  // What is kept under a test directory is a test: sent when the prompt asks for tests, whatever it is.
+  for (const path of ["tests/README.md", "tests/migrations/test_squashed/0001_initial.py"]) {
+    assert.equal(speaks([unit("class_skeleton", path)]), false, path);
+    assert.equal(speaks([unit("class_skeleton", path)], "which test fixtures cover squashed migrations"), true, path);
+  }
+  // A tail of two or more segments of the path names the file; after `./` so does a name with no extension.
+  const numbered = unit("function", "app/migrations/0003_add_index.py");
+  assert.equal(speaks([numbered], "the index added in migrations/0003_add_index.py has the wrong column order"), true);
+  assert.equal(speaks([numbered], "the index added in 0003_add_index has the wrong column order"), false);
+  assert.equal(speaks([unit("other", "CHANGES")], "add an entry for the retry default to ./CHANGES"), true);
+  assert.equal(speaks([unit("other", "CHANGES")], "add an entry for the retry default to ../CHANGES"), false);
 });
 
 test("a class and its own methods send one pointer, the innermost the prompt names", () => {
@@ -249,6 +259,11 @@ test("a class and its own methods send one pointer, the innermost the prompt nam
   assert.deepEqual(sent(nested, "the rename operation crashes"), [nested[2]]);
   assert.deepEqual(sent(nested, "Middle drops the last item"), [nested[2]]);
   assert.deepEqual(sent(nested.slice(0, 2), "the rename operation crashes"), [nested[1]]);
+  // Ranges that overlap without one holding the other: a unit inside both stands for one of them only.
+  const left = at("Alpha", 1, 100, "b.py");
+  const right = at("Beta", 50, 150, "b.py");
+  const shared = at("Beta::part", 60, 90, "b.py");
+  assert.deepEqual(sent([shared, left, right], "Alpha drops the last item"), [left]);
 });
 
 test("a picked answer is sent only when its first result is a place", () => {
@@ -273,6 +288,11 @@ test("a picked answer is sent only when its first result is a place", () => {
     second,
   ]);
   assert.deepEqual(places({ results: [] }, { query, picked: true }), []);
+  // The pick was measured on its first results: what is dropped among them is not replaced from below.
+  const third = { path: "pkg/solvers/other.py", start_line: 1, end_line: 9, symbol: "later", kind: "function" };
+  const ranked = [second, { ...first, kind: "class_skeleton" }, third];
+  assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [second]);
+  assert.deepEqual(places({ results: ranked }, { query, cap: 2 }), [second, third]);
 });
 
 test("a range over the stated length is pointed at by its first line and its length", () => {

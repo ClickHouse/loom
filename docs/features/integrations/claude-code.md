@@ -463,10 +463,9 @@ and its module-level code are not, and neither is any unit of a source file the 
 could not parse. A unit of any other file is a place: a notebook, a component file, SQL,
 shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP, C#, Swift).
 A unit of a file a fix is not made in is a place only when the prompt names the file: a
-document (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log or README, and a
-`.txt` file of a `doc`, `docs` or `documentation` directory), a migration file named by
+document (`.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or `documentation` directory that is not a requirements, constraints or CMake file), a migration file named by
 its number under `migrations` or `migrate`, and at the top of the repository the `extern` and `release` directories and `setup.py`, `fabfile.py` and `noxfile.py`. Generated and
-vendored files are kept out of the index by its denylist. A file is named by its path, or by a base name with an extension where no directory stands before it, spelled as the path spells it, so a file at the top of the repository is named by its bare name or `./name`, and `CHANGES` as a word names no file. Naming a
+vendored files are kept out of the index by its denylist. A file is named, spelled as its path spells it, by the path or a tail of two or more of its segments, by its base name after `./`, or by a bare base name that has an extension and no directory before it: `CHANGES` as a word names no file. Naming a
 file lifts the rule on its path, not the rule on definitions. A test counts when the
 request asks for tests or the prompt names the test's file. For a request that asks for tests
 module-level code, and a unit of a source file the index could not parse, count too: a
@@ -915,7 +914,7 @@ ranked units, puts the definitions it would change first and says how sure it is
 The hook sends at most three of those pointers, and only when the reply's
 `pick_confidence` is `high` and its first result is a place to edit
 ([what a prompt gets](#what-a-prompt-gets)): the confidence is in the first pick, so the
-picks below it are not sent in its place. Any other prompt is searched and sent as
+picks below it are not sent in its place, and no result below the third is sent. Any other prompt is searched and sent as
 without the option.
 
 - **The server names the model.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's

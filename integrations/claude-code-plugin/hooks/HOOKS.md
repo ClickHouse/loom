@@ -615,11 +615,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP,
   C#, Swift). A unit of a file a fix is not made in is a place only when the
   prompt names the file: a document (`.md`, `.mdx`, `.markdown`, `.rst`,
-  `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or
-  `documentation` directory), a migration file named by its number under
+  `.adoc`, a change log or README, and a `.txt` file of a `doc`, `docs` or `documentation` directory that is not a requirements, constraints or CMake file), a migration file named by its number under
   `migrations` or `migrate`, and at the top of the repository the `extern` and `release` directories and `setup.py`, `fabfile.py` and `noxfile.py`. Generated
-  and vendored files are kept out of the index by its denylist. A file is
-  named by its path, or by a base name with an extension where no directory stands before it, spelled as the path spells it, so a file at the top of the repository is named by its bare name or `./name`, and `CHANGES` as a word names no file. Naming a file
+  and vendored files are kept out of the index by its denylist. A file is named, spelled as its path spells it, by the path or a tail of two or more of its segments, by its base name after `./`, or by a bare base name that has an extension and no directory before it: `CHANGES` as a word names no file. Naming a file
   lifts the rule on its path, not the rule on definitions. A test counts when
   the request asks for tests or the prompt names the test's file. For a request that
   asks for tests module-level code, and a unit of a source file the index
@@ -641,7 +639,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   search matched; with none, it is sent as its first line, the definition's
   signature, with its length (`path:643 Permutation (372 lines)`). For a
   picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
-  first result: when that is no place, nothing is sent. The low-risk label
+  first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
   a fix is made, and no field of the answer tells the two apart.
   A search with no semantic leg (a server with no embedding
