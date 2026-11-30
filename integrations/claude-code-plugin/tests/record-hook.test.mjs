@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
 import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
+import { codeStashPath } from "../lib/after-tool.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
@@ -248,6 +249,210 @@ test("with no credential the launcher hands nothing off", async () => {
   } finally {
     await loom.close();
     await removeSandbox(box);
+  }
+});
+
+test("until a tool call leaves it something to do the launcher has loaded four files, which import no other", () => {
+  const loaded = new Set();
+  const load = (file) => {
+    const src = fs.readFileSync(file, "utf8");
+    for (const m of src.matchAll(/^(?:import|export)\s[^;]*?"(\.[^"]+)";/gm)) {
+      const dep = path.resolve(path.dirname(file), m[1]);
+      if (!loaded.has(dep)) {
+        loaded.add(dep);
+        load(dep);
+      }
+    }
+  };
+  load(HOOK);
+  assert.deepEqual([...loaded].map((file) => path.relative(root, file).split(path.sep).join("/")).sort(), [
+    "lib/after-tool.mjs",
+    "lib/hook-input.mjs",
+    "lib/shell-command.mjs",
+    "lib/switches.mjs",
+  ]);
+});
+
+const LOOM_TOOL = "mcp__plugin_loom_loom__";
+/** Tool calls by what they are to the capture script and the scripts the host waits for. */
+const CALLS = {
+  shellRead: { tool_name: "Bash", tool_input: { command: "grep -n combine parser.py | head -5" } },
+  shellSlice: { tool_name: "Bash", tool_input: { command: "sed -n 1,40p parser.py" } },
+  shellRun: { tool_name: "Bash", tool_input: { command: "npm test" } },
+  read: (box) => ({ tool_name: "Read", tool_input: { file_path: path.join(box.cwd, "parser.py") } }),
+  glob: { tool_name: "Glob", tool_input: { pattern: "**/*.py" } },
+  fetch: { tool_name: "WebFetch", tool_input: { url: "https://example.com/" } },
+  edit: (box) => ({ tool_name: "Edit", tool_input: { file_path: path.join(box.cwd, "parser.py") } }),
+  meta: { tool_name: "TodoWrite", tool_input: { todos: [] } },
+  toolSearch: { tool_name: "ToolSearch", tool_input: { query: "select:loom_code_search" } },
+  memoryRead: {
+    tool_name: `${LOOM_TOOL}loom_search`,
+    tool_input: { query: "parser" },
+    tool_response: { structuredContent: { memory: { results: [{ memory_key: "repo/decision/parser" }] } } },
+  },
+  codeAnswer: {
+    tool_name: `${LOOM_TOOL}loom_code_search`,
+    tool_input: { query: "combine" },
+    tool_response: { structuredContent: { trace_run_id: "trace-1", results: [{ path: "parser.py" }] } },
+  },
+};
+const callOf = (name, box) => (typeof CALLS[name] === "function" ? CALLS[name](box) : CALLS[name]);
+
+test("a tool call that leaves nothing to add or record starts no copy and sends nothing", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const nothing = {
+      code: ["shellRead", "shellSlice", "read", "glob", "fetch", "meta", "toolSearch", "memoryRead"],
+      memory: ["meta", "toolSearch"],
+      both: ["meta", "toolSearch"],
+    };
+    for (const event of ["PostToolUse", "PostToolUseFailure"]) {
+      for (const [mode, names] of Object.entries(nothing)) {
+        for (const name of names) {
+          // A copy, had one been started, would die here and leave its job file.
+          const hookEnv = env(box, loom.url, { ...dyingCopy(box), LOOM_MODE: mode });
+          const r = await runLauncher([event], hookEnv, payload(event, box, callOf(name, box)));
+          assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, `${event} ${mode} ${name}`);
+          assert.deepEqual(fs.readdirSync(box.tmp), [], `${event} ${mode} ${name}`);
+        }
+      }
+    }
+    assert.deepEqual(loom.ops, []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an edit and a shell command that may have written are handed to a copy with the memory plane, and to none in code mode", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    for (const name of ["edit", "shellRun"]) {
+      for (const [mode, copies] of [
+        ["code", 0],
+        ["both", 1],
+      ]) {
+        // A copy dies at its start and leaves its job file.
+        const hookEnv = env(box, loom.url, { ...dyingCopy(box), LOOM_MODE: mode });
+        const r = await runLauncher(["PostToolUse"], hookEnv, payload("PostToolUse", box, callOf(name, box)));
+        assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, `${mode} ${name}`);
+        assert.equal(handedOff(box).length, copies, `${mode} ${name}`);
+        for (const job of handedOff(box)) fs.rmSync(path.join(box.tmp, job));
+      }
+    }
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("in code mode a session that holds a code answer still reports the read and the grep after it", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  const fire = (name) =>
+    runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { LOOM_MODE: "code" }),
+      payload("PostToolUse", box, callOf(name, box)),
+    );
+  const outcomes = () => loom.ops.filter((op) => op === "code.outcome").length;
+  try {
+    // Before the answer a read is no outcome, and nothing is handed off.
+    await fire("read");
+    assert.deepEqual(fs.readdirSync(box.tmp), []);
+    // The answer's trace is kept by the copy, with no request.
+    assert.deepEqual(await fire("codeAnswer"), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await recorded(box));
+    assert.ok(fs.existsSync(codeStashPath(SESSION, box.tmp)), "the trace is kept");
+    assert.equal(outcomes(), 0);
+    await fire("read");
+    assert.ok(await until(() => outcomes() === 1), "the read of a returned path is reported");
+    await fire("shellRead");
+    assert.ok(await until(() => outcomes() === 2), "the grep after the answer is reported");
+    assert.ok(await recorded(box));
+    // A command that neither reads a returned path nor greps says nothing about the answer.
+    await fire("shellSlice");
+    assert.deepEqual(handedOff(box), []);
+    assert.equal(outcomes(), 2);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+/** Environment in which a detached copy of the launcher notes that it started. */
+function notedCopy(box) {
+  const preload = path.join(box.dir, "note-copy.cjs");
+  const note = path.join(box.dir, "copy-started");
+  fs.writeFileSync(
+    preload,
+    `if (process.argv[4] && /loom-record\\.mjs$/.test(process.argv[1])) require("node:fs").writeFileSync(${JSON.stringify(note)}, "");\n`,
+  );
+  return { env: { NODE_OPTIONS: `--require ${preload}` }, started: () => fs.existsSync(note) };
+}
+
+test("the launcher hands a tool call to a copy where the capture script, started by the host itself, records something of it, and the copy records the same", async () => {
+  // What the capture script leaves behind: its two requests, and the files it keeps for the session.
+  const left = (box, loom) => ({
+    ops: loom.ops.filter((op) => op === "observe.record" || op === "code.outcome").sort(),
+    files: fs
+      .readdirSync(box.tmp)
+      .filter((name) => /^loom-(code-trace|recalled|capture-seen)-/.test(name))
+      .sort(),
+  });
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const cases = [];
+  for (const mode of ["memory", "code", "both"]) {
+    for (const name of Object.keys(CALLS)) cases.push({ mode, name, traced: false });
+  }
+  // A session that holds a code answer: the outcome of what follows it.
+  for (const name of ["read", "shellRead", "shellSlice", "glob"]) cases.push({ mode: "code", name, traced: true });
+  for (const { mode, name, traced } of cases) {
+    const label = `${mode} ${name}${traced ? ", a code answer held" : ""}`;
+    let alone;
+    for (const script of [path.join(root, "hooks", "loom-capture.mjs"), HOOK]) {
+      const box = sandbox();
+      const loom = await heldLoom();
+      loom.release();
+      const copy = notedCopy(box);
+      try {
+        if (traced) {
+          const held = [{ ts: Date.now(), traceId: "trace-1", paths: ["parser.py"], abstained: false }];
+          writeJsonFile(codeStashPath(SESSION, box.tmp), held);
+        }
+        // The file context, the mentor hint, the test line and the blast radius are the
+        // launcher's other scripts: off, the capture script's work is all there is to see.
+        const hookEnv = env(box, loom.url, {
+          ...copy.env,
+          LOOM_MODE: mode,
+          LOOM_FILE_CONTEXT: "off",
+          LOOM_MENTOR_HINTS: "off",
+          LOOM_TEST_GATE: "off",
+          LOOM_BLAST_RADIUS: "off",
+        });
+        const stdin = payload("PostToolUse", box, callOf(name, box));
+        const r = await runLauncher(["PostToolUse"], hookEnv, stdin, { script });
+        assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, label);
+        assert.ok(await quiet(box), label);
+        if (script !== HOOK) {
+          alone = left(box, loom);
+          continue;
+        }
+        const records = alone.ops.length + alone.files.length - (traced ? 1 : 0) > 0;
+        assert.equal(copy.started(), records, `${label}: a copy was started`);
+        // The copy's requests leave after its job file is gone.
+        if (records) await until(() => same(left(box, loom), alone));
+        assert.deepEqual(left(box, loom), alone, label);
+      } finally {
+        await loom.close();
+        await removeSandbox(box);
+      }
+    }
   }
 });
 

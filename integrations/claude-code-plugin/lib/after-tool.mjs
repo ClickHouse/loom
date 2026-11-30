@@ -1,0 +1,86 @@
+// What a tool call leaves for hooks/loom-capture.mjs to record, read from the
+// payload alone. The capture hook decides with these, and the launcher
+// (hooks/loom-record.mjs) asks `recordsToolCall` before it loads the client:
+// a call that leaves nothing is handed to no process. One existence check on
+// disk, no request, and no import beyond the two files the launcher reads a
+// payload with.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { commandText, normalizeToolName } from "./hook-input.mjs";
+import { planeEnabled } from "./switches.mjs";
+
+// A call to loom's own tools is not observed — its input IS a
+// memory (observing loom_memory_set copies the value outside the key the
+// user can delete), and the harness's meta tools say nothing about the task.
+// The server applies the same rule (setting observe_skip_tools); skipping
+// here saves the request. LOOM_OBSERVE_SKIP_TOOLS overrides
+// the list (comma-separated names; a trailing * matches a prefix).
+const DEFAULT_SKIP_TOOLS =
+  "mcp__loom__*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
+  "loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool," +
+  "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode," +
+  "EnterWorktree,ExitWorktree";
+
+export function shouldObserve(toolName, skipList = process.env.LOOM_OBSERVE_SKIP_TOOLS) {
+  const name = String(toolName || "")
+    .trim()
+    .toLowerCase();
+  if (!name) return true;
+  const raw = typeof skipList === "string" && skipList.trim() !== "" ? skipList : DEFAULT_SKIP_TOOLS;
+  for (const pat of raw
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean)) {
+    if (pat.endsWith("*") ? name.startsWith(pat.slice(0, -1)) : name === pat) return false;
+  }
+  return true;
+}
+
+// The tools whose results serve memory keys.
+export const MEMORY_SERVED_TOOL_RE = /loom_(search|memory_get|memory_search)\b/;
+
+// Every code op whose response carries a trace_run_id (each server read
+// handler writes a loom.code_search_trace row).
+export const CODE_TRACED_TOOL_RE =
+  /loom_code_(search|symbol|ask|trace|callers|callees|impact|verify|grep|edit_context|context_pack|examples|history|map)\b/;
+
+/** The session's stash of code answers (trace id and returned paths), which
+ *  the outcome of a later read or grep is reported against. */
+export function codeStashPath(sessionId, tmp = os.tmpdir()) {
+  const safe = String(sessionId || "nosession").replace(/[^\w-]/g, "_");
+  return path.join(tmp, `loom-code-trace-${safe}.json`);
+}
+
+/** What the call `tool` made says about a code answer before it: `read` for
+ *  a Read of a file, `grep` for the Grep tool and for a shell command that
+ *  runs `rg` or `grep`, "" for any other call. `tool` is the name as
+ *  `normalizeToolName` gives it. */
+export function followsCodeAnswer(tool, toolInput) {
+  if (tool === "Read") return typeof toolInput?.file_path === "string" ? "read" : "";
+  return tool === "Grep" || /(^|[\s|;])(rg|grep)\s/.test(commandText(toolInput)) ? "grep" : "";
+}
+
+/**
+ * Whether the capture hook records anything of the tool call in `payload`
+ * (PostToolUse or PostToolUseFailure). Memory: an observation of every tool
+ * `shouldObserve` takes, and the keys a Loom memory read served. Code: the
+ * trace of a Loom code answer, and the outcome of a read or a grep while the
+ * session holds such a trace. False where the mode runs neither plane's part:
+ * a meta tool, and in code mode every call of a session that asked the index
+ * nothing. A stash whose traces have all lapsed still reads as held, so the
+ * answer errs towards recording.
+ */
+export function recordsToolCall(payload, env = process.env, tmp = os.tmpdir()) {
+  const tool = normalizeToolName(payload.tool_name || "");
+  if (planeEnabled("memory", env)) {
+    if (shouldObserve(payload.tool_name, env.LOOM_OBSERVE_SKIP_TOOLS) || MEMORY_SERVED_TOOL_RE.test(tool)) return true;
+  }
+  if (!planeEnabled("code", env)) return false;
+  if (CODE_TRACED_TOOL_RE.test(tool)) return true;
+  return (
+    Boolean(followsCodeAnswer(tool, payload.tool_input)) && fs.existsSync(codeStashPath(payload.session_id || "-", tmp))
+  );
+}

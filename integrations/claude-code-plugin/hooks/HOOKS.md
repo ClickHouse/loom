@@ -34,7 +34,9 @@ is JSON on stdin.
   the payload to a job file (`loom-record-<Event>-<ms>-<pid>.json`, mode 0600), starts
   one detached process that runs the event's recording scripts on it, and
   exits, so the host waits for node to start, one file write and one spawn,
-  whatever the server's round trip. With no credential it starts nothing.
+  whatever the server's round trip. With no credential it starts nothing,
+  and after a tool call it starts one only where `loom-capture` records
+  something of the call (**loom-capture**, below).
   The job file is on disk before the hook returns and the detached process
   has its own session and no inherited stdio, so the hand-off outlives the
   hook and the host process, and the host cannot end it (**SessionEnd
@@ -69,7 +71,12 @@ is JSON on stdin.
   turn on, after a shell command the test line only when the command may
   have written a file (**loom-test-gate**, below), and
   none where there is none; the recording scripts are loaded in every mode,
-  and each checks its plane itself. One that throws or does not load has no answer and the
+  and each checks its plane itself. After a tool call the launcher first
+  reads what the call leaves to do, with the payload and four files that
+  import no other (`lib/hook-input.mjs`, `lib/switches.mjs`,
+  `lib/shell-command.mjs`, `lib/after-tool.mjs`): where no script's answer
+  is waited for and `loom-capture` records nothing, it exits with no other
+  file loaded and no process started. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
   is over: a second before the launcher's own exit (twice the request bound
   plus ten seconds), and two seconds for the file context after a read.
@@ -80,7 +87,12 @@ is JSON on stdin.
   and before a shell command none, unless the command runs `gh`.
 - **Where a hook has nothing to add, less is waited for.** Under Claude Code
   a shell command starts no process before it unless it runs `gh` and, after
-  one that only reads, a process that loads no code script; no stop is the
+  one that only reads, a process that loads no code script; a tool call that
+  leaves nothing to add and nothing to record starts one process, which
+  reads the payload and exits, and no second one (in code mode every call
+  but an edit, a shell command that may have written a file, a Loom code
+  tool's answer and the read or grep that follows one; in every mode the
+  harness's meta tools); no stop is the
   test gate's to hold unless the install asks for it (the `stop_test_gate`
   option); the session's
   end waits for a hand-off; and a session whose MCP connection carries the
@@ -111,7 +123,7 @@ is JSON on stdin.
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
 
-The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
+The payload is normalized once (`normalizePayload` in `lib/hook-input.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
 client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 `tool_result`, `output`, `user_prompt`) fold onto them, and a field of the
@@ -137,7 +149,7 @@ receives on stdout.
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript        | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                     | `LOOM_BLAST_RADIUS=off`            |
 | PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript        | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                          | `LOOM_TEST_GATE=off` or `block`    |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | after a tool call, at Stop and at SessionEnd, starts one detached process, which runs the event's `detached` rows, and runs the event's `in loom-record` rows itself; before a compaction, runs the event's `in loom-record` rows itself | each script's own                  |
-| PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash                                                                                                                                                                                    | no token                           |
+| PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash; started only for a call it records something of                                                                                                                                   | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                      | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                       | `LOOM_WORKING_MEMORY=off`          |
 | PreCompact, in loom-record                                    | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                       | `LOOM_SESSION_BRIEF=off`           |
@@ -186,7 +198,7 @@ record: the run and its usage counters.
 | `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
-  `lib/loom-client.mjs`). One whose plane is off sends no request and prints
+  `lib/switches.mjs`). One whose plane is off sends no request and prints
   nothing; a script of one plane returns before it reads its payload. The
   wiring is the same in every mode: an event starts its one process, and
   `loom-record` loads the scripts the host waits for only where the mode
@@ -194,7 +206,9 @@ record: the run and its usage counters.
   Stop, the options turn them on. In code mode a shell command starts no
   process before it, unless it runs `gh`, and `loom-record` after it, which
   runs the test line alone and only for a command that may have written a
-  file; a Stop runs the test gate alone, where the install asks for it; a
+  file; no tool call is handed to a detached process unless the session
+  asked the index something (**loom-capture**, below); a Stop runs the test
+  gate alone, where the install asks for it; a
   compaction has nothing to record.
 - **The ledger runs in every mode.** `run.begin` carries the first prompt
   (the run's goal), `run.complete` the last assistant text, and
@@ -542,6 +556,17 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   Read of a returned path or a grep reports `code.outcome`. After a Loom
   memory read it stashes the keys served, for the run's `recalled_keys`.
   PreCompact, Stop and SessionEnd post `observe.crystallize`.
+  Under Claude Code the launcher hands a tool call to the detached process
+  only where the script records something of it (`recordsToolCall` in
+  lib/after-tool.mjs, which the script's own checks read too). With the
+  memory plane that is every call but one of a tool the skip list names
+  that is no Loom memory read. With the code plane it is a loom_code_*
+  result and, while the session's stash file exists, a Read of a file, the
+  Grep tool and a shell command that runs `rg` or `grep`; in code mode
+  nothing else is handed off, so a session that asked the index nothing
+  starts no detached process after a tool call. A call the script records
+  something of is always handed to it: the launcher's answer errs towards
+  the hand-off (a stash file whose traces have all lapsed still counts).
 - **loom-prompt-recall.** The hook sends its request bound (`LOOM_HOOK_TIMEOUT_MS`,
   else five round trips, 3,000 to 8,000 ms) as the pack's `deadline_ms`: the
   server leaves out a section still running three quarters of it after the
