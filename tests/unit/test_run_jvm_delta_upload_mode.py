@@ -1,0 +1,326 @@
+"""run_jvm_delta.sh in upload mode indexes the namespace's git_head, not
+wherever its checkout was left: it brings the checkout to git_head (from the
+bare clone when readable, else the checkout's origin), stays quiet when the
+watermark is already there, leaves alone an entry the in-process jvm worker
+owns and a checkout another tier's worker moves, and runs the semanticdb
+converter beside scip-java when the tree has Scala sources. The server-side
+reads are a stub `python` that answers the identity line; git, scip-java and
+mvn run as stubs too."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
+
+_FAKE_PYTHON = """#!/usr/bin/env bash
+if [[ "$1" == "-" ]]; then
+  cat >/dev/null
+  if [[ -n "${FAKE_IDENT_EXIT:-}" ]]; then echo "identity failed" >&2; exit "$FAKE_IDENT_EXIT"; fi
+  echo "$FAKE_IDENT"
+  exit 0
+fi
+echo "py $(basename "$1") $*" >>"$CALLS"
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--changed-files" ]]; then sed 's/^/changed /' "$2" >>"$CALLS"; fi
+  shift
+done
+"""
+
+_FAKE_SCIP_JAVA = """#!/usr/bin/env bash
+echo "scip-java $*" >>"$CALLS"
+while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
+"""
+
+# The Scala route's build stub: a compile that leaves one .semanticdb payload
+# behind, as the semanticdb-scalac plugin would.
+_FAKE_MVN = """#!/usr/bin/env bash
+echo "mvn $*" >>"$CALLS"
+mkdir -p target/classes/META-INF/semanticdb
+: >target/classes/META-INF/semanticdb/example.semanticdb
+"""
+
+
+_POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>mod</artifactId>
+  <version>0.1.0</version>
+</project>
+"""
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit(work: Path, text: str, name: str) -> str:
+    (work / "pom.xml").write_text(_POM)
+    (work / name).write_text(text)
+    _git(work, "add", "pom.xml", name)
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", text)
+    return _git(work, "rev-parse", "HEAD")
+
+
+def _repos(tmp_path: Path, name: str, text: str) -> dict[str, object]:
+    """A bare clone at c1 and a checkout cloned from it, plus the stub bins."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    c1 = _commit(work, text, name)
+    bare = tmp_path / "repo.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
+    c2 = _commit(work, text.upper(), name)
+    _git(work, "push", "-q", str(bare), "main")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    return {
+        "c1": c1,
+        "c2": c2,
+        "bare": bare,
+        "checkout": checkout,
+        "bin": bin_dir,
+        "calls": tmp_path / "calls",
+    }
+
+
+@pytest.fixture
+def repos(tmp_path: Path) -> dict[str, object]:
+    return _repos(tmp_path, "a.java", "class A {}\n")
+
+
+@pytest.fixture
+def scala_repos(tmp_path: Path) -> dict[str, object]:
+    return _repos(tmp_path, "a.scala", "object A {}\n")
+
+
+def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+    """The script with the stub bins, `extra` in its env, no DELTA_OUT."""
+    env = {
+        **os.environ,
+        "CALLS": str(r["calls"]),
+        "PYTHON": str(Path(str(r["bin"])) / "python"),
+        "SCIP_JAVA": str(Path(str(r["bin"])) / "scip-java"),
+        "MAVEN": str(Path(str(r["bin"])) / "mvn"),
+        "LOOM_API_KEY": "k",
+    }
+    env.pop("DELTA_OUT", None)  # the ambient one, not the one `extra` carries
+    env.update(extra)
+    default = (str(r["checkout"]), "http://loom", "org", "code-x")
+    return subprocess.run(["bash", str(_SCRIPT), *(args or default)], env=env, capture_output=True, text=True)
+
+
+def _run(
+    r: dict[str, object], *, wm: str, head: str, bare: str, owner: str = "manual"
+) -> tuple[str, str]:
+    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {owner}")
+    done.check_returncode()
+    calls = Path(str(r["calls"]))
+    return done.stdout, calls.read_text() if calls.exists() else ""
+
+
+def test_a_stale_checkout_is_brought_to_git_head_before_indexing(repos) -> None:
+    out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert "current" not in out
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c2"]
+    assert f"--commit {repos['c2']}" in calls
+    assert f"--base {repos['c1']}" in calls
+    assert "--path-prefix" in calls  # the module's delta carries repo-relative paths
+    assert "changed a.java" in calls
+    assert "scip-java index" in calls
+
+
+def test_the_watermark_at_git_head_is_current_wherever_the_checkout_sits(repos) -> None:
+    out, calls = _run(repos, wm=str(repos["c2"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert f"jvm tier current at {repos['c2']}" in out
+    assert calls == ""
+
+
+def test_an_entry_the_worker_owns_is_left_to_the_worker(repos) -> None:
+    out, calls = _run(
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="worker"
+    )
+    assert "worker owns the jvm tier" in out
+    assert calls == ""
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+
+
+@pytest.mark.parametrize("producer", ["go", "typescript", "python"])
+def test_a_checkout_another_worker_moves_is_never_touched(repos, producer: str) -> None:
+    out, calls = _run(
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner=producer
+    )
+    assert f"belongs to the {producer} worker" in out
+    assert calls == ""
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+
+
+def test_an_entry_naming_no_producer_gets_no_jvm_pass(repos) -> None:
+    out, calls = _run(
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="none"
+    )
+    assert "names no jvm producer" in out
+    assert calls == ""
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+
+
+def test_an_unseeded_git_head_indexes_nothing(repos) -> None:
+    out, calls = _run(repos, wm="-", head="-", bare=str(repos["bare"]))
+    assert "git_head not seeded" in out
+    assert calls == ""
+
+
+def test_scala_sources_run_the_build_and_the_semanticdb_converter(scala_repos) -> None:
+    out, calls = _run(
+        scala_repos, wm=str(scala_repos["c1"]), head=str(scala_repos["c2"]), bare=str(scala_repos["bare"])
+    )
+    assert "mvn " in calls
+    assert "semanticdb_to_scip.py" in calls
+    assert "scip-java index" in calls
+
+
+def test_delta_out_dir_mode_converts_without_uploading(repos) -> None:
+    out_dir = Path(str(repos["calls"])).parent / "deltas"
+    done = _script(
+        repos, str(repos["checkout"]), "--full", str(repos["c2"]), DELTA_OUT_DIR=str(out_dir)
+    )
+    done.check_returncode()
+    calls = Path(str(repos["calls"])).read_text()
+    # the root module's delta lands in the directory under its own name
+    assert f"--dry-run {out_dir}/.json" in calls
+    assert "--loom-url" not in calls
+
+
+def _ident_snippet() -> str:
+    """The Python the script runs for the entry's identity, as written in it."""
+    text = _SCRIPT.read_text()
+    start = text.index('"$PYTHON" - <<PYEOF\n') + len('"$PYTHON" - <<PYEOF\n')
+    return text[start : text.index("\nPYEOF", start)]
+
+
+@pytest.mark.parametrize(
+    ("producer", "extras", "owner"),
+    [
+        ("", (), "none"),
+        ("", ("jvm",), "manual"),
+        ("jvm", (), "manual"),
+        ("jvm", ("python",), "manual"),
+        ("go", (), "go"),
+        ("typescript", (), "typescript"),
+        ("python", (), "python"),
+        ("python", ("jvm",), "manual"),
+        ("clang", (), "manual"),
+    ],
+)
+def test_the_manual_jvm_pass_goes_where_the_entry_says(monkeypatch, capsys, producer, extras, owner) -> None:
+    """Another tier's producer means that tier's worker moves the checkout —
+    unless the entry also names a jvm tier beside it, which the manual pass
+    then serves; an entry naming no producer at all — and no extra, there is
+    no build-file inference — gets no pass. A jvm worker takes what the entry
+    names for it once it exists; this is the manual-only shape."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from tests.unit.code_fixtures import repo_config
+
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    cfg = repo_config(
+        org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split()[-1] == owner
+
+
+def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
+    monkeypatch, capsys
+) -> None:
+    """The script runs in a fresh process, which has not read the self-service
+    registry: `configured_repos` refuses until it is read, so the snippet reads
+    it first. The registry and `configured_repos` are the real ones; only the
+    store is a stub."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.store import index as store_index
+    from server.core import ch
+    from server.settings import settings
+
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo.registry_rows.return_value = [
+        {
+            "org": "org",
+            "namespace": "code-x",
+            "repo": "acme/x",
+            "git_branch": "main",
+            "active": 1,
+            "row_kind": "page",
+            "scip_producer": "go",
+        }
+    ]
+    monkeypatch.setattr(store_index, "CodeRepo", lambda *a: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    repo_registry.reset_for_tests()
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    try:
+        exec(_ident_snippet(), {})
+    finally:
+        repo_registry.reset_for_tests()
+
+    assert capsys.readouterr().out.split()[-1] == "go"
+
+
+def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
+    """When the identity step exits non-zero (an unreadable registry, an
+    unreachable ClickHouse), the script stops: no converter runs on an empty
+    identity line."""
+    done = _script(repos, FAKE_IDENT_EXIT="1")
+    calls = Path(str(repos["calls"]))
+    assert done.returncode != 0
+    assert "identity failed" in done.stderr
+    assert "converter" not in (calls.read_text() if calls.exists() else "")
+
+
+def test_an_unreadable_registry_stops_the_identity_read(monkeypatch) -> None:
+    """With the registry unreadable the snippet exits non-zero and names why,
+    rather than guessing which entries are configured."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.core import ch
+
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=False))
+
+    with pytest.raises(SystemExit, match=r"^run_jvm_delta: .*could not be read; retry$"):
+        exec(_ident_snippet(), {})
