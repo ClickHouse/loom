@@ -8826,6 +8826,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    deadline_ms: NotRequired[Optional[int]]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -8869,6 +8870,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    deadline_ms: NotRequired[Optional[int]]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -8887,6 +8889,8 @@ class ContextPackOutput(TypedDict, total=False):
     stable_hash: NotRequired[str]
     procedure_keys: NotRequired[list[str]]
     procedure_keys_withheld: NotRequired[list[str]]
+    partial: NotRequired[bool]
+    partial_reason: NotRequired[str]
 
 
 class ContextBlock(TypedDict, total=False):

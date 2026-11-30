@@ -334,3 +334,9 @@ test("a key of ours that cannot be opened is refused on the first read, not retr
   assert.equal(opens.mock.calls.filter((c) => c.arguments[0] === file).length, 1);
   assert.ok(fs.existsSync(file), "left in place");
 });
+
+test("recallBody carries the hook's bound as the pack's deadline, and none when it has none", () => {
+  const scope = { org: "o", namespace: "n", agent: "a" };
+  assert.equal(recallBody(scope, {}, "q", { deadlineMs: 3000 }).deadline_ms, 3000);
+  assert.equal("deadline_ms" in recallBody(scope, {}, "q"), false);
+});

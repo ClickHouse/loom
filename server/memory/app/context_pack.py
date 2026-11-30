@@ -217,6 +217,8 @@ class _PackState:
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
     item_rows: dict[str, list[tuple[str, str] | None]] = field(default_factory=dict)
+    # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
+    cut: list[str] = field(default_factory=list)
 
     def put(
         self,
@@ -947,8 +949,43 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
         return None
 
 
+# Of a request's `deadline_ms`, the share its sections run for. The rest pays for the round
+# trip, the request's admission and the answer: a client whose bound is five round trips
+# (the coding-agent plugins') keeps more than one of them.
+_SECTION_SHARE = 0.75
+_MIN_DEADLINE_MS = 200
+
+
+def _deadline_ms(input: ContextPackInput) -> int:
+    """The request's deadline in ms, at least the minimum; 0 without one."""
+    return max(_MIN_DEADLINE_MS, int(input.deadline_ms)) if input.deadline_ms else 0
+
+
+def _sections_until(input: ContextPackInput) -> float | None:
+    """The loop time at which the sections stop, counted from now; None without a deadline."""
+    ms = _deadline_ms(input)
+    return asyncio.get_running_loop().time() + ms * _SECTION_SHARE / 1000.0 if ms else None
+
+
+async def _sections_by(
+    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
+) -> list[Any]:
+    """Each section's result at loop time `until`, in the dict's order. A section still
+    running then is cancelled, yields None and is named in `cut`; none outlives the call."""
+    tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
+    try:
+        left = max(0.0, until - asyncio.get_running_loop().time())
+        done, _ = await asyncio.wait(tasks.values(), timeout=left)
+        cut.extend(name for name, task in tasks.items() if task not in done)
+        return [task.result() if task in done else None for task in tasks.values()]
+    finally:
+        for task in tasks.values():
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
 async def _gather_sections(
-    st: _PackState, request: SearchRequest | None, plan: ReadPlan
+    st: _PackState, request: SearchRequest | None, plan: ReadPlan, until: float | None = None
 ) -> tuple[CheckedStack | None, CheckedPassages | None]:
     input = st.input
     work = (
@@ -965,9 +1002,16 @@ async def _gather_sections(
         _pack_runs(st),
     )
     names = [name for name in _DEFAULT_SECTION_ORDER if name != "decisions"]
-    results = await gather_or_cancel(
-        *(_optional_section(name, task) for name, task in zip(names, work, strict=True))
-    )
+    sections: dict[str, Awaitable[Any]] = {
+        name: _optional_section(name, task) for name, task in zip(names, work, strict=True)
+    }
+    if until is None:
+        results = await gather_or_cancel(*sections.values())
+    else:
+        results = await _sections_by(until, sections, st.cut)
+        # the decisions section is written from the memories section's hits
+        if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
+            st.cut.append("decisions")
     return cast("CheckedStack | None", results[5]), cast("CheckedPassages | None", results[8])
 
 
@@ -1025,6 +1069,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
+        cut=list(prefix.cut),
     )
 
 
@@ -1089,6 +1134,10 @@ def _render_checked_pack(
         stable_sections=stable_sections,
         stable_prefix_chars=prefix_len,
         stable_hash=stable_hash,
+        partial=bool(st.cut),
+        partial_reason=(
+            f"deadline {_deadline_ms(input)} ms: {', '.join(st.cut)} not finished" if st.cut else ""
+        ),
     )
     out._served_rows = served_rows(rendered, [name for name, _ in present], st.item_rows)
     return out
@@ -1198,6 +1247,7 @@ class CheckedPack:
 
 async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     input = input.model_copy(deep=True)
+    until = _sections_until(input)
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import knowledge_search, source_access
 
@@ -1227,7 +1277,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         else source_access.ReadPlan(input.org)
     )
     with private_work() if plan.marked else nullcontext():
-        stack, direct = await _gather_sections(st, request, plan)
+        stack, direct = await _gather_sections(st, request, plan, until)
         return CheckedPack(st, stack, direct, plan.marked)
 
 

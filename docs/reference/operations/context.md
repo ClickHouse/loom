@@ -103,6 +103,7 @@ Retrieve task context by passing the task as `query`.
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
 | `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
+| `deadline_ms` | `int \| None` | `None` | How long the caller waits for the answer, in ms: a section still running after three quarters of it is stopped and left out, and the answer says `partial`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -121,5 +122,7 @@ Retrieve task context by passing the task as `query`.
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |
 | `procedure_keys` | `list[str]` | Procedures the pack put in front of the agent: the "shown" side of the ledger a utility needs. |
 | `procedure_keys_withheld` | `list[str]` | Procedures the pack matched and deliberately withheld: the "not shown" side of the same ledger. |
+| `partial` | `bool` | True when `deadline_ms` stopped a section: the pack holds the sections that finished by then. |
+| `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
 
 <!-- prettier-ignore-end -->

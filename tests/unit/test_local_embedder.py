@@ -20,6 +20,7 @@ selection + normalization logic is testable offline.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import math
 import sys
@@ -282,6 +283,33 @@ async def test_local_embed_many_is_one_inference_call_over_the_raw_texts(
     await e.embed("a  b")
     assert _StubTextEmbedding.calls[-1] == ["a b"]
     assert _StubTextEmbedding.batch_sizes == [batch_size, batch_size]
+
+
+@pytest.mark.asyncio
+async def test_one_request_runs_one_inference_for_a_query_several_legs_embed(
+    _stub_fastembed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sections of one context.pack and the legs of one search embed the same
+    query at the same moment. The second waits for the first's vector, and a later
+    one reads it from the process cache, as with a hosted embedder."""
+    from server.embedding import _cache as query_cache
+    from server.observability import genai
+
+    monkeypatch.setattr(settings, "embedding_cache_shared", False)
+    query_cache._cache._store.clear()
+    genai.set_identity(org="acme", namespace="ns", operation="context.pack")
+    try:
+        e = local_mod.LocalEmbedder(spec="local")
+        first, second = await asyncio.gather(
+            e.embed("where is the bound set"), e.embed("where is the  bound set")
+        )
+        third = await e.embed("where is the bound set")
+    finally:
+        genai._identity.set(None)
+        query_cache._cache._store.clear()
+    assert first == second == third
+    assert first[:2] == pytest.approx([0.6, 0.8])
+    assert _StubTextEmbedding.calls == [["where is the bound set"]]
 
 
 @pytest.mark.asyncio

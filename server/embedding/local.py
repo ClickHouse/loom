@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from typing import Protocol
 
 from server.embedding import local_models
+from server.embedding._cache import cached_embed
 from server.settings.catalog import DEFAULT_LOCAL_EMBEDDING_MODEL, LOCAL_EMBEDDING_MODELS
 
 log = logging.getLogger(__name__)
@@ -103,10 +104,17 @@ class LocalEmbedder:
             self._embedder = await asyncio.to_thread(_load)
 
     async def embed(self, text: str) -> list[float]:
-        """Unit-norm vector of the whitespace-normalised query; empty -> zeros."""
-        from server.embedding.normalize import query_text
+        """Unit-norm vector of the whitespace-normalised query; empty -> zeros.
 
-        return (await self._embed([query_text(text)]))[0]
+        Through the query cache, as a hosted embedder's: the sections of one
+        context.pack (memories, procedures) and the legs of one search embed the
+        same text at the same moment, and an inference holds every thread this
+        process has, so the second one waits for the first instead of running."""
+        vec, _ = await cached_embed(self.model_name, text, self._embed_one, dim=self.dim)
+        return vec
+
+    async def _embed_one(self, text: str) -> list[float]:
+        return (await self._embed([text]))[0]
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         """One vector per raw text, in input order, from one inference call

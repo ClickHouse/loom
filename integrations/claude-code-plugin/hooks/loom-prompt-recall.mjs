@@ -24,6 +24,7 @@ import {
   postBounded,
   promptRecallMode,
   readStdinJson,
+  requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -42,6 +43,9 @@ const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
 const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", 1200, { min: 200 }));
+
+// context.pack's `deadline_ms` takes no more than a minute.
+const MAX_DEADLINE_MS = 60000;
 
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
 
@@ -85,10 +89,14 @@ async function main() {
   if (MODE === "first") markFirstPromptDone(payload.session_id);
 
   const scope = resolveScope(payload.cwd || process.cwd());
-  const res = await postBounded("context.pack", recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K }), {
-    token,
-    serverUrl: resolveServerUrl(),
-  });
+  // One number for both ends: the hook stops waiting at `bound`, and the server
+  // answers inside it with the sections that finished by then (`deadline_ms`).
+  const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
+  const res = await postBounded(
+    "context.pack",
+    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound }),
+    { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
+  );
   if (!acceptPack(res, MIN_CONF)) {
     scheduleExit(0);
     return;
