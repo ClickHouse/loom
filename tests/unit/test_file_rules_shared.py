@@ -688,12 +688,35 @@ async def test_a_row_from_elsewhere_prints_capped_with_or_without_a_row_of_the_r
 async def test_with_auth_off_every_row_of_the_other_namespaces_is_the_single_users(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.memory.app.search import trace
+
+    async def none(org: str, me: str) -> list[str]:
+        return []
+
     ch = _OwnCH({"records": [_row("lesson", "v", actor="-")]})
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
     monkeypatch.setattr(type(mff.settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(trace, "reader_actors", none)  # a call with no token
     out = await mff.handle_memory_for_file(_request())
     assert [(c["actors"], c["any_actor"]) for c in ch.calls if "nss" in c] == [([], 1)]
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "lesson")]
+
+
+@pytest.mark.asyncio
+async def test_with_auth_off_a_tokens_rows_are_still_its_principals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _OwnCH(
+        {"records": [_row("lesson", "v", actor=_ME), _row("theirs", "w", actor="human:bob")]}
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    monkeypatch.setattr(type(mff.settings), "auth_actually_required", lambda self: False)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(c["actors"], c["any_actor"]) for c in ch.calls if "nss" in c] == [
+        ([_ME, _ME_BEFORE], 0)
+    ]
     assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "lesson")]
 
 
@@ -785,6 +808,51 @@ async def test_a_newer_row_stays_above_the_older_one_it_contradicts_through_the_
     roomy = await mff.handle_memory_for_file(_request(token_budget=400))
     printed = [ln.split(" ", 2)[1] for ln in roomy.rendered.splitlines() if ln.startswith("- ")]
     assert printed == ["s0:", "new", "old"]
+
+
+@pytest.mark.asyncio
+async def test_a_restored_copy_of_a_contradicting_pair_is_paired_in_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restored namespace keeps the ids: the caller's two namespaces hold the same older
+    and newer row, and each newer row goes above the older one of its own namespace."""
+    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    new = _row(
+        "new",
+        "never retry on 115",
+        actor=_ME,
+        conflict_with=["id-old"],
+        updated_at=datetime(2026, 9, 25, 10, 0),
+    )
+    ch = _OwnCH({"records": [old, new], "restored": [dict(old), dict(new)]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records", "restored"])
+    out = await mff.handle_memory_for_file(_request(token_budget=600))
+    assert [(h.namespace, h.memory_key, h.supersedes_key) for h in out.hits] == [
+        ("records", "new", "old"),
+        ("records", "old", ""),
+        ("restored", "new", "old"),
+        ("restored", "old", ""),
+    ]
+
+
+def test_a_left_out_superseder_hides_the_older_row_of_its_own_namespace_alone() -> None:
+    def hit(ns: str, key: str, value: str, **over: Any) -> dict[str, Any]:
+        return _row(key, value, namespace=ns, own=True, **over)
+
+    hits = [
+        hit("records", "new", "never retry", supersedes_ids=["id-old"]),
+        hit("restored", "new", "never retry: " + "the reason at length " * 9, memory_id="id-new")
+        | {"supersedes_ids": ["id-old"]},
+        hit("records", "old", "retry"),
+        hit("restored", "old", "retry"),
+    ]
+    text, _, truncated = mff.render_block("src/a.cpp", hits, 60, home="session", now=_NOWFF)
+    printed = [ln.split(":", 1)[0] for ln in text.splitlines() if ln.startswith("- ")]
+    # the copy's newer row has no room, so its older row goes with it; the pair that
+    # printed its newer row keeps the older one below it
+    assert printed == ['- new (namespace "records")', '- old (namespace "records")']
+    assert truncated
 
 
 @pytest.mark.asyncio

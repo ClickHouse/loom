@@ -100,8 +100,8 @@ WHERE org = {{org:String}} AND {scope}
 
 _SELECT = _select("namespace = {ns:String}")
 # The caller's other namespaces in one statement: the rows the caller wrote there, under
-# any spelling of their principal; every row only on a deployment with auth off, where
-# `any_actor` says so. No spelling and no such deployment reads nothing.
+# any spelling of their principal; every row only for a call with no principal on a
+# deployment with auth off, where `any_actor` says so. Otherwise no spelling reads nothing.
 _OWN_SELECT = _select(
     "namespace IN {nss:Array(String)} "
     "AND ({any_actor:UInt8} = 1 OR actor IN {actors:Array(String)})",
@@ -352,6 +352,18 @@ def _compared_chars(states: set[str]) -> int:
     return len(said) + 1 if said else 0
 
 
+def _row_id(hit: dict[str, Any]) -> tuple[str, str]:
+    """What tells a row apart in a block: its namespace and memory_id. A restored
+    namespace keeps the ids, so an id alone can name another namespace's copy."""
+    return str(hit.get("namespace") or ""), str(hit.get("memory_id"))
+
+
+def _older_ids(hit: dict[str, Any]) -> list[tuple[str, str]]:
+    """`_row_id` of each older row `hit` supersedes: the rows of its own namespace."""
+    ns = str(hit.get("namespace") or "")
+    return [(ns, str(old)) for old in hit.get("supersedes_ids") or []]
+
+
 def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int) -> bool:
     """Whether a decision or constraint left out at the ceiling supersedes older rows, with
     every other row kept: then the block has a "… more" line for those. Each one is
@@ -425,7 +437,7 @@ def render_block(
     )
     left_out = whole_used = 0
     whole_left: list[dict[str, Any]] = []
-    hidden: set[str] = set()  # memory_ids of rows whose superseder was left out
+    hidden: set[tuple[str, str]] = set()  # `_row_id` of rows whose superseder was left out
     said: set[str] = set()  # the code states of the rows printed
     for i, (h, row) in enumerate(zip(hits, rows, strict=True)):
         # What the sentence grows by when this row prints: nothing once a row before it
@@ -440,11 +452,11 @@ def render_block(
         else:
             # A value cut at the read is far longer than the ceiling: it cannot print whole.
             keep = not h.get("value_truncated") and whole_used + cost <= whole_chars
-        if str(h.get("memory_id")) in hidden:
+        if _row_id(h) in hidden:
             # An older row goes with its superseder, counted on the "… more" line and never
             # named as one to read.
             left_out += i < first
-            hidden.update(h.get("supersedes_ids") or [])
+            hidden.update(_older_ids(h))
             continue
         if not keep:
             if budgeted[i]:
@@ -452,7 +464,7 @@ def render_block(
             else:
                 whole_left.append(h)
             # Without the newer row above it, the row it supersedes would read as current.
-            hidden.update(h.get("supersedes_ids") or [])
+            hidden.update(_older_ids(h))
             continue
         lines.append(row)
         printed.append(h)  # `shown` when given: the rows the block prints
@@ -489,8 +501,10 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     it is linked to: another writer may hold a row under the same key). No new state: both
     stay live until the older's author or a maintainer removes it, or a verdict retires it. Two
     key-identified rows (decisions, definitions) never pair: such a row's key is its identity,
-    so one cross-linked to another is a second row, not a newer version."""
-    by_id = {str(r.get("memory_id")): r for r in rows if r.get("memory_id")}
+    so one cross-linked to another is a second row, not a newer version. A row's peer is
+    looked up in its own namespace: a restored namespace keeps the ids, so `rows` can hold
+    the same pair once a namespace."""
+    by_id = {(r.get("namespace"), str(r.get("memory_id"))): r for r in rows if r.get("memory_id")}
     newer_of: dict[int, list[dict[str, Any]]] = {}
     for r in rows:
         # The conflict check links rows of one type only, so a key-identified row's peers
@@ -498,8 +512,8 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if r.get("memory_type") in KEY_IDENTIFIED_TYPES:
             continue
         for cid in r.get("conflict_with") or []:
-            peer = by_id.get(str(cid))
-            if peer is None or peer is r or peer.get("namespace") != r.get("namespace"):
+            peer = by_id.get((r.get("namespace"), str(cid)))
+            if peer is None or peer is r:
                 continue
             # The id breaks a tie in time, so a pair links in one direction only.
             if _newer_key(r) > _newer_key(peer):
@@ -811,17 +825,17 @@ async def _read_own(
     named = {input.namespace, *(str(ns or "").strip() for ns in input.extra_namespaces)}
     read = (await namespaces_to_search(input.org, input.namespace, "all_mine")).read
     mine = [ns for ns in read if ns not in named]
-    # With auth off every row is the single user's; a token's rows are its principal's,
-    # and a call with neither reads nothing.
-    auth_off = not settings.auth_actually_required()
-    actors = [] if auth_off else await reader_actors(input.org, writer_actor())
-    if not mine or not (auth_off or actors):
+    # A token's rows are its principal's, with auth on or off. A call with no principal
+    # reads every row only where auth is off, as the single user, and nothing otherwise.
+    actors = await reader_actors(input.org, writer_actor())
+    any_actor = not actors and not settings.auth_actually_required()
+    if not mine or not (any_actor or actors):
         return None
     params = {
         "org": input.org,
         "nss": mine,
         "actors": actors,
-        "any_actor": int(auth_off),
+        "any_actor": int(any_actor),
         "p": path,
         "b": base,
         "tags": tags,
