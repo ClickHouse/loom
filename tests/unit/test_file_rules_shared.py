@@ -563,7 +563,7 @@ class _OwnCH(_NsCH):
             dict(r) | {"row_namespace": ns}
             for ns in p["nss"]
             for r in self.by_ns.get(ns, [])
-            if not p["actors"] or r["actor"] in p["actors"]
+            if p["any_actor"] or r["actor"] in p["actors"]
         ]
         if "linked" in p:
             return [r for r in rows if r["memory_id"] in p["linked"]]
@@ -574,7 +574,7 @@ def _fan_out(monkeypatch: pytest.MonkeyPatch, scope: str, others: list[str]) -> 
     """The deployment's default scope set to `scope`, the caller (`_ME`) holding the
     namespaces `others` beside the addressed one; returns the scopes the fan-out was
     asked with."""
-    from server.auth import context, fanout
+    from server.auth import fanout
     from server.memory.app import provenance
     from server.memory.app.search import trace
 
@@ -588,7 +588,7 @@ def _fan_out(monkeypatch: pytest.MonkeyPatch, scope: str, others: list[str]) -> 
         return [me, _ME_BEFORE]
 
     monkeypatch.setattr(fanout, "namespaces_to_search", fake)
-    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="sa:ci"))
+    monkeypatch.setattr(type(mff.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(provenance, "writer_actor", lambda fallback="": _ME)
     monkeypatch.setattr(trace, "reader_actors", spellings)
     monkeypatch.setattr(mff.settings, "memory_search_default_namespace_scope", scope)
@@ -686,15 +686,30 @@ async def test_a_row_from_elsewhere_prints_capped_with_or_without_a_row_of_the_r
 async def test_with_auth_off_every_row_of_the_other_namespaces_is_the_single_users(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.auth import context
-
     ch = _OwnCH({"records": [_row("lesson", "v", actor="-")]})
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
-    monkeypatch.setattr(context, "current_auth", lambda: None)
+    monkeypatch.setattr(type(mff.settings), "auth_actually_required", lambda self: False)
     out = await mff.handle_memory_for_file(_request())
-    assert [c["actors"] for c in ch.calls if "nss" in c] == [[]]
+    assert [(c["actors"], c["any_actor"]) for c in ch.calls if "nss" in c] == [([], 1)]
     assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "lesson")]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_no_principal_reads_no_other_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.search import trace
+
+    async def none(org: str, me: str) -> list[str]:
+        return []
+
+    ch = _OwnCH({"records": [_row("lesson", "v", actor=_ME)]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    monkeypatch.setattr(trace, "reader_actors", none)
+    out = await mff.handle_memory_for_file(_request())
+    assert out.total == 0 and not [c for c in ch.calls if "nss" in c]
 
 
 @pytest.mark.asyncio

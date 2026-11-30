@@ -101,10 +101,11 @@ WHERE org = {{org:String}} AND {scope}
 
 _SELECT = _select("namespace = {ns:String}")
 # The caller's other namespaces in one statement: the rows the caller wrote there, under
-# any spelling of their principal; every row where there is no principal (auth off).
+# any spelling of their principal; every row only on a deployment with auth off, where
+# `any_actor` says so. No spelling and no such deployment reads nothing.
 _OWN_SELECT = _select(
     "namespace IN {nss:Array(String)} "
-    "AND (length({actors:Array(String)}) = 0 OR actor IN {actors:Array(String)})",
+    "AND ({any_actor:UInt8} = 1 OR actor IN {actors:Array(String)})",
     ", CAST(namespace AS String) AS row_namespace",
 )
 _ORDER = f"""
@@ -790,9 +791,11 @@ async def _own_rows(input: MemoryForFileInput, path: str, base: str) -> list[dic
         return None
     try:
         return await asyncio.wait_for(_read_own(input, path, base, tags), _OWN_ROWS_SECONDS)
+    except TimeoutError:
+        log.debug("memory.for_file: the caller's other namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
-        log.debug("memory.for_file: the caller's other namespaces skipped: %r", e)
-        return []
+        log.warning("memory.for_file: the caller's other namespaces skipped: %r", e)
+    return []
 
 
 async def _read_own(
@@ -802,7 +805,6 @@ async def _read_own(
     beside the read of their links to code in it, then one for the rows those links
     reach, whatever the number of namespaces. None with no such namespace, or with a
     token that names no principal."""
-    from server.auth.context import current_auth
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
@@ -810,14 +812,17 @@ async def _read_own(
     named = {input.namespace, *(str(ns or "").strip() for ns in input.extra_namespaces)}
     read = (await namespaces_to_search(input.org, input.namespace, "all_mine")).read
     mine = [ns for ns in read if ns not in named]
-    # With auth off every row is the single user's; a token's rows are its principal's.
-    actors = [] if current_auth() is None else await reader_actors(input.org, writer_actor())
-    if not mine or (current_auth() is not None and not actors):
+    # With auth off every row is the single user's; a token's rows are its principal's,
+    # and a call with neither reads nothing.
+    auth_off = not settings.auth_actually_required()
+    actors = [] if auth_off else await reader_actors(input.org, writer_actor())
+    if not mine or not (auth_off or actors):
         return None
     params = {
         "org": input.org,
         "nss": mine,
         "actors": actors,
+        "any_actor": int(auth_off),
         "p": path,
         "b": base,
         "tags": tags,
