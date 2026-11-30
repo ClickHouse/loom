@@ -1114,9 +1114,10 @@ to its AI Agent.
 
 ## Dify
 
-The [Loom tools plugin](../../../integrations/dify/README.md) runs Remember, Recall and
-Search knowledge as native Dify tools. Install its `.difypkg` from a local package
-file and configure a reachable Loom URL, a scoped writer token and the deployment's
+The Loom tools plugin runs Remember, Recall and Search knowledge as native Dify
+tools. Install it from [Dify Marketplace](https://marketplace.dify.ai/plugin/clickhouse/loom)
+or use the [local package instructions](../../../integrations/dify/README.md).
+Configure a reachable Loom URL, a scoped writer token and the deployment's
 organization, namespace and agent. Bind the User ID form field to your app's user;
 it is separate from model-generated arguments.
 
@@ -1124,8 +1125,9 @@ Remember stores a fact, Recall searches that user's memories across agents, and
 Search knowledge searches shared app documents. Both searches stay in the configured
 namespace. The plugin calls the Python SDK, adds no store and keeps data in your Loom
 deployment. [Privacy](../../../integrations/dify/PRIVACY.md) describes credentials,
-network access, provider processing and retention. The package is tested through the
-native plugin SDK against Loom; a Dify application and Dify Cloud have not been tested.
+network access, provider processing and retention. The hosted application test
+exercises native tool workflows in Dify Community Edition. It does not test
+Marketplace installation or Dify Cloud.
 
 The [MCP/OpenAPI setup](mcp-clients.md#hosted-builders-and-chat-apps) also works without
 the package.
@@ -1183,9 +1185,12 @@ write and caps the rows one ranked search asks for.
 
 ## LangGraph.js
 
-`LoomStore` from `@clickhouse/loom/integrations/langgraph` extends `BaseStore` from
-`@langchain/langgraph-checkpoint`, an optional peer dependency (1.2.3 or later in the
-1.x line). Install it next to the SDK, and `@langchain/langgraph` to compile a graph.
+This example requires an SDK build that exports `@clickhouse/loom/integrations/langgraph`.
+The published `@clickhouse/loom@1.3.0` package does not have this export.
+
+`LoomStore` extends `BaseStore` from `@langchain/langgraph-checkpoint`, an optional
+peer dependency (1.2.3 or later in the 1.x line). Install it next to the SDK, and
+`@langchain/langgraph` to compile a graph.
 Keys and tags use the layout of the [Python store](#langgraph), so a Python graph and a
 TypeScript graph using the same Loom org, namespace and agent can read each other's items.
 
@@ -1367,13 +1372,19 @@ fleet support or initialize a capsule during restore.
 
 The [Loom Langflow component](../../../integrations/langflow/README.md) saves a memory,
 searches memories, and searches knowledge documents from a Langflow flow. It is a
-Langflow `Component` with typed inputs for the namespace, the user, and the query, plus
-an action dropdown (`save`, `search memory`, `search documents`). Install
-`clickhouse-loom` in Langflow's Python environment and load
-`integrations/langflow/loom_component.py` as a custom component. The component
-constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or `knowledge.search`;
-the user input is `user_id` on the memory write and search. Knowledge search is
-namespace-scoped. Data stays in your Loom deployment; the component adds no store.
+Langflow `Component` with typed inputs for the namespace, the user, and the query,
+plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
+[extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
+to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
+without the wheel, use the
+[custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
+for Langflow 1.13.3. The hosted package check tests installation and discovery,
+not a live flow.
+
+The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
+`knowledge.search`; the user input is `user_id` on the memory write and search.
+Knowledge search is namespace-scoped. Data stays in your Loom deployment; the
+component adds no store.
 
 ## Agent orchestrators
 
