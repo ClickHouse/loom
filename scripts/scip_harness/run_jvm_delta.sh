@@ -263,6 +263,14 @@ build_module() {
       return 0
     fi
   fi
+  if ((n_scala > 0 && n_java == 0 && ROOT_BUILD_OK == 0)); then
+    # the root build is this module's only payload producer, and it failed —
+    # whatever sits in target may be stale from an earlier compile (found or
+    # not). Failing holds the watermark; the next pass retries the window.
+    echo "fail $dir: the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
+    FAIL=1
+    return 0
+  fi
   # The module's maven coordinate: what its Scala symbols carry (the
   # scip-java ones carry their own, from its run). Plain concatenation —
   # a backslash-escaped quote inside an f-string is a syntax error on
@@ -300,14 +308,6 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       return 0
     fi
   done < <(cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort)
-  if ((n_scala > 0 && n_java == 0 && ROOT_BUILD_OK == 0)); then
-    # the root build is this module's only payload producer, and it failed —
-    # whatever sits in target may be stale from an earlier compile (found or
-    # not). Failing holds the watermark; the next pass retries the window.
-    echo "fail $dir: the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
-    FAIL=1
-    return 0
-  fi
   if ((n_scala > 0 && found == 0)); then
     # the build ran and left no payloads: the plugin is not declared
     echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
@@ -317,9 +317,28 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
 for dir in "${DIRS[@]}"; do
   build_module "$dir"
 done
-if ((jvm_files > 0 && ${#DIRS[@]} == 0)); then
-  echo "jvm harness: JVM sources but no pom.xml — the pass indexes Maven builds" >&2
-  exit 1
+if [[ -z "${MODULES:-}" ]] && ((jvm_files > 0)); then
+  # every tracked JVM file must lie under a module's tree: a source outside
+  # every pom (a stray, or a build the Maven harness does not index) would
+  # be silently un-indexed while the watermark advances. MODULES names a
+  # deliberate partial run and is exempt.
+  strays=()
+  while IFS= read -r f; do
+    under=0
+    for d in "${DIRS[@]}"; do
+      if [[ "$d" == "." || "$f" == "$d/"* ]]; then
+        under=1
+        break
+      fi
+    done
+    if ((under == 0)); then
+      strays+=("$f")
+    fi
+  done < <(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala')
+  if ((${#strays[@]} > 0)); then
+    echo "jvm harness: JVM sources outside every module (${strays[0]} …) — no pom claims them" >&2
+    exit 1
+  fi
 fi
 if [[ -n "$FAIL" ]]; then
   echo "jvm harness: a module's producer failed — nothing uploaded, the window retries" >&2

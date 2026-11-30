@@ -2,8 +2,10 @@
 maven` symbols and the Scala converter's `scip maven` symbols resolve to
 qualified names spelled like the fast tier's Java lane (the document's path
 dotted, extension dropped, then the type/member chain), signatures are the
-full symbol string on rows and edge endpoints alike, and only targets the
-index itself defines become edges."""
+descriptor chain on rows and edge endpoints alike (the full symbol string
+rides in scip_symbol), definitions keep their own module's scope while a
+cross-spelling reference falls back to the chain's first definer, and only
+chains the index itself defines become edges."""
 
 from __future__ import annotations
 

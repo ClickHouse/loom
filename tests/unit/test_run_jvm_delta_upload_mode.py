@@ -595,9 +595,10 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     # a root build that leaves a payload behind AND fails
+    # the root build leaves the payload behind AND fails — the stale shape
     stale_mvn = _FAKE_MVN.replace(
-        'echo "mvn $*" >>"$CALLS"',
-        'echo "mvn $*" >>"$CALLS"\nexit 1',
+        ": >target/classes/META-INF/semanticdb/example.semanticdb",
+        ": >target/classes/META-INF/semanticdb/example.semanticdb\nexit 1",
     )
     for fname, body in (
         ("python", _FAKE_PYTHON),
@@ -623,6 +624,7 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
     assert done.returncode != 0
     assert "cannot be refreshed" in done.stderr
     calls = (tmp_path / "calls").read_text()
+    assert "semanticdb_to_scip.py" not in calls  # the stale payload was never converted
     assert "scip_to_delta.py" not in calls
     assert not delta.exists()
 
@@ -662,6 +664,50 @@ def test_jvm_sources_without_any_pom_fail_the_pass(tmp_path: Path) -> None:
         text=True,
     )
     assert done.returncode != 0
-    assert "no pom.xml" in done.stderr
+    assert "outside every module" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert "scip_to_delta.py" not in calls
+
+
+def test_a_stray_jvm_source_outside_every_module_fails_the_pass(tmp_path: Path) -> None:
+    """A module tree plus a stray JVM source at the root: the stray lies
+    under no pom, nothing will ever index it, and failing beats advancing
+    the watermark over silently un-indexed sources."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "mod").mkdir()
+    (work / "mod" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "mod"))
+    (work / "mod" / "a.java").write_text("class A {}\n")
+    (work / "stray.scala").write_text("object S {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "outside every module" in done.stderr
+    assert "stray.scala" in done.stderr
     calls = (tmp_path / "calls").read_text()
     assert "scip_to_delta.py" not in calls

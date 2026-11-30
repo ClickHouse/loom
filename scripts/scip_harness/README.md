@@ -247,8 +247,12 @@ spelling, one branch for both:
   targets are skipped;
 - the signature is the descriptor chain on the row and the edge endpoints
   alike — never the module's coordinate or version, so a pom bump keeps every
-  symbol id and its edges; the two producers' spellings of one chain resolve
-  to one entry, so a Scala reference lands on a Java definition's row;
+  symbol id and its edges; a definition resolves through an exact
+  symbol-string map (its own module's scope — two modules defining one chain,
+  a split package or a duplicated name, keep their own rows), and a reference
+  whose spelling differs from its target's (a Scala reference to a Java
+  definition) falls back to the chain map's first definer — the split-package
+  ambiguity;
 - a reference to a function is a `calls` edge from the nearest preceding
   definition (neither JVM producer emits enclosing ranges — scip-clang's
   fallback regime); targets the index defines nowhere (the JDK, another
@@ -267,14 +271,19 @@ batches, waits out the status poll and exits nonzero with nothing applied.
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the
 pass BEFORE anything uploads — nothing advances, the next pass retries the
-whole window; the root `mvn install` failing is a skip line (scip-java
-rebuilds per module anyway), and a module without semanticdb payloads
-simply indexes Java-only. A window of deletions only emits the tombstones
-without a rebuild; a window with no JVM change at all uploads one empty
-delta so the watermark still advances. A full backfill emits only the
-tracked JVM files — scip-java also indexes what javac compiles out of
-untracked derived sources, and those rows would never be re-emitted or
-tombstoned. The `MODULES` env runs named modules only.
+whole window. The root `mvn install` failing fails a Scala-only module
+unconditionally: the root build is its only payload producer, and whatever
+sits in target may be stale from an earlier compile — a mixed module's
+payloads come from scip-java's own build. A module without semanticdb
+payloads after a successful build simply indexes Java-only (the plugin is
+not declared). A window of deletions only emits the tombstones without a
+rebuild; a window with no JVM change at all uploads one empty delta so the
+watermark still advances. A full backfill emits only the tracked JVM files
+— scip-java also indexes what javac compiles out of untracked derived
+sources, and those rows would never be re-emitted or tombstoned. A JVM
+source outside every module's tree (a stray, or a build the Maven harness
+does not index) fails the pass rather than advancing over it. The `MODULES`
+env runs named modules only (exempt from the stray check).
 Measured on a public Scala tree (Apache Spark's sql/catalyst module: 431
 files): 293,714 occurrences convert in ~3 s; the delta applied 19,078
 symbols and 126k call edges. The pass needs `mvn`, a JDK 11+, and the
