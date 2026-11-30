@@ -187,3 +187,141 @@ def test_a_batch_entry_does_not_inherit_the_previous_entrys_resolution(_known: N
     first, second = asyncio.run(batch())
     assert first == {"from": "clickhouse", "to": "code-clickhouse"}
     assert second is None
+
+
+# ---- a code namespace named with a longer or shorter commit hash -------------------
+
+INDEXED = "code-acme-app-c559a8421ac4"
+SHORTER = "code-acme-app-c559a84"
+OTHER_COMMIT = "code-acme-app-2b4afb6cd0a7"
+FULL = "code-acme-app-c559a8421ac4865ebfe66024be6cd43a6103a62b"
+
+
+@pytest.mark.parametrize(
+    ("name", "want"),
+    [
+        (FULL, [INDEXED]),  # the commit in full, for an index named by its first 12 characters
+        ("code-acme-app-c559a84", [INDEXED]),  # a shorter hash than the index's
+        ("CODE-ACME-APP-C559A8421AC4865E", [INDEXED]),
+        ("code-acme-app-c559a8", []),  # six characters name no commit
+        ("code-acme-app-c559a8421ac5865e", []),  # another commit
+        ("code-acme-api-c559a8421ac4865e", []),  # another repository
+        ("acme-app-c559a8421ac4865e", []),  # not a code namespace
+        ("code-acme-app-c559a8421ac4-865e", []),  # more than a hash after the index's name
+        ("code-acme-lib-c559a8421ac4", []),  # the index's own suffix is too short to be a hash
+        ("code-clickhouse-26-80", []),  # a version is no hash
+        ("tracker-acme-app-c559a8421ac4865e", []),
+    ],
+)
+def test_a_commit_hash_of_another_length_matches_its_code_namespace(
+    name: str, want: list[str]
+) -> None:
+    known = [*KNOWN, INDEXED, OTHER_COMMIT, "code-acme-lib-c559a8", "tracker-acme-app-c559a8421ac4"]
+    assert nr.revision_matches(name, known) == want
+
+
+def test_every_index_whose_hash_the_name_extends_matches() -> None:
+    assert nr.revision_matches(FULL, [SHORTER, INDEXED, OTHER_COMMIT]) == [SHORTER, INDEXED]
+
+
+def _index(namespace: str, classification: str = "standard") -> SimpleNamespace:
+    return SimpleNamespace(
+        org="clickhouse",
+        namespace=namespace,
+        classification=classification,
+        repo="acme/app",
+        git_branch=namespace.rsplit("-", 1)[-1],
+    )
+
+
+def _gate(
+    monkeypatch: pytest.MonkeyPatch, repos: list[SimpleNamespace], readable: set[str], name: str
+) -> tuple[Any, Any]:
+    """What the MCP gate answers `loom_code_search` naming `name` and the resolution it
+    noted, for a caller that reads `readable` of the configured `repos`."""
+    from server.transport import mcp_auth
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return bool(auth.can_access(org, ns)), False
+
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr(mcp_auth, "_may_read", may_read)
+
+    async def one_request() -> tuple[Any, Any]:
+        nr.RESOLVED.set(None)
+        got, _ = await mcp_auth._plane_namespace("loom_code_search", _Auth(readable), name)
+        return got, nr.RESOLVED.get()
+
+    return asyncio.run(one_request())
+
+
+def test_the_gate_answers_a_commit_hash_near_miss_from_the_one_readable_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repos = [_index(INDEXED), _index(OTHER_COMMIT)]
+    got, note = _gate(monkeypatch, repos, {INDEXED, OTHER_COMMIT}, FULL)
+    assert got == INDEXED and note == {"from": FULL, "to": INDEXED}
+    got, note = _gate(monkeypatch, repos, {INDEXED, OTHER_COMMIT}, "code-acme-app-2b4afb6")
+    assert got == OTHER_COMMIT and note == {"from": "code-acme-app-2b4afb6", "to": OTHER_COMMIT}
+
+
+@pytest.mark.parametrize(
+    "tool", ["loom_code_search", "loom_code_grep", "loom_code_symbol", "loom_code_edit_context"]
+)
+def test_every_code_tool_runs_on_the_resolved_namespace(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    from server.transport import mcp_auth
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return bool(auth.can_access(org, ns)), False
+
+    monkeypatch.setattr(nr, "known_namespaces", lambda org: {INDEXED: "acme/app"})
+    monkeypatch.setattr(nr, "default_branches", lambda org: set())
+    monkeypatch.setattr(mcp_auth, "_may_read", may_read)
+    args = {"namespace": FULL}
+    params = {"name": tool, "arguments": args}
+    req: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+
+    async def one_request() -> tuple[Any, Any]:
+        return await mcp_auth._screen_tool_call(req, _Auth({INDEXED})), nr.RESOLVED.get()
+
+    refusal, note = asyncio.run(one_request())
+    assert refusal is None and args == {"namespace": INDEXED}
+    assert note == {"from": FULL, "to": INDEXED}
+
+
+def test_two_readable_indexes_of_the_commit_keep_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repos = [_index(SHORTER), _index(INDEXED)]
+    got, note = _gate(monkeypatch, repos, {SHORTER, INDEXED}, FULL)
+    body = got["structuredContent"]
+    assert body["code"] == nr.UNKNOWN_NAMESPACE and note is None
+    assert set(body["did_you_mean"]) == {SHORTER, INDEXED}
+
+
+def test_a_near_miss_of_an_index_the_caller_cannot_read_is_answered_as_no_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal is the one the name gets when no such index is configured, and never
+    names the index."""
+    hidden = _index(INDEXED, "restricted")
+    got, note = _gate(monkeypatch, [_index(OTHER_COMMIT), hidden], set(), FULL)
+    absent, _ = _gate(monkeypatch, [_index(OTHER_COMMIT)], set(), FULL)
+    assert got == absent and note is None
+    body = got["structuredContent"]
+    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == [OTHER_COMMIT]
+    assert f"{INDEXED!r}" not in body["error"]
+
+
+def test_an_index_the_caller_cannot_read_does_not_change_which_one_resolves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hidden = _index(SHORTER, "restricted")
+    got, note = _gate(monkeypatch, [_index(INDEXED), hidden], {INDEXED}, FULL)
+    assert got == INDEXED and note == {"from": FULL, "to": INDEXED}
+    # the same two indexes read by a caller that holds both: ambiguous, so refused
+    got, _ = _gate(monkeypatch, [_index(INDEXED), hidden], {INDEXED, SHORTER}, FULL)
+    assert got["structuredContent"]["code"] == nr.UNKNOWN_NAMESPACE
