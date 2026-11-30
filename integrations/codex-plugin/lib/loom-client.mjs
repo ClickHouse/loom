@@ -581,13 +581,18 @@ export function gitToplevel(cwd) {
   return real;
 }
 
-/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
- *  reads and writes it): $TMPDIR/loom-shunt-<sha1(root)[0:12]>.json. A root
- *  path is keyed as realPath names it, so every spelling of one checkout
- *  shares the entry. */
-export function shuntCachePath(root, tmp = tmpdir()) {
+/** The state file of `kind` that every process shares for the checkout at
+ *  `root`: $TMPDIR/loom-<kind>-<sha1(root)[0:12]>.json. A root path is keyed
+ *  as realPath names it, so every spelling of one checkout shares the file. */
+export function checkoutStatePath(kind, root, tmp = tmpdir()) {
   const key = isAbsolute(String(root)) ? realPath(root) : String(root);
-  return tmpStatePath("shunt", key, { tmp });
+  return tmpStatePath(kind, key, { tmp });
+}
+
+/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
+ *  reads and writes it). */
+export function shuntCachePath(root, tmp = tmpdir()) {
+  return checkoutStatePath("shunt", root, tmp);
 }
 
 /** The remote URL of the repository the checkout's index

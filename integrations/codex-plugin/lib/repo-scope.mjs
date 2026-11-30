@@ -15,9 +15,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { git, postBounded, resolveCodeRepo, resolveToken, shuntCachePath } from "./loom-client.mjs";
+import { checkoutStatePath, git, postBounded, resolveCodeRepo, resolveToken, shuntCachePath } from "./loom-client.mjs";
 import { repoSlug } from "./code-shunt.mjs";
-import { readJsonFile, readPrivateFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+import { readJsonFile, readPrivateFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
 
 export const CACHE_TTL_MS = 10 * 60 * 1000;
 /** The repository lookup (`code.repos` + `code.index_status`)
@@ -173,7 +173,7 @@ export const HEADER_NOTE_MS = 15 * 1000;
 const HEADER_NOTE_WAIT_MS = 3 * 20;
 
 function headerNotePath(key, tmp) {
-  return tmpStatePath("mcp-scope", key, { tmp });
+  return checkoutStatePath("mcp-scope", key, tmp);
 }
 
 /** Note that the checkout's connection was given `entry`'s scope, or none. */
@@ -307,7 +307,7 @@ const CLAIM_MAX_MS = 60 * 1000;
 const RECENT_HIT_MS = 5000;
 
 function claimPath(key, tmp) {
-  return tmpStatePath("lookup", key, { tmp });
+  return checkoutStatePath("lookup", key, tmp);
 }
 
 /** Whether the claim at `file` is held: its time has not passed and its
@@ -335,7 +335,7 @@ function claimHeld(file) {
  */
 export function dropClaim(key, dead, tmp = os.tmpdir()) {
   const file = claimPath(key, tmp);
-  const aside = tmpStatePath(`lookup-aside-${process.pid}`, key, { tmp });
+  const aside = checkoutStatePath(`lookup-aside-${process.pid}`, key, tmp);
   try {
     fs.renameSync(file, aside);
     const moved = readJsonFile(aside, null);

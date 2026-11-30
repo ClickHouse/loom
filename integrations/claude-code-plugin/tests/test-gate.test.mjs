@@ -1552,10 +1552,10 @@ test("in a checkout that configures no pytest the tests are named without a comm
     assert.match(held.reason, /also reached \(no known runner\): tests\/test_a\.py, tests\/test_b\.py/);
     assert.doesNotMatch(held.reason, /pytest/);
     // LOOM_TEST_GATE=block passes a stop only on a run of the command the index gives, so its
-    // reason names that command.
+    // reason names that command, behind the checkout's interpreter where one is found.
     const blocked = await run("Stop", { session_id: "own-block" }, { LOOM_TEST_GATE: "block" });
     assert.equal(blocked.decision, "block");
-    assert.match(blocked.reason, /-m pytest tests\/test_a\.py tests\/test_b\.py/);
+    assert.match(blocked.reason, /run: (?:\S+ -m )?pytest tests\/test_a\.py tests\/test_b\.py/);
   } finally {
     server.closeAllConnections();
     server.close();

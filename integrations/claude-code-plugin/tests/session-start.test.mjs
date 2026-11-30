@@ -836,6 +836,26 @@ test("a dead claim is removed while it is the one that was read, and a claim tak
   assert.deepEqual(names(), [path.basename(file)]);
 });
 
+// A link needs a privilege on Windows, where a short temp path is the second spelling.
+test("the helper's note and a lookup's claim are the checkout's under every spelling of its path", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { home, dir } = checkout(t);
+  const link = path.join(home, "link");
+  fs.symlinkSync(dir, link);
+  const hit = { indexed: true, org: "o", namespace: "code-x" };
+  noteHeaderScope(link, hit, { tmp: home });
+  assert.equal(headerCarries(dir, hit, { tmp: home }), true);
+  // A claim held under one spelling is waited for by a lookup under the other.
+  const held = tmpStatePath("lookup", dir, { tmp: home });
+  fs.writeFileSync(held, JSON.stringify({ pid: process.pid, until: Date.now() + 30000 }), { mode: 0o600 });
+  const post = async (op) => (op === "code.repos" ? REPOS : { repo: "x/y", git_head: "abc", path_prefixes: [] });
+  const started = Date.now();
+  await lookupIndexedRepo(link, { tmp: home, token: TOKEN, post, timeoutMs: 1000 });
+  assert.ok(Date.now() - started >= 900, `waited ${Date.now() - started} ms`);
+  assert.ok(fs.existsSync(held), "the other process's claim is not this one's to remove");
+});
+
 test("two lookups of a checkout no index holds, started together, ask the server once", async (t) => {
   const { home, dir } = checkout(t);
   const asked = [];
