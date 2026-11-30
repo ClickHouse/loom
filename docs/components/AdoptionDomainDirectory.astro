@@ -12,8 +12,10 @@ interface DomainActivity {
   successful_requests: number;
   active_installations: number;
   serving_processes?: number | null;
-  day: string;
+  day: string | null;
   loom_version: string | null;
+  clickhouse_versions?: [string, string][];
+  postgres_versions?: [string, string][];
   first_seen: string | null;
   last_seen: string | null;
 }
@@ -45,6 +47,13 @@ const total = names?.length ?? 0;
 const withProcesses = Object.values(metrics).some(({ serving_processes }) => Number.isFinite(serving_processes));
 const formatted = (value?: number | null) => (value == null ? "—" : number.format(value));
 const day = (value?: string | null) => (value ? date.format(Date.parse(value)) : "—");
+const databaseVersions = (pairs?: [string, string][]) =>
+  pairs
+    ?.map(([hosting, version]) => {
+      const label = hosting === "cloud" ? "Cloud" : hosting === "oss" ? "OSS" : "";
+      return [label, version].filter(Boolean).join(" ");
+    })
+    .join(", ") || "—";
 const anchor = "#reported-contact-domains";
 const action = path + anchor;
 const refreshParams = new URLSearchParams(Object.entries(state).map(([key, value]) => [key, String(value)]));
@@ -61,6 +70,8 @@ const headers = [
   { label: "Installations with attributed requests", scope: "col" as const, overflowMode: "wrap" as const },
   ...(withProcesses ? [{ label: "Serving processes", scope: "col" as const }] : []),
   { label: "Loom version", scope: "col" as const },
+  { label: "ClickHouse", scope: "col" as const, overflowMode: "wrap" as const },
+  { label: "Postgres", scope: "col" as const, overflowMode: "wrap" as const },
   { label: "First seen", scope: "col" as const },
   { label: "Last active", scope: "col" as const },
 ];
@@ -78,7 +89,7 @@ const headers = [
     <Text size="sm" color="muted">No domains reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">The directory groups published activity by namespace contact domain. Successful requests and active installations use the directory window, including live activity reported today. User and serving process counts use the latest measured UTC day and can reflect part of that day. A dash marks unavailable data.</Text>
+      <Text size="sm" color="muted">The directory groups published activity by namespace contact domain. Successful requests and active installations use the directory window, including live activity reported today. User and serving process counts use the latest measured UTC day and can reflect part of that day. Versions use each domain's latest active UTC day. A dash marks unavailable data.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
@@ -110,6 +121,8 @@ const headers = [
                 { label: formatted(row?.active_installations) },
                 ...(withProcesses ? [{ label: formatted(row?.serving_processes), ...(row?.day && { title: day(row.day) + " UTC" }) }] : []),
                 { label: row?.loom_version ?? "—" },
+                { label: databaseVersions(row?.clickhouse_versions) },
+                { label: databaseVersions(row?.postgres_versions) },
                 { label: day(row?.first_seen) },
                 { label: day(row?.last_seen) },
               ],
@@ -186,7 +199,7 @@ const headers = [
   .directory-search :global(input) { min-inline-size: 0; }
   .directory-order { gap: 0.25rem; }
   .directory-pagination { align-items: center; }
-  .directory :global(table) { min-inline-size: 52rem; }
+  .directory :global(table) { min-inline-size: 66rem; }
   .directory :global(th:first-child), .directory :global(td:first-child) {
     position: sticky;
     inset-inline-start: 0;
