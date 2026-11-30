@@ -219,12 +219,13 @@ export function Sidebar() {
   // principal on a jwt-only namespace has no user row, so its list_mine is empty or
   // fails; polling on "unknown" would fire conflicts.list + cost.budget_status every 30 s
   // into AUTH_INSUFFICIENT. Unknown does not poll.
-  const roleHere = roleOnNamespace(whoami, myNamespaces, identity?.namespace ?? "");
+  const namespaceHere = identity?.namespace ?? "";
+  const roleHere = roleOnNamespace(whoami, myNamespaces, namespaceHere);
   // The badges count conflicts, proposals, budget and agents of the memory plane; a code
   // index or a tracker namespace has none, so its admin is not polled for them either.
-  const pollsBadges = roleHere === "admin" && isMemoryNamespace(identity?.namespace ?? "", myNamespaces);
+  const pollsBadges = roleHere === "admin" && isMemoryNamespace(namespaceHere, myNamespaces);
 
-  const visibleAdmin = adminItems(whoami, myNamespaces, identity?.namespace ?? "", badges);
+  const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
   const pending = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
 
   // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
@@ -316,8 +317,8 @@ export function Sidebar() {
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
       if (cancelled) return;
-      // Counted once its answer is shown: a read cut off by a re-run leaves the next one fresh.
-      decisionsCounted.current = decisions;
+      // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
+      if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });
       writeSession(badgeKey, next);
     };

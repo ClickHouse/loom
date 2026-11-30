@@ -330,6 +330,32 @@ describe("Sidebar admin drawer", () => {
     ]);
   });
 
+  // A refused fresh read shows no count, so the decision waits for the next fresh read.
+  it("counts fresh again after a refused read until a count is shown", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 0, proposals: 1 });
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("1");
+    vi.mocked(countReview).mockRejectedValueOnce(new Error("refused"));
+    act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
+    await painted();
+    act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("1");
+    act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
+    await painted();
+    const id = { org: "dev", namespace: "team-a" };
+    expect(vi.mocked(countReview).mock.calls).toEqual([
+      [id, { fresh: false }],
+      [id, { fresh: true }],
+      [id, { fresh: true }],
+      [id, { fresh: false }],
+    ]);
+  });
+
   // Closed, the Admin button carries the queue's count and says what it counts.
   it("names the review count on the closed Admin button", async () => {
     sessionStorage.clear();
