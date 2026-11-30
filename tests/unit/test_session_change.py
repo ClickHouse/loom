@@ -96,33 +96,40 @@ def test_a_fact_is_marked_by_what_it_claims_where_its_session_changed_the_file()
     assert facts[0]["tags"] == ["code", session_change.TAG, "bug"], "its input is left as it was"
 
 
-def test_a_fact_that_names_the_changed_file_from_the_file_system_root_is_marked() -> None:
+def test_a_fact_that_names_the_changed_file_as_the_edit_tool_was_given_it_is_marked() -> None:
     def tags(value: str, changed: tuple[str, ...]) -> list[str]:
         fact = {"key": "cause", "value": value, "tags": [session_change.TAG]}
         return session_change.mark([fact], changed)[0]["tags"]
 
+    at = datetime(2026, 1, 2, 3, 4, 5)
+    edited = "/work/repo/src/schema/operations.py"
+    steps = [_edit(edited), _edit("/work/repo/tests/schema/test_operations.py")]
     # The extractor wrote the path as the edit tool was given it.
-    rooted = "`Index.rename_back` in /work/repo/src/schema/operations.py is a no-op."
-    # The capture's client lists a changed file relative to the checkout, the edit
-    # tool's calls from the root.
-    assert tags(rooted, ("src/schema/operations.py",)) == [session_change.TAG]
-    assert tags(rooted, ("/work/repo/src/schema/operations.py",)) == [session_change.TAG]
-    assert tags(rooted.replace("/work", "~/work"), ("src/schema/operations.py",)) == [
-        session_change.TAG
-    ]
-    # At the end of a sentence, and with a line number.
-    assert tags(
-        "The no-op is in /work/repo/src/schema/operations.py.",
-        changed=("src/schema/operations.py",),
-    )
-    assert tags(
-        "See /work/repo/src/schema/operations.py:120.", changed=("src/schema/operations.py",)
-    )
-    # Another file, a file whose name only ends like the changed one, and a link.
-    assert tags(rooted, ("src/schema/models.py",)) == []
-    assert tags(rooted, ("ops/operations.py", "operations.py.bak")) == []
-    assert tags("`pop` in /work/repo/src/myoperations.py is a no-op.", ("operations.py",)) == []
-    assert tags("See https://example.com/repo/src/schema/operations.py.", ("operations.py",)) == []
+    rooted = f"`Index.rename_back` in {edited} is a no-op."
+    # The edit tool's calls alone, and the client's list: a file it found changed is
+    # listed as the tool was given it.
+    assert tags(rooted, fix_record.session_changes(steps)) == [session_change.TAG]
+    listed = [fix_record.Change("src/schema/operations.py", at)]
+    assert fix_record.session_changes(steps, listed) == (edited,)
+    assert tags(rooted, (edited,)) == [session_change.TAG]
+    # The relative path still names it, and so does the path at the end of a sentence
+    # or with a line number.
+    assert tags("`Index.rename_back` in src/schema/operations.py is a no-op.", (edited,))
+    assert tags(f"The no-op is in {edited}.", (edited,))
+    assert tags(f"See {edited}:120.", (edited,))
+    # A file of the same name in another folder is another file: a changed file at the
+    # checkout's root, which a command wrote, does not make a path further down a change.
+    root_level = fix_record.session_changes([], [fix_record.Change("operations.py", at)])
+    assert root_level == ("operations.py",)
+    assert tags(rooted, root_level) == []
+    # Of two edited files that end alike, the one the client's path names is the shorter.
+    both = [_edit("/work/repo/vendor/src/schema/operations.py"), *steps]
+    assert fix_record.session_changes(both, listed) == (edited,)
+    # A changed file no edit call names is compared by its relative path alone.
+    assert tags(rooted, ("src/schema/operations.py",)) == []
+    assert tags(rooted, ("/work/repo/src/schema/models.py",)) == []
+    assert tags("`pop` in ~/repo/src/schema/operations.py is a no-op.", (edited,)) == []
+    assert tags(f"See https://example.com{edited}.", (edited,)) == []
 
 
 def test_the_extractor_is_asked_for_the_tag_and_a_refused_records_cause_keeps_it() -> None:

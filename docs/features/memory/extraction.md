@@ -342,9 +342,9 @@ not written, each when its own text names such a file. A record that names only 
 file among the session's edits, which a capture without `changed_files` can write, is
 not marked. The changed files are the ones the fix record reads, `changed_files` or the
 session's edit-tool calls, whether or not a test run passed after them. The text names a
-file by a path relative to the repository or by one from the root of the file system, as
-an edit tool is given it. A fact about a changed file that the extractor did not tag is
-not marked.
+file by a path relative to the repository, or by the path from the root of the file
+system that the session's edit tool was given for it. A fact about a changed file that
+the extractor did not tag is not marked.
 
 A capture's client that knows which commit holds the session's change sends it as the
 tag `change:<commit>` in `extra_tags` (a full commit id; any other text names none), and

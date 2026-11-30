@@ -378,17 +378,26 @@ def session_activity(
     return Activity(tuple(edited), tuple(passed)[-_MAX_COMMANDS:], tuple(created))
 
 
+def _as_edited(path: str, edits: Sequence[str]) -> str:
+    """`path`, relative to the checkout, as the session's edit tool was given it: the
+    shortest of the `edits` that end with it (a longer one is another file of the same
+    name, further down); `path` itself when no edit call names it."""
+    named = [e for e in edits if e.replace("\\", "/").endswith("/" + path)]
+    return min(named, key=len, default=path)
+
+
 def session_changes(
     steps: Sequence[Mapping[str, Any]], changed: Sequence[Change] | None = None
 ) -> tuple[str, ...]:
     """The files that are no test which a session changed, whether or not a test run
     passed after them: the ones its client found `changed` in the checkout, else the
-    paths its edit tool's calls name in `steps` (`_edits`, as the tool was given them)."""
-    if changed is None:
-        ran = max((i for i, step in enumerate(steps) if _test_run(step)), default=-1)
-        paths = list(_edits(steps, ran)[0])
-    else:
-        paths = [c.path for c in changed]
+    paths its edit tool's calls name in `steps` (`_edits`, as the tool was given them).
+    A file the client found changed is listed as the edit tool was given it when a call
+    names it: the client's path is relative to a checkout whose place the server does
+    not know, and the tool's is from the root of the file system, as a fact may give it."""
+    ran = max((i for i, step in enumerate(steps) if _test_run(step)), default=-1)
+    edits = list(_edits(steps, ran)[0])
+    paths = edits if changed is None else [_as_edited(c.path, edits) for c in changed]
     return tuple(p for p in dict.fromkeys(paths) if not is_test_path(p))
 
 

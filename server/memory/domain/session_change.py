@@ -41,7 +41,7 @@ _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 UNKNOWN = "unknown"
 # A path the text gives from the root of the file system, as an edit tool is given one.
 # `detect_value_files` reads no path that follows a slash.
-_ROOTED = re.compile(r"(?<![\w./@~-])~?/((?:[\w.@-]+/)+[\w.@-]*\w)")
+_ROOTED = re.compile(r"(?<![\w./@~-])/(?:[\w.@-]+/)+[\w.@-]*\w")
 # What a reply says once of the memories it serves under the label.
 NOTE = (
     "A memory marked changed_in was written by a session that then changed the code it "
@@ -79,13 +79,14 @@ def label(state: str) -> str:
 
 def _names_changed(text: str, changed: Sequence[str]) -> bool:
     """Whether `text` names one of the `changed` files: by a path relative to the
-    repository, as `fix_record.names_edit` compares one, or by a path from the root of
-    the file system that ends with a changed path."""
+    repository, as `fix_record.names_edit` compares one, or by the path from the root of
+    the file system that the session's edit tool was given for it. A path from the root
+    is compared whole: its tail alone would also name a file of the same name in any
+    folder above it."""
     if fix_record.names_edit(detect_value_files(text), changed):
         return True
-    rooted = [f"/{m[1]}" for m in _ROOTED.finditer(text)]
-    tails = ["/" + c.replace("\\", "/").lstrip("/") for c in changed]
-    return any(path.endswith(tail) for path in rooted for tail in tails)
+    rooted = set(_ROOTED.findall(text))
+    return any(path.replace("\\", "/") in rooted for path in changed)
 
 
 def mark(
@@ -95,7 +96,7 @@ def mark(
     tagged so, and on the fix record, when its text names one of the files its session
     `changed` (as `fix_record.session_changes` lists them), with `change:<commit>` beside
     it when the capture named the `commit` that holds the change. The text names a file
-    by a path relative to the repository or from the root of the file system
+    by a path relative to the repository or by the one the session's edit tool was given
     (`_names_changed`). The tag is taken off a fact whose text names no such file: no
     tool call shows the change it claims. The fact's `files` are not read, since they
     also hold the paths of the turns it cites, which may name a changed file the claim
