@@ -8,6 +8,15 @@ from pathlib import Path
 
 MANIFEST = "sdk/rust/Cargo.toml"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+MAX_SNAPSHOT_BYTES = 96 * 1024
+
+
+def snapshot_output(snapshot):
+    payload = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+    # Leave room below both the job-output and single environment-value limits.
+    if len(payload) > MAX_SNAPSHOT_BYTES:
+        raise ValueError("Dependency snapshot exceeds the job-output size limit")
+    return "snapshot=" + payload + "\n"
 
 
 def runtime_dependencies(root, nodes):
@@ -51,7 +60,7 @@ def resolved_dependencies(metadata):
 
 
 def main():
-    metadata_path, snapshot_path = map(Path, sys.argv[1:])
+    metadata_path = Path(sys.argv[1])
     resolved = resolved_dependencies(json.loads(metadata_path.read_text()))
     snapshot = {
         "version": 0,
@@ -72,7 +81,9 @@ def main():
             },
         },
     }
-    snapshot_path.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
+    output = snapshot_output(snapshot)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+        stream.write(output)
     indirect = sum(dep["relationship"] == "indirect" for dep in resolved.values())
     print(f"Cargo resolved {len(resolved)} packages, including {indirect} transitive packages.")
 
