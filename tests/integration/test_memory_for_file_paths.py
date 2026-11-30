@@ -12,16 +12,16 @@ import httpx
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
-PATH = "django/contrib/auth/models.py"
+PATH = "shop/accounts/auth/models.py"
 # key -> the `files` its row is written with
 ROWS = {
     "exact": [PATH],
     "bare": ["models.py"],
     "tail": ["auth/models.py"],
-    "absolute": ["/home/u/src/django/django/contrib/auth/models.py"],
-    "same-name": ["django/db/migrations/operations/models.py"],
+    "absolute": ["/home/u/src/shop/shop/accounts/auth/models.py"],
+    "same-name": ["shop/orders/migrations/models.py"],
     "same-tail": ["tests/auth/models.py"],
-    "longer": ["vendor/django/contrib/auth/models.py"],
+    "longer": ["vendor/shop/accounts/auth/models.py"],
     "root": ["Makefile"],
     "below-root": ["frontend/Makefile"],
     "absolute-below-root": ["/home/u/src/frontend/Makefile"],
@@ -69,8 +69,8 @@ def test_a_stored_reference_serves_its_row_for_the_path_it_names(
     wait_until(lambda: served(PATH) == named, description=f"{PATH} to serve {sorted(named)}")
     assert served("./" + PATH) == named
     # another file of the same name is served the row that names a file by name alone
-    assert served("django/db/models.py") == {"bare"}
-    assert served("django/db/migrations/operations/models.py") == {"same-name", "bare"}
+    assert served("shop/orders/models.py") == {"bare"}
+    assert served("shop/orders/migrations/models.py") == {"same-name", "bare"}
     # a path with no directory is the root's file: an absolute path may end in any
     # directory's file of that name
     assert served("Makefile") == {"root"}
