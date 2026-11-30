@@ -63,6 +63,15 @@ function decodeDomainDirectories(encoded) {
   }
 }
 
+function isDatabaseVersion(entry) {
+  return (
+    Array.isArray(entry) &&
+    entry.length === 2 &&
+    ["", "cloud", "oss"].includes(entry[0]) &&
+    (isVersion(entry[1]) || (entry[0] !== "" && entry[1] === ""))
+  );
+}
+
 function decodeDomainAccounts(encoded, directories) {
   if (!directories) return null;
   const rows = decodeRows(encoded, (row) => {
@@ -75,16 +84,24 @@ function decodeDomainAccounts(encoded, directories) {
       successful_requests,
       active_installations,
       loom_version,
+      clickhouse_versions = [],
+      postgres_versions = [],
       first_seen,
       last_seen,
     } = row;
-    if (![30, 90].includes(range_days) || typeof domain !== "string" || !isDay(day)) return null;
-    if (![active_accounts, successful_requests, active_installations].every(isCount)) return null;
+    if (![30, 90].includes(range_days) || typeof domain !== "string") return null;
+    if (day !== null && !isDay(day)) return null;
+    if (![successful_requests, active_installations].every(isCount)) return null;
+    if (active_accounts !== null && !isCount(active_accounts)) return null;
+    if ((day === null) !== (active_accounts === null)) return null;
     if (serving_processes !== null && !isCount(serving_processes)) return null;
     if (loom_version !== null && !isVersion(loom_version)) return null;
-    if (first_seen !== null && (!isDay(first_seen) || first_seen > day)) return null;
-    if (last_seen !== null && (!isDay(last_seen) || !first_seen || last_seen < first_seen || last_seen > day))
+    if (
+      ![clickhouse_versions, postgres_versions].every((pairs) => Array.isArray(pairs) && pairs.every(isDatabaseVersion))
+    )
       return null;
+    if (first_seen !== null && (!isDay(first_seen) || (day !== null && first_seen > day))) return null;
+    if (last_seen !== null && (!isDay(last_seen) || !first_seen || last_seen < first_seen)) return null;
     return {
       range_days,
       domain,
@@ -94,6 +111,8 @@ function decodeDomainAccounts(encoded, directories) {
       successful_requests,
       active_installations,
       loom_version,
+      clickhouse_versions,
+      postgres_versions,
       first_seen,
       last_seen,
     };

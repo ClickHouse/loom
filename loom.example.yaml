@@ -5065,6 +5065,10 @@ settings:
   # domains. Set false to stop adoption reporting. [restart]
   # adoption_telemetry_enabled: true
 
+  # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+  # Set cloud or oss to classify a custom endpoint. [restart]
+  # adoption_telemetry_postgres_hosting: "auto"
+
   # Master switch for OTel emission. `init_otel()` also refuses under pytest regardless:
   # server/main.py calls it at import, and a test run must never ship rows into
   # production observability tables. [restart]

@@ -73,6 +73,10 @@ test("rejects extra fields, malformed identities and windows, and oversized requ
   const settings = { env, now, fetcher: () => assert.fail("invalid report reached storage") };
   const invalid = [
     { ...report, prompt: "private text" },
+    { ...report, clickhouse_hosting: "managed.example" },
+    { ...report, postgres_version: "0.0.0-smoke" },
+    { ...report, postgres_hosting: "cloud", postgres_version: "17.5 (package build)" },
+    { ...report, postgres_hosting: "oss", postgres_dsn: "postgresql://db.example/loom" },
     { ...report, schema_version: 4 },
     { ...report, installation_id: "host.example" },
     { ...report, user_domains: [{ domain: "person@example.test", user_count: 1, successful_requests: 1 }] },
@@ -86,7 +90,13 @@ test("rejects extra fields, malformed identities and windows, and oversized requ
 });
 
 test("preserves the public domain report version in storage", async () => {
-  const publicReport = { ...report, schema_version: 2 };
+  const publicReport = {
+    ...report,
+    schema_version: 2,
+    clickhouse_hosting: "cloud",
+    postgres_hosting: "oss",
+    postgres_version: "17.5",
+  };
   const fetcher = (_url, options) => {
     assert.deepEqual(JSON.parse(options.body), publicReport);
     return Promise.resolve(new Response());
@@ -226,6 +236,8 @@ test("accepts a live domain snapshot before the UTC day ends", async () => {
     observed_at,
     loom_version: "1.3.0",
     clickhouse_version: "26.10.2.551",
+    clickhouse_hosting: "oss",
+    postgres_version: "18.1",
     domain_activity: [{ domain: "client.example", active_accounts: 6, successful_requests: 25, serving_processes: 2 }],
   };
   const writes = [];
