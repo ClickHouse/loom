@@ -29,6 +29,7 @@ ruff formatting, an atomic write, and the write-or-check protocol).
 | `sdk_ts_gen.py`             | `sdk/typescript/src/generated/ops.ts`: one interface per model, the `OPS` table, the `OpMap` type                                                                                                                      | `server.operations.registry.ALL_OPERATIONS` (the models' JSON Schemas)                                                                                                                                | yes                        |
 | `sdk_rb_gen.py`             | `sdk/ruby/lib/clickhouse/loom/generated/`: `ops.rb` (the `OPS` table, one class per op group, one method per op) and `errors.rb` (one `Error` subclass per server code)                                                | `server.operations.registry.ALL_OPERATIONS`; the error codes as `docs_reference.py` collects them                                                                                                     | yes                        |
 | `sdk_rust_gen.py`           | `sdk/rust/src/wire_models.rs`: serde contracts, constructors, setters, request `send` methods and replay declarations                                                                                                  | the full registry, Pydantic schemas and collection defaults; names and numeric types are defined in the generator                                                                                     | yes                        |
+| `sdk_go_gen.py`             | `sdk/go/wire/models.gen.go`: Go request and response types; `sdk/go/client.gen.go`: grouped Go methods and root package aliases                                                                                        | the registry's Pydantic input and output models                                                                                                                                                       | yes                        |
 | `agent_plugin_sync.py`      | the Codex plugin's copies of the hook scripts (`hooks/*.mjs`), the shared library (`lib/*.mjs`), the skills and the listing icon (`assets/`), byte-identical with the executable bit                                   | `integrations/claude-code-plugin/`                                                                                                                                                                    | yes                        |
 | `standalone_skills.py`      | `skills/loom-memory/`, `skills/loom-code/` and `skills/loom-status/`: the memory, code and status skills for a client without the plugin; `--zip` writes the zips a release attaches                                   | `integrations/claude-code-plugin/skills/`, the edits in `scripts/codegen/portable_skills.py` and the server's version                                                                                 | yes                        |
 | `served_skills.py`          | `server/transport/served_skills/`: the skills the MCP transport serves and `manifest.json`, each file's SHA-256 digest and size                                                                                        | the `loom-memory` and `loom-code` skills of `integrations/claude-code-plugin/skills/`                                                                                                                 | yes                        |
@@ -68,6 +69,35 @@ segment, the method the rest with `.` joined, snake_case in Python
 (`agent.client.tracker.source_add`) and camelCase in TypeScript (`loom.tracker.sourceAdd`).
 `tests/unit/test_sdk_parity.py` fails when the two op tables, or the two method names of
 any op, differ.
+
+### sdk_go_gen
+
+The `wire` package contains `<Operation>Input` and `<Operation>Output` types.
+The root package exposes aliases for these types and groups the generated
+methods by the first segment of the operation name. The methods share the
+handwritten HTTP transport. Regeneration needs the server's Python
+dependencies and `gofmt` on `PATH`. The check compares both generated files:
+
+```bash
+python scripts/codegen/sdk_go_gen.py
+python scripts/codegen/sdk_go_gen.py --check
+```
+
+Optional fields with a concrete non-nullable type use pointers. A nil pointer
+omits the field; a pointer to `false`, `0` or an empty slice sends that value.
+Optional nullable fields with a concrete type use
+`wire.Optional[T]`: its zero value omits the field, `wire.Null[T]()` sends JSON
+`null`, and `wire.Some(value)` sends a value. Decoding into a fresh struct
+preserves all three states. `Get` reads a concrete value and `IsNull` tests
+for explicit null. Open values and unions with different JSON types use
+`json.RawMessage`. The server validates enum values and applies request
+defaults. Top-level responses include the HTTP fields `ignored_args`,
+`did_you_mean` and `mirrored` when the server sends them. Go skips other
+unknown keys when decoding into a struct.
+
+The schema hash tracks literal defaults and static factory defaults. Factories
+that compute defaults from other request fields run on the server; the
+generator does not hash their behavior.
 
 ### sdk_rust_gen
 

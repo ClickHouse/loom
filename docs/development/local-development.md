@@ -12,6 +12,7 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
 - **Docker** with Compose 2.34 or later (the dev compose file pulls ClickHouse daily),
   for ClickHouse and the stacks.
 - **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK.
+- **Go** with `gofmt` on `PATH` for the Go SDK generator check in `make lint`.
 - **rustfmt** on `PATH` for the Rust SDK generator checks in `make lint`.
   Install with `sudo apt-get install rustfmt` on Debian/Ubuntu. With rustup,
   use `rustup toolchain install 1.84.1 --profile minimal --component rustfmt`

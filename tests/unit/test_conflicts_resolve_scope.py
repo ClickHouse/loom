@@ -88,10 +88,11 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     async def _keys(org: str, ids: list[str], *, namespace: str, **_: Any) -> dict[str, str]:
         return {i: t.rows[i]["key"] for i in _in(namespace, ids)}
 
-    async def _count(org: str, namespace: str, **_: Any) -> int:
+    async def _count(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         t.count_reads_consistent.append(sequential_reads_active())
         decided = {*t.tombstoned, *t.activated}
-        return sum(1 for i, r in t.rows.items() if r["namespace"] == namespace and i not in decided)
+        n = sum(1 for i, r in t.rows.items() if r["namespace"] == namespace and i not in decided)
+        return n, 0
 
     async def _allow(rows: list[dict[str, Any]], **_: Any) -> None:
         t.allowlisted.extend(rows)
@@ -108,7 +109,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(repo, "mark_active_by_ids", _activate)
     monkeypatch.setattr(repo, "lookup_keys_for_ids", _keys)
     monkeypatch.setattr(repo, "allowlist_insert", _allow)
-    monkeypatch.setattr(repo, "count_conflicted", _count)
+    monkeypatch.setattr(repo, "count_review", _count)
     h.reset_conflicts_count_cache()
     return t
 
@@ -274,10 +275,10 @@ async def test_a_count_that_fails_after_the_writes_still_answers_the_applied_res
 ) -> None:
     from server.memory.store import conflicts as repo
 
-    async def _count_fails(*_: Any, **__: Any) -> int:
+    async def _count_fails(*_: Any, **__: Any) -> tuple[int, int]:
         raise RuntimeError("ClickHouse unavailable")
 
-    monkeypatch.setattr(repo, "count_conflicted", _count_fails)
+    monkeypatch.setattr(repo, "count_review", _count_fails)
     out = await _resolve(T_OWN, "revise")
     assert out.resolved is True and out.total is None
     assert table.tombstoned == [P_OWN, P_OWN2] and table.activated == [T_OWN]

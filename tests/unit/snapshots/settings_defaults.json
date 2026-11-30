@@ -258,6 +258,7 @@
  "code_mirror_fetch_interval_s": 300.0,
  "code_mirror_gc_interval_h": 168.0,
  "code_mirror_gc_margin_gb": 5.0,
+ "code_mirror_gc_pack_limit": 500,
  "code_mirror_gc_timeout_s": 14400.0,
  "code_mirror_warmup": true,
  "code_mirror_warmup_concurrency": 2,
