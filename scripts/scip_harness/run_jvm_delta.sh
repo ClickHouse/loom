@@ -144,7 +144,7 @@ fi
 # build again. The pass uploads one empty delta (the python tier's
 # mechanism); the worker advances the watermark itself.
 if [[ -n "$BASE" ]]; then
-  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml')
+  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
@@ -155,9 +155,17 @@ if [[ -n "$BASE" ]]; then
     exit 0
   fi
   CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
-  if [[ ! -s "$WORK/changed.txt" ]]; then
-    # only deletions: no document to read, a full rebuild would be discarded
-    echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"
+  # no changed file can yield a document (a pom edit, a docs file): a full
+  # rebuild's output would be discarded by the filter. Deletions still
+  # tombstone; a source-less window advances. A pom's Scala wiring change
+  # indexes at the next source change or a manual full run.
+  if ! grep -qE '\.(java|scala)$' "$WORK/changed.txt"; then
+    if [[ -s "$WORK/deleted.txt" ]]; then
+      echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"
+    else
+      echo ">> no jvm source changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
+      if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
+    fi
     : >"$WORK/index.scip"
     convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
@@ -169,7 +177,7 @@ else
   # a full run emits only the tracked JVM files: scip-java also indexes what
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
-  git -C "$CHECKOUT" ls-files -- '*.java' '*.scala' >"$WORK/tracked.txt"
+  git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' >"$WORK/tracked.txt"
   CHANGED_ARGS=(--changed-files "$WORK/tracked.txt")
 fi
 
@@ -179,11 +187,13 @@ fi
 # sources skips it — no module below has anything to index either.
 # `wc -l` reads the whole list: `grep -q` closes the pipe early, and under
 # pipefail the SIGPIPE would read as "no sources" on a large tree.
-jvm_files=$(git -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
+jvm_files=$(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
+ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
   if ! (cd "$CHECKOUT" && env -u LOOM_API_KEY "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1); then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
+    ROOT_BUILD_OK=0
   fi
 fi
 
@@ -291,7 +301,17 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     fi
   done < <(cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort)
   if ((n_scala > 0 && found == 0)); then
-    echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
+    if [[ "$ROOT_BUILD_OK" == 1 ]]; then
+      # the build ran and left no payloads: the plugin is not declared
+      echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
+    else
+      # the payload production IS this module's producer, and the root build
+      # that produces them failed — stale payloads from an earlier compile
+      # may even sit in target. Skipping would advance the watermark past
+      # files that never indexed.
+      echo "fail $dir: no semanticdb payloads after a failed root build" >&2
+      FAIL=1
+    fi
   fi
 }
 

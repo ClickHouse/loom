@@ -49,9 +49,13 @@ _DEFS = {
 
 @pytest.fixture
 def jvm_map():
+    # the exact map carries the same entries keyed by a full symbol string
+    # for one spelling of each chain
     c._JVM = dict(_DEFS)
+    c._JVM_DEFS = {_JAVA + k: v for k, v in _DEFS.items()}
     yield c._JVM
     c._JVM = None
+    c._JVM_DEFS = None
 
 
 @pytest.mark.parametrize(
@@ -296,12 +300,14 @@ def test_a_coordinate_or_version_change_keeps_the_symbol_id():
     the version would tombstone every unchanged file's row on a bump and drop
     its edges from callers."""
     c._JVM = {"example/App#main().": ("src.main.java.example.App::App.main", "function")}
+    c._JVM_DEFS = {}
     try:
         one = c._parse_symbol(_JAVA + "example/App#main().")
         two = c._parse_symbol("semanticdb maven maven/com.example/demo 2.0.0 example/App#main().")
         assert one == two
     finally:
         c._JVM = None
+        c._JVM_DEFS = None
 
 
 def test_a_scala_reference_resolves_a_java_definition_across_spellings():
@@ -329,3 +335,31 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings():
     assert edge["from_qualified_name"] == "src.main.scala.example.User::User.greet"
     assert edge["to_qualified_name"] == "src.main.java.example.Greeter::Greeter.greet"
     assert edge["to_signature"] == "example/Greeter#greet()."
+
+
+def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
+    """Two modules may define the same package/type/member chain (a split
+    package, a duplicated name): each definition's row carries its OWN
+    document's scope — the exact map resolves the full symbol string — while
+    a bare cross-module reference falls back to the chain map's first
+    definer, the documented ambiguity."""
+    m1 = [
+        _occ("semanticdb maven maven/com.example/one 0.1.0 example/App#main().", 3, 6, 11, 1),
+    ]
+    m2 = [
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 4, 6, 11, 1),
+        # a reference in module two to the same chain, spelled with module
+        # two's coordinate: resolves through the exact map to module two
+        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 8, 2, 7, 0),
+    ]
+    data = _index(
+        _document("one/src/main/java/example/App.java", m1),
+        _document("two/src/main/java/example/App.java", m2),
+    )
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
+    out = c._convert_document(_document("two/src/main/java/example/App.java", m2), run)
+    (row,) = out["symbols"]
+    assert row["qualified_name"] == "two.src.main.java.example.App::App.main"  # its own scope
+    assert row["signature"] == "example/App#main()."
+    assert out["edges"] == []  # the reference is the same symbol: no self-edge

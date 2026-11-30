@@ -233,9 +233,14 @@ _GO_PACKAGE_RE = re.compile(r"(?m)^package\s+([A-Za-z_]\w*)")
 GO_SCHEME = "scip-go"
 _GO: _GoContext | None = None
 
-# The JVM definitions found index-wide: symbol string → (qualified name, kind),
-# filled by `_jvm_prepass` before any document converts.
+# The JVM definitions found index-wide, filled by `_jvm_prepass` before any
+# document converts. `_JVM_DEFS` keys the full symbol string (a definition's
+# own scope: two modules may define one chain, and each keeps its own); the
+# chain map serves a reference whose spelling differs from its target's
+# (a Scala reference to a Java definition), resolving to the chain's first
+# definer — the documented ambiguity of a split package.
 _JVM: dict[str, tuple[str, str]] | None = None
+_JVM_DEFS: dict[str, tuple[str, str]] | None = None
 
 
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
@@ -525,6 +530,7 @@ def _jvm_prepass(data, scip_pb2, path_prefix: str = "") -> dict[str, tuple[str, 
     except (AttributeError, KeyError):
         pass
     out: dict[str, tuple[str, str]] = {}
+    exact: dict[str, tuple[str, str]] = {}
     for doc in _stream_documents(data, scip_pb2):
         scope = _jvm_module_scope(doc.relative_path, path_prefix)
         table: dict[str, str] = {}
@@ -541,12 +547,9 @@ def _jvm_prepass(data, scip_pb2, path_prefix: str = "") -> dict[str, tuple[str, 
             chain = _parse_jvm_chain(parts[4])
             if chain is None:
                 continue
-            # keyed by chain: either producer's spelling of one symbol lands
-            # on one entry (the first definition wins a cross-module chain
-            # collision — two modules defining the same chain keep their own
-            # rows, only the edge target is ambiguous)
             out.setdefault(parts[4], (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
-    return out
+            exact.setdefault(occ.symbol, (scope + "::" + chain[0], table.get(occ.symbol, chain[1])))
+    return out, exact
 
 
 def _go_prepass(data: bytes, scip_pb2, ctx: _GoContext) -> None:
@@ -618,11 +621,14 @@ def _parse_jvm_symbol(symbol: str) -> tuple[str, str, str] | None:
     version would tombstone every unchanged file's row on a pom bump and
     drop its edges from callers. None for a symbol the index defines nowhere
     (a JDK target): not an edge target here."""
-    if _JVM is None:
+    if _JVM is None or _JVM_DEFS is None:
         return None
     parts = symbol.split(" ", 4)
     if len(parts) < 5:
         return None  # a local or a truncated symbol: no chain to resolve
+    exact = _JVM_DEFS.get(symbol)
+    if exact is not None:
+        return exact[0], exact[1], parts[4]
     entry = _JVM.get(parts[4])
     if entry is None:
         return None
@@ -1192,15 +1198,16 @@ def _prepare(
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
         src = _SourceLines(Path(source_root) if source_root else None)
-    global _TS, _GO, _JVM
+    global _TS, _GO, _JVM, _JVM_DEFS
     _TS = None
+    _JVM_DEFS = None
     scheme = _index_scheme(data, scip_pb2)
     is_ts = scheme == TS_SCHEME
     is_jvm = scheme in JVM_SCHEMES and _index_manager(data, scip_pb2) == JVM_MANAGER
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
     # lands on the row its target defines
-    _JVM = _jvm_prepass(data, scip_pb2, path_prefix) if is_jvm else None
+    _JVM, _JVM_DEFS = _jvm_prepass(data, scip_pb2, path_prefix) if is_jvm else (None, None)
     # Go symbols take the fast tier's package scope
     _GO = (
         _GoContext(src.root if src.available else None, path_prefix)

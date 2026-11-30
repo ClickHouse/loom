@@ -511,3 +511,70 @@ def test_a_deletions_only_window_tombstones_without_rebuilding(tmp_path: Path) -
     assert "scip-java index" not in calls  # no rebuild
     assert "mvn " not in calls
     assert "scip_to_delta.py" in calls  # the tombstone delta was converted
+
+
+def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pass(
+    tmp_path: Path,
+) -> None:
+    """The semanticdb payload production IS a Scala module's producer: the
+    root build failing means its payloads are missing or stale, and skipping
+    the module would advance the watermark past files that never indexed.
+    The pass fails before anything uploads."""
+    import subprocess
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "a.scala").write_text("object A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    broken_mvn = _FAKE_MVN.replace("mkdir -p", "exit 1\nmkdir -p")
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", broken_mvn),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "no semanticdb payloads after a failed root build" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert "scip_to_delta.py" not in calls  # nothing uploaded, the watermark holds
+    assert not delta.exists()
+
+
+def test_a_window_with_no_jvm_source_change_skips_the_rebuild(docs_repos) -> None:
+    """A window whose changed files cannot yield a document (a pom edit, a
+    docs file) rebuilds nothing: the pass emits an empty delta and advances
+    the watermark — a full rebuild whose output the filter discards is
+    wasted work."""
+    r = docs_repos
+    # the docs-only window already covers 'no jvm changes'; a POM-only edit
+    # is the other shape: changed.txt non-empty, no document behind it
+    work = Path(str(r["checkout"]))
+    (work / "pom.xml").write_text(_POM.replace("0.1.0", "0.2.0"))
+    _git(work, "add", "pom.xml")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "bump")
+    head = _git(work, "rev-parse", "HEAD")
+    out, calls = _run(r, wm=str(r["c1"]), head=head, bare=str(r["bare"]))
+    assert "no jvm source changes" in out
+    assert "mvn " not in calls  # no rebuild
+    assert "scip_to_delta.py" in calls  # the empty delta advances the watermark
