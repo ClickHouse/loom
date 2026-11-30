@@ -126,12 +126,12 @@ separately. Weekly and monthly activity report the peak measured daily count.
 
 The directory shows successful requests and distinct active installations by
 domain in its selected window, including today's snapshots and reports that
-disclose attributed requests without user or process counts. Active users and
-serving processes use the latest measured day. Completed daily counts replace the
-snapshot counts for the same installation and domain. When a completed report
-lists a domain without details and its snapshot is still recent, the directory
-uses the completed request total and version with users and processes from the
-snapshot. Snapshots stay eligible for two hours from observation. An activity row
+disclose attributed requests without user counts. The adoption overview sums
+counts across the same directory rows. Active users use the latest measured
+day. Completed daily counts replace the snapshot counts for the same
+installation and domain. When a completed report lists a domain without details
+and its snapshot is still recent, the directory uses the completed request total
+and version with user counts from the snapshot. Snapshots stay eligible for two hours from observation. An activity row
 requires attributed successful requests in a report or eligible snapshot. The first
 activity date can precede the selected window.
 The public response contains counts and version labels. Account identifiers and

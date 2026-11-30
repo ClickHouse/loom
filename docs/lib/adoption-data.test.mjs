@@ -262,7 +262,6 @@ test("reads measured company activity and excludes smoke versions and private fi
   const measurements = {
     day,
     active_accounts: 0,
-    serving_processes: null,
     successful_requests: 13,
     active_installations: 2,
     loom_version: "1.2.3",
@@ -304,7 +303,14 @@ test("reads measured company activity and excludes smoke versions and private fi
       { range_days: 90, domains: ["measured.example", "earlier.example"] },
     ],
     domain_accounts: [
-      { range_days: 30, domain: "measured.example", ...measurements, ...databaseVersions, installation_id: "private" },
+      {
+        range_days: 30,
+        domain: "measured.example",
+        ...measurements,
+        ...databaseVersions,
+        serving_processes: 7,
+        installation_id: "private",
+      },
       { range_days: 30, domain: "names-only.example", ...namesOnly },
       { range_days: 30, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "earlier.example", ...measurements },
