@@ -241,7 +241,7 @@ test("the hook passes the file's path and the team namespace through to the guid
   );
 });
 
-test("a shell read renews a lapsed repository entry, so its file's team rules are still asked for", async () => {
+test("a shell read or an edit renews a lapsed repository entry, so its file's team rules are still asked for", async () => {
   // No hook runs before a shell command, so nothing else renews the entry of a
   // session that reads through the shell.
   const read = { tool_name: "Bash", tool_input: { command: "cat src/a.cpp" } };
@@ -252,6 +252,10 @@ test("a shell read renews a lapsed repository entry, so its file's team rules ar
   const renewed = await runFileContextHook(rendered, { event: "PostToolUse", call: read, cached: lapsed, env });
   assert.deepEqual(urls(renewed), ["/v1/code.repos", "/v1/code.index_status", "/v1/memory.for_file"]);
   assert.deepEqual(renewed.asked.body.extra_namespaces, ["code-x"]);
+  // Nor does anything renew it before an edit of a file the session was not shown.
+  const edited = await runFileContextHook(rendered, { cached: lapsed, env });
+  assert.deepEqual(urls(edited), ["/v1/code.repos", "/v1/code.index_status", "/v1/memory.for_file"]);
+  assert.deepEqual(edited.asked.body.extra_namespaces, ["code-x"]);
   // A fresh entry is read, not asked for again.
   const fresh = await runFileContextHook(rendered, { event: "PostToolUse", call: read, env });
   assert.deepEqual(urls(fresh), ["/v1/memory.for_file"]);

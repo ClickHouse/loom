@@ -884,29 +884,29 @@ option.
 
 Beyond the off switches in the table:
 
-| Variable                           | Default                   | Effect                                                                                                                                                         |
-| ---------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer                                                                                                                        |
-| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                             |
-| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                   |
-| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                       |
-| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1200`                    | cap on the injected recall                                                                                                                                     |
-| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor recall (the `prompt_context` option)                                                            |
-| `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                         |
-| `LOOM_PROMPT_PACK`                 | `off`                     | `on` adds code pointers to a prompt (the `prompt_pack` option)                                                                                                 |
-| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                            |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | what a prompt waits for the code pointers at most: their repository lookup and answer                                                                          |
-| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label                                                                      |
-| `LOOM_PROMPT_PACK_PICK`            | `off`                     | `on` asks the server's pick model to choose a bug report's pointers, sent only when it is confident                                                            |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | what a prompt the pick is asked for waits at most: the answer includes a model call                                                                            |
-| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                   |
-| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                  |
-| `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change; `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate |
-| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                                                                               |
-| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                                                                             |
-| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                                                                                        |
-| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block                                                                     |
-| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                       |
+| Variable                           | Default                   | Effect                                                                                              |
+| ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
+| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer                                                             |
+| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                  |
+| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                        |
+| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                            |
+| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1200`                    | cap on the injected recall                                                                          |
+| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor recall (the `prompt_context` option) |
+| `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                              |
+| `LOOM_PROMPT_PACK`                 | `off`                     | `on` adds code pointers to a prompt (the `prompt_pack` option)                                      |
+| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                 |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | what a prompt waits for the code pointers at most: their repository lookup and answer               |
+| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label           |
+| `LOOM_PROMPT_PACK_PICK`            | `off`                     | `on` asks the server's pick model to choose a bug report's pointers, sent only when it is confident |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | what a prompt the pick is asked for waits at most: the answer includes a model call                 |
+| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                        |
+| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                       |
+| `LOOM_TEST_GATE`                   | unset                     | `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate            |
+| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                    |
+| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                  |
+| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                             |
+| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block          |
+| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                            |
 
 `integrations/claude-code-plugin/README.md` documents the remaining knobs.
 

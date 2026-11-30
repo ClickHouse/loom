@@ -526,9 +526,10 @@ const GIT_READS = new Set(["blame", "diff", "grep", "log", "ls-files", "rev-pars
 const SED_READS = /^(?:(?:(?:\d+|\$|\/[^/]*\/)(?:,(?:\+?\d+|\$|\/[^/]*\/))?)?!?[pdq=](?:;|$))+$/;
 
 /** sed that edits no file in place, reads no script from a file and runs
- *  only scripts of SED_READS: the words after `-e`, else its first operand. */
+ *  only scripts of SED_READS: the words after `-e`, else its first operand.
+ *  A script in the same word as its `-e` is not read. */
 function sedReads(rest) {
-  if (rest.some((w) => /^-[A-Za-z]*[if]|^--(?:in-place|file|expression=)/.test(w))) return false;
+  if (rest.some((w) => /^-[A-Za-z]*(?:[if]|e.)|^--(?:in-place|file|expression=)/s.test(w))) return false;
   const named = rest.filter((_, i) => /^-[A-Za-z]*e$|^--expression$/.test(rest[i - 1] || ""));
   const scripts = named.length ? named : rest.filter((w) => !w.startsWith("-")).slice(0, 1);
   return scripts.length > 0 && scripts.every((script) => SED_READS.test(script.replace(/\s+/g, "")));

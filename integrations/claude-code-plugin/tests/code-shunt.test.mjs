@@ -1158,6 +1158,10 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     "sed -n 'w out.txt' f.py",
     "sed 's/a/b/w out.txt' f.py",
     "sed -ne 'w out.txt' f.py",
+    // A script in the same word as its `-e`: the operand after it is a file, whatever its name.
+    "sed -n -e's/a/b/w out.txt' p",
+    "sed -es/a/b/w p",
+    "sed -ne'w out.txt' p",
     "sed '1e touch g.py' f.py",
     "sed -f edit.sed f.py",
     "rg --pre ./run.sh x",

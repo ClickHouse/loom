@@ -383,7 +383,7 @@
     }
   },
   "reviewed_source_sha256": {
-    "integrations/claude-code-plugin/hooks/loom-code-shunt.mjs": "9e7cd137c8fbf01eecd58a0e20c41c74dea205801bc4efb559a2dfe181cf3bc2",
+    "integrations/claude-code-plugin/hooks/loom-code-shunt.mjs": "94ebb9a2b39cc4839ac567a20311c4ab20efbca99ab9672daef976cd24f404bf",
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "8b48742059e0c7bdc1fe724a78df31f28af646dc9e9325aace7bae3a7d2a86ab",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "5f2bd718a88587c5f66b9823317bc77c18ce6a124f0602368b254d2c8c733ddb",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "db4ebc48929214e55acbc9a41f6143a97715ea9b1948e429c158fcae110c2ee4",
@@ -398,7 +398,7 @@
     "integrations/claude-code-plugin/lib/session-brief.mjs": "3aee492198a400ed0fa5fee733b4a4e04463efcc4d0b22ff760e1b765a76e28b",
     "integrations/claude-code-plugin/lib/session-start.mjs": "b2b90b4b23bcf9302408ed7d65bf316383eabe7438c3a74ee6ca2446d0efa2f3",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "33fbb1040e9b6db936928a66e4b90555a556220415f4e6394f6d2cd67821dcfc",
-    "integrations/codex-plugin/hooks/loom-code-shunt.mjs": "9e7cd137c8fbf01eecd58a0e20c41c74dea205801bc4efb559a2dfe181cf3bc2",
+    "integrations/codex-plugin/hooks/loom-code-shunt.mjs": "94ebb9a2b39cc4839ac567a20311c4ab20efbca99ab9672daef976cd24f404bf",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "8b48742059e0c7bdc1fe724a78df31f28af646dc9e9325aace7bae3a7d2a86ab",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "5f2bd718a88587c5f66b9823317bc77c18ce6a124f0602368b254d2c8c733ddb",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "db4ebc48929214e55acbc9a41f6143a97715ea9b1948e429c158fcae110c2ee4",

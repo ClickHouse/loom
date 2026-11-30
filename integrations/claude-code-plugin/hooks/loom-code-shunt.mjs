@@ -519,8 +519,9 @@ async function main() {
   if (localFirstOn()) return;
   // A shell command with no read, search or issue search in it has nothing to
   // judge: it costs no git call while the checkout's shared entry is fresh.
-  // One that has lapsed is renewed here, as by any other call: the file
-  // context reads it before an edit and never looks it up.
+  // One that has lapsed is renewed here, as by any other call: where this
+  // hook runs before every shell command, the file context then finds it
+  // fresh and waits for no lookup of its own.
   const command = tool === "Bash" ? commandText(input) : "";
   const search = tool === "Bash" && SHUNT_TRACKER ? ghIssueSearchInCommand(command) : null;
   const bulks = tool === "Bash" && SHUNT_BASH ? parseBashBulkSegments(command) : [];

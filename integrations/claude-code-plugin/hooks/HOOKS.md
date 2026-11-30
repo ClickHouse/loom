@@ -220,7 +220,7 @@ record: the run and its usage counters.
 | loom-capture          | memory (observations, crystallize, recalled keys); code (`code.outcome`)            |
 | loom-code-shunt       | code; its `gh` issue-search redirect asks the tracker and runs with memory too      |
 | loom-conversation     | memory                                                                              |
-| loom-file-context     | memory; where code runs, a read renews the checkout's lapsed repository entry       |
+| loom-file-context     | memory; where code runs, a read or an edit renews a lapsed repository entry         |
 | loom-flush            | memory: every job it delivers is a memory script's                                  |
 | loom-mentor-hint      | memory and code together: a hint names the plane a session is not using             |
 | loom-namespace-health | memory                                                                              |
@@ -446,6 +446,13 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   as asked, except while the checkout's last repository lookup is one the
   server did not answer: the request then lacks the id of a fork's parent
   that only the server names, so the file's next read or edit asks again.
+  Where the mode runs the code index, a read or an edit that asks renews
+  first a repository lookup that is ten minutes old, since the team-rules
+  namespace comes from it and under Claude Code no hook looks the checkout
+  up before a shell command: 1 s for its first request and what is left of
+  it, 0.5 s at least, for its second, ahead of the request's own bound. A
+  read whose renewal and request together pass its 2 s leaves the file
+  unseen, and its next read asks with the renewed lookup.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (the result is held no longer than 2 s
   whatever hangs: the script ends its process by then, and the launcher
@@ -483,7 +490,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   have asked the index, and cost no lookup. A shell command with no read,
   no search of files and no issue search in it is not judged: it costs no
   git call while the checkout's repository lookup is current, and renews one
-  that is ten minutes old (the file context reads it before an edit).
+  that is ten minutes old (the file context then finds it current).
   Fail-open; targeted reads (offset/limit, single file) and modified files
   pass. With LOOM_SHUNT_READ_CAP=<lines> (default 0 = off) a ranged Read
   whose span is longer than the cap on an indexed, unmodified file is denied
