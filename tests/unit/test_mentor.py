@@ -2028,8 +2028,7 @@ def test_records_hint_states_the_prefix_share_and_skips_aggregate_when_used(
 
 
 def test_the_shown_codes_leave_with_the_profile_the_cache_evicts(monkeypatch) -> None:
-    """`_profile_shown` is keyed like the profile cache; an agent whose profile
-    is evicted takes its shown-codes set with it, so the map stays bounded."""
+    """Evicting an agent's default-window profile also drops its shown codes."""
     monkeypatch.setattr(m, "CACHE_MAX_ENTRIES", 2)
     shown = {"shown_codes": ["x"]}
     m._cache_put(("o", "ns", "a1"), 100.0, _fake_profile(agent="a1", facts=shown))
