@@ -19,12 +19,19 @@
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
 // agent opened next, a grep it fell back to) is code. Each runs where the
-// install's mode has its plane.
+// install's mode has its plane. Which tool calls leave something to record
+// is lib/after-tool.mjs's to say: the launcher asks it before it hands a call
+// to this script.
 
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
+import {
+  CODE_TRACED_TOOL_RE,
+  MEMORY_SERVED_TOOL_RE,
+  codeStashPath,
+  followsCodeAnswer,
+  shouldObserve,
+} from "../lib/after-tool.mjs";
 import {
   commandText,
   envNumber,
@@ -48,18 +55,6 @@ import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonF
 
 const OBSERVE_OP = "observe.record";
 const CRYSTALLIZE_OP = "observe.crystallize";
-
-// A call to loom's own tools is not observed — its input IS a
-// memory (observing loom_memory_set copies the value outside the key the
-// user can delete), and the harness's meta tools say nothing about the task.
-// The server applies the same rule (setting observe_skip_tools); skipping
-// here saves the request. LOOM_OBSERVE_SKIP_TOOLS overrides
-// the list (comma-separated names; a trailing * matches a prefix).
-const DEFAULT_SKIP_TOOLS =
-  "mcp__loom__*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
-  "loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool," +
-  "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode," +
-  "EnterWorktree,ExitWorktree";
 
 // The sensory filter: a re-read of the same file (or the same grep) within a
 // short window carries no new information, and every observation is one
@@ -98,21 +93,6 @@ export function decideDedupe(state, key, now, windowS = DEDUPE_WINDOW_S) {
   const keys = Object.keys(s);
   if (keys.length > 200) for (const k of keys.sort((a, b) => s[a] - s[b]).slice(0, keys.length - 200)) delete s[k];
   return { suppress: false, state: s };
-}
-
-export function shouldObserve(toolName, skipList = process.env.LOOM_OBSERVE_SKIP_TOOLS) {
-  const name = String(toolName || "")
-    .trim()
-    .toLowerCase();
-  if (!name) return true;
-  const raw = typeof skipList === "string" && skipList.trim() !== "" ? skipList : DEFAULT_SKIP_TOOLS;
-  for (const pat of raw
-    .split(",")
-    .map((t) => t.trim().toLowerCase())
-    .filter(Boolean)) {
-    if (pat.endsWith("*") ? name.startsWith(pat.slice(0, -1)) : name === pat) return false;
-  }
-  return true;
 }
 
 function isErrorEvent(event, payload) {
@@ -254,13 +234,6 @@ export function buildObservation(event, payload, scope) {
 
 const CODE_STASH_TTL_MS = 10 * 60 * 1000;
 const CODE_OUTCOME_OP = "code.outcome";
-// The tools whose results serve memory keys.
-const MEMORY_SERVED_TOOL_RE = /loom_(search|memory_get|memory_search)\b/;
-
-// Every code op whose response carries a trace_run_id (each server read
-// handler writes a loom.code_search_trace row).
-const CODE_TRACED_TOOL_RE =
-  /loom_code_(search|symbol|ask|trace|callers|callees|impact|verify|grep|edit_context|context_pack|examples|history|map)\b/;
 
 /** Repo paths a code op's response points at, whatever its shape. Exported
  *  for tests via handleCodeSignals' behaviour; kept tiny and total. */
@@ -302,11 +275,6 @@ export function fallbackReason(row) {
   if (row.abstained) return "abstained";
   if (!Array.isArray(row.paths) || row.paths.length === 0) return "empty";
   return "preference";
-}
-
-function codeStashPath(sessionId) {
-  const safe = String(sessionId || "nosession").replace(/[^\w-]/g, "_");
-  return path.join(os.tmpdir(), `loom-code-trace-${safe}.json`);
 }
 
 function readCodeStash(sessionId) {
@@ -377,7 +345,8 @@ function handleCodeSignals(payload, scope, opts) {
   if (!stash.length) return;
 
   // 2) Read of a returned path -> opened_file on the latest matching trace.
-  if (toolName === "Read" && typeof toolInput.file_path === "string") {
+  const follows = followsCodeAnswer(toolName, toolInput);
+  if (follows === "read") {
     const opened = toolInput.file_path;
     for (const row of stash.reverse()) {
       if (row.paths.some((p) => opened.endsWith(p) || p.endsWith(opened))) {
@@ -399,9 +368,7 @@ function handleCodeSignals(payload, scope, opts) {
   }
 
   // 3) grep right after a code search -> fell_back_grep on the newest trace
-  const cmd = commandText(toolInput);
-  const isGrep = toolName === "Grep" || /(^|[\s|;])(rg|grep)\s/.test(cmd);
-  if (isGrep) {
+  if (follows === "grep") {
     const latest = stash[stash.length - 1];
     postFireAndForget(
       CODE_OUTCOME_OP,

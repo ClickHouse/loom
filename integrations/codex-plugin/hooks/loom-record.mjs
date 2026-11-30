@@ -24,7 +24,8 @@
 //       run's begin for the copy to ask. The scripts the host waits for run
 //       meanwhile, and the hook prints what they answered.
 //       With no credential there is nothing to record, and nothing is
-//       started.
+//       started; nor is a copy after a tool call the capture script records
+//       nothing of (`recordsToolCall`, lib/after-tool.mjs).
 //       Before a compaction the event's scripts run here and the hook exits
 //       when they have returned: the compaction's primer reads the
 //       working-memory note they write. So they do at SessionEnd where
@@ -56,6 +57,7 @@
 // (WAITED) only to leave one unloaded. What the launcher does itself, keeping
 // the run's begin, is the ledger's.
 
+import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
@@ -165,6 +167,14 @@ function run(raw, names, payload, waits) {
   );
 }
 
+/** Whether `event`'s recording scripts have anything to record of `payload`.
+ *  After a tool call the capture script is the one recorder, and it says
+ *  (`recordsToolCall`); every other event has a script that always records
+ *  (the ledger runs in every mode). */
+function records(event, payload) {
+  return RECORDERS[event].some((name) => name !== "loom-capture") || recordsToolCall(payload);
+}
+
 /** One answer for the host from what each script answered, in their order,
  *  each on a line of its own: the reasons of the gates that hold a stop as one
  *  block, else the context the scripts add as one context; null when none
@@ -209,7 +219,7 @@ async function hook(script, event, client) {
   const waited = names.length ? run(raw, names, payload, waits) : null;
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
-  if (agentMode() || resolveToken()) {
+  if (records(event, payload) && (agentMode() || resolveToken())) {
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   }
