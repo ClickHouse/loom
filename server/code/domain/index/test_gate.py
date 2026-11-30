@@ -22,8 +22,10 @@ module says so in `named_for` whatever its kind.
 A chain of two or more calls and a neighbour are leads, not links: a base class every
 test reaches through its subclasses, a file half the suite calls into. When a change has
 nothing but leads, at most `SHORT_LIST` of them are named, the strongest first, and
-`tests_unnamed` counts the rest. The cut never falls between leads the order cannot tell
-apart: seven files that each call one definition of the file name none.
+`tests_unnamed` counts the rest. The cut never falls between neighbours the order cannot
+tell apart: seven files that each call one definition of the file name none. A chain
+links a test to a touched definition, so chains of one strength are cut by path: a
+change a chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -69,7 +71,8 @@ _NAMED_ORDER = _ORDER[COVERAGE] + 0.5
 # say nothing about the touched definitions, so they are a lead when little else is known
 # and never take a row's place. A change with nothing but leads names at most this many.
 SHORT_LIST = 4
-# Neighbour files read: enough to count the ones a reply does not name.
+# Neighbour files read. `tests_unnamed` counts no file past them, and no neighbour beside
+# `SHORT_LIST` or more chains, so it is a lower bound.
 NEIGHBOR_ROWS = 200
 # Definitions a row names in `links_to`.
 _LINKS_SHOWN = 10
@@ -211,7 +214,7 @@ class Gate:
     untested: list[dict[str, Any]] = field(default_factory=list)
     unlinked: list[dict[str, Any]] = field(default_factory=list)
     tests_total: int = 0
-    # leads left out of `tests` by the cut at `SHORT_LIST`
+    # leads left out of `tests` by the cut at `SHORT_LIST`, a lower bound (`NEIGHBOR_ROWS`)
     tests_unnamed: int = 0
     untested_total: int = 0
     unlinked_total: int = 0
@@ -386,10 +389,11 @@ def _test_rows(
     ordered = sorted(rows.values(), key=order)
     if not leads or len(ordered) <= SHORT_LIST:
         return ordered, linked, 0
-    # Nothing but leads, and more than a short list of them: the strongest are named, and
-    # none of those the order tells apart from the first one left out by its path alone.
+    # Nothing but leads, and more than a short list of them: the strongest are named. A
+    # neighbour the order tells apart from the first one left out by its path alone is not
+    # named; a chain is, since it links a test to a touched definition.
     tied = order(ordered[SHORT_LIST])[:-1]
-    kept = [r for r in ordered[:SHORT_LIST] if order(r)[:-1] != tied]
+    kept = [r for r in ordered[:SHORT_LIST] if r["why"] != FILE_NEIGHBOR or order(r)[:-1] != tied]
     return kept, linked, len(ordered) - len(kept)
 
 
