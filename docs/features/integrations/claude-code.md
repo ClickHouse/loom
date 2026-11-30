@@ -400,7 +400,7 @@ the first Loom call of a session costs one tool-search request, and the startup
 instructions say nothing about the code tools (in code mode there are none).
 Measured in the opt-in configuration, with `prompt_pack` on, on a scripted
 session whose prompt carried three pointers, in a project that holds the
-pointers block, the plugin adds about 2,400 bytes to the first request in code
+pointers block, the plugin adds about 1,900 bytes to the first request in code
 mode: the three skill descriptions, the tool names, the pointers, the block and
 the checkout's line. A default install adds no pointers to that request. The
 three schemas would be about 4,100 bytes more. A server that does not read the
@@ -716,7 +716,8 @@ claude plugin install loom@loom --config mode=code
   neither list and leaves the names of its three resource tools out of the session's
   requests.
 - **The three skills are listed in every mode**: a skill's description is fixed text the
-  client loads at start.
+  client loads at start. Each says when to load its skill in one line of at most 160
+  bytes, 480 for the three.
 - **The listing needs a server that reads `?mode=`** ([MCP reference](../../reference/mcp.md)).
   An older server ignores it and lists both planes; the hooks follow the mode either way.
 
@@ -1115,9 +1116,9 @@ the Grep tool and the Bash tool respectively.
 
 | Skill                      | Loads when                                                               | Does                                                                                                                                                                                                       |
 | -------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep, glob or open files in an indexed repository               | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                           |
+| `loom-code`                | about to grep or open files in an indexed repository                     | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                           |
 | `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task    | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                       |
-| `loom-mentor`              | a hint names a plane or op you do not know; "what can Loom do"           | the situation → plane → op map and what each hint code means                                                                                                                                               |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                               |
 | `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                   |
 | `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked |
 | `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md` (`bin/loom-setup.mjs`)                                                                                           |
