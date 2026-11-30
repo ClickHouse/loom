@@ -199,6 +199,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
   const envHidden = helperEnvHidden(process.env, ranAsPlugin());
   const config = loomConfig();
   const root = gitToplevel(process.cwd());
+  const mode = setupMode(process.env, installMode());
   const result = await clientStatus({
     serverUrl: fixed ? resolveServerUrl() : statusServerUrl(),
     token,
@@ -208,15 +209,19 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     configUrl: envHidden && String(config.token || "").trim() ? config.url : "",
     exchangeUrl: resolveServerUrl(),
     instructions:
-      root && !noBlockReason(root, setupMode(process.env, installMode()))
+      root && !noBlockReason(root, mode)
         ? instructionStatus(root, fixed ? "codex" : "claude-code", setupPointers(process.env, installPointers()))
         : undefined,
     // The option reaches hooks alone: the one the last SessionStart saved
-    // stands in for it, below the variable as for the hooks.
-    unknownRecall: unknownRecallValue({
-      LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
-      CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
-    }),
+    // stands in for it, below the variable as for the hooks. Code mode has
+    // no recall for the setting to turn off.
+    unknownRecall:
+      mode === "code"
+        ? ""
+        : unknownRecallValue({
+            LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
+            CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
+          }),
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.exitCode = 1;

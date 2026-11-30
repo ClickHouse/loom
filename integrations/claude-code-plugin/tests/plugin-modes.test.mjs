@@ -145,6 +145,12 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   // The variable outranks the option, as for the mode itself.
   assert.equal(unknownRecallValue({ LOOM_PROMPT_RECALL: "on", ...option("always") }), "");
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "on", ...option("always") }), "on");
+  // A blank variable is unset: the option stands, else the default.
+  assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "  " }), "first");
+  assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "  ", ...option("on") }), "on");
+  assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "  ", ...option("always") }), "off");
+  assert.equal(unknownRecallValue({ LOOM_PROMPT_RECALL: "  ", ...option("always") }), "always");
+  assert.equal(unknownRecallValue({ LOOM_PROMPT_RECALL: "  " }), "");
   // Only the first characters of the value are printed.
   assert.equal(unknownRecallValue(option("x".repeat(200))), "x".repeat(24));
   // The prompt's context off rules every mode out.

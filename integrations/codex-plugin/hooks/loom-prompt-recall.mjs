@@ -22,7 +22,6 @@ import {
   envNumber,
   planeEnabled,
   postBounded,
-  promptPointersOn,
   promptRecallMode,
   readStdinJson,
   resolveScope,
@@ -39,8 +38,6 @@ import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../l
 // the model: one bounded call per session.
 const MODE = promptRecallMode();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
-// Whether hooks/loom-prompt-pack.mjs answers this session's prompts.
-const POINTERS = planeEnabled("code") && promptPointersOn();
 const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
@@ -68,10 +65,9 @@ async function main() {
   }
   const payload = await readStdinJson();
   const prompt = String(payload.prompt || "");
-  // A prompt that names a definition is the code index's to answer where the
-  // prompt's code pointers run. Where they do not, nothing else answers it,
-  // and the recall takes it like any other prompt.
-  const lookup = MODE === "first" && POINTERS ? codeLookup(prompt, token) : null;
+  // A prompt that names a definition is the code index's to answer, where the code
+  // plane runs: by the pointers when they are on, else by the agent's own lookup.
+  const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
   const asksMemory =
     memoryRequested(prompt) ||
     /\b(?:remember|recall|memory|memories|decisions?|conventions?|lessons?|preferences?|constraints?)\b/i.test(

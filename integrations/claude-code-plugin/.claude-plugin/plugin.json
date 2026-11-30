@@ -65,7 +65,7 @@
     "prompt_recall": {
       "type": "string",
       "title": "Memory recall with a prompt",
-      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. `off`: none (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
+      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
       "default": "first"
     },
     "prompt_context": {

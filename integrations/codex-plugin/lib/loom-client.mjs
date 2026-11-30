@@ -150,11 +150,14 @@ export function promptPointersOn(env = process.env) {
 }
 
 /** The recall's setting as written: LOOM_PROMPT_RECALL, else the
- *  `prompt_recall` option, trimmed and in lower case; "" when neither is set. */
+ *  `prompt_recall` option, trimmed and in lower case; "" when neither is set.
+ *  A blank variable is unset, as for `envSwitch`, and leaves the option in force. */
 function promptRecallValue(env) {
-  return String(env.LOOM_PROMPT_RECALL || env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || "")
-    .trim()
-    .toLowerCase();
+  const word = (v) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase();
+  return word(env.LOOM_PROMPT_RECALL) || word(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
 }
 
 /** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is

@@ -277,8 +277,10 @@ repository, so teammates share one text: commit the one for the setting most of 
 use.
 
 [`prompt_context`](#what-a-prompt-gets) does not change the block. A session that turns
-its prompt context off reads the block the repository holds, hears nothing about it at
-SessionStart, and leaves the setting setup reads as the install's `prompt_pack` has it.
+its prompt context off reads the block the repository holds, hears at SessionStart what
+a session with the context on would (the outdated line only where the block is for the
+other `prompt_pack` setting), and leaves the setting setup reads as the install's
+`prompt_pack` has it.
 
 Either block is the same for the `code` and `both` [modes](#modes) and names a code tool
 only. Memory needs no line: the hooks put the session primer and the first prompt's
@@ -469,12 +471,10 @@ send none
 the existing query helper extracts that block.
 
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
-even if the answer is empty or abstains. Where the prompt's code pointers are on, a
-clear named definition, caller or impact question skips default recall and leaves that
-attempt available: the pointers answer it. With the pointers off nothing else answers
-such a prompt, and it is recalled like any other. Mixed requests for saved memory,
-decisions, conventions or lessons still qualify, as do conceptual tasks. Use `on` when
-recall on each qualifying prompt, including named code questions, is wanted.
+even if the answer is empty or abstains. A clear named definition, caller or impact
+question skips default recall and leaves that attempt available. Mixed requests for
+saved memory, decisions, conventions or lessons still qualify, as do conceptual tasks.
+Use `on` when recall on each qualifying prompt, including named code questions, is wanted.
 
 The plugin's startup instructions name no tool to call first, and its `loom-code`
 skill can load automatically. The agent follows the repository's own instruction file

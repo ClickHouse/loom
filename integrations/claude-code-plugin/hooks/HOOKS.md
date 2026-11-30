@@ -491,11 +491,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   qualifying prompt of a session; `LOOM_PROMPT_RECALL=on` (or the install
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
-  the mode (**What a prompt gets**, above). Where the prompt's code pointers
-  run, `first` leaves a prompt that names a definition and asks memory
-  nothing to them, and that prompt does not use up the one attempt; where
-  they do not run, which is the default, such a prompt is recalled like any
-  other.
+  the mode (**What a prompt gets**, above).
   Injects only unseen blocks, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), capped at
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1200).

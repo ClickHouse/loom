@@ -147,8 +147,14 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 - **The repository's instruction block stays as it is.** Its text follows the install's
   `prompt_pack` option alone
   ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
-  so the session reads the block the repository committed, and the plugin does not ask
-  for another. The default block names `loom_code_search` for a task that does not say
+  so turning the prompt context off changes neither the block nor what the plugin says
+  about it. Where the install's `prompt_pack` is the setting the committed block was
+  written for, the session reads that block and the plugin does not ask for another.
+  Where it is not, such as a pipeline install with `prompt_pack` at its default in a
+  repository that committed the pointers block, the SessionStart line and the status
+  check call the block outdated, as they do with the prompt context on: set
+  `LOOM_PROMPT_PACK=on` for the pipeline, which adds no lookup while the prompt context
+  is off. The default block names `loom_code_search` for a task that does not say
   where its code is; the block of an install with `prompt_pack` on names it for a task
   whose pointers are missing or do not fit. Neither tells the agent to edit the listed
   code.

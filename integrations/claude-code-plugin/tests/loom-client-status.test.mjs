@@ -247,6 +247,9 @@ test("status names a prompt-recall value that names no mode, from the variable o
   // The variable outranks the saved option, both ways.
   assert.equal(await recall({ LOOM_PROMPT_RECALL: "first" }, saved), undefined);
   assert.match((await recall({ LOOM_PROMPT_RECALL: "evry" }, plugin)).detail, /set to "evry"/);
+  // Code mode has no recall, so nothing is off that the setting could turn on.
+  assert.equal(await recall({}, { ...saved, CLAUDE_PLUGIN_OPTION_MODE: "code" }), undefined);
+  assert.equal(await recall({ LOOM_MODE: "code", LOOM_PROMPT_RECALL: "evry" }, {}), undefined);
 });
 
 test("the agent-mode line names the server the exchange went to, not the one checked", async () => {
