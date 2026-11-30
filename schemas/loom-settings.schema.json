@@ -41,6 +41,16 @@
           "type": "boolean",
           "description": "Self-hosted adoption reports, including public aggregate activity for contact domains. Set false to stop adoption reporting."
         },
+        "adoption_telemetry_postgres_hosting": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "cloud",
+            "oss"
+          ],
+          "type": "string",
+          "description": "Postgres hosting label in adoption reports. auto detects known managed endpoints. Set cloud or oss to classify a custom endpoint."
+        },
         "allow_insecure": {
           "default": false,
           "type": "boolean",
@@ -3627,6 +3637,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
+        },
+        "knowledge_source_self_service_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth is separate: it stays on for each provider whose connect_*_client_id is set."
         },
         "knowledge_source_sync_cap_share": {
           "default": 0.25,

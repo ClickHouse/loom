@@ -2515,6 +2515,9 @@ class KnowledgeSettings(BaseModel):
     # credential, spends embedding calls on every changed document and model calls
     # mining it for decisions.
     knowledge_source_sync_enabled: bool = False
+    # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
+    # is separate: it stays on for each provider whose connect_*_client_id is set.
+    knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
@@ -4482,6 +4485,9 @@ class ObservabilitySettings(BaseModel):
     # Self-hosted adoption reports, including public aggregate activity for contact domains.
     # Set false to stop adoption reporting.
     adoption_telemetry_enabled: bool = True
+    # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+    # Set cloud or oss to classify a custom endpoint.
+    adoption_telemetry_postgres_hosting: Literal["auto", "cloud", "oss"] = "auto"
 
     # Master switch for OTel emission. `init_otel()` also refuses under pytest
     # regardless: server/main.py calls it at import, and a test run must never

@@ -49,6 +49,8 @@ A failed delivery is retried while its window is the latest completed one.
 | `schema_version`, `installation_id`, `day`                                                                             | Report format version, installation UUID and UTC usage date                                                                                                                                                                              |
 | `window_start`, `window_end`                                                                                           | UTC start (inclusive) and end (exclusive) of the usage window                                                                                                                                                                            |
 | `loom_version`, `clickhouse_version`                                                                                   | Loom server and connected ClickHouse versions at report time                                                                                                                                                                             |
+| `clickhouse_hosting`, `postgres_hosting`                                                                               | `cloud` or `oss` for the connected ClickHouse and, when Postgres holds live memory, Postgres                                                                                                                                             |
+| `postgres_version`                                                                                                     | Version of the Postgres server that holds live memory, when available                                                                                                                                                                    |
 | `total_namespaces`                                                                                                     | Active registered namespaces at report time, excluding private mirrors                                                                                                                                                                   |
 | `user_domains`                                                                                                         | Contact domains from standard namespaces with distinct contact counts and successful requests. The noon UTC report includes up to 30 domains. The midnight report includes domains with successful requests across the complete UTC day. |
 | `requests`, `successful_requests`, `server_errors`                                                                     | Registered operation attempts, requests with an OK status, and requests with a server error                                                                                                                                              |
@@ -61,13 +63,14 @@ A failed delivery is retried while its window is the latest completed one.
 | `mcp_requests`, `http_requests`                                                                                        | Successful requests by transport                                                                                                                                                                                                         |
 | `llm_calls`, `input_tokens`, `output_tokens`, `embedding_tokens`                                                       | Totals recorded on the included requests                                                                                                                                                                                                 |
 
-Snapshots include the installation UUID, UTC day, observation timestamp, software
-versions, and aggregate activity for up to 2,000 eligible domains, ordered by
-successful requests. Each snapshot counts requests and distinct active users and
-serving processes since UTC midnight. Loom skips a snapshot if its query exceeds
-five million rows or 512 MiB and still sends completed reports. The public directory refreshes every minute
-while visible. Completed daily counts replace the snapshot counts for the same
-installation and domain.
+Both report types include whether the installation requires authentication.
+Snapshots include the installation UUID, UTC day, observation timestamp,
+software versions, and database hosting labels. They count successful requests
+and distinct active users across the installation since UTC midnight. They also
+include activity for up to 2,000 eligible domains, ranked by successful requests.
+Loom skips a snapshot if a query exceeds five million rows or 512 MiB and still
+sends completed reports. The public directory refreshes every minute while
+visible. Completed daily reports replace overlapping snapshot request counts.
 
 The report excludes private mirror events, benchmark traffic, background traffic, and
 unclassified routes. It contains no full email addresses, names, operation strings,
@@ -79,6 +82,13 @@ across installations, so an identity shared by multiple installations can count 
 Serving process counts include web workers and can include more than one process when a
 server restarts during the day. A reporting installation with zero successful requests is idle
 for that window. A missing report leaves its activity unknown.
+
+The ClickHouse label follows the connected server's Cloud mode. Loom labels known
+managed Postgres endpoints as `cloud` and defaults other endpoints to `oss`.
+When the Postgres connection string leaves the host unspecified, Loom reports
+the version without a hosting label.
+Set `LOOM_ADOPTION_TELEMETRY_POSTGRES_HOSTING` to `cloud` or `oss` for a custom
+endpoint. Database hostnames and connection strings stay on the installation.
 
 If a report exceeds 1 MiB, Loom omits optional domain activity details first. It
 then includes as many domain names as fit, starting with the most successful
@@ -99,14 +109,30 @@ activity.
 The [collector deployment guide](../../../deploy/telemetry/README.md) covers the
 warehouse and dashboard setup. The public [adoption page](https://loom.clickhouse.com/adoption)
 shows aggregate self-hosted usage and open-source distribution metrics. The
-self-hosted summary includes today's completed reporting windows. The directory
-shows contact domains with attributed successful requests in the lookback period
-and orders names by those requests. The one-year view uses the 90-day directory.
-Snapshots and completed daily reports provide successful requests, active
-installations, active users, serving processes, the latest reported Loom version,
-and first retained and latest activity dates for each domain.
-Only standard namespaces with a contact domain in the same report contribute to
-those counts.
+self-hosted overview sums all directory rows in the same window. Search and
+pagination only affect the directory rows on screen. The one-year view uses the
+90-day directory.
+
+The directory assigns an installation to its sole reported email domain,
+including personal email providers. When several domains are reported, it uses
+the sole company domain if one is present. The `—` row collects installations
+with authentication off or without an unambiguous domain. The active-domain
+count excludes this row. An installation stays unassigned in a window that includes reports
+from before installation-wide attribution. Those requests still contribute to
+the usage totals. The warehouse retains the installation identifier and date
+of an unassigned snapshot for 410 days to preserve the day's attribution when
+a snapshot is replaced. Attribution uses reported domains as labels.
+
+Each row includes all successful requests and distinct active installations
+assigned to it, including today's published activity. Active user counts use the
+latest measured UTC day for each row. The Loom, ClickHouse, and Postgres
+columns use each row's latest active UTC day. The database columns show each
+active installation's latest hosting and version pair for that day, with
+duplicates removed. Older reports can supply a ClickHouse version alone.
+The **Active domains** growth chart uses the directory's assignments and counts
+each assigned domain once per daily, weekly, or monthly period with
+successful requests. The chart covers the directory window through the last
+completed UTC day.
 `loom_adoption_windows` contains one report per
 `(installation_id, window_start)`. The daily rollup adds request counts and
 uses the peak half-day distinct count for each installation.

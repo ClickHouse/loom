@@ -3071,6 +3071,11 @@ settings:
   # it for decisions. [restart]
   # knowledge_source_sync_enabled: false
 
+  # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account
+  # OAuth is separate: it stays on for each provider whose connect_*_client_id is set.
+  # [live]
+  # knowledge_source_self_service_enabled: true
+
   # Require protected automatic session capture and persist deployment privacy state.
   # Off does not lift protection while the deployment latch remains set. [restart]
   # knowledge_mirrored_sources_enabled: false
@@ -5059,6 +5064,10 @@ settings:
   # Self-hosted adoption reports, including public aggregate activity for contact
   # domains. Set false to stop adoption reporting. [restart]
   # adoption_telemetry_enabled: true
+
+  # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+  # Set cloud or oss to classify a custom endpoint. [restart]
+  # adoption_telemetry_postgres_hosting: "auto"
 
   # Master switch for OTel emission. `init_otel()` also refuses under pytest regardless:
   # server/main.py calls it at import, and a test run must never ship rows into
