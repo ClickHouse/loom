@@ -97,6 +97,31 @@ def test_a_chat_reply_becomes_spans_and_drops_what_the_note_does_not_hold() -> N
     assert got.relations == [lre.Relation(API, "depends_on", DB)]
 
 
+def test_a_span_model_answer_becomes_spans_and_drops_untyped_or_undeclared_relations() -> None:
+    def span(start: int, end: int) -> dict[str, object]:
+        return {"text": TEXT[start:end], "start": start, "end": end}
+
+    found = {
+        "entities": {
+            "service": [span(0, 12)],
+            "datastore": [span(24, 33)],
+            "region": [span(0, 12)],
+        },
+        "relation_extraction": {
+            "depends_on: a service depends on another service or datastore": [
+                {"head": span(0, 12), "tail": span(24, 33)},
+                {"head": span(0, 12), "tail": span(13, 23)},
+            ],
+            "depends_on": [],
+            "owned_by": [{"head": span(24, 33), "tail": span(0, 12)}],
+            "deployed_to": [{"head": span(0, 12), "tail": span(24, 33)}],
+        },
+    }
+    got = lre.parse_span_output(TEXT, found)
+    assert got.entities == [API, DB]
+    assert got.relations == [lre.Relation(API, "depends_on", DB)]
+
+
 def test_an_arm_whose_model_cannot_be_loaded_is_reported_unavailable() -> None:
     args = argparse.Namespace(chat_base_url="http://127.0.0.1:9", chat_model="", chat_timeout_s=1)
     result = lre.run_arm("chat", [GOLD], args)

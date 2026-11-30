@@ -12,12 +12,10 @@ Arms (`--arms`, comma-separated):
           on `memory.set` supplies them: the reference, at no compute.
   rules   regular expressions written with the corpus templates. It checks the
           pipeline end to end; its scores say nothing about unseen notes.
-  spans   a span model for entities and a relation model over their pairs,
-          both zero-shot on the declared types (`--span-model`,
-          `--relation-model`). Needs `pip install gliner glirel loguru
-          sentencepiece protobuf "huggingface_hub<1" "transformers<5"` (the
-          relation model's loader predates the newer hub client) and the
-          model files, from the hub or from a local directory.
+  spans   one span model that extracts entities and relations in one pass,
+          zero-shot on the declared types (`--span-model`). Needs
+          `pip install "gliner2[local]==2.2.0"` and the model files, from the hub or
+          from a local directory.
   chat    a local chat model behind an OpenAI-compatible endpoint
           (`--chat-base-url`, `--chat-model`), asked for the declared types as
           JSON. Its compute is the model server's, so memory is not reported.
@@ -458,62 +456,74 @@ class RulesArm:
         return Extraction(entities, relations)
 
 
-# The relation model's own tokenizer, so token positions agree with it.
-_TOKEN_RE = re.compile(r"\w+(?:[-_]\w+)*|\S")
-_RELATION_LABELS = {"owned by": "owned_by", "depends on": "depends_on"}
+# The relation descriptions the span model reads; it answers under "<type>: <description>".
+_SPAN_RELATIONS = {
+    "owned_by": "a service or datastore is owned by a team or person",
+    "depends_on": "a service depends on another service or datastore",
+}
 
 
 class SpansArm:
-    """A span model for entities, then a relation model over the entity pairs."""
+    """One span model that extracts entities and relations in one pass, zero-shot."""
 
     in_process = True
 
-    def __init__(self, span_model: str, relation_model: str, threshold: float) -> None:
-        self._span_id, self._relation_id, self._threshold = span_model, relation_model, threshold
-        self.version = f"{span_model} + {relation_model}"
-        self._spans: Any = None
-        self._relations: Any = None
+    def __init__(self, span_model: str, threshold: float) -> None:
+        self._id, self._threshold = span_model, threshold
+        self.version = span_model
+        self._model: Any = None
+        self._schema: Any = None
 
     def load(self) -> None:
         try:
-            import gliner
-            import glirel
+            from importlib.metadata import version
 
-            self._spans = gliner.GLiNER.from_pretrained(self._span_id)
-            self._relations = glirel.GLiREL.from_pretrained(self._relation_id)
+            from gliner2 import GLiNER2
+
+            self._model = GLiNER2.from_pretrained(self._id)
+            self._schema = (
+                self._model.create_schema().entities(list(ENTITY_TYPES)).relations(_SPAN_RELATIONS)
+            )
         except Exception as e:  # noqa: BLE001 — a missing package or model is a reported outcome
             raise ExtractorUnavailable(f"{type(e).__name__}: {e}") from e
-        self.version += f" (gliner {gliner.__version__}, glirel {glirel.__version__})"
+        self.version += f" (gliner2 {version('gliner2')})"
 
     def extract(self, text: str) -> Extraction:
-        found = self._spans.predict_entities(text, list(ENTITY_TYPES), threshold=self._threshold)
-        entities = [Entity(int(e["start"]), int(e["end"]), str(e["label"])) for e in found]
-        tokens = list(_TOKEN_RE.finditer(text))
-        by_position: dict[tuple[int, int], Entity] = {}
-        ner: list[list[Any]] = []
-        for e in entities:
-            inside = [i for i, t in enumerate(tokens) if t.start() >= e.start and t.end() <= e.end]
-            if inside:
-                by_position[(inside[0], inside[-1] + 1)] = e
-                ner.append([inside[0], inside[-1], e.type, text[e.start : e.end]])
-        relations: list[Relation] = []
-        if len(ner) >= 2:
-            scored = self._relations.predict_relations(
-                [t.group() for t in tokens],
-                list(_RELATION_LABELS),
-                threshold=self._threshold,
-                ner=ner,
-                top_k=1,
-            )
-            for r in scored:
-                head = by_position.get((r["head_pos"][0], r["head_pos"][1]))
-                tail = by_position.get((r["tail_pos"][0], r["tail_pos"][1]))
-                if head is None or tail is None:
-                    continue
-                relation = Relation(head, _RELATION_LABELS[r["label"]], tail)
-                if signature_allows(relation) and relation not in relations:
-                    relations.append(relation)
-        return Extraction(entities, relations)
+        found = self._model.extract(
+            text, self._schema, threshold=self._threshold, include_spans=True
+        )
+        return parse_span_output(text, found)
+
+
+def parse_span_output(text: str, found: dict[str, Any]) -> Extraction:
+    """The span model's answer as spans of `text`. A relation endpoint keeps the model's
+    own span and takes its type from an entity with the same text; one with none is dropped."""
+    entities = sorted(
+        {
+            Entity(int(e["start"]), int(e["end"]), kind)
+            for kind, hits in (found.get("entities") or {}).items()
+            if kind in ENTITY_TYPES
+            for e in hits
+        },
+        key=lambda e: (e.start, e.type),
+    )
+    type_of = {text[e.start : e.end].lower(): e.type for e in entities}
+    relations: list[Relation] = []
+    for key, pairs in (found.get("relation_extraction") or {}).items():
+        rel_type = key.split(":", 1)[0].strip()
+        if rel_type not in RELATION_SIGNATURE:
+            continue
+        for pair in pairs:
+            head_type = type_of.get(str(pair["head"]["text"]).lower())
+            tail_type = type_of.get(str(pair["tail"]["text"]).lower())
+            if head_type is None or tail_type is None:
+                continue
+            head = Entity(int(pair["head"]["start"]), int(pair["head"]["end"]), head_type)
+            tail = Entity(int(pair["tail"]["start"]), int(pair["tail"]["end"]), tail_type)
+            relation = Relation(head, rel_type, tail)
+            if signature_allows(relation) and relation not in relations:
+                relations.append(relation)
+    return Extraction(entities, relations)
 
 
 _CHAT_PROMPT = """\
@@ -614,7 +624,7 @@ def build_arm(name: str, notes: list[Note], args: argparse.Namespace) -> Any:
     if name == "rules":
         return RulesArm()
     if name == "spans":
-        return SpansArm(args.span_model, args.relation_model, args.threshold)
+        return SpansArm(args.span_model, args.threshold)
     if name == "chat":
         return ChatArm(args.chat_base_url, args.chat_model, args.chat_timeout_s)
     raise SystemExit(f"unknown arm {name!r}; choose from {', '.join(ARMS)}")
@@ -680,8 +690,6 @@ def _child_argv(name: str, result_path: str, args: argparse.Namespace) -> list[s
         str(args.dataset),
         "--span-model",
         args.span_model,
-        "--relation-model",
-        args.relation_model,
         "--threshold",
         str(args.threshold),
         "--chat-base-url",
@@ -768,8 +776,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dataset", type=Path, default=FIXTURE)
     parser.add_argument("--arms", default="writer,rules")
-    parser.add_argument("--span-model", default="urchade/gliner_small-v2.1")
-    parser.add_argument("--relation-model", default="jackboyla/glirel-large-v0")
+    parser.add_argument("--span-model", default="fastino/gliner2-base-v1")
     parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--chat-base-url", default="http://localhost:11434/v1")
     parser.add_argument("--chat-model", default="")
