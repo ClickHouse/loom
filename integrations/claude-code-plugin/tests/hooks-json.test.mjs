@@ -61,10 +61,10 @@ test("before a shell command the host starts a process only for one that runs gh
   // and waits for no process.
   const before = (command) => wired("PreToolUse", "Bash", { command });
   for (const command of [
-    'grep -n "DeconstructibleInstances" tests/migrations/test_writer.py',
-    "sed -n '120,160p' django/db/models/base.py",
+    'grep -n "SerializedInstances" tests/db/test_writer.py',
+    "sed -n '120,160p' app/db/models/base.py",
     "cat src/app.py",
-    "cd /work/testbed && git diff --stat; ls",
+    "cd /work/app && git diff --stat; ls",
     "python -m pytest tests/test_app.py -q",
     "sed -i s/a/b/ src/app.py",
     "echo gh issue list",

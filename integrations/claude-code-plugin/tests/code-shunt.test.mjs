@@ -1113,9 +1113,9 @@ test("local-first is off by default; the option or the env turns it on", () => {
 test("readsOnly: a command certain to have written no file, and nothing it cannot be sure of", () => {
   // The shapes sessions read with: one program or several, piped or in a list.
   for (const command of [
-    'grep -n "DeconstructibleInstances" tests/migrations/test_writer.py',
-    "sed -n '120,160p' django/db/models/base.py",
-    'cd /work/testbed && grep -rn "foo" django | head -20',
+    'grep -n "SerializedInstances" tests/db/test_writer.py',
+    "sed -n '120,160p' app/db/models/base.py",
+    'cd /work/app && grep -rn "foo" app | head -20',
     "cat a.py; echo ---; sed -n 1,5p b.py",
     "ls -la | wc -l",
     'find . -name "*.py" | head',

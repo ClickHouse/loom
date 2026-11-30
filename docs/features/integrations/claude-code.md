@@ -931,7 +931,7 @@ Loom tests for src/app/router.py: .venv/bin/python -m pytest tests/test_router.p
   own runner:
 
   ```text
-  Loom tests for django/db/migrations/serializer.py: no known runner: tests/migrations/test_writer.py
+  Loom tests for app/db/serializer.py: no known runner: tests/db/test_serializer.py
   ```
 
 - **With no test to name.** A source file with no such test in the checkout gets the
