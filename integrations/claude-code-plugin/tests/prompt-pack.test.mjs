@@ -275,6 +275,27 @@ test("a prompt that opens as a card of labelled lines is searched by its request
     "a request label with a one-word value is a field",
   );
   assert.equal(searchQuery(card.replace(/\n/g, "\r\n")), query, "CRLF line ends");
+  // The lead-in's file path is relative or absolute, a file mention or under a variable or a
+  // drive, with any characters in its directory names. A URL with no scheme reads as one.
+  for (const path of [
+    "./manual.yaml",
+    "tasks/manual.yaml",
+    "/work/tasks/manual.yaml",
+    "~/tasks/manual.yaml",
+    "@../manual.yaml",
+    "@tasks/manual.yaml",
+    "$HOME/tasks/manual.yaml",
+    "${WORKSPACE}/manual.yaml",
+    "C:/work/manual.yaml",
+    "app/[id]/manual.yaml",
+    "pages/(group)/manual.yaml",
+    "c++/manual.yaml",
+    "node_modules/@scope/pkg/manual.yaml",
+    "données/manual.yaml",
+    "example.org/v2/openapi.json",
+    "www.example.org/lib.js",
+  ])
+    assert.equal(searchQuery(card.replace("../manual.yaml", () => path)), query, path);
   // A YAML block marker after the label, and quotes around the whole value, are not request text.
   for (const [open, close] of [
     ["|\n    ", ""],
@@ -304,15 +325,23 @@ test("a prompt that opens as a card of labelled lines is searched by its request
   const tagged = "The <task>build</task> element of a pipeline file is dropped when it is read back.";
   assert.equal(searchQuery(`repo: project/project\nissue: ${tagged}`), tagged);
   // Not a card: one labelled line, a labelled line of prose above the request, a first
-  // line that is no lead-in (a question that ends in a colon or in a dotted name that is
-  // no path, a labelled line, with or without a file name), labelled lines below a
-  // question, no request field, and a request too short to search with.
+  // line that is no lead-in (a question that ends in a colon, in a dotted name that is
+  // no path or in a word that opens with `//` or has a colon before its first slash, a
+  // labelled line, with or without a file name), labelled lines below a question, no
+  // request field, and a request too short to search with.
   for (const prose of [
     "Task: why does the merge selector skip small parts?",
     "Context: the merge selector skips small parts.\nTask: find where it decides and say why.",
     "Why does this pipeline step not run when I push:\nname: build\nimage: node:20\ntask: compile the frontend and upload artifacts",
     "Why does this workflow not trigger on Node.js:\nname: build\non: push\ntask: compile the frontend and upload artifacts",
     "Why does this step not run in ci.yml:\nname: build\non: push\ntask: compile the frontend and upload artifacts",
+    "Why does the client fail against https://example.org:\nrepo: a/b\ntask: find where it retries",
+    "Why does the client fail against https://example.org/v1.2:\nrepo: a/b\ntask: find where it retries",
+    "Why does the client fail against https://example.org/v2/openapi.json:\nrepo: a/b\ntask: find where it retries",
+    "Why does the client fail against http://localhost:8080/v2/openapi.json:\nrepo: a/b\ntask: find where it retries",
+    "Why is the setting not read from file:///etc/app/config.yaml:\nrepo: a/b\ntask: find where it retries",
+    "Why does the page not load //cdn.example.org/lib.js:\nrepo: a/b\ntask: find where it retries",
+    "Why does the clone fail for git@example.org:team/app.git:\nrepo: a/b\ntask: find where it retries",
     "Context: the selector skips small parts, see config:\nrepo: a/b\nTask: find where it decides",
     "Context: the selector skips small parts, see config.yaml:\nrepo: a/b\nTask: find where it decides",
     "why does this job fail on the merge selector?\n\nname: build\ntask: compile the merge selector",
@@ -360,6 +389,9 @@ test("a long run of labelled lines, colons, dotted words, slashes, quotes or whi
     "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
     "/a.".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
     "/" + "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a/b.c ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a/".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "https://a.b/c.d ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
     "repo: project/project\nissue: |\n" + " ".repeat(20000),
     'repo: project/project\nissue: "' + '" '.repeat(20000) + "x",
     'repo: project/project\nissue: "' + "\\".repeat(20001),
