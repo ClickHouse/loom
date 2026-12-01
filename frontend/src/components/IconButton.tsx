@@ -27,7 +27,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
   // IconButton would land on the variant prop.
   const variant = type === undefined || (type as string) === "button" ? "ghost" : type;
   return (
-    <Tip content={tooltip ?? label}>
+    <Tip content={tooltip ?? label} describes={!rest["aria-describedby"]}>
       <ClickIconButton
         ref={ref}
         type={variant}

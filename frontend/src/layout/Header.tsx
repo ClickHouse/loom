@@ -237,9 +237,9 @@ function Menu({
     <Dropdown modal={false}>
       {/* One tree with or without a tip, so a change of width keeps the trigger (and its
           focus); MenuTrigger keeps its own open state under the tooltip's. */}
-      <Tip content={tip ?? label} disabled={!tip}>
-        {/* The tip only names a trigger that shows no word: it is not read again. */}
-        <MenuTrigger aria-describedby={undefined}>{trigger}</MenuTrigger>
+      {/* The tip only names a trigger that shows no word: it is not read again. */}
+      <Tip content={tip ?? label} disabled={!tip} describes={false}>
+        <MenuTrigger>{trigger}</MenuTrigger>
       </Tip>
       {/* Radix names the menu after its trigger with aria-labelledby, which outranks
           aria-label; dropping it lets the label name the menu. */}
