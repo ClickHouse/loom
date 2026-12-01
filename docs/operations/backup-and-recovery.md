@@ -249,15 +249,17 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. For a cell, close it to new orgs with `loom cell limit --cell <cell> --closed`, then run
+3. For a cell, run `loom migrate` and `loom router migrate`, close the cell to new orgs with
+   `loom cell limit --cell <cell> --closed` if it is open, then run
    `loom cell restore --cell <cell>` with its configuration and the router operator
    credential, keeping every process stopped. It repairs cell metadata and pending cell
    Postgres schema before reconciliation
    ([cell restore](../architecture/cells.md#restoring-a-cell)).
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
-5. Start the deployment. For a cell, reopen it with `loom cell limit --cell <cell> --open`;
-   when restore reported `resume_attach`, reopen it once attach reaches `serving`.
+5. Start the deployment. For a cell step 3 closed, reopen it with
+   `loom cell limit --cell <cell> --open`; when restore reported `resume_attach`, reopen it
+   once attach reaches `serving`.
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
    and a dataset's rows live in ClickHouse alone.
@@ -334,7 +336,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    and step 3's `image.tag` or `image.digest` if step 3 set one, and without step 2's three
    `--set` overrides, and resume the analytics export. Run each `loom rechunk` the reconcile
    printed with `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again
-   each source it names under "to ingest again". For a cell, reopen it with
+   each source it names under "to ingest again". For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open`; when restore reported `resume_attach`, reopen it
    once attach reaches `serving`.
 

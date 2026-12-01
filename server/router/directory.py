@@ -33,7 +33,7 @@ from uuid import UUID
 from server.core import cell as cell_state
 from server.core import pg
 from server.core.paths import ROUTER_MIGRATIONS_DIR
-from server.router import fingerprints
+from server.router import fingerprints, restore
 from server.router.limits import ATTACH_BATCH
 from server.settings import settings
 
@@ -908,8 +908,6 @@ async def _restore_page(
     after: str | None,
     expected_sha256: str | None,
 ) -> dict[str, Any] | SnapshotMoved:
-    from server.router import restore
-
     if not await conn.fetchval(
         "SELECT indisvalid AND indisready FROM pg_index "
         "WHERE indexrelid=to_regclass('loom_router.placements_by_cell_org')"
