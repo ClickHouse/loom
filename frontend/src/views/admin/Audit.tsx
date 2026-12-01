@@ -136,6 +136,12 @@ export function summarize(event_type: string, subject: Record<string, unknown>):
       const more = unsure ? `, and may have retired ${unsure} more` : "";
       return `Loom retired ${many(done)} automatically${why}${more}`;
     }
+    case "memory.auto_supersede_refused": {
+      // Rows of higher standing than the row that would have replaced them: still live.
+      const kept = Number(subject["count"] ?? 0);
+      const rows = kept === 1 ? "1 memory" : `${kept} memories`;
+      return `Loom kept ${rows} that a lower-standing source would have replaced, and flagged ${kept === 1 ? "it" : "them"} for review`;
+    }
     case "memory.unsupersede":
       return `Restored "${s("memory_key")}" after it was retired`;
     case "knowledge.upsert":

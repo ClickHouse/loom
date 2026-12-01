@@ -593,22 +593,13 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    from server.memory.app.deep_evidence import fetch_raw_evidence, fetch_session_turns
+    from server.memory.app.deep_evidence import fetch_raw_evidence
 
     await fetch_raw_evidence(
         org=ORG,
         namespace=NS,
         memory_keys=["k1", "k2"],
         max_chars_per_memory=800,
-        max_chars_total=4000,
-        ch=ch,
-    )
-    await fetch_session_turns(
-        org=ORG,
-        namespace=NS,
-        session_ids=["s1"],
-        question="q",
-        max_chars_per_session=800,
         max_chars_total=4000,
         ch=ch,
     )
@@ -637,7 +628,24 @@ async def _link_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.backfill_page(after, 5, ["code-a"], ch=ch)
     key = (ORG, "code-a", "p.py", "f", NS, "00000000-0000-0000-0000-000000000001")
     await code_links.sweep_page(key if c["after"] else None, 5, ch=ch)
+    await code_links.pending(
+        ORG,
+        "code-a",
+        days=14,
+        after=(1, "A" * 32) if c["after"] else None,
+        before=10,
+        limit=5,
+        ch=ch,
+    )
     await code_links._heads(ch, [(ORG, NS, AGENT, "-", "-", "k")], ["code-a"])
+
+
+async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import code_links
+
+    await code_links.linkable_of_namespace(ORG, NS, ["k"] if c["scoped"] else None, limit=5, ch=ch)
+    await code_links.code_namespaces([(ORG, "code-a")] if c["scoped"] else None, ch=ch)
+    await code_links.link_states(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
 
 
 def cases() -> list[Case]:
@@ -754,5 +762,11 @@ def cases() -> list[Case]:
             "server.memory.store.code_links",
             _link_pages,
             {"after": (False, True)},
+        ),
+        Case(
+            "code_links.unlinked_reads",
+            "server.memory.store.code_links",
+            _unlinked_reads,
+            {"scoped": (False, True)},
         ),
     ]

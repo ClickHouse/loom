@@ -967,11 +967,10 @@ read-only scope, lists any tenancy row the directory does not place.
   `enforced` with the orgs held. Every Loom write on a cell is marked, so it pays the
   setting lookup alone, measured on the statements with the triggers on and off (no cost
   distinguishable from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
-  results](../benchmarks/results.md)), which predicts the gate holds by a wide margin. The
-  gate itself is an end-to-end `memory.set` and delivery-pass measurement on a cell, which
-  needs attach and is checked with it; until then the triggers, which a later cell gets from
-  prepare's next migrating boot, ship on the statement-level measurement. `loom.tenancy`
-  itself has its own guard, since a tenancy row makes an org held: `tenancy_record`, a
+  results](../benchmarks/results.md)). These statement timings do not establish either
+  gate. Both require the end-to-end `memory.set` and delivery-pass acceptance workload on
+  an attached cell. `loom.tenancy` itself has its own guard, since a tenancy row makes an
+  org held: `tenancy_record`, a
   row-level `AFTER INSERT OR UPDATE OF org` origin trigger with the same marker `WHEN`,
   calls `loom.tenancy_refuse_unmarked()` (migration 012), which refuses, `LT001`, an
   unmarked session's tenancy row, or an update that moves one to another org, in every state
@@ -1802,7 +1801,7 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   cluster listing the same, and the distinct orgs of each table outside `LOG_TABLES`;
   `server/cli/cell_writers.py`: the ClickHouse writer check (the users, user directories,
   objects and replicas outside the operator's allow lists);
-  `server/cli/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
+  `server/core/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/migrations/094_cell_heartbeats.sql`: the cell's tables;
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,

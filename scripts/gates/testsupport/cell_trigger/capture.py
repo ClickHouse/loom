@@ -131,10 +131,10 @@ class Codec:
     def __init__(self, specification):
         self.p = specification
         need(
-            len(self.p["memory_fields"]) == 61
-            and len(set(self.p["memory_fields"])) == 61
+            len(self.p["memory_fields"]) == 62
+            and len(set(self.p["memory_fields"])) == 62
             and set(self.p["memory_types"]) == set(self.p["memory_fields"])
-            and len(self.p["sparse_defaults"]) == 43
+            and len(self.p["sparse_defaults"]) == 44
             and len(self.p["audit_fields"]) == 13,
             "closed protocol",
         )
@@ -146,6 +146,7 @@ class Codec:
         )
         value = dict(original)
         if origin == "pg":
+            need("requires_review" in value, "stored review provenance")
             for key, default in self.p["sparse_defaults"].items():
                 if key not in value:
                     value[key] = list(default) if isinstance(default, list) else default
@@ -255,8 +256,10 @@ class Codec:
             "workload semantic/active",
         )
         need(row["confidence"] == 1.0, "workload confidence")
-        for field, default in self.p["sparse_defaults"].items():
-            equal(row[field], default)
+        equal(
+            {field: row[field] for field in self.p["sparse_defaults"]},
+            self.p["sparse_defaults"],
+        )
         need(
             row["value"] == json.dumps(payload(key)) and row["content_sha256"] == content_hash(key),
             "exact stored payload/hash",
