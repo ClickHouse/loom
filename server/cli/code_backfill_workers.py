@@ -177,8 +177,8 @@ def sized(files: int, *, hosted: bool, local: bool) -> int:
     (`local`). Embedding is then nearly all of the work, and one process's model
     already runs it on every CPU, as one-thread streams. A worker adds one core of
     extraction and divides those streams, and a worker's share idles whenever its batch
-    has less to embed than another's: on eight CPUs one process is faster than two,
-    and two than four. So each worker started has at least eight streams.
+    has less to embed than another's. So each worker started has at least eight
+    streams. The count on more than eight CPUs is not measured.
 
     One when a hosted embedder embeds inline (`hosted`): each worker sends its own
     provider calls and nothing bounds them across processes, so N workers would send

@@ -326,9 +326,10 @@ def _worker_count(
 ) -> int:
     """The run's worker processes: `--workers`, else `code_backfill_workers`, else
     sized from the host, the run's `files` and what embeds its chunks inline
-    (`code_backfill_workers.sized`). An entry that copies its vectors from another
-    namespace (`reused`) embeds only the chunks that namespace lacks, so its local
-    model is not counted as embedding the run.
+    (`code_backfill_workers.sized`). A run that embeds few of its chunks (`reused`:
+    the entry copies their vectors from another namespace, or the namespace is
+    already indexed under the run's label) is not counted as one its local model
+    embeds.
 
     A run that names no count starts workers only when it runs the edge pass anyway
     (`edge_pass`): batches written side by side owe that pass, and a run that declined
@@ -474,12 +475,14 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     done_upto = "" if paths_file else await repo.get_state(org, ns, cursor_key)
     recorded = "" if paths_file else await repo.get_state(org, ns, owed_key)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
+    # A chunk with a live row under the run's label is not embedded again.
+    indexed = not suffix and await repo.get_state(org, ns, "git_head")
     args.workers = _worker_count(
         args,
         len(paths),
         embedder,
         edge_pass=bool(owed_in_one_process),
-        reused=cfg.embed_reuse_from not in ("", ns),  # as the ingest reads it
+        reused=bool(indexed) or cfg.embed_reuse_from not in ("", ns),  # as the ingest reads it
     )
     size = _batch_files(len(paths), args.workers)
     run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)

@@ -88,18 +88,41 @@ def test_a_run_that_does_not_embed_or_embeds_with_a_hosted_model_shares_nothing(
 
 
 @pytest.mark.parametrize(
-    ("cpus", "reuse_from", "workers"),
-    [(8, "", 1), (16, "", 2), (8, "code-main", 4), (8, "code-x", 1)],
-    ids=["eight-cpus", "sixteen-cpus", "vectors-reused", "reuse-from-itself"],
+    ("cpus", "reuse_from", "indexed", "suffix", "workers"),
+    [
+        (8, "", False, "", 1),
+        (16, "", False, "", 2),
+        (8, "code-main", False, "", 4),
+        (8, "code-x", False, "", 1),
+        (8, "", True, "", 4),
+        (8, "", True, "-twin", 1),
+    ],
+    ids=[
+        "eight-cpus",
+        "sixteen-cpus",
+        "vectors-reused",
+        "reuse-from-itself",
+        "already-indexed",
+        "twin-label",
+    ],
 )
 def test_a_sized_run_starts_a_worker_only_for_eight_cpus_a_local_model_embeds_on(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: object, cpus: int, reuse_from: str, workers: int
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+    cpus: int,
+    reuse_from: str,
+    indexed: bool,
+    suffix: str,
+    workers: int,
 ) -> None:
     """One process's model already embeds on every CPU, so a first backfill that names
     no count stays in it on eight CPUs, where a run that embeds nothing starts four
-    workers. An entry that copies its vectors from another namespace embeds only what
-    that namespace lacks, and is sized as a run that embeds nothing."""
-    _harness(monkeypatch, tmp_path, _PATHS)
+    workers. A run that embeds few of its chunks is sized as a run that embeds nothing:
+    an entry that copies its vectors from another namespace, and a later backfill of
+    an indexed namespace under its live label."""
+    store, _ = _harness(monkeypatch, tmp_path, _PATHS)
+    if indexed:
+        store.state["git_head"] = "e" * 40
     counts = _sized_host(monkeypatch, cpus=cpus)
     cfg = repo_config(
         org="acme", namespace="code-x", git_dir=str(tmp_path), embed_reuse_from=reuse_from
@@ -108,5 +131,5 @@ def test_a_sized_run_starts_a_worker_only_for_eight_cpus_a_local_model_embeds_on
     monkeypatch.setattr(settings, "embedding_provider", "")
     local = _Local()
     monkeypatch.setattr(embedder, "get_embedder", lambda: local)
-    assert _backfill(embed=True, workers=None) == 0
+    assert _backfill(embed=True, workers=None, embedding_model_suffix=suffix) == 0
     assert counts == [workers]
