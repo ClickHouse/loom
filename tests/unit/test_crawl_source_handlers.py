@@ -173,3 +173,42 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     (entry,) = out.sources
     assert asked == [False]
     assert entry.crawl_options == (_SOURCE.crawl_options if operator else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "retryable"),
+    [
+        ("unreachable", True),
+        ("rate-limited", True),
+        ("server-error", True),
+        ("timeout", True),
+        ("refused", False),
+        ("invalid", False),
+    ],
+)
+async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
+    raised: str, retryable: bool
+) -> None:
+    from server.clients import _vendor
+    from server.core import request_work
+    from server.core.errors import BackendUnavailableError
+
+    errors: dict[str, Exception] = {
+        "unreachable": _vendor.Unreachable("delegated read unavailable"),
+        "rate-limited": _vendor.RateLimited("delegated read", status=429),
+        "server-error": _vendor.VendorError("delegated read refused", status=503),
+        "timeout": TimeoutError(),
+        "refused": _vendor.CredentialRefused("delegated read refused", status=400),
+        "invalid": _vendor.VendorError("invalid directory response"),
+    }
+    marker = request_work._current.set(None)
+    request_work.begin()
+    try:
+        with pytest.raises(BackendUnavailableError if retryable else ValidationError) as caught:
+            async with crawl_sources.private():
+                raise errors[raised]
+    finally:
+        request_work._current.reset(marker)
+    if not retryable:
+        assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"

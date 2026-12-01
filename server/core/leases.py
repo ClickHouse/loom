@@ -409,11 +409,15 @@ async def holding(
     ch: Any = None,
     settle_writes: bool = False,
 ) -> AsyncIterator[bool]:
-    """Claim a name; an unanswered fenced write keeps its key until safe expiry.
+    """Claim `name` for the block, waiting up to `wait_s`: yields True when this
+    caller has it, False when another holder keeps it. LeaseUnavailable when the
+    store cannot answer, ClaimExpired when a held block runs past `_WORK_SHARE` of
+    the TTL.
 
-    With settlement, every INSERT must end before the claim's server-side TTL.
-    A client cancellation or lost reply cannot release the key early. The next
-    holder therefore cannot scrub raw history before an older send has ended.
+    With `settle_writes`, every INSERT must end before the claim's server-side TTL, and
+    an unanswered fenced write keeps the key until safe expiry: a client cancellation or
+    lost reply cannot release it early, so the next holder cannot scrub raw history
+    before an older send has ended.
     """
     from server.core import rmt_carry
     from server.core.ch import statement_timeout
@@ -422,7 +426,7 @@ async def holding(
     if lease is None:
         yield False
         return
-    end = lease.renewed_at + ttl_s * _WORK_SHARE
+    end = time.monotonic() + work_left(lease, ttl_s)
     if settle_writes:
         with statement_timeout(statement_bound(ttl_s)):
             end = min(end, lease.renewed_at + ttl_s - rmt_carry.send_bound_s())

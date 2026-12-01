@@ -41,6 +41,10 @@ class RateLimited(VendorError):
     pass
 
 
+class Unreachable(VendorError):
+    """No answer came back (a network error): a later try may pass."""
+
+
 class CredentialRefused(VendorError):
     pass
 

@@ -368,7 +368,7 @@ class Authority:
         A document's write checks the cached grant reads, the ones an indexed read checks
         too, so a revoked grant reaches it within the grant cache's lifetime. Re-reading
         the grants for every document would empty the org's caches each time; the
-        completed listing re-reads them once per turn: `fresh` there."""
+        completed listing re-reads them before and after its writes: `fresh` there."""
         await self.validate()
         async with source_ops.sources_lease(self.source.org, self.source.namespace):
             await self.validate(fresh=fresh)

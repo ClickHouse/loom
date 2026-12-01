@@ -15,7 +15,7 @@ from typing import Any
 from server.auth import login, machines, source_registration
 from server.auth.context import current_auth, current_caller
 from server.clients import gdrive
-from server.clients._vendor import VendorError
+from server.clients._vendor import RateLimited, Unreachable, VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.diagnostics import private_work
@@ -58,7 +58,16 @@ async def private() -> AsyncIterator[None]:
             raise BackendUnavailableError(
                 "crawl source standing unavailable", operation="crawl"
             ) from None
-        except (VendorError, source_registration.Refused, ValueError, TimeoutError):
+        except (Unreachable, RateLimited, TimeoutError):
+            # The store did not answer in time: the credential was not refused.
+            raise BackendUnavailableError("crawl provider unavailable", operation="crawl") from None
+        except VendorError as e:
+            if e.status >= 500:
+                raise BackendUnavailableError(
+                    "crawl provider unavailable", operation="crawl"
+                ) from None
+            raise unavailable() from None
+        except (source_registration.Refused, ValueError):
             raise unavailable() from None
 
 
@@ -255,7 +264,7 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
 async def rotate(source: KnowledgeSource, credential: str) -> KnowledgeSourceRotateOutput:
     set_query_tag("knowledge.crawl.rotate")
     async with private():
-        await require_operator(source)
+        # `_approve`'s draft proves the operator with a fresh permit.
         changed, draft = await _approve(_renew(source, credential), credential, expected=source)
         await _commit(changed, draft)
         return KnowledgeSourceRotateOutput(
@@ -268,7 +277,6 @@ async def update(
 ) -> KnowledgeSourceUpdateOutput:
     set_query_tag("knowledge.crawl.update")
     async with private():
-        await require_operator(source)
         added = ops._items_of("gdrive", input.add_items, input.add_links, "add_", held=source)
         removed = ops._as_held(
             source, ops._items_of("gdrive", input.remove_items, input.remove_links, "remove_")

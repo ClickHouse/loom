@@ -24,6 +24,7 @@ from server.clients._http import get_client
 from server.clients._vendor import (
     CredentialRefused,
     TooLarge,
+    Unreachable,
     VendorError,
     raise_for_status,
     read_capped,
@@ -163,7 +164,7 @@ async def _request(
                     raise VendorError("delegated read refused", status=status)
                 raw = await read_capped(response, max_bytes)
     except httpx.RequestError:
-        raise VendorError("delegated read unavailable") from None
+        raise Unreachable("delegated read unavailable") from None
     _remaining(deadline)
     if raw is None:
         raise TooLarge("delegated response exceeds its byte bound")
@@ -344,7 +345,7 @@ async def _get_user(token: DelegatedToken, key: str, *, max_bytes: int) -> Direc
         max_bytes=max_bytes,
     )
     found = _user(value)
-    names = {email.lower() for email in (found.email, *found.aliases)}
+    names = {found.email, *found.aliases}
     if key != found.id and key.lower() not in names:
         raise VendorError("directory identity mismatch")
     return found
