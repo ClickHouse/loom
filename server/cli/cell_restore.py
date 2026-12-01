@@ -27,8 +27,8 @@ NotRestored = local.NotRestored
 
 
 class RefusedAfterClaim(ValueError):
-    """The router's own refusal after its claim answered: definite, but the metadata may be
-    partly restored, so the same command reruns once the cause is fixed."""
+    """A definite refusal after the claim answered, the router's or a repair's: batches may
+    have committed, so the same command reruns once the cause is fixed."""
 
 
 class Budget:

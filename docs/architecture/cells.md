@@ -1561,7 +1561,8 @@ row; it does not take the directory-wide control lock.
 Pages have fixed row and byte bounds and use the directory's `(cell, org)` index. A
 placement added during the scan restarts it; a configuration change refuses the run.
 Close the cell for the restore with `loom cell limit --cell <cell> --closed`, so new
-placements cannot restart the scan, and reopen it with `--open` after reconciliation.
+placements cannot restart the scan, and reopen it with `--open` after reconciliation; a
+cell restore reports as `resume_attach` reopens once attach reaches `serving`.
 There is no maximum number of orgs. Select a longer `--wait` for a larger cell. Every
 completed batch, including a no-op retry, acknowledges new WAL before success. A
 failure or interrupted commit can leave completed batches in place: repeat the same
