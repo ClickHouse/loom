@@ -54,17 +54,15 @@ curl --fail-with-body -X POST "$LOOM_BASE_URL/v1/code.ask" \
 
 To confirm that the model actually drafted an answer, follow the `code.ask` probe in
 [diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures).
-It covers the trace span to look for and the policies, such as `LOOM_READS_LLM_FREE`
-and spend caps, that skip synthesis without a provider failure.
+It covers the trace span to look for, the 409 `READS_LLM_FREE` refusal, and the spend
+caps that skip synthesis while retrieval still answers.
 
 A grounded answer returns `answer`. Its `citations` contain indexed file ranges, so
 an answer based only on pull-request or issue history can have no file citations. Use
 `code.search` to retrieve the underlying history record rather than treating an empty
 `citations` list as an abstention. An unanswerable question can return `abstain` and
-`abstain_reason`. With cache lookup enabled, a matching cached synthesized answer can
-still be returned. Set `synthesize: false` and `no_cache: true` to retrieve evidence
-without fresh synthesis or a cached answer. Retrieval can still use the query-embedding
-cache. The [code operation reference](../reference/operations/code.md#codeask) gives
+`abstain_reason`. Without `no_cache: true`, a matching cached synthesized answer can
+still be returned. The [code operation reference](../reference/operations/code.md#codeask) gives
 the full contract.
 
 To verify a citation, open its file and line range in the repository browser at
@@ -209,6 +207,5 @@ check discovery, calls and evidence use, see
 [diagnose agents that never call the tools](agent-platforms.md#diagnose-agents-that-never-call-the-tools).
 
 For issue-resolution comparisons, follow the
-[paired evaluation](agent-platforms.md#evaluate-loom-on-your-own-tasks): the same
-tasks, cutoffs and budgets for both arms, contaminated pairs reported separately, and
-zero tool use kept in the report. See [benchmark methodology](../benchmarks/methodology.md).
+[paired evaluation](agent-platforms.md#evaluate-loom-on-your-own-tasks) and the
+[benchmark methodology](../benchmarks/methodology.md).

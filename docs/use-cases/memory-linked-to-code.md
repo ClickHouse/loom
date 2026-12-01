@@ -116,8 +116,8 @@ agent saves itself with `loom_memory_set` links when it carries that tag
 (`tags: ["repo:<id>"]`) or is written in the repository's code namespace; any client can do
 either. Over HTTP (or `agent.call` in the Python SDK), a lesson saved in your own namespace
 is read only when the call names that namespace in `lesson_namespaces`. Writes become
-eligible after `LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS` (60 seconds by default). An
-admitted worker processes them on later passes; `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS`
+eligible after `LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS` (60 seconds by default). The
+link worker processes them on a later pass; `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS`
 defaults to 60 seconds. Queue backlogs, pass duration and worker failures can delay
 completion. Once trunk is indexed, read `code.symbol` on the definition and check
 `lessons` to confirm that the link resolved.

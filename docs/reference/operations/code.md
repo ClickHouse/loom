@@ -29,12 +29,12 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `answer` | `str` | The grounded answer text; empty on abstention or an uncached retrieval-only call. |
+| `answer` | `str` | The grounded answer text; empty on abstention, an uncached retrieval-only call or a call over the namespace's spend cap. |
 | `partial` | `bool` | True when retrieval or provider limits prevent a complete response. |
 | `partial_reason` | `str` | Sanitized reason for an incomplete response; empty when complete. |
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |
 | `coverage` | `Literal['', 'full', 'partial', 'none']` | Synthesis self-assessment, not verified correctness; empty on cached answers. |
-| `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; retrieved units on an uncached retrieval-only call. |
+| `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized. |
 | `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now (or retrieval-only when synthesize=false) \| abstained = no grounded answer (`abstain_reason` says why). |
 | `cache_similarity` | `float` | Cosine between this question and the served cached question; 0.0 unless source=cached. |
 | `cache` | `str` | What the answer cache did. hit (a cached answer whose key, identifiers and files all matched) \| miss \| stale (the nearest entry's files, prompt version or age invalidated it) \| guarded (the nearest cached question names different… |

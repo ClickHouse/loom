@@ -61,9 +61,8 @@ Background settings such as the conflict resolver are configured separately; use
 Choose the bundled `local` embedder, OpenAI, Google Gemini, [Bedrock](#amazon-bedrock) or an
 **OpenAI-compatible embedding endpoint**. OpenAI embeddings use
 an embedding model such as `text-embedding-3-large`, not a GPT chat model.
-Claude can handle Loom's LLM jobs with a separately configured embedder. The bundled
-`local` embedder needs no provider key; hosted embedders use their supported API-key,
-workload-token or AWS authentication.
+Claude can handle Loom's LLM jobs with a separately configured embedder. Hosted
+embedders use their supported API-key, workload-token or AWS authentication.
 Anthropic does not provide its own embedding model; Voyage is not a built-in Loom provider.
 [Anthropic's embedding guidance](https://platform.claude.com/docs/en/build-with-claude/embeddings)
 
@@ -222,10 +221,9 @@ used when an inference gateway is required. See [native Bedrock](../architecture
 for IAM resources, regional availability, supported dimensions and request limits, and
 [per-job settings](#keep-every-llm-job-on-your-chosen-provider) for model overrides.
 
-Loom's price table does not list Bedrock model or inference-profile IDs, so their calls
-record a zero cost estimate and do not count toward
-[daily spend caps](../features/observability/cost-and-usage.md#daily-spend-caps). Check
-provider spend in AWS billing.
+Bedrock model and inference-profile IDs are not in Loom's price table
+([unpriced models](../features/observability/cost-and-usage.md#where-the-numbers-come-from)),
+so check their spend in AWS billing.
 
 ### Vertex AI
 
@@ -471,8 +469,8 @@ OPENAI_API_KEY=<the key the gateway issued for Loom>
 For an Anthropic-format gateway, select `LOOM_LLM_PROVIDER=anthropic`, its model ID
 and `ANTHROPIC_API_KEY` instead. Configure embeddings separately using a supported
 provider and its model; a chat endpoint does not imply embedding support. A gateway
-model ID that the price table does not list records a zero cost estimate, so spend caps
-do not limit it. Check
+model ID the price table does not list is
+[unpriced](../features/observability/cost-and-usage.md#where-the-numbers-come-from). Check
 [per-job overrides](#keep-every-llm-job-on-your-chosen-provider) too. Both API roots
 above must use an allowed host when the gateway is required, even for an unused provider.
 

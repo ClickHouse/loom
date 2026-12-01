@@ -109,54 +109,39 @@ code. Instructions guide discretionary tool use; they do not enforce a required 
 
 ## Evaluate Loom on your own tasks
 
-Evaluate the infrastructure decision on the platform's own repositories and tasks.
-The [benchmark coverage map](../benchmarks/coverage.md) separates published results from
-harnesses without published measurements. Follow its links to the committed artifacts,
+Run the evaluation on the platform's own repositories and tasks. The
+[benchmark coverage map](../benchmarks/coverage.md) separates published results from
+harnesses without published measurements, and links each result to its artifacts,
 models, datasets, reproduction commands and limitations. A published retrieval score
 does not establish a task-success or cost gain for a different agent platform.
 
-Use the existing [evaluation guide](../getting-started/evaluate.md) for indexing,
-labelled retrieval cases and deployment smoke tests. Then write a paired protocol
-before collecting results:
+Follow [compare coding agents with and without memory](../getting-started/evaluate.md#compare-coding-agents-with-and-without-memory)
+and [keep the comparison fair](../getting-started/evaluate.md#keep-the-comparison-fair)
+for frozen inputs, fresh sessions, paired arms and uncertainty. For a platform, also:
 
-1. Freeze repository commits, task inputs, models, prompts, test commands and execution
-   budgets. Include triage, design and implementation tasks, unanswerable questions,
-   changed code, permission-denied cases and tasks needing no shared context. Label
-   expected source ranges or caller sets without exposing reference answers to the agent.
-2. Run a baseline using the platform's usual checkout, framework memory and local tools.
-   Run the treatment with the same inputs and access plus the intended Loom integration.
-   Freeze what each arm can know and use fresh sessions as in
-   [comparing coding agents with and without memory](../getting-started/evaluate.md#compare-coding-agents-with-and-without-memory),
-   applying the same cutoff to indexed source and history and to cached answers. If
-   either arm may have seen a reference fix or held-out test, report that pair
-   separately as contaminated and rerun both arms with isolated evidence.
-3. Record each task's actual calls, request IDs, outcomes and evidence delivered to the
-   model. Separate explicit application calls, hooks and model-selected tools. A run with
-   no calls remains a non-use outcome. A failed or misconfigured request is an integration
-   failure; report it separately from a grounded retrieval miss.
-4. Score task success with the same objective tests or a fixed human rubric. Check answer
-   claims and citations against the frozen source, and score retrieval separately from
-   synthesis. Review false answers, stale lessons, denied reads and appropriate abstention.
-5. Measure end-to-end wall time and model tokens for both arms. Include tool-definition
-   overhead, failed requests, retries, Loom's provider work and validation time. Report
-   indexing, storage and operation costs separately from per-task cost. Mark unavailable
-   usage or prices as unknown; an absent cost field is not a zero-cost result.
-6. Report task count, paired outcomes, category results, repeated-run variation and
-   uncertainty. Keep raw failures and non-use cases. Small samples and mixed outcomes
-   support a bounded decision or another experiment, not a general accuracy claim.
+1. Include triage, design and implementation tasks, unanswerable questions,
+   permission-denied cases and tasks that need no shared context.
+2. Apply the same cutoff to indexed source, Git, pull-request and tracker history, and
+   cached answers. If either arm may have seen a reference fix or held-out test, report
+   that pair separately as contaminated and rerun both arms with isolated evidence.
+3. Record each task's calls by path (application call, hook or model-selected tool) and
+   whether the evidence reached the model. Count zero-call tasks as outcomes, and report
+   failed or misconfigured requests as integration failures, apart from retrieval misses.
+4. Count tool-definition overhead, Loom's provider work, and indexing and operating cost.
+   Mark unavailable usage or prices as unknown; an absent cost field is not zero.
 
-Give the decision maker a short scorecard with links to the underlying task records:
+Report a short scorecard with links to the task records:
 
-| Decision                                 | Evidence to retain                                                                                |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Are answers or completed tasks better?   | Baseline and treatment outputs, objective test results, valid citations, misses and uncertainty   |
-| Did agents use the intended integration? | Per-task calls and evidence receipt, including non-use and unusable results                       |
-| Is the benefit worth the cost?           | Total task latency and model cost, construction cost, operating cost and expected workload volume |
-| Can the team operate it?                 | Allowed and denied reads, provider failures, recovery, retention, erasure and upgrade checks      |
+| Question                                 | Evidence to retain                                                                              |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Are answers or completed tasks better?   | Baseline and treatment outputs, objective test results, valid citations, misses and uncertainty |
+| Did agents use the intended integration? | Per-task calls and evidence receipt, including zero-call tasks and unusable results             |
+| Does the gain cover its cost?            | Task latency and model cost, construction cost, operating cost and expected workload volume     |
+| Can the team operate it?                 | Allowed and denied reads, provider failures, recovery, retention, erasure and upgrade checks    |
 
-Set acceptance thresholds before running the protocol. No improvement follows merely
-from installing Loom or completing this procedure. Real model and indexing providers
-can incur charges; the protocol is a proposed evaluation, not a measured result.
+Set acceptance thresholds before running the protocol. Installing Loom or completing
+this procedure does not by itself show an improvement; the protocol is a proposed
+evaluation, not a measured result.
 
 ## Ship Loom with a platform
 
