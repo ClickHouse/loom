@@ -265,13 +265,13 @@ test("at the default a session sends no prompt text to an index that is not its 
     runSession(),
   ]);
   for (const s of [hostAuto, forkAuto]) {
-    // The index still answers the session's reads, edits and test runs, as before;
+    // The index still answers the session's reads, edits and test runs;
     // the prompt, and nothing out of it, goes to it.
     assert.deepEqual(s.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
     assert.deepEqual(withPromptText(s), []);
     assert.equal(s.promptContext, "");
   }
-  // `on` searches whatever index the lookup matched to the checkout, as before.
+  // `on` searches whatever index the lookup matched to the checkout.
   for (const s of [hostOn, forkOn]) {
     assert.deepEqual(s.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
     assert.deepEqual(

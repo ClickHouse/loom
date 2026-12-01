@@ -595,9 +595,11 @@ export function gitToplevel(cwd) {
  *  `root`: $TMPDIR/loom-<kind>-<sha1(root)[0:12]>.json. A root path is keyed
  *  as realPath names it, so every spelling of one checkout shares the file. */
 export function checkoutStatePath(kind, root, tmp = tmpdir()) {
-  const key = isAbsolute(String(root)) ? realPath(root) : String(root);
-  return tmpStatePath(kind, key, { tmp });
+  return tmpStatePath(kind, rootKey(root), { tmp });
 }
+
+/** A checkout's key: its root as realPath names it; any other key as it is. */
+const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(root));
 
 /** The state file of `kind` for what one server answered one token about the
  *  checkout at `root`: the checkout's key (`checkoutStatePath`) with a digest
@@ -606,9 +608,8 @@ export function checkoutStatePath(kind, root, tmp = tmpdir()) {
  *  servers, or as different principals, never read each other's answer.
  *  `asked` is {serverUrl, token}; unset, this process's own. */
 export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
-  const key = isAbsolute(String(root)) ? realPath(root) : String(root);
   const who = `${normalizeUrl(asked.serverUrl ?? resolveServerUrl())}\n${asked.token ?? resolveToken()}`;
-  return tmpStatePath(kind, `${key}\n${createHash("sha256").update(who).digest("hex")}`, { tmp });
+  return tmpStatePath(kind, `${rootKey(root)}\n${createHash("sha256").update(who).digest("hex")}`, { tmp });
 }
 
 /** The repository cache the hooks of one checkout share for one server and

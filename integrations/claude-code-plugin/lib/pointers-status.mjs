@@ -8,6 +8,7 @@
 import { postBounded } from "./loom-client.mjs";
 import { searchBody } from "./prompt-pack.mjs";
 import { indexStanding, lookupIndexedRepo, ownIndexed } from "./repo-scope.mjs";
+import { refusalWords, stageWords } from "./session-start.mjs";
 
 const CONSUMER = "claude-code-status";
 /** The question the test search asks every index. Its risk says whether the
@@ -19,23 +20,18 @@ const SEARCH_TIMEOUT_MS = 10000;
 
 const NOTHING_SENT = "prompts here get no code pointers and none of their text is sent to code search";
 
-/** How the index matched, in words. */
-function matchWords(entry) {
+/** How the index matched, in words. `originAt` is the origin remote's
+ *  `host/path` as the plugin read it, so a host it could not match (an alias
+ *  of the SSH configuration, a remote with no host) is seen. */
+function matchWords(entry, originAt) {
   const via = String(entry.matchedVia || "");
-  if (via === "origin") return "a repository of the same name on another host than this checkout's origin";
+  if (via === "origin") {
+    const read = originAt ? `reads as ${originAt}` : "names no host";
+    return `a repository of the same name on another host than this checkout's origin, which ${read}`;
+  }
   if (via === "configured") return "the configured `code_repo`";
   if (via === "fork_of") return "the repository this checkout's origin is a fork of";
   return `the ${via.startsWith("remote:") ? via.slice(7) : via} remote`;
-}
-
-/** Why the caller may not read an index, in words. */
-function refusalWords(refused) {
-  if (refused.reason === "token_scope") return "this token does not name that namespace";
-  if (refused.reason !== "not_member") return "this token's principal may not read it";
-  if (refused.standing === "pending")
-    return "this token's principal is not a reader of it (a request to join is pending)";
-  const how = refused.joinPolicy === "open" ? "the namespace is open to join" : "a maintainer approves readers";
-  return `this token's principal is not a reader of it (${how})`;
 }
 
 /** One search of `entry`'s index with the request a prompt sends: {risk,
@@ -59,8 +55,7 @@ function searchedIn(entry, standing, search) {
   const read = `a test search answered in ${search.ms} ms and read ${search.risk} risk`;
   if (standing === "error") return ["WARN", `${where}, whose first index stopped on an error; ${read}`];
   if (standing === "building") {
-    const embedded = entry.coverage < 1 ? `${Math.floor(entry.coverage * 100)}% of its chunks embedded` : "";
-    const stage = [entry.stage && `stage ${entry.stage}`, embedded].filter(Boolean).join(", ");
+    const stage = stageWords(entry);
     return ["WARN", `${where}, which is still being indexed${stage ? ` (${stage})` : ""}; ${read}`];
   }
   return ["PASS", `${where}; ${read}; a prompt gets pointers when its own answer reads low`];
@@ -120,7 +115,7 @@ export async function pointersStatus({ setting, contextOn = true, codePlane = tr
     stage: entry.stage || standing,
   };
   if (mode === "auto" && !own) {
-    const other = `this Loom holds ${entry.repo} as ${entry.namespace}, matched through ${matchWords(entry)}`;
+    const other = `this Loom holds ${entry.repo} as ${entry.namespace}, matched through ${matchWords(entry, origin?.at)}`;
     return done(
       "WARN",
       `${other}, and not this checkout's own repository: under \`auto\` ${NOTHING_SENT}; \`prompt_pack\` \`on\` searches that index`,

@@ -303,8 +303,7 @@ in.
   asked with, because what a server lists depends on all three. Two sessions
   in one checkout that talk to different Looms, or as different principals,
   never read each other's answer.
-- **`on` searches whatever index the lookup matched**, as it did before
-  `auto`: the checkout's own, else the `upstream` remote's, another remote's,
+- **`on` searches whatever index the lookup matched**: the checkout's own, else the `upstream` remote's, another remote's,
   a fork's parent's or the one `code_repo` names. It also looks a checkout
   up whenever its entry has lapsed. With `prompt_pack` off the hook returns
   before it reads the payload. The agent has the code tools either way, and

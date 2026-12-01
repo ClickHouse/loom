@@ -903,8 +903,10 @@ and set the variable.
     an index names a GitHub repository `owner/name` and a repository of any other host
     `host/owner/name`. An operator's entry that names another host's repository
     `owner/name`, without the host, reads as GitHub's and is not searched under `auto`:
-    name it with its host, or set `prompt_pack` to `on`. The hook renews a lapsed entry
-    itself before it searches.
+    name it with its host, or set `prompt_pack` to `on`. The host is the one the remote's
+    URL spells, so a remote written with an alias of the SSH configuration
+    (`git@work:owner/name`) is not recognised either; `/loom:loom-status` shows the host
+    it read. The hook renews a lapsed entry itself before it searches.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose
@@ -924,8 +926,8 @@ and set the variable.
   lists depends on the server and on the caller, so the entry's file is named by the
   checkout, the server asked and the token. Two sessions in one checkout that talk to
   different Looms, or as different principals, never read each other's answer.
-- **`on` and `off`.** `on` searches whatever index the lookup matched to the checkout,
-  as it did before `auto`: the checkout's own, else the `upstream` remote's, another
+- **`on` and `off`.** `on` searches whatever index the lookup matched to the checkout:
+  the checkout's own, else the `upstream` remote's, another
   remote's, a fork's parent's or the one `code_repo` names; it also looks up a checkout
   whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends
   nothing for any prompt: the agent still has the code tools, and

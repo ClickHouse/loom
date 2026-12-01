@@ -377,6 +377,12 @@ test("a remote's host and path are one string for every form of its URL", () => 
     assert.equal(remoteAt(url), "github.com/acme/app", url);
   }
   assert.equal(remoteAt("https://gitlab.com/group/sub/app.git"), "gitlab.com/group/sub/app");
+  // The alias hosts the server folds are the host they serve.
+  assert.equal(remoteAt("ssh://git@altssh.gitlab.com:443/group/app.git"), "gitlab.com/group/app");
+  assert.equal(remoteAt("https://www.bitbucket.org/team/app"), "bitbucket.org/team/app");
+  assert.equal(remoteAt("ssh://git@altssh.bitbucket.org:443/team/app.git"), "bitbucket.org/team/app");
+  // An alias of the SSH configuration is the host the URL spells: not the repository's.
+  assert.equal(remoteAt("git@work:acme/app.git"), "work/acme/app");
   // A local path, a file URL and a bare name are at no host.
   for (const url of ["/srv/git/app.git", "../app", "file:///srv/git/app.git", "app", "", undefined]) {
     assert.equal(remoteAt(url), "", String(url));
@@ -429,7 +435,23 @@ test("a host-qualified index matches its own host's remote in every form, and no
   );
 });
 
-test("a GitHub remote matches its owner/name index as before", () => {
+test("where an index of the remote's own host and its namesake without a host are both listed, the own one is picked", () => {
+  // The namesake is on the base branch the pick prefers, and listed first.
+  const namesake = { repo: "team/app", org: "o", namespace: "code-namesake", branch: "master" };
+  const rows = { repos: [namesake, INTERNAL] };
+  const origin = [{ slug: "team/app", via: "origin", name: "team/app", at: "git.example.com/team/app" }];
+  for (const branch of ["feature-x", "master", "main", ""]) {
+    assert.equal(candidateLookupOutcome(rows, origin, branch).hit.namespace, "code-app", branch);
+  }
+  // A checkout of the GitHub repository takes the entry without a host; the other host's is not its own.
+  const github = [{ slug: "team/app", via: "origin", name: "team/app", at: "github.com/team/app" }];
+  assert.equal(candidateLookupOutcome(rows, github, "main").hit.namespace, "code-namesake");
+  // The own repository's branches are still picked among.
+  const branches = { repos: [namesake, INTERNAL, { ...INTERNAL, namespace: "code-app-rel", branch: "rel" }] };
+  assert.equal(candidateLookupOutcome(branches, origin, "rel").hit.namespace, "code-app-rel");
+});
+
+test("a GitHub remote matches its owner/name index", () => {
   const rows = { repos: [CH] };
   for (const url of ["git@github.com:ClickHouse/ClickHouse.git", "https://github.com/clickhouse/clickhouse"]) {
     const origin = [{ slug: "clickhouse/clickhouse", via: "origin", name: "ClickHouse/ClickHouse", at: remoteAt(url) }];
@@ -524,6 +546,11 @@ test("a lookup keeps why an index is not read, and how far a readable one is bui
     standing: "none",
   });
   assert.equal("unreadable" in (await ask([])), false);
+  // A repository configured by its bare name is found by the last segment of the entry's name.
+  const bare = candidateLookupOutcome({ repos: [refused] }, [
+    { slug: "clickhouse", via: "configured", name: "ClickHouse" },
+  ]);
+  assert.equal(bare.unreadable.namespace, "code-clickhouse");
   // A row for another repository says nothing about this checkout.
   assert.equal("unreadable" in (await ask([{ ...refused, repo: "other/repo" }])), false);
 

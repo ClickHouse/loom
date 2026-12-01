@@ -1033,9 +1033,9 @@ test("the code line says why the index is not read, as the server answered it", 
   );
   assert.equal(
     line({ ...row, reason: "token_scope" }),
-    `${held}and this session's token does not name that namespace, so the index is not read.\n\n`,
+    `${held}and this session's token does not name that namespace.\n\n`,
   );
-  assert.equal(line({ ...row, reason: "closed" }), `${held}which this session's principal may not read.\n\n`);
+  assert.equal(line({ ...row, reason: "closed" }), `${held}and this session's principal may not read it.\n\n`);
   // No index of the repository at all, or an answer that names none.
   const none = "# Loom code index: x/y is not in this Loom's code index.\n\n";
   assert.equal(notIndexedLine(remotes, { indexed: false }), none);
@@ -1107,7 +1107,7 @@ test("a session hears the real reason its checkout's index is not read, the same
   );
   await said(
     [refused({ unreadable_reason: "token_scope" })],
-    /^# Loom code index: x\/y is indexed here as code-x, and this session's token does not name that namespace, so the index is not read\. /,
+    /^# Loom code index: x\/y is indexed here as code-x, and this session's token does not name that namespace\. /,
   );
   await said([], /^# Loom code index: x\/y is not in this Loom's code index\. /);
   // An index the session reads that is still filling: the scope line, then the stage.

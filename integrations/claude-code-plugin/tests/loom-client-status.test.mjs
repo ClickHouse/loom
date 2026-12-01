@@ -408,7 +408,7 @@ test("pointers: an index the caller may not read warns with the server's reason,
     [
       { unreadable_reason: "not_member", join_policy: "open", my_status: "none" },
       "not_member",
-      /^x\/y is indexed here as code-x, and this token's principal is not a reader of it \(the namespace is open to join\): prompts here get no code pointers/,
+      /^x\/y is indexed here as code-x, and this session's principal is not a reader of it \(the namespace is open to join\): prompts here get no code pointers/,
     ],
     [
       { unreadable_reason: "not_member", join_policy: "approval", my_status: "pending" },
@@ -418,9 +418,9 @@ test("pointers: an index the caller may not read warns with the server's reason,
     [
       { unreadable_reason: "token_scope" },
       "token_scope",
-      /^x\/y is indexed here as code-x, and this token does not name that namespace: /,
+      /^x\/y is indexed here as code-x, and this session's token does not name that namespace: /,
     ],
-    [{ unreadable_reason: "closed" }, "closed", /and this token's principal may not read it: /],
+    [{ unreadable_reason: "closed" }, "closed", /and this session's principal may not read it: /],
   ];
   for (const [row, reason, want] of cases) {
     const { check, ops } = await pointersFixture(t, { repos: refused(row) });
@@ -484,7 +484,7 @@ test("pointers: under auto an index that is not the checkout's own repository wa
       { remotes: { origin: "git@git.example.com:x/y.git" } },
       {},
       "origin",
-      /matched through a repository of the same name on another host than this checkout's origin, and not/,
+      /matched through a repository of the same name on another host than this checkout's origin, which reads as git\.example\.com\/x\/y, and not/,
     ],
   ];
   for (const [fixture, env, via, want] of cases) {

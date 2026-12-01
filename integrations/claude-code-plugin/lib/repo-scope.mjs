@@ -66,13 +66,22 @@ export function nameSlug(repo) {
   return parts.length >= 2 ? `${parts.at(-2)}/${parts.at(-1)}`.toLowerCase() : "";
 }
 
-// Hosts that serve GitHub's repositories under another name.
-const GITHUB_HOSTS = new Set(["github.com", "www.github.com", "ssh.github.com"]);
+// Hosts that serve one host's repositories under another name, as the server
+// folds them (`_HOST_ALIASES` in server/code/domain/index/remote.py).
+const HOST_ALIASES = {
+  "www.github.com": "github.com",
+  "ssh.github.com": "github.com",
+  "www.gitlab.com": "gitlab.com",
+  "altssh.gitlab.com": "gitlab.com",
+  "www.bitbucket.org": "bitbucket.org",
+  "altssh.bitbucket.org": "bitbucket.org",
+};
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
- *  `https://host/owner/name` give one answer. "" for a local path and for
- *  anything that names no host. */
+ *  `https://host/owner/name` give one answer. The host is the one the URL
+ *  spells: an alias of the SSH configuration is not resolved. "" for a local
+ *  path and for anything that names no host. */
 export function remoteAt(remoteUrl) {
   const url = String(remoteUrl || "").trim();
   const scp = url.includes("://") ? null : url.match(/^[^@/\s]+@([^:/\s]+):([^\s]+)$/);
@@ -92,7 +101,7 @@ export function remoteAt(remoteUrl) {
     .replace(/^\/+|\/+$/g, "")
     .replace(/\.git$/i, "")
     .toLowerCase();
-  return host && at ? `${GITHUB_HOSTS.has(host) ? "github.com" : host}/${at}` : "";
+  return host && at ? `${HOST_ALIASES[host] || host}/${at}` : "";
 }
 
 /** Whether the index entry named `repo` is the repository at `at`
@@ -131,13 +140,17 @@ function onAnotherHost(repo, at) {
  *  array) — the caller must not treat that as "not indexed";
  *  `{ hit }` for the first readable entry whose repo is the slug, as the
  *  server matches it (`nameSlug`), and is not on another host than the
- *  candidate's remote (`at`, when it has one);
+ *  candidate's remote (`at`, when it has one); where an entry names that
+ *  remote's own repository, only such entries are picked among;
  *  `{ indexed: false }` when the listing answered and holds no such entry. */
 export function repoLookupOutcome(repos, slug, branch = "", at = "") {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   const readable = repos.repos.filter((r) => r && r.readable !== false);
   const want = slug.includes("/") ? nameSlug(slug) : slug;
   let mine = readable.filter((r) => nameSlug(r.repo) === want && !onAnotherHost(r.repo, at));
+  // `team/app` and `host/team/app` both listed: the remote's own repository, not its namesake.
+  const own = mine.filter((r) => namesRemote(r.repo, at));
+  if (own.length) mine = own;
   if (!mine.length && !slug.includes("/")) {
     // A bare name (`loom`) matches the one readable repository of that name;
     // two owners with the name match neither — say owner/name then.
@@ -178,10 +191,10 @@ export function candidateLookupOutcome(repos, remotes, branch = "") {
   const up = fork ? String(fork.repo || "").toLowerCase() : "";
   const o = up ? repoLookupOutcome(repos, up, branch) : { indexed: false };
   if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
+  // A bare configured name is the last segment of an entry's name.
+  const named = (r, c) => (c.slug.includes("/") ? nameSlug(r.repo) : plainName(r.repo).split("/").pop()) === c.slug;
   const refused = (remotes || [])
-    .map((c) =>
-      repos.repos.find((r) => r && r.readable === false && nameSlug(r.repo) === c.slug && !onAnotherHost(r.repo, c.at)),
-    )
+    .map((c) => repos.repos.find((r) => r && r.readable === false && named(r, c) && !onAnotherHost(r.repo, c.at)))
     .find(Boolean);
   return refused ? { indexed: false, unreadable: refusedRow(refused) } : { indexed: false };
 }

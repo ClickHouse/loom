@@ -358,7 +358,7 @@ for (const [name, fixture, env, via] of OTHER_REPOSITORIES) {
     // The next prompt reads that answer and asks nothing.
     assert.deepEqual(await auto.ask(env), SILENT);
     assert.equal(auto.seen.length, 2);
-    // `on` searches whatever index the lookup matched, as it did before `auto`.
+    // `on` searches whatever index the lookup matched.
     const on = await listening(t, fixture);
     assert.match(sent(await on.ask({ ...env, LOOM_PROMPT_PACK: "on" })), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(on.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);

@@ -401,8 +401,8 @@ Two lookups can answer a prompt before the model reads it. Each sends the first
   install. The agent then searches the index with its tools when a task calls
   for it. An install that set nothing is at `auto`; one that set the option
   to `true` or `false` keeps that, as `on` and `off`.
-- **`on` searches whatever index Loom matched to the checkout**, as before
-  `auto`: the checkout's own, else the `upstream` remote's, another remote's,
+- **`on` searches whatever index Loom matched to the checkout**: the
+  checkout's own, else the `upstream` remote's, another remote's,
   a fork's parent's or the one `code_repo` names.
 - **The search starts no model call but the query's embedding.** The request
   names `rerank: "none"` and `llm_legs: "none"`, so a deployment whose
