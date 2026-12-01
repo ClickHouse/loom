@@ -8,8 +8,8 @@ import {
   updateKnowledgeSource,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
-import { humanizeError, toastCommitted } from "../lib/errorWords";
-import { ApiError, isPublicationPending } from "../lib/errors";
+import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
 import {
   actorScope,
@@ -109,11 +109,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       }
     } catch (e) {
       if (!current()) return;
-      if (save && isPublicationPending(e)) {
-        toastCommitted(e);
-        onUpdated();
-        onClose();
-      } else if (save && refused(e)) {
+      if (save && refused(e)) {
         // A refusal wrote nothing: the review stands and the error says what to change.
         setError(humanizeError(e));
       } else {

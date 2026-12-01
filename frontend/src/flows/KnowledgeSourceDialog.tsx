@@ -21,8 +21,7 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
-import { humanizeError, toastCommitted } from "../lib/errorWords";
-import { isPublicationPending } from "../lib/errors";
+import { humanizeError } from "../lib/errorWords";
 import { canCallOwnConnections } from "../api/connections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
@@ -197,14 +196,6 @@ function SourceRegistration({
       if (!current()) return;
       if (dryRun && currentFingerprint.current !== fingerprint) {
         setDropped(true);
-        return;
-      }
-      // A write that committed with only lists behind reads as done; any other failure
-      // is reported once, inline.
-      if (!dryRun && isPublicationPending(e)) {
-        toastCommitted(e);
-        onAdded(normalisedName(form.name));
-        onOpenChange(false);
         return;
       }
       // A refused add preserves the draft; it never switches account or content.
@@ -469,7 +460,7 @@ export function RetireSourceDialog({
   const retireDocuments = access === "mirrored" || deleteDocuments;
   const description =
     access === "mirrored"
-      ? "Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes; retirement waits until sync is on."
+      ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
       : access === "namespace"
         ? "Loom stops pulling from the source and clears its stored credential. The documents it wrote stay unless you ask for them to go too."
         : "Loom stops pulling from this source. Its stored access policy is unavailable: imported copies may be retired even if you leave the retirement request unchecked.";

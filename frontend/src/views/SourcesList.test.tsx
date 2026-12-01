@@ -291,7 +291,7 @@ describe("SourcesList", () => {
     const hidden = { ...connectedSource("another-owner", "bob"), sync: { ...LISTED.sources[0]!.sync, status: "" } };
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
-    expect(await screen.findByText("Sync state is private to its owner")).toBeVisible();
+    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
     expect(screen.queryByText("Never synced")).toBeNull();
   });
 

@@ -72,7 +72,7 @@ type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   const badge = syncBadge(s.sync, s.credential_mode);
-  // The server keeps another person's connected source's sync state to its owner.
+  // The server shows a connected source's sync state only to its verified owner.
   const privateSync = s.credential_mode === "connected" && s.owned_by_caller !== true;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -86,7 +86,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
           {privateSync ? (
-            <span className="text-xs text-text-muted">Sync state is private to its owner</span>
+            <span className="text-xs text-text-muted">Sync state is not available to you</span>
           ) : (
             <TipTarget tip={badge.tip}>
               <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
@@ -251,8 +251,8 @@ function ScopedSourcesList({
       });
     // Push notifications serve only a shared-credential source read by the whole namespace.
     const pushes = (s.credential_mode ?? "shared") === "shared" && (s.access ?? "namespace") === "namespace";
-    if (!closed && manageable && pushes && ["gdrive", "notion", "linear"].includes(s.kind)) {
-      items.splice(2, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
+    if (!closed && pushes && ["gdrive", "notion", "linear"].includes(s.kind)) {
+      items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     return disable(items);
   };

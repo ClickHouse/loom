@@ -337,7 +337,7 @@ describe("Library sources", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Check", "Edit items", "Push notifications", "Sync now", "Retire"]);
+    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Retire"]);
   });
 
   it("keeps the list closed, counted on its button, until it is pressed, and closes again", async () => {
