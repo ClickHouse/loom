@@ -1226,7 +1226,8 @@ def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
 
 def test_directory_marks_a_daily_peak_above_a_recent_window_count_as_a_lower_bound() -> None:
     """A window count from the day before yesterday leaves out yesterday, so more daily
-    users yesterday replace it as a lower bound; an equal window count is not marked."""
+    users yesterday replace it as a lower bound; a window count that reaches the daily
+    peak is the count used, and is not marked."""
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
     earlier, yesterday = today - timedelta(days=2), today - timedelta(days=1)
@@ -1240,8 +1241,8 @@ def test_directory_marks_a_daily_peak_above_a_recent_window_count_as_a_lower_bou
         for installation, day, users, window in [
             ("grown", earlier, 3, "5, 5, 5"),
             ("grown", yesterday, 30, "NULL, NULL, NULL"),
-            ("exact", earlier, 3, "30, 30, 30"),
-            ("exact", yesterday, 30, "NULL, NULL, NULL"),
+            ("covered", earlier, 3, "30, 30, 30"),
+            ("covered", yesterday, 30, "NULL, NULL, NULL"),
         ]
     )
     [report] = run(
@@ -1265,4 +1266,4 @@ def test_directory_marks_a_daily_peak_above_a_recent_window_count_as_a_lower_bou
     }
     for range_days in (30, 90, 365):
         assert users[range_days, "grown.example"] == (30, 1)
-        assert users[range_days, "exact.example"] == (30, 0)
+        assert users[range_days, "covered.example"] == (30, 0)
