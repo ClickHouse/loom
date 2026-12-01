@@ -100,10 +100,11 @@ and run-to-run noise limit generalization; see the
 
 A separate [memory-context measurement](../benchmarks/results.md#with-and-without-loom) uses 100 LongMemEval-S questions
 (seed 13), the same `gpt-5` reader and the official judge. Full history uses **103,879**
-reader prompt tokens per question versus **9,443** for the top-200-memory arm, about
-**91% fewer reader prompt tokens**. Memory construction is excluded. Accuracy is
-90% versus 94%, but paired McNemar **p = 0.34** does not establish an accuracy gain.
-This is not a coding-task or total-token result. [Raw summary][memory-raw].
+reader prompt tokens per question. The top-200-memory arm uses **9,443** prompt tokens
+per question, including both reader and judge prompts. That reported count is about
+**91% lower**. Neither count includes memory construction. Accuracy is 90% versus 94%,
+but paired McNemar **p = 0.34** does not establish an accuracy gain. This is not a
+coding-task or total-token result. [Raw summary][memory-raw].
 
 A comparable named-tool head-to-head result is **unmeasured here**. Different vendor
 benchmarks do not form a common scoreboard. A fair evaluation would hold the repository,
