@@ -24,6 +24,7 @@ def _state(module: Any) -> dict[str, Any]:
     command = parse_command(["settings", "set", "memory_ask_recency_weight", "0.25"])
     return module.new_state(
         command,
+        router="https://router.example.com",
         targets=[
             {
                 "cell": "alpha",

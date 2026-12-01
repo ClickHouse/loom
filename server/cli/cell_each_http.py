@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from server.cli import cell_each_state as history
+from server.core.ch_bounded import decode_json
 
 if TYPE_CHECKING:
     import httpx
@@ -68,13 +69,8 @@ def _encoded(value: Any) -> bytes:
 
 def _object(raw: bytes) -> dict[str, Any]:
     try:
-        value = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=history._pairs,
-            parse_constant=history._constant,
-            parse_float=history._float,
-        )
-    except (ValueError, UnicodeError, RecursionError):
+        value = decode_json(raw.decode("utf-8"))
+    except ValueError:
         raise _refuse() from None
     if type(value) is not dict:
         raise _refuse()
@@ -578,8 +574,7 @@ def _adopt(
     if state is None:
         if command is None:
             raise _refuse()
-        state = history.new_state(command, targets=targets, run_id=str(uuid.uuid4()))
-        state["router"] = router
+        state = history.new_state(command, router=router, targets=targets, run_id=str(uuid.uuid4()))
         history.write_state(path, state, exclusive=True)
         return state
     if history.has_uncertainty(state) or state["router"] != router or command is not None:

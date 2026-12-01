@@ -13964,7 +13964,7 @@
         },
         {
          "dest": "each",
-         "help": "Run a supported admin command in every cell",
+         "help": "Run a supported admin command in every cell.",
          "metavar": "each"
         },
         {

@@ -36,10 +36,10 @@ def _state(tmp_path: Path) -> tuple[dict[str, Any], Path]:
     directory.mkdir(mode=0o700)
     state = history.new_state(
         cell_each.parse_command(["settings", "set", "memory_ask_recency_weight", "0.25"]),
+        router="https://router.example.com",
         targets=[_target()],
         run_id="a046002d-c888-4b54-852b-167f1cb8a443",
     )
-    state["router"] = "https://router.example.com"
     path = directory / "state.json"
     history.write_state(path, state, exclusive=True)
     return state, path
@@ -246,6 +246,7 @@ def test_lost_read_can_resume_without_clearing_an_unknown_mutation(tmp_path: Pat
     path = directory / "state.json"
     state = history.new_state(
         cell_each.parse_command(["settings", "list"]),
+        router="https://router.example.com",
         targets=[_target()],
         run_id="a046002d-c888-4b54-852b-167f1cb8a443",
     )
@@ -363,10 +364,10 @@ async def test_recorded_revocation_without_finished_cleanup_remains_unsettled(
     path = directory / "state.json"
     state = history.new_state(
         cell_each.parse_command(["revoke-token", "--subject", "sa:obsolete"]),
+        router="https://router.example.com",
         targets=[_target()],
         run_id="a046002d-c888-4b54-852b-167f1cb8a443",
     )
-    state["router"] = "https://router.example.com"
     history.write_state(path, state, exclusive=True)
     _preflight(monkeypatch)
 

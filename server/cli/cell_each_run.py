@@ -36,7 +36,7 @@ def add_each_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     """Share the exact client flags with normal CLI help and its generated tree."""
     parser = sub.add_parser(
         "each",
-        help="Run a supported admin command in every cell",
+        help="Run a supported admin command in every cell.",
         parents=[_parser(add_help=False)],
     )
     parser.set_defaults(func=_locked)

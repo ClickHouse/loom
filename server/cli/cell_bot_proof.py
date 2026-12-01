@@ -98,7 +98,7 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
 def _registration(
     answer: dict[str, Any], cell: str, deployment_id: str, bot: BotKey, org: str
 ) -> None:
-    if answer.keys() != {
+    if not {
         "version",
         "cell",
         "deployment_id",
@@ -107,7 +107,7 @@ def _registration(
         "thumbprint",
         "active",
         "platform_admin",
-    } or not transport._version(answer["version"]):
+    } <= answer.keys() or not transport._version(answer["version"]):
         raise _refuse()
     expected = (cell, deployment_id, bot.name, org, bot.thumbprint)
     actual = tuple(answer[key] for key in ("cell", "deployment_id", "name", "org", "thumbprint"))

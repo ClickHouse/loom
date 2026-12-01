@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell import normalise_host
+from server.core.ch_bounded import decode_json
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
 MAX_CENSUS_BYTES = 4 * 1024 * 1024  # not a setting: the client refuses larger census documents
@@ -32,21 +33,12 @@ def _text(value: Any, maximum: int) -> str:
     return value
 
 
-def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    answer: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in answer:
-            raise InvalidAdministration("Repeated administration field")
-        answer[key] = value
-    return answer
-
-
 def public_pair(raw: str) -> dict[str, dict[str, str]]:
     """Require two distinct public identities; empty or malformed metadata refuses."""
     _text(raw, 1024)
     try:
-        entries = json.loads(raw, object_pairs_hook=_unique)
-    except (ValueError, RecursionError) as error:
+        entries = decode_json(raw)
+    except ValueError as error:
         raise InvalidAdministration("Invalid administration metadata") from error
     if type(entries) is not list or len(entries) != 2:
         raise InvalidAdministration("Two administration identities are required")
@@ -88,8 +80,8 @@ def selected_record(raw: Any) -> dict[str, Any]:
     if type(raw) is not str or len(raw.encode("utf-8")) > 1024:
         raise InvalidAdministration("Administration projection is oversized")
     try:
-        row = json.loads(raw, object_pairs_hook=_unique)
-    except (ValueError, RecursionError) as error:
+        row = decode_json(raw)
+    except ValueError as error:
         raise InvalidAdministration("Invalid administration projection") from error
     if type(row) is not dict or row.keys() != {
         "cell",

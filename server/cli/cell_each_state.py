@@ -5,7 +5,6 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
 import stat
@@ -15,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
+
+from server.core.ch_bounded import decode_json
 
 if TYPE_CHECKING:
     from server.cli.cell_each import Command
@@ -80,26 +81,6 @@ def _json(value: Any) -> bytes:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     except (TypeError, ValueError, UnicodeError, RecursionError):
         raise _bad() from None
-
-
-def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _bad()
-        result[key] = value
-    return result
-
-
-def _constant(_value: str) -> Any:
-    raise _bad()
-
-
-def _float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise _bad()
-    return number
 
 
 def _text(value: Any, maximum: int, *, empty: bool = False) -> bool:
@@ -265,7 +246,7 @@ def _validate(state: Any) -> None:
         raise _bad()
     if type(state["version"]) is not int or state["version"] != 1 or not _uuid(state["run_id"]):
         raise _bad()
-    if state["router"] is not None and not _text(state["router"], 512):
+    if not _text(state["router"], 512):
         raise _bad()
     _command(state["command"])
     targets, outcomes = state["targets"], state["outcomes"]
@@ -291,7 +272,9 @@ def _validate(state: Any) -> None:
         raise _bad()
 
 
-def new_state(command: Command, *, targets: list[dict[str, Any]], run_id: str) -> dict[str, Any]:
+def new_state(
+    command: Command, *, router: str, targets: list[dict[str, Any]], run_id: str
+) -> dict[str, Any]:
     """Freeze accepted public targets and intent without credential references."""
     if type(targets) is not list or not 1 <= len(targets) <= MAX_TARGETS:
         raise _bad()
@@ -300,7 +283,7 @@ def new_state(command: Command, *, targets: list[dict[str, Any]], run_id: str) -
     state = {
         "version": 1,
         "run_id": run_id,
-        "router": None,
+        "router": router,
         "command": {
             "action": command.action,
             "arguments": command.arguments,
@@ -425,12 +408,7 @@ def run_lock(path: Path) -> Iterator[None]:
 def _read_at(parent: int, name: str) -> tuple[dict[str, Any], os.stat_result]:
     raw, info = _read_bytes_at(parent, name, MAX_STATE_BYTES)
     try:
-        state = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=_pairs,
-            parse_constant=_constant,
-            parse_float=_float,
-        )
+        state = decode_json(raw.decode("utf-8"))
         _validate(state)
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise _bad() from None

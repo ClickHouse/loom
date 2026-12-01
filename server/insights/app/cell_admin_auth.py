@@ -159,7 +159,7 @@ def _router_origin() -> str:
 
 
 def _pair(value: Any) -> tuple[str, str]:
-    if not isinstance(value, dict) or set(value) != {"name", "thumbprint"}:
+    if not isinstance(value, dict) or not {"name", "thumbprint"} <= value.keys():
         raise BoundedReadError("Invalid automation metadata")
     name, thumbprint = value["name"], value["thumbprint"]
     if (
@@ -178,7 +178,7 @@ def _binding(payload: bytes, context: CellTargetContext) -> AutomationBinding:
     value = decode_json(payload.decode("utf-8"))
     if (
         not isinstance(value, dict)
-        or set(value) != {"version", "cell", "deployment_id", "automation", "recovery"}
+        or not {"version", "cell", "deployment_id", "automation", "recovery"} <= value.keys()
         or type(value["version"]) is not int
         or value["version"] != 1
     ):
