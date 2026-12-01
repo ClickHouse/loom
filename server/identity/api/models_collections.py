@@ -130,10 +130,16 @@ class CollectionBudgetSetInput(BaseModel):
 
 class CollectionBudgetSetOutput(BaseModel):
     namespace: str
-    changed: bool
-    daily_cost_cap_usd: float
-    daily_user_cost_cap_usd: float
-    budget_alert_inbox: str
+    changed: bool = Field(
+        description="Whether the stored policy differed and a new row was written."
+    )
+    daily_cost_cap_usd: float = Field(
+        description="The stored collection cap; 0 inherits the default."
+    )
+    daily_user_cost_cap_usd: float = Field(
+        description="The stored named-user cap; 0 inherits the default."
+    )
+    budget_alert_inbox: str = Field(description="The stored warning inbox; '' sends no warnings.")
 
 
 class CollectionListInput(BaseModel):

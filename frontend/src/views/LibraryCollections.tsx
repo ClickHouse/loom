@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { deleteCollection, listCollections, type CollectionEntry } from "../api";
@@ -10,7 +10,6 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { type ClaimCreateVersion, CreateCollectionDialog } from "../flows/CreateCollectionDialog";
 import { MoveCollectionDialog } from "../flows/MoveCollectionDialog";
-import { CollectionBudgetDialog } from "../flows/CollectionBudgetDialog";
 import { CollectionBack, CollectionChips, CollectionPath, cycleStart } from "./LibraryHierarchy";
 import {
   COLLECTIONS_LISTED,
@@ -31,6 +30,10 @@ import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
 import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole } from "../lib/namespaceRole";
+
+const CollectionBudgetDialog = lazy(() =>
+  import("../flows/CollectionBudgetDialog").then((m) => ({ default: m.CollectionBudgetDialog })),
+);
 
 /** The select's value for the namespace picked in the header: an item cannot carry "". */
 const NAMESPACE_SHELF = "__namespace__";
@@ -350,10 +353,9 @@ export function LibraryCollections({
   if (collection) {
     items.push({
       label: "Budget…",
+      icon: "pie-chart",
       reason: collection.role === "admin" ? null : needsRole("admin", collection.namespace),
-      onSelect: () => {
-        if (collection.role === "admin") setBudgeting(collection);
-      },
+      onSelect: () => setBudgeting(collection),
     });
     if (collection.role === "admin") {
       items.push({ label: "Move…", icon: "arrow-right", onSelect: () => setMoving(collection) });
@@ -478,12 +480,14 @@ export function LibraryCollections({
         </p>
       )}
       {budgeting && (
-        <CollectionBudgetDialog
-          key={`${org}/${budgeting.namespace}`}
-          org={org}
-          collection={budgeting}
-          onClose={() => setBudgeting(null)}
-        />
+        <Suspense fallback={null}>
+          <CollectionBudgetDialog
+            key={`${org}/${budgeting.namespace}`}
+            org={org}
+            collection={budgeting}
+            onClose={() => setBudgeting(null)}
+          />
+        </Suspense>
       )}
       {moving && (
         <MoveCollectionDialog

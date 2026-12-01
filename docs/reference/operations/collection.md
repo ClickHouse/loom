@@ -25,10 +25,10 @@ Change only a collection's spend caps and warning destination.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `changed` | `bool` |  |
-| `daily_cost_cap_usd` | `float` |  |
-| `daily_user_cost_cap_usd` | `float` |  |
-| `budget_alert_inbox` | `str` |  |
+| `changed` | `bool` | Whether the stored policy differed and a new row was written. |
+| `daily_cost_cap_usd` | `float` | The stored collection cap; 0 inherits the default. |
+| `daily_user_cost_cap_usd` | `float` | The stored named-user cap; 0 inherits the default. |
+| `budget_alert_inbox` | `str` | The stored warning inbox; '' sends no warnings. |
 
 ## `collection.create`
 

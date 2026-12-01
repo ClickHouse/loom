@@ -2073,9 +2073,13 @@ export interface CollectionBudgetSetInput {
 
 export interface CollectionBudgetSetOutput {
   namespace: string;
+  /** Whether the stored policy differed and a new row was written. */
   changed: boolean;
+  /** The stored collection cap; 0 inherits the default. */
   daily_cost_cap_usd: number;
+  /** The stored named-user cap; 0 inherits the default. */
   daily_user_cost_cap_usd: number;
+  /** The stored warning inbox; '' sends no warnings. */
   budget_alert_inbox: string;
 }
 
