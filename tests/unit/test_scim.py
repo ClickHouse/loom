@@ -3200,3 +3200,17 @@ async def test_requests_at_once_keep_the_invariants() -> None:
         except AssertionError as e:
             raise AssertionError(f"{groups}: {e}") from e
     assert refused_late > 10  # a deactivation landed between a sign-in's two checks
+
+
+async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[int] = []
+
+    class _Reads:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+            sent.append(len(params["ids"]))
+            return None
+
+    monkeypatch.setattr(scim, "get_client", lambda: _Reads())
+    emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
+    assert await scim.any_deactivated(emails) is False
+    assert sent == [scim._IDS_PER_READ, scim._IDS_PER_READ, 1]

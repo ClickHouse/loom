@@ -183,27 +183,34 @@ async def page(
 
 
 async def deactivated(email: str) -> bool:
-    """Whether SCIM has deactivated `email`, deleted users included, also once
-    SCIM is turned off: a deactivated email with no account has no revocation,
-    only this row, to keep it out. Raises `SignInUnavailable` when it cannot
-    read: a sign-in must not pass unchecked."""
+    """`any_deactivated([email])`."""
     return await any_deactivated([email])
 
 
+# not a setting: a statement's ids stay well inside the HTTP request bounds.
+_IDS_PER_READ = 1000
+
+
 async def any_deactivated(emails: list[str]) -> bool:
-    """Whether SCIM has deactivated any of `emails`, in one read; raises as `deactivated`."""
-    if not emails:
-        return False
-    try:
-        with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
-            row = await get_client().query_one(
-                f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} "
-                "AND active = 0 LIMIT 1",
-                params={"ids": sorted({user_id(email) for email in emails})},
-            )
-    except Exception as e:  # a read that failed or ran out of time: retryable
-        raise login.SignInUnavailable from e
-    return row is not None
+    """Whether SCIM has deactivated any of `emails`, deleted users included, also once
+    SCIM is turned off: a deactivated email with no account has no revocation, only
+    this row, to keep it out. Reads at most `_IDS_PER_READ` ids per statement and stops
+    at the first hit. Raises `SignInUnavailable` when it cannot read: a sign-in must not
+    pass unchecked."""
+    ids = sorted({user_id(email) for email in emails})
+    for start in range(0, len(ids), _IDS_PER_READ):
+        try:
+            with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
+                row = await get_client().query_one(
+                    f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} "
+                    "AND active = 0 LIMIT 1",
+                    params={"ids": ids[start : start + _IDS_PER_READ]},
+                )
+        except Exception as e:  # a read that failed or ran out of time: retryable
+            raise login.SignInUnavailable from e
+        if row is not None:
+            return True
+    return False
 
 
 async def create(
