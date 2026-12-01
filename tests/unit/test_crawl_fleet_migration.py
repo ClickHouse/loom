@@ -10,9 +10,17 @@ from server.core.errors import OverloadedError
 from server.knowledge.app import crawl_sources
 from server.knowledge.domain.sources import KnowledgeSource
 
+_CRAWL = crawl_sources._CRAWL_MIGRATION
+
+
+def test_the_gate_names_the_crawl_migration() -> None:
+    from server.core.paths import MIGRATIONS_DIR
+
+    assert (MIGRATIONS_DIR / f"{_CRAWL}_workspace_crawl.sql").is_file()
+
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("supported", [112, 113, 114])
+@pytest.mark.parametrize("supported", [_CRAWL - 2, _CRAWL - 1, _CRAWL])
 async def test_registration_requires_the_crawl_migration_on_every_process(
     monkeypatch: pytest.MonkeyPatch, supported: int
 ) -> None:
@@ -36,7 +44,7 @@ async def test_registration_requires_the_crawl_migration_on_every_process(
     monkeypatch.setattr(crawl_sources.machines, "fleet_at", fleet_at)
     source = KnowledgeSource("org", "namespace", "name", "gdrive", "source")
 
-    if supported < 114:
+    if supported < _CRAWL:
         with pytest.raises(OverloadedError, match="not every process enforces crawl authority"):
             await crawl_sources._draft(source, None)
         assert validation.await_count == 1
@@ -44,7 +52,7 @@ async def test_registration_requires_the_crawl_migration_on_every_process(
         draft = await crawl_sources._draft(source, None)
         assert draft.source is source and draft.permit is permit
         assert validation.await_count == 2
-    assert required_versions == [114]
+    assert required_versions == [_CRAWL]
 
 
 @pytest.mark.asyncio
@@ -57,4 +65,4 @@ async def test_composed_fixture_advertises_the_crawl_migration(
     world = _World.__new__(_World)
     monkeypatch.setattr(instances, "read_live", world.read_live)
 
-    assert await crawl_sources.machines.fleet_at(world, 114)
+    assert await crawl_sources.machines.fleet_at(world, _CRAWL)
