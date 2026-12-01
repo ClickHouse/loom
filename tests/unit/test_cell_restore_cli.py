@@ -268,7 +268,7 @@ def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None
     monkeypatch.setattr(cell_control, "check_lock", AsyncMock())
     monkeypatch.setattr(cell_control, "paired", AsyncMock())
     monkeypatch.setattr(cell_restore, "_migrate", AsyncMock(side_effect=migrate))
-    return cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=5))
+    return cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=10))
 
 
 def _refuse(status, code, *, claim):

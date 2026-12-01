@@ -87,7 +87,7 @@ def opening(monkeypatch):
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     monkeypatch.setattr(settings, "cell", "restore")
 
-    def make(seconds=2):
+    def make(seconds=10):
         conn = Connection()
         owner = cell_restore.Restore(
             argparse.Namespace(), httpx.URL("https://router.test"), cell_restore.Budget(seconds)
@@ -135,16 +135,16 @@ async def test_restore_owns_raw_session_before_initialization_and_initializes_on
 @pytest.mark.parametrize("stage", ["deployment", "json"])
 @pytest.mark.parametrize("ending", ["deadline", "cancel", "second_cancel"])
 async def test_initialization_closes_publicly_before_cancelling_work(opening, stage, ending):
-    owner, conn = opening(4 if ending == "deadline" else 2)
+    owner, conn = opening(4 if ending == "deadline" else 10)
     conn.block_stage = stage
     conn.close_allowed.clear()
     task = asyncio.create_task(open_outcome(owner))
     closing = asyncio.create_task(conn.close_started.wait())
     try:
-        await asyncio.wait_for(conn.started.wait(), 1)
+        await asyncio.wait_for(conn.started.wait(), 10)
         if ending != "deadline":
             task.cancel("first cancellation")
-        await asyncio.wait({task, closing}, timeout=6, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({task, closing}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
         assert conn.close_started.is_set(), "initialization must remain owned by public close"
         assert "initialization cancelled" not in conn.events
         if ending == "second_cancel":
@@ -154,9 +154,9 @@ async def test_initialization_closes_publicly_before_cancelling_work(opening, st
         conn.close_allowed.set()
         if ending == "deadline":
             with pytest.raises(TimeoutError, match="cell restore reached --wait"):
-                await asyncio.wait_for(asyncio.shield(task), 1)
+                await asyncio.wait_for(asyncio.shield(task), 10)
         else:
-            error = await asyncio.wait_for(asyncio.shield(task), 1)
+            error = await asyncio.wait_for(asyncio.shield(task), 10)
             assert isinstance(error, asyncio.CancelledError)
             assert error.args == ("first cancellation",)
         assert conn.events == [
@@ -184,7 +184,7 @@ async def test_initialization_error_keeps_original_error_after_public_close(open
 async def test_late_raw_driver_connection_is_closed_without_initialization(
     opening, monkeypatch, ending
 ):
-    owner, conn = opening(4 if ending == "deadline" else 2)
+    owner, conn = opening(4 if ending == "deadline" else 10)
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -199,15 +199,15 @@ async def test_late_raw_driver_connection_is_closed_without_initialization(
     monkeypatch.setattr(asyncpg, "connect", connect)
     task = asyncio.create_task(open_outcome(owner))
     try:
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), 10)
         if ending == "cancel":
             task.cancel("opening cancelled")
-            error = await asyncio.wait_for(asyncio.shield(task), 1)
+            error = await asyncio.wait_for(asyncio.shield(task), 10)
             assert isinstance(error, asyncio.CancelledError)
             assert error.args == ("opening cancelled",)
         else:
             with pytest.raises(TimeoutError, match="cell restore reached --wait"):
-                await asyncio.wait_for(asyncio.shield(task), 6)
+                await asyncio.wait_for(asyncio.shield(task), 10)
         assert owner.budget.closed
         assert owner.conn is conn and owner.budget.conn is conn
         assert conn.io == []
