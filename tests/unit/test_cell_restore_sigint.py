@@ -233,11 +233,9 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), 5)
         assert process.returncode == 0, stderr.decode()
-        assert stdout.splitlines() == [
-            b"ABORT" if phase == "close" else b"PUBLIC_CLOSE_DONE",
-            b"DISCONNECTED",
-            b"IDENTICAL_FATAL_AT_BOUNDARY",
-        ]
+        # A fatal close is aborted by pg.close_owned and again by the owner.
+        closed = [b"ABORT", b"ABORT"] if phase == "close" else [b"PUBLIC_CLOSE_DONE"]
+        assert stdout.splitlines() == [*closed, b"DISCONNECTED", b"IDENTICAL_FATAL_AT_BOUNDARY"]
         assert b"never retrieved" not in stderr
     finally:
         if process.returncode is None:

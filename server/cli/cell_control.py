@@ -169,10 +169,11 @@ class Owner:
             raise Refused(refused)
         await apg.take_lock(self.conn, what)
 
-    async def close(self) -> None:
+    async def close(self, end: float | None = None) -> None:
+        """Close the session by `end`, else by the phase's end or the exit allowance."""
         if not self.closed:
             self.closed = True
-            self.close_end = self.phase_end or (time.monotonic() + self.exit_s)
+            self.close_end = end or self.phase_end or (time.monotonic() + self.exit_s)
         if self.conn is None:
             return
         if self._close_task is None:

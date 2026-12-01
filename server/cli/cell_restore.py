@@ -42,7 +42,7 @@ class Budget:
         self.reserve = min(1.0, seconds / 4)
         self.conn: Any = None
         self.closed = False
-        self._close_task: asyncio.Task[Any] | None = None
+        self._owner = cell_control.Owner()  # closes the session by the same deadline
 
     def left(self, *, cleanup: bool = False) -> float:
         return max(0.0, self.end - time.monotonic() - (0 if cleanup else self.reserve))
@@ -76,30 +76,8 @@ class Budget:
 
     async def close(self) -> None:
         self.closed = True
-        if self.conn is None:
-            return
-        if self._close_task is None:
-            self._close_task = asyncio.create_task(
-                cell_control._captured(lambda: pg.close_owned(self.conn, end=self.end))
-            )
-            self._close_task.add_done_callback(pg._retrieve_task)
-        interrupted = None
-        while True:
-            try:
-                done, _ = await asyncio.wait({self._close_task}, timeout=self.left(cleanup=True))
-                break
-            except asyncio.CancelledError as error:
-                # Another signal cannot cancel the independent public close early.
-                interrupted = interrupted or error
-        if not done:
-            pg._terminate(self.conn)
-            self._close_task.cancel()
-            raise TimeoutError("cell restore cleanup reached --wait; outcome unknown")
-        result = self._close_task.result()
-        if isinstance(result, cell_control._Fatal):
-            raise cell_control._ForwardFatal(result)
-        if interrupted is not None:
-            raise interrupted
+        self._owner.conn = self.conn
+        await self._owner.close(end=self.end)
 
 
 async def _admitted[T](work: Awaitable[T], cleanup: bool) -> T:
