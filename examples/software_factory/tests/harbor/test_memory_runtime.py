@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 from examples.software_factory.factory.model import Task, digest
 from examples.software_factory.harbor.arms import PRIMARY
@@ -232,60 +232,36 @@ class RuntimeBindings(unittest.TestCase):
                     ):
                         task_inputs(self.protocol, "task", "treesitter", slot=self.slots[1])
 
-    def test_source_export_reads_magic_looking_roots_as_paths_in_real_git(self):
+    def test_source_export_reads_normalized_roots_as_literal_paths_in_real_git(self):
         from examples.software_factory.evals.flask.historical import git
         from examples.software_factory.harbor.source_tree import source_files
 
         repo = self.root / "mirror"
-        for name in ("src/x/a.py", "src/*/b.py"):
+        names = ("src/x/a.py", "src/*/b.py", "tests/t.py", "docs/d.md", "other/o.py")
+        for name in (*names, ".hidden/h.py"):
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / name).write_text(name + "\n")
+            (repo / name).write_text(name)
         git(repo, "init", "--quiet")
         git(repo, "add", "-A")
         git(repo, "-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "Base")
         commit = git(repo, "rev-parse", "HEAD").decode().strip()
-        self.assertEqual(source_files(repo, commit, ["src/*"]), {"src/*/b.py": "src/*/b.py\n"})
+        for roots, expected in [
+            (["src/", "tests/./", "docs//"], names[:4]),
+            ([".", "src"], names),
+            (["src/*"], ("src/*/b.py",)),
+        ]:
+            with self.subTest(roots=roots):
+                exported = source_files(repo, commit, roots)
+                self.assertEqual(exported, {name: name for name in expected})
         # Without literal pathspecs, ':/src/x' would match src/x from the top.
         with self.assertRaisesRegex(PermissionError, "Indexed text tree is empty"):
             source_files(repo, commit, [":/src/x"])
-
-    def test_source_export_uses_normalized_literal_roots(self):
-        from examples.software_factory.harbor.source_tree import source_files
-
-        commit = "a" * 40
-        oid = "b" * 40
-        for roots, expected_paths in [
-            (["src/", "tests/./", "docs//"], ("src", "tests", "docs")),
-            ([".", "src"], ()),
-            (["src/*", ":(glob)src/**"], ("src/*", ":(glob)src/**")),
-        ]:
-            with self.subTest(roots=roots):
-                output = f"100644 blob {oid}\tsrc/public.py\0".encode()
-                with patch(
-                    "examples.software_factory.harbor.source_tree.git",
-                    side_effect=[(commit + "\n").encode(), output, b"7", b"content"],
-                ) as git:
-                    self.assertEqual(
-                        source_files("public.git", commit, roots), {"src/public.py": "content"}
-                    )
-                    self.assertEqual(
-                        git.call_args_list[1],
-                        call(
-                            "public.git",
-                            "--literal-pathspecs",
-                            "ls-tree",
-                            "-rz",
-                            commit,
-                            "--",
-                            *expected_paths,
-                        ),
-                    )
         for roots in (["src/../private"], [".private"], ["src\0"], []):
             with self.subTest(refused_roots=roots):
-                with patch("examples.software_factory.harbor.source_tree.git") as git:
+                with patch("examples.software_factory.harbor.source_tree.git") as run:
                     with self.assertRaises(PermissionError):
-                        source_files("public.git", commit, roots)
-                    git.assert_not_called()
+                        source_files(repo, commit, roots)
+                    run.assert_not_called()
 
     def test_snapshot_groups_org_and_selects_only_requested_code_scopes(self):
         from examples.software_factory.harbor.index import (

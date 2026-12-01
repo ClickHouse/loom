@@ -109,7 +109,7 @@ def freeze_plan(prepared, setup, output, **kwargs):
 def _verify_task_source(task, binding, roots):
     proof = binding.get("source_scope")
     if not isinstance(proof, dict):
-        raise PermissionError("Task source requires a complete certified scope")
+        raise PermissionError("Task source requires a certified scope")
     roots = index_roots(roots)
     # The index covers declared roots, including read-only public files.
     indexed = indexed_files({**task.read_only_files, **task.files}, roots)
