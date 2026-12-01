@@ -82,10 +82,10 @@ def test_real_provisioning_short_tokens_and_each_write_readback(cells):
             cell_bot_proof.prove_pair(
                 cell=node["cell"],
                 deployment_id=node["deployment_id"],
-                origin=node["origin"],
                 inputs=cell_bot_proof.read_inputs(
                     node["cell"],
                     node["deployment_id"],
+                    node["origin"].removeprefix("https://"),  # the router row's host
                     bot_key(node["automation"]),
                     bot_key(node["recovery"]),
                     cells["certificate"][0],

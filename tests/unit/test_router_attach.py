@@ -576,8 +576,7 @@ def test_begin_bounds_the_deployment_id_as_registration_does(
     r = _call(client, "POST", "attach/begin", _begin(deployment_id="d" * (IDENTITY_BYTES + 1)))
     assert r.status_code == 400 and store.statements == 0
     assert r.json()["error"] == (
-        f"deployment_id is required: text of at most {IDENTITY_BYTES} UTF-8 bytes, "
-        "with no control character"
+        f"deployment_id is text of 1 to {IDENTITY_BYTES} UTF-8 bytes, with no control character"
     )
 
 

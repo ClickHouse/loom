@@ -510,7 +510,7 @@ def test_a_bad_deployment_id_is_refused_with_its_own_byte_bound(router, deployme
         body["deployment_id"] = deployment_id
     r = _post(client, body)
     assert r.status_code == 400 and listener.asked == [] and calls == []
-    assert f"at most {IDENTITY_BYTES} UTF-8 bytes" in r.json()["error"]
+    assert f"1 to {IDENTITY_BYTES} UTF-8 bytes" in r.json()["error"]
 
 
 def test_a_cell_never_registers_with_the_operator_credentials_hash(router) -> None:

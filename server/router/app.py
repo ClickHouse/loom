@@ -1229,8 +1229,7 @@ def _nonces_shaped(nonces: Any) -> bool:
 
 # Cell administration reads the deployment id back under the same bound.
 _DEPLOYMENT_ID_REFUSAL = (
-    f"deployment_id is required: text of at most {IDENTITY_BYTES} UTF-8 bytes, "
-    "with no control character"
+    f"deployment_id is text of 1 to {IDENTITY_BYTES} UTF-8 bytes, with no control character"
 )
 _NONCES_REFUSAL = (
     "nonces names postgres, clickhouse and bucket (null with no bucket), each ASCII text of 1 "
