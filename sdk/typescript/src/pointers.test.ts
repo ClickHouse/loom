@@ -22,12 +22,11 @@ interface Case {
 }
 const SHARED: {
   request: Record<string, unknown>;
-  sdk_request: Record<string, unknown>;
   results: Record<string, PointerUnit[]>;
   cases: Case[];
 } = read("pointer-block.json");
-// What an SDK sends: the hook's fields, and no reranker and no model-backed leg.
-const SENT = { ...SHARED.request, ...SHARED.sdk_request };
+// What an SDK sends: the hook's fields, with no reranker and no model-backed leg.
+const SENT = SHARED.request;
 const textOf = (c: Case) => c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
 const replyOf = (c: Case): PointerReply | null => {
   if (!c.reply) return null;
@@ -82,6 +81,18 @@ describe("the pointer block", () => {
     expect(calls[0].op).toBe("code.search");
     expect(calls[0].body).toMatchObject({ ...SENT, query: c.query, org: "acme", namespace: "code-repo" });
     expect(agent.namespace).toBe("memory-home");
+  });
+
+  it("with serverDefaults names neither the reranker nor the model-backed legs, and builds the same block", async () => {
+    const c = SHARED.cases.find((one) => one.name === "an issue is searched whole and gets its places to edit") as Case;
+    const { rerank, llm_legs, ...rest } = pointerRequest(c.prompt) as PointerRequest;
+    expect([rerank, llm_legs]).toEqual(["none", "none"]);
+    expect(pointerRequest(c.prompt, { serverDefaults: true })).toEqual(rest);
+    const { agent, calls } = harness(replyOf(c));
+    expect(await agent.pointerBlock(c.prompt, { namespace: "code-repo", serverDefaults: true })).toBe(c.block);
+    expect(calls[0].body).toMatchObject({ ...rest, org: "acme", namespace: "code-repo" });
+    expect(calls[0].body).not.toHaveProperty("rerank");
+    expect(calls[0].body).not.toHaveProperty("llm_legs");
   });
 
   it("writes the checkout prefix before each path and lists as many as asked", async () => {

@@ -173,15 +173,14 @@ const NamespaceTrigger = forwardRef<
   const [nameEl, setNameEl] = useState<HTMLElement | null>(null);
   const cut = useClamped(nameEl, name);
   return (
-    <Tip content={name} disabled={!cut || panelOpen}>
+    // The tooltip only repeats the name the label already says.
+    <Tip content={name} disabled={!cut || panelOpen} describes={false}>
       <button
         ref={ref}
         type="button"
         className="workspace-namespace inline-flex items-center gap-1.5 max-w-full min-w-0 h-8 px-2 sm:px-3 rounded-sm hover:bg-surface-2 transition-colors text-sm text-text"
         aria-label={`Namespace: ${name}${isCode ? ", repository" : ""}`}
         {...rest}
-        // The tooltip only repeats the name the label already says.
-        aria-describedby={undefined}
       >
         {isCode ? (
           <Icon name="code" size="sm" aria-hidden="true" />

@@ -14,7 +14,11 @@ _SCRIPT = (
 )
 
 _FAKE_SCIP = """#!/usr/bin/env bash
-echo "args $*" >>"$CALLS"
+{
+  printf 'run'
+  for a in "$@"; do printf '\t%s' "$a"; done
+  printf '\n'
+} >>"$CALLS"
 for f in plug/tsconfig.scip.json plug/package.json lib/tsconfig.scip.json lib/package.json; do
   [[ -f "$f" ]] && echo "present $f $(head -c 40 "$f")" >>"$CALLS"
 done
@@ -22,6 +26,9 @@ while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
+case "${1-}" in
+  *scip_merge_indexes.py|*scip_ts_projects.py) exec "$REAL_PYTHON" "$@" ;;
+esac
 while [[ $# -gt 0 ]]; do [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"; shift; done
 """
 
@@ -55,11 +62,14 @@ def test_named_projects_are_indexed_through_their_own_or_a_generated_tsconfig(
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
     calls = tmp_path / "calls"
+    import shutil
+
     env = {
         **os.environ,
         "CALLS": str(calls),
         "DELTA_OUT": str(tmp_path / "delta.json"),
         "PYTHON": str(bin_dir / "python"),
+        "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
         "SCIP_TS_PROJECTS": "app plug lib missing",
     }
@@ -71,9 +81,14 @@ def test_named_projects_are_indexed_through_their_own_or_a_generated_tsconfig(
         text=True,
     )
     log = calls.read_text().splitlines()
-    args = next(line for line in log if line.startswith("args ")).split()
-    assert args[1:5] == ["index", "app", "plug/tsconfig.scip.json", "lib/tsconfig.scip.json"]
-    assert "--infer-tsconfig" not in args, "inference writes a tsconfig.json into the tree"
+    runs = [line.split("\t")[1:] for line in log if line.startswith("run")]
+    targets = []
+    for run in runs:
+        assert run[0] == "index"
+        assert run[2] == "--output"
+        targets.append(run[1])
+        assert "--infer-tsconfig" not in run, "inference writes a tsconfig.json into the tree"
+    assert targets == ["app", "plug/tsconfig.scip.json", "lib/tsconfig.scip.json"]
     present = {line.split()[1]: line for line in log if line.startswith("present ")}
     assert set(present) == {
         "plug/tsconfig.scip.json",

@@ -295,7 +295,8 @@ settings:
   # local_embedding_model_dir: "var/models"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
-  # is still embedded, in order; this does not limit input count or length. [restart]
+  # is still embedded, in order; this does not limit input count or length. `loom code
+  # backfill --embed` embeds one text per inference whatever this says. [restart]
   # local_embedding_batch_size: 16
 
   # --- memory ---
@@ -1460,6 +1461,10 @@ settings:
   # ClickHouse round trips, not on its capacity, so lanes add throughput. 1 = one commit
   # at a time across all entries. [restart]
   # code_ingest_lanes: 1
+
+  # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
+  # = sized from the host's CPUs and free memory and the run's files. [restart]
+  # code_backfill_workers: 0
 
   # --- vector table compaction ---
 
@@ -3050,7 +3055,7 @@ settings:
   # document-source download limit may shorten this bound further. [restart]
   # knowledge_live_search_response_max_bytes: 262144
 
-  # Registered Drive items searched per source, from one to four; no pagination.
+  # Registered Drive items or Linear projects searched per source, from one to four.
   # [restart]
   # knowledge_live_search_max_items: 4
 

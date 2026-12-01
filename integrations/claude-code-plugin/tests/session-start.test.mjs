@@ -11,12 +11,14 @@ import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import {
   bookmarkBranch,
+  buildingLine,
   checkoutDir,
   codeArbitration,
   codeScopeLine,
   headerMay,
   indexStatusBody,
   localFirstBlock,
+  notIndexedLine,
   opensConversation,
   ownsMcpEntry,
   renderPrimer,
@@ -36,7 +38,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { tmpStatePath } from "../lib/tmp-state.mjs";
+import { askedStatePath } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -368,7 +370,17 @@ const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url
 const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
 
 const REPOS = {
-  repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }],
+  repos: [
+    {
+      org: "o",
+      namespace: "code-x",
+      repo: "x/y",
+      repo_key: "github.com/x/y",
+      branch: "main",
+      readable: true,
+      git_head: "abc",
+    },
+  ],
 };
 
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
@@ -443,8 +455,9 @@ const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "cod
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
  *  removed after the test; `slug` null leaves a folder outside any checkout.
- *  The checkout is set up (its instruction files hold the block) unless
- *  `setUp` is false. */
+ *  The checkout is set up (its instruction files hold the block setup writes
+ *  for an indexed checkout at the default pointers setting) unless `setUp` is
+ *  false. */
 function checkout(t, slug = "x/y", setUp = true) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
@@ -452,7 +465,7 @@ function checkout(t, slug = "x/y", setUp = true) {
     execFileSync("git", ["init", "-q"], { cwd: dir });
     execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
     for (const name of setUp ? ["CLAUDE.md", "AGENTS.md"] : []) {
-      fs.writeFileSync(path.join(dir, name), `${instructionBlock()}\n`);
+      fs.writeFileSync(path.join(dir, name), `${instructionBlock(true)}\n`);
     }
   }
   t.after(() => {
@@ -538,7 +551,7 @@ test("the plugin's session in a checkout no index holds is told to tag what it s
   const loom = await fakeLoom();
   t.after(loom.close);
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
-  assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\. ${TAG_OWN}\n$`));
+  assert.match(out, new RegExp(`^# Loom code index: z\\/w is not in this Loom's code index\\. ${TAG_OWN}\n$`));
 });
 
 test("the plugin's session with the scope header switched off is told to tag what it saves", async (t) => {
@@ -554,10 +567,11 @@ test("the plugin's session whose helper read a cached miss, and sent no header, 
   const loom = await fakeLoom();
   t.after(loom.close);
   // The helper answers from the shared cache; the hook's own lookup then finds the index.
-  writeCache(dir, { ts: Date.now(), indexed: false }, home);
+  const asked = { serverUrl: loom.url, token: TOKEN };
+  writeCache(dir, { ts: Date.now(), indexed: false }, home, asked);
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
   assert.match(out, new RegExp(`^${SCOPE_OWN} ${TAG_OWN}\n$`));
-  assert.equal(readCache(dir, Date.now(), home).indexed, true);
+  assert.equal(readCache(dir, Date.now(), home, asked).indexed, true);
 });
 
 test("headerMay: the plugin's own entry, at a start the helper runs at, reading the folder the hook reads", () => {
@@ -664,7 +678,7 @@ test("the plugin's new session on a connection that carries the checkout is told
   {
     const { home, dir } = connected(HIT, "z/w");
     const out = await startSession(loom.url, dir, home, started(dir));
-    assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\. ${TAG_OWN}\n$`));
+    assert.match(out, new RegExp(`^# Loom code index: z\\/w is not in this Loom's code index\\. ${TAG_OWN}\n$`));
   }
 });
 
@@ -800,7 +814,10 @@ test("a lookup waits for another process's answer no longer than its own bound, 
   const before = answers.length;
   const waiting = lookup(5000);
   setTimeout(
-    () => writeCache(dir, { ts: Date.now(), indexed: true, org: "o", namespace: "code-shared", status: null }, home),
+    () =>
+      writeCache(dir, { ts: Date.now(), indexed: true, org: "o", namespace: "code-shared", status: null }, home, {
+        token: TOKEN,
+      }),
     100,
   );
   const shared = await waiting;
@@ -819,7 +836,7 @@ test("a dead claim is removed while it is the one that was read, and a claim tak
   const put = (file, claim) => fs.writeFileSync(file, JSON.stringify(claim), { mode: 0o600 });
   dropClaim(key, dead, home);
   assert.deepEqual(names(), [], "nothing to remove, and nothing left behind");
-  const file = tmpStatePath("lookup", key, { tmp: home });
+  const file = askedStatePath("lookup", key, home);
   put(file, dead);
   dropClaim(key, dead, home);
   assert.deepEqual(names(), []);
@@ -847,7 +864,7 @@ test("the helper's note and a lookup's claim are the checkout's under every spel
   noteHeaderScope(link, hit, { tmp: home });
   assert.equal(headerCarries(dir, hit, { tmp: home }), true);
   // A claim held under one spelling is waited for by a lookup under the other.
-  const held = tmpStatePath("lookup", dir, { tmp: home });
+  const held = askedStatePath("lookup", dir, home, { token: TOKEN });
   fs.writeFileSync(held, JSON.stringify({ pid: process.pid, until: Date.now() + 30000 }), { mode: 0o600 });
   const post = async (op) => (op === "code.repos" ? REPOS : { repo: "x/y", git_head: "abc", path_prefixes: [] });
   const started = Date.now();
@@ -896,13 +913,13 @@ test("a checkout without the instruction block hears so once, and the hook write
   const out = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
   assert.match(
     out,
-    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
+    /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
   );
-  // The block follows the prompt's code pointers: one written with them off is named
-  // as one to update in a session that has them on, and the reverse.
+  // The block follows the prompt's code pointers: one written without them is named
+  // as one to update in a session whose setting turns them on, and the reverse.
   for (const [written, session] of [
     [false, { LOOM_PROMPT_PACK: "on" }],
-    [true, {}],
+    [true, { LOOM_PROMPT_PACK: "off" }],
   ]) {
     const other = checkout(t, "x/y", false);
     fs.writeFileSync(path.join(other.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
@@ -913,6 +930,26 @@ test("a checkout without the instruction block hears so once, and the hook write
     const quiet = await startSession(loom.url, same.dir, same.home, { client: "codex", env: session });
     assert.doesNotMatch(quiet, /instruction block/);
   }
+  // At the default the text follows each checkout's index, and the file is one the
+  // repository's checkouts share: a current block of either text is not called outdated.
+  for (const written of [true, false]) {
+    for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }]) {
+      const shared = checkout(t, "x/y", false);
+      fs.writeFileSync(path.join(shared.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
+      const quiet = await startSession(loom.url, shared.dir, shared.home, { client: "codex", env: session });
+      assert.doesNotMatch(quiet, /instruction block/, `${written} ${JSON.stringify(session)}`);
+    }
+  }
+  // An edited block is still one to update, and a missing one to write.
+  const edited = checkout(t, "x/y", false);
+  fs.writeFileSync(
+    path.join(edited.dir, "AGENTS.md"),
+    `${instructionBlock(true).replace("## Loom", "## Loom (mine)")}\n`,
+  );
+  assert.match(
+    await startSession(loom.url, edited.dir, edited.home, { client: "codex" }),
+    /AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./,
+  );
 });
 
 test("a session that turns the prompt's context off is not told the pointers block is for the other setting", async (t) => {
@@ -926,14 +963,21 @@ test("a session that turns the prompt's context off is not told the pointers blo
     const out = await startSession(loom.url, dir, home, { env: { ...pointers, ...silenced } });
     assert.doesNotMatch(out, /instruction block/);
     // What the setup and status scripts read is the install's answer, not this session's.
-    assert.equal(installPointers({ tmp: home }), true);
+    assert.equal(installPointers({ tmp: home }), "on");
   }
-  // The same switches with the pointers off do not turn the block into the pointers one.
+  // Nor is one at the default setting, whose prompts get the pointers in this indexed checkout.
+  const auto = checkout(t, "x/y", false);
+  fs.writeFileSync(path.join(auto.dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
+  const silent = await startSession(loom.url, auto.dir, auto.home, { env: { ...PLUGIN, LOOM_PROMPT_CONTEXT: "off" } });
+  assert.doesNotMatch(silent, /instruction block/);
+  assert.equal(installPointers({ tmp: auto.home }), "auto");
+  // The same switch with the pointers off does not turn the block into the pointers one.
   const { home, dir } = checkout(t, "x/y", false);
   fs.writeFileSync(path.join(dir, "CLAUDE.md"), `${instructionBlock(true)}\n`);
-  const out = await startSession(loom.url, dir, home, { env: { ...PLUGIN, LOOM_PROMPT_CONTEXT: "off" } });
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false", LOOM_PROMPT_CONTEXT: "off" };
+  const out = await startSession(loom.url, dir, home, { env });
   assert.match(out, /CLAUDE\.md holds a Loom instruction block from [^\n]*`\/loom:loom-setup` updates it\./);
-  assert.equal(installPointers({ tmp: home }), false);
+  assert.equal(installPointers({ tmp: home }), "off");
 });
 
 test("a session is not asked to set up a checkout where setup writes no block, or with the line switched off", async (t) => {
@@ -944,9 +988,19 @@ test("a session is not asked to set up a checkout where setup writes no block, o
     return startSession(loom.url, dir, home, { env });
   };
   // A checkout no index holds: the block's code search would answer nothing, in either mode that lists it.
-  const unindexed = String.raw`# Loom code index: z\/w is not an indexed repository\.`;
+  const unindexed = String.raw`# Loom code index: z\/w is not in this Loom's code index\.`;
   assert.match(await start("z/w", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }), new RegExp(`^${unindexed}\n$`));
   assert.match(await start("z/w", PLUGIN), new RegExp(`^${unindexed} Save memory[^\n]*\n$`));
+  // Nor is a block such a checkout holds called outdated, whichever text it is and
+  // whatever the pointers setting: its prompts get no pointers, and setup writes nothing.
+  for (const pointers of [true, false]) {
+    for (const setting of ["auto", "on", "off"]) {
+      const held = checkout(t, "z/w", false);
+      fs.writeFileSync(path.join(held.dir, "CLAUDE.md"), `${instructionBlock(pointers)}\n`);
+      const out = await startSession(loom.url, held.dir, held.home, { env: { ...PLUGIN, LOOM_PROMPT_PACK: setting } });
+      assert.doesNotMatch(out, /instruction block/, `${setting}, pointers block ${pointers}`);
+    }
+  }
   // Memory mode lists no code tool.
   assert.doesNotMatch(await start("x/y", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" }), /instruction block/);
   // The switch, for a person who declined the block or a harness with a fresh folder each run.
@@ -967,7 +1021,7 @@ test("the setup line needs this session's own lookup to find the checkout in an 
     assert.doesNotMatch(out, /instruction block/);
   }
   // The session's answer is the one setup reads: it writes nothing there.
-  assert.equal(readCache(bare.dir, Date.now(), bare.home).indexed, false);
+  assert.equal(readCache(bare.dir, Date.now(), bare.home, { serverUrl: loom.url, token: TOKEN }).indexed, false);
   // No lookup at all: the indexed checkout's session says nothing of a block it cannot vouch for.
   const off = checkout(t, "x/y", false);
   const quiet = await startSession(loom.url, off.dir, off.home, { env: { ...PLUGIN, LOOM_CODE_MAP: "false" } });
@@ -980,6 +1034,135 @@ test("the setup line needs this session's own lookup to find the checkout in an 
   const out = await startSession(down.url, late.dir, late.home, { env: PLUGIN });
   assert.match(out, /^# Loom code index: the repository lookup did not answer within the hook's bound;/);
   assert.doesNotMatch(out, /instruction block/);
+});
+
+/** The row `code.repos` lists for an index the caller may not read. */
+const refused = (more) => ({ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: false, ...more });
+/** What the code line may never be: an instruction, a command or a tool for the model to act on. */
+const ASKS = /Tell the user|`\/loom:|\$loom-|loom_op|code\.repo\.|namespace\.join|\b(run|call|ask|set|sign in)\b/i;
+
+test("the code line says why the index is not read, as the server answered it", () => {
+  const remotes = [{ slug: "x/y", via: "origin", name: "x/y" }];
+  const line = (row) => notIndexedLine(remotes, { indexed: false, unreadable: row });
+  const held = "# Loom code index: x/y is indexed here as code-x, ";
+  const row = { repo: "x/y", namespace: "code-x" };
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "open", standing: "none" }),
+    `${held}and this session's principal is not a reader of it (the namespace is open to join).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "none" }),
+    `${held}and this session's principal is not a reader of it (a maintainer approves readers).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending" }),
+    `${held}and this session's principal is not a reader of it (a request to join is pending).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "token_scope" }),
+    `${held}and this session's token does not name that namespace.\n\n`,
+  );
+  assert.equal(line({ ...row, reason: "closed" }), `${held}and this session's principal may not read it.\n\n`);
+  // No index of the repository at all, or an answer that names none.
+  const none = "# Loom code index: x/y is not in this Loom's code index.\n\n";
+  assert.equal(notIndexedLine(remotes, { indexed: false }), none);
+  assert.equal(line({ reason: "not_member" }), none);
+  assert.equal(notIndexedLine(remotes), none);
+  for (const reason of ["not_member", "token_scope", "closed", ""]) {
+    assert.doesNotMatch(line({ ...row, reason, joinPolicy: "open" }), ASKS, reason);
+  }
+});
+
+test("the code line says an index is still being built, or stopped, and nothing for a ready one", () => {
+  const entry = { indexed: true, repo: "x/y", namespace: "code-x", searchable: true, coverage: 1, stage: "" };
+  assert.equal(buildingLine(entry), "");
+  assert.equal(buildingLine({ ...entry, stage: "ready" }), "");
+  assert.equal(buildingLine({ indexed: false }), "");
+  assert.equal(buildingLine(null), "");
+  assert.equal(
+    buildingLine({ ...entry, stage: "embedding", searchable: false, coverage: 0.627 }),
+    "# Loom code index: x/y is still being indexed (stage embedding, 62% of its chunks embedded), so searches of it are incomplete.",
+  );
+  assert.equal(
+    buildingLine({ ...entry, stage: "queued" }),
+    "# Loom code index: x/y is still being indexed (stage queued), so searches of it are incomplete.",
+  );
+  // An operator's entry names no stage: the server's own verdict on the vector leg.
+  assert.equal(
+    buildingLine({ ...entry, searchable: false, coverage: 0.4 }),
+    "# Loom code index: x/y is still being indexed (40% of its chunks embedded), so searches of it are incomplete.",
+  );
+  assert.equal(
+    buildingLine({ ...entry, stage: "error" }),
+    "# Loom code index: the first index of x/y stopped on an error, so searches of it are incomplete.",
+  );
+  for (const stage of ["queued", "cloning", "indexing", "embedding", "error"]) {
+    assert.doesNotMatch(buildingLine({ ...entry, stage }), ASKS, stage);
+  }
+});
+
+test("a session hears the real reason its checkout's index is not read, the same whatever a prompt gets", async (t) => {
+  // What the line says holds with the pointers on, off or at their default, and
+  // with everything a prompt gets turned off: it claims nothing about a prompt.
+  const settings = [{}, { LOOM_PROMPT_PACK: "on" }, { LOOM_PROMPT_PACK: "off" }, { LOOM_PROMPT_CONTEXT: "off" }];
+  const said = async (repos, want) => {
+    const loom = await fakeLoom({ repos: { repos } });
+    t.after(loom.close);
+    for (const setting of settings) {
+      const { home, dir } = checkout(t);
+      const out = await startSession(loom.url, dir, home, { env: { ...PLUGIN, ...setting } });
+      assert.match(out, want, JSON.stringify(setting));
+      // The lines about the index, without the memory tag one of them is joined with
+      // and without the scope line an index the session reads gets.
+      const lines = out
+        .split("\n")
+        .filter((l) => l.startsWith("# Loom code index") && !l.includes("pass namespace"))
+        .map((l) => l.replace(/ Save memory about this repository.*$/, ""));
+      assert.equal(lines.length, 1, out);
+      assert.doesNotMatch(lines[0], /pointer/i, JSON.stringify(setting));
+      assert.doesNotMatch(lines[0], ASKS, JSON.stringify(setting));
+    }
+  };
+  const row = { unreadable_reason: "not_member", join_policy: "open", my_status: "none" };
+  await said(
+    [refused(row)],
+    /^# Loom code index: x\/y is indexed here as code-x, and this session's principal is not a reader of it \(the namespace is open to join\)\. /,
+  );
+  await said(
+    [refused({ ...row, join_policy: "approval", my_status: "pending" })],
+    /^# Loom code index: x\/y is indexed here as code-x, and this session's principal is not a reader of it \(a request to join is pending\)\. /,
+  );
+  await said(
+    [refused({ unreadable_reason: "token_scope" })],
+    /^# Loom code index: x\/y is indexed here as code-x, and this session's token does not name that namespace\. /,
+  );
+  await said([], /^# Loom code index: x\/y is not in this Loom's code index\. /);
+  // An index the session reads that is still filling: the scope line, then the stage.
+  const building = { ...REPOS.repos[0], stage: "embedding", searchable: false, embedding_coverage: 0.62 };
+  await said(
+    [building],
+    /\n# Loom code index: x\/y is still being indexed \(stage embedding, 62% of its chunks embedded\), so searches of it are incomplete\.\n/,
+  );
+});
+
+test("in a checkout whose index is another repository's, auto calls neither block text outdated and on asks for the pointers one", async (t) => {
+  // The checkout's origin is a fork; the server lists the repository it was forked from.
+  const loom = await fakeLoom({
+    repos: { repos: [{ ...REPOS.repos[0], matched_via: "fork_of", checkout_slug: "me/y" }] },
+  });
+  t.after(loom.close);
+  const start = async (pointersBlock, env) => {
+    const { home, dir } = checkout(t, "me/y", false);
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), `${instructionBlock(pointersBlock)}\n`);
+    return startSession(loom.url, dir, home, { client: "codex", env });
+  };
+  // Its prompts get no pointers under auto. The repository it was forked from may have
+  // committed the pointers text for its own checkouts: neither text is called outdated.
+  assert.doesNotMatch(await start(true, {}), /instruction block/);
+  assert.doesNotMatch(await start(false, {}), /instruction block/);
+  // `on` searches that index, so there the search block is the outdated one.
+  assert.doesNotMatch(await start(true, { LOOM_PROMPT_PACK: "on" }), /instruction block/);
+  assert.match(await start(false, { LOOM_PROMPT_PACK: "on" }), /AGENTS\.md holds a Loom instruction block from/);
 });
 
 test("a session outside any checkout still hears why no index was looked up; only LOOM_CODE_MAP=false is silent", async (t) => {

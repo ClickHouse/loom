@@ -6,7 +6,13 @@ clickhouse-local; the mirror predicate runs real git on a repository the test bu
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+import dataclasses
+import logging
+import subprocess
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +25,7 @@ from tests.unit.test_code_history_head_bound import (
     _START,
     NS,
     ORG,
+    _git,
     _head_at,
     _merged_at,
     _numbers,
@@ -237,6 +244,166 @@ async def test_a_backport_merged_after_the_indexed_head_is_not_this_branchs_reco
     assert _numbers(await tip.backport_prs_titled(ORG, NS, 7)) == [12, 13]
 
 
+# ---------------------------------------------------------------- the items sync
+
+
+def _item(number: int, *, is_pr: bool, state: str, merged_days_ago: int | None = None) -> str:
+    merged = (
+        f"'{_START - timedelta(days=merged_days_ago):%Y-%m-%d %H:%M:%S}'"
+        if merged_days_ago is not None
+        else "NULL"
+    )
+    return (
+        "INSERT INTO loom.code_gh_items (org, namespace, number, is_pr, state, author, title, "
+        f"opened_at, closed_at, merged_at, updated_at) VALUES ('{ORG}', '{NS}', {number}, "
+        f"{int(is_pr)}, '{state}', 'dev', 'title of {number}', "
+        f"'{_START - timedelta(days=100):%Y-%m-%d %H:%M:%S}', {merged}, {merged}, "
+        f"'{_START - timedelta(days=1):%Y-%m-%d %H:%M:%S}')"
+    )
+
+
+def _items_repo(*state: str) -> CodeRepo:
+    """The ledger holds changes 1 to 4, merged 60, 30, 10 and 5 days ago. The items sync
+    holds the PRs 2 and 3, PR 8 merged two days ago that the ledger has not caught up
+    with, an open PR, a PR closed without a merge, and an issue."""
+    return CodeRepo(
+        clickhouse_local.LocalCH(
+            *(clickhouse_local.ddl(t) for t in ("code_pr_history", "code_index_state")),
+            clickhouse_local.ddl("code_gh_items"),
+            *(_pr(n) for n in (1, 2, 3, 4)),
+            _item(2, is_pr=True, state="closed", merged_days_ago=30),
+            _item(3, is_pr=True, state="closed", merged_days_ago=10),
+            _item(8, is_pr=True, state="closed", merged_days_ago=2),
+            _item(5, is_pr=True, state="open"),
+            _item(6, is_pr=True, state="closed"),
+            _item(7, is_pr=False, state="closed"),
+            *state,
+        )
+    )
+
+
+_ITEMS = [2, 3, 5, 6, 7, 8]
+
+
+@local
+@pytest.mark.asyncio
+async def test_a_pr_merged_after_the_indexed_head_is_a_number_the_items_sync_lacks() -> None:
+    """The items sync follows the forge to now. With the index at change 2, the PRs
+    merged after it answer as a number nobody recorded; an issue, an open PR, a PR
+    closed without a merge and a PR merged inside the head are read as at the tip."""
+    old = _items_repo(*_head_at(2))
+    assert sorted(await old.items_by_number(ORG, NS, _ITEMS)) == [2, 5, 6, 7]
+    assert await old.items_by_number(ORG, NS, [3]) == await old.items_by_number(ORG, NS, [77])
+    assert sorted(await _items_repo(*_head_at(4)).items_by_number(ORG, NS, [2, 3, 5, 6, 7])) == [
+        2,
+        3,
+        5,
+        6,
+        7,
+    ]
+    for unbound in (_items_repo(), _items_repo(*_head_at(2, resolved_for=1))):
+        assert sorted(await unbound.items_by_number(ORG, NS, _ITEMS)) == _ITEMS
+
+
+@local
+@pytest.mark.asyncio
+async def test_a_pr_merged_after_the_indexed_head_has_no_head_row() -> None:
+    """The row a brief of a posted post-image takes its title and author from. With the
+    index at change 2, a PR merged after it answers as a number nobody recorded; an
+    open PR, one closed without a merge and one merged inside the head are read, and an
+    issue is no PR at any head."""
+    old = _items_repo(*_head_at(2))
+    assert [bool(await old.gh_pr_head(ORG, NS, n)) for n in _ITEMS] == [
+        True,  # 2: merged inside the head
+        False,  # 3: merged after it
+        True,  # 5: open
+        True,  # 6: closed without a merge
+        False,  # 7: an issue
+        False,  # 8: merged after it, and the ledger has not caught up
+    ]
+    assert await old.gh_pr_head(ORG, NS, 3) is None and await old.gh_pr_head(ORG, NS, 77) is None
+    for unbound in (_items_repo(), _items_repo(*_head_at(2, resolved_for=1))):
+        assert [bool(await unbound.gh_pr_head(ORG, NS, n)) for n in (2, 3, 8)] == [True] * 3
+
+
+@local
+@pytest.mark.asyncio
+async def test_a_read_that_dates_a_number_takes_the_whole_items_sync() -> None:
+    """When a number was opened is the forge's fact, whatever commit the index is at:
+    `within_head=False` reads a PR merged after the indexed head too."""
+    old = _items_repo(*_head_at(2))
+    assert sorted(await old.items_by_number(ORG, NS, _ITEMS, within_head=False)) == _ITEMS
+
+
+class _Memory:
+    def __init__(self, key: str, content: str) -> None:
+        self.memory_key, self.content_excerpt = key, content
+
+
+class _DatedCH(clickhouse_local.LocalCH):
+    """clickhouse-local answers in JSON; the driver hands a reader `opened_at` as a
+    datetime, which the gate compares with its anchor."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        for row in rows:
+            if isinstance(row.get("opened_at"), str):
+                row["opened_at"] = datetime.fromisoformat(row["opened_at"])
+        return rows
+
+
+@local
+@pytest.mark.asyncio
+async def test_the_as_of_gate_dates_a_pr_merged_after_the_indexed_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The memory gate drops a memory citing a number opened after the `as_of` anchor.
+    Both PRs were opened 100 days ago; 1002 merged inside the indexed head and 1003
+    after it. With the anchor before they were opened, the memories citing them are
+    dropped at this head as at the branch tip, and kept once the anchor is past their
+    open date."""
+    from server.code.app import reads
+    from server.memory.app import code_grounding
+
+    repo = CodeRepo(
+        _DatedCH(
+            *(clickhouse_local.ddl(t) for t in ("code_pr_history", "code_index_state")),
+            clickhouse_local.ddl("code_gh_items"),
+            *(_pr(n) for n in (1, 2, 3, 4)),
+            _item(1002, is_pr=True, state="closed", merged_days_ago=40),
+            _item(1003, is_pr=True, state="closed", merged_days_ago=10),
+            *_head_at(2),
+        )
+    )
+    monkeypatch.setattr(reads, "code_index", lambda: repo)
+    memories = [
+        _Memory("inside", "PR #1002 moved the quota check"),
+        _Memory("after", "PR #1003 fixed the quota"),
+        _Memory("plain", "the quota is per user"),
+    ]
+
+    async def kept(days_ago: int) -> list[str]:
+        asked = SimpleNamespace(as_of=(_START - timedelta(days=days_ago)).replace(tzinfo=None))
+        out = await code_grounding._gate_future_prs(memories, asked, None, code_target=(ORG, NS))
+        return [m.memory_key for m in out]
+
+    assert await kept(200) == ["plain"]
+    assert await kept(50) == ["inside", "after", "plain"]
+
+
+@local
+@pytest.mark.asyncio
+async def test_merged_past_head_asks_the_ledger_and_the_items_sync() -> None:
+    old = _items_repo(*_head_at(2))
+    # 3: both hold it; 4: the ledger alone; 8: the items sync alone
+    assert [await old.merged_past_head(ORG, NS, n) for n in (3, 4, 8)] == [True] * 3
+    # merged inside the head, open, closed without a merge, an issue, unknown, no number
+    assert [await old.merged_past_head(ORG, NS, n) for n in (1, 2, 5, 6, 7, 77, 0)] == [False] * 7
+    tip = _items_repo(*_head_at(4))
+    assert [await tip.merged_past_head(ORG, NS, n) for n in (3, 4)] == [False, False]
+    assert not await _items_repo().merged_past_head(ORG, NS, 3), "no bound row bounds nothing"
+
+
 # ---------------------------------------------------------------- a commit on the mirror
 
 
@@ -293,3 +460,222 @@ async def test_holds_asks_the_namespaces_own_head(chain: tuple[str, list[str]]) 
     assert not await history_bound.holds(repo, ORG, NS, git_dir, later)
     assert repo.reads == [(ORG, NS, "git_head")] * 2
     assert await history_bound.holds(_State(""), ORG, NS, git_dir, later)
+
+
+# ---------------------------------------------------------------- a pull request's head
+
+
+class _Placed(_State):
+    """The indexed head, and the PRs the ledger or the items sync records as merged
+    after it."""
+
+    def __init__(self, head: str, merged_later: tuple[int, ...] = ()) -> None:
+        super().__init__(head)
+        self.merged_later = merged_later
+
+    async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+        return pr_number in self.merged_later
+
+
+def _pull_heads(git_dir: str, heads: dict[int, str]) -> None:
+    for number, sha in heads.items():
+        subprocess.run(
+            ["git", "--git-dir", git_dir, "update-ref", f"refs/pull/{number}/head", sha],
+            check=True,
+        )
+
+
+def _off_branch(git_dir: str, parent: str) -> str:
+    """A commit on `parent` that no branch holds: the head of a PR's own branch."""
+    work = Path(git_dir).parent
+    tree = subprocess.run(
+        ["git", "--git-dir", git_dir, "rev-parse", f"{parent}^{{tree}}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return _git(work, "commit-tree", tree, "-p", parent, "-m", f"a branch off {parent[:7]}")
+
+
+@pytest.mark.asyncio
+async def test_a_pull_head_is_read_for_an_unmerged_change_only(
+    chain: tuple[str, list[str]],
+) -> None:
+    """The mirror keeps `refs/pull/N/head` after the merge. With the index at the second
+    of three commits, the head of a PR merged later answers as one the mirror lacks:
+    on the branch past the head (1), or off the branch and recorded as merged after it
+    (2: a squash). An open PR's head (3), one merged inside the head (4) and a head
+    based past it that no record calls merged (5) are read."""
+    git_dir, (first, head, later) = chain
+    commit_coverage.reset()
+    squashed, opened, ahead = (_off_branch(git_dir, p) for p in (first, head, later))
+    assert len({squashed, opened, ahead}) == 3
+    _pull_heads(git_dir, {1: later, 2: squashed, 3: opened, 4: first, 5: ahead})
+    repo = _Placed(head, merged_later=(1, 2))
+
+    async def read(pr: int, r: Any = repo) -> str:
+        return await history_bound.pull_head(r, ORG, NS, git_dir, "main", pr)
+
+    assert await read(1) == "" and await read(2) == ""
+    assert await read(1) == await read(77), "as a number the mirror has no head for"
+    assert [await read(n) for n in (3, 4, 5)] == [opened, first, ahead]
+    # the mirror alone places a head on the branch; a squash needs the record
+    assert await read(1, _Placed(head)) == "" and await read(2, _Placed(head)) == squashed
+    # at the branch tip, and with nothing indexed, every head is read
+    for unbounded in (_Placed(later), _Placed("")):
+        assert await read(1, unbounded) == later
+    # a branch the mirror does not have places nothing: the head is not read
+    assert await history_bound.pull_head(repo, ORG, NS, git_dir, "no-such-branch", 3) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_head_sha_is_read_for_an_unmerged_change_only(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`code.conventions` reads a `head_sha` as it reads a pull head. With the index at
+    the second of three commits, a commit on the branch past the head, and the head of
+    a PR recorded as merged after it (a squash), answer as a commit the mirror lacks. An
+    open change's head and a commit the indexed head contains are read."""
+    from server.code.app import conventions
+
+    git_dir, (first, head, later) = chain
+    commit_coverage.reset()
+    squashed, opened = (_off_branch(git_dir, p) for p in (first, head))
+
+    class _Ledger(_Placed):
+        async def pr_facts(self, org: str, ns: str, pr_number: int) -> None:
+            return None  # the ledger read is bounded too: a later merge is not in it
+
+    async def mirror(cfg: Any) -> tuple[str, str]:
+        return git_dir, ""
+
+    monkeypatch.setattr(conventions, "history_dir", mirror)
+    cfg = SimpleNamespace(git_dir=git_dir, git_branch="main")
+
+    async def read(sha: str, pr: int = 0, head: str = head) -> Any:
+        asked = SimpleNamespace(pr_number=pr, head_sha=sha, diff="", files=[])
+        repo = _Ledger(head, merged_later=(2,))
+        src = await conventions.resolve_source(repo, ORG, NS, cfg, asked)
+        return dataclasses.replace(src, head_sha="")
+
+    unknown = await read("f" * 40)
+    assert (unknown.source, unknown.post_sha) == ("", "")
+    assert await read(later) == unknown and await read(later[:12]) == unknown
+    assert await read(squashed, pr=2) == await read("f" * 40, pr=2)
+    assert [(await read(sha)).post_sha for sha in (opened, first, squashed)] == [
+        opened,
+        first,
+        squashed,  # no record names the PR: the mirror alone cannot tell a squash
+    ]
+    assert (await read(opened)).source == "head_sha"
+    # at the branch tip, and with nothing indexed, the commit is read
+    for unbounded in (later, ""):
+        assert (await read(later, head=unbounded)).post_sha == later
+
+
+@pytest.mark.asyncio
+async def test_a_pull_head_that_cannot_be_placed_is_not_read(
+    chain: tuple[str, list[str]],
+) -> None:
+    git_dir, (first, head, later) = chain
+    commit_coverage.reset()
+    _pull_heads(git_dir, {2: _off_branch(git_dir, first)})
+
+    class _Unread(_State):
+        async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+            raise RuntimeError("ledger unread")
+
+    with pytest.raises(RuntimeError):
+        await history_bound.pull_head(_Unread(head), ORG, NS, git_dir, "main", 2)
+
+
+@pytest.mark.asyncio
+async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    """`code.conventions` answers when the state or the record read fails while it
+    places a `head_sha`. No diff is read, at that commit or at the ledger's merge commit
+    in its stead, a note says so, and the failure is logged as a warning."""
+    from server.code.app import conventions
+
+    git_dir, (first, head, _later) = chain
+    opened = _off_branch(git_dir, head)
+
+    class _Unread(_Placed):
+        def __init__(self, failing: str) -> None:
+            super().__init__(head)
+            self.failing = failing
+
+        async def pr_facts(self, org: str, ns: str, pr_number: int) -> dict[str, Any]:
+            return {"title": "Fix quota", "files": _PATHS, "merge_commit_sha": first}
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            if self.failing == "state":
+                raise ConnectionError("the store did not answer")
+            return await super().get_state(org, ns, key)
+
+        async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+            raise ConnectionError("the store did not answer")
+
+    async def mirror(cfg: Any) -> tuple[str, str]:
+        return git_dir, ""
+
+    monkeypatch.setattr(conventions, "history_dir", mirror)
+    cfg = SimpleNamespace(git_dir=git_dir, git_branch="main")
+    asked = SimpleNamespace(pr_number=2, head_sha=opened, diff="", files=[])
+    for failing in ("state", "record"):
+        commit_coverage.reset()
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=conventions.logger.name):
+            src = await conventions.resolve_source(_Unread(failing), ORG, NS, cfg, asked)
+        assert (src.source, src.post_sha, src.diff.files) == ("ledger", "", {}), failing
+        assert src.notes == ["head_sha not placed: diff-dependent rules are unknown"]
+        logged = [r for r in caplog.records if r.name == conventions.logger.name]
+        assert [r.levelno for r in logged] == [logging.WARNING], failing
+        assert "the store did not answer" in logged[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_pull_head_is_placed_by_one_git_process(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by `pr_number` places the pull head every time, ahead of the overlay
+    cache. One git process reads the pull head and the branch tip, and the mirror is
+    asked for an ancestry once per pair of commits, so a head, a branch tip and an
+    indexed head that stand still cost that one process. The indexed head and the merge
+    record are read every time. A branch that moves is asked again: once it holds the
+    head, the head is of a change merged after the indexed head."""
+    git_dir, (_first, head, _later) = chain
+    commit_coverage.reset()
+    opened = _off_branch(git_dir, head)
+    _pull_heads(git_dir, {3: opened})
+
+    class _Counted(_Placed):
+        records = 0
+
+        async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+            self.records += 1
+            return await super().merged_past_head(org, ns, pr_number)
+
+    spawned: list[tuple[Any, ...]] = []
+    real = asyncio.create_subprocess_exec
+
+    async def spawn(*argv: Any, **kw: Any) -> Any:
+        spawned.append(argv)
+        return await real(*argv, **kw)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    repo = _Counted(head)
+
+    async def read() -> str:
+        return await history_bound.pull_head(repo, ORG, NS, git_dir, "main", 3)
+
+    assert await read() == opened
+    assert len(spawned) == 3, "the two refs, then the head against the indexed head and the tip"
+    spawned.clear()
+    assert [await read() for _ in range(3)] == [opened] * 3
+    assert len(spawned) == 3 and all("for-each-ref" in argv for argv in spawned)
+    assert (len(repo.reads), repo.records) == (4, 4)
+    _git(Path(git_dir).parent, "update-ref", "refs/heads/main", opened)
+    assert await read() == "", "on the branch outside the indexed head"
+    assert repo.records == 4, "the mirror alone places a head on the branch"

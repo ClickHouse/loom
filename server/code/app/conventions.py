@@ -10,7 +10,8 @@ leads by design (`changelog_category`, `wide_callers_untested`). No model.
 
 The diff comes from the ledger's merge commit on the bare mirror
 (`git diff -U0 <merge>^1 <merge>`, bounded), from a `head_sha` the mirror
-knows (its merge-base with the indexed branch), or from the caller
+knows (its merge-base with the indexed branch) that is not of a change merged after
+the indexed head, or from the caller
 (`files` + `diff`, an open PR). Every read is keyed and bounded; a read that
 fails leaves its rule `unknown`, never the call.
 """
@@ -32,7 +33,7 @@ from server.code.app.common import (
     schedule_code_trace,
 )
 from server.code.app.coverage import claim_tests, positive_control
-from server.code.app.index import gitrepo
+from server.code.app.index import gitrepo, history_bound
 from server.code.app.index.mirrors import history_dir
 from server.code.app.settings import history_chunks
 from server.code.app.spans import code_span, set_code_span_attributes
@@ -144,10 +145,26 @@ async def _from_mirror(src: Source, git_dir: str, base: str, head: str, *, max_b
         )
 
 
+async def _placed(
+    repo: CodeRepo, org: str, ns: str, git_dir: str, branch: str, src: Source
+) -> bool | None:
+    """`history_bound.placed` for the caller's `head_sha`; None when the state or the
+    record read fails, which places nothing: the head is not read, and neither is
+    another commit in its stead."""
+    ref = f"refs/heads/{branch}"
+    tip = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
+    try:
+        return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
+    except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
+        logger.warning("conventions: head %s not placed: %s", src.head_sha[:12], e)
+        return None
+
+
 async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp: Any) -> Source:
     src = Source(pr_number=int(inp.pr_number or 0), head_sha=(inp.head_sha or "").strip().lower())
     max_bytes = int(settings.code_conventions_diff_max_bytes)
     git_dir, gap = await history_dir(cfg)
+    branch = cfg.git_branch if cfg is not None else settings.code_git_branch
     if src.pr_number:
         row = await repo.pr_facts(org, ns, src.pr_number)
         if row:
@@ -159,7 +176,6 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
             src.merge_sha = sha_text(row.get("merge_commit_sha"))
             src.target_branch = str(row.get("target_branch") or "")
             src.source = "ledger"
-            branch = cfg.git_branch if cfg is not None else settings.code_git_branch
             if src.target_branch and src.target_branch != branch:
                 src.notes.append(f"merged into {src.target_branch}, not {branch}")
         else:
@@ -182,10 +198,18 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
         )
         return src
     try:
-        if src.head_sha and _SHA_RE.match(src.head_sha) and await _rev_ok(git_dir, src.head_sha):
-            branch = cfg.git_branch if cfg is not None else settings.code_git_branch
-            tip = await gitrepo.head_sha(git_dir, branch)
-            base = (await gitrepo.run(git_dir, "merge-base", tip, src.head_sha)).strip()
+        # A commit on the branch after the indexed head is of a change merged after it:
+        # it answers as one the mirror lacks.
+        placed = (
+            bool(src.head_sha and _SHA_RE.match(src.head_sha))
+            and await _rev_ok(git_dir, src.head_sha)
+            and await _placed(repo, org, ns, git_dir, branch, src)
+        )
+        if placed is None:
+            src.notes.append("head_sha not placed: diff-dependent rules are unknown")
+        elif placed:
+            ref = f"refs/heads/{branch}"
+            base = (await gitrepo.run(git_dir, "merge-base", ref, src.head_sha)).strip()
             await _from_mirror(src, git_dir, base, src.head_sha, max_bytes=max_bytes)
             src.post_sha = src.head_sha
             src.source = "head_sha"

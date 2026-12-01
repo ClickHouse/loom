@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkoutRepoIds, forFileBody } from "../lib/file-context.mjs";
 import { repoIdentity, resolveScope } from "../lib/loom-client.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
@@ -65,6 +65,7 @@ async function loom(rows, beforeAnswer = () => {}) {
 
 /** The text the hook adds for `payload` in `dir` ("" for none). */
 function hook(dir, tmp, url, event, payload, env = {}) {
+  placeCache(tmp, url, "t");
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, event], {
       cwd: dir,
@@ -202,7 +203,7 @@ test("with no repository identity the folder's tag is what the hook asks by", as
 
 /** Write the checkout's shared repository cache entry, as a hook's index lookup does. */
 function cacheEntry(dir, tmp, entry) {
-  fs.writeFileSync(cachePathFor(dir, tmp), JSON.stringify({ ts: Date.now(), ...entry }));
+  seedCache(dir, tmp, { ts: Date.now(), ...entry });
 }
 const UNANSWERED = { indexed: false, unresolved: true };
 
