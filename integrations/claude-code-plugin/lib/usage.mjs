@@ -6,9 +6,12 @@
 // and the SERVER prices them. Rules: dedupe by message.id (several JSONL lines
 // repeat one usage block while a message streams), skip sidechains (subagent
 // transcripts have their own sessions), and never estimate — a turn without a
-// usage block is not a row.
+// usage block is not a row, nor is one whose input or output count is missing
+// or not a count; a later line may carry it.
 
 import { hookClient } from "./loom-client.mjs";
+
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
 
 function n(v) {
   const x = Number(v);
@@ -29,14 +32,7 @@ export function extractTurns(objs, seen = new Set(), { cap = 200 } = {}) {
     const u = msg.usage;
     const id = String(msg.id || "");
     if (!u || !id || next.has(id)) continue;
-    // Missing counters are unknown; a later transcript row may complete them.
-    if (
-      !Number.isSafeInteger(u.input_tokens) ||
-      u.input_tokens < 0 ||
-      !Number.isSafeInteger(u.output_tokens) ||
-      u.output_tokens < 0
-    )
-      continue;
+    if (!isCount(u.input_tokens) || !isCount(u.output_tokens)) continue;
     const model = String(msg.model || "");
     if (!model) continue;
     const cc = u.cache_creation || {};
@@ -49,11 +45,11 @@ export function extractTurns(objs, seen = new Set(), { cap = 200 } = {}) {
     turns.push({
       message_id: id,
       model,
-      input_tokens: n(u.input_tokens),
+      input_tokens: u.input_tokens,
       cache_read_tokens: n(u.cache_read_input_tokens),
       cache_creation_5m_tokens: cc5m,
       cache_creation_1h_tokens: cc1h,
-      output_tokens: n(u.output_tokens),
+      output_tokens: u.output_tokens,
       turn_at: typeof o.timestamp === "string" ? o.timestamp : "",
     });
     if (turns.length >= cap) break;

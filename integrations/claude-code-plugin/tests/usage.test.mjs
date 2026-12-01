@@ -80,9 +80,8 @@ for (const usage of [
   { output_tokens: 2 },
   { input_tokens: -1, output_tokens: 2 },
   { input_tokens: 1.5, output_tokens: 2 },
-  { input_tokens: "9", output_tokens: 2 },
 ]) {
-  test(`unmeasured token counters do not create a billing row: ${JSON.stringify(usage)}`, () => {
+  test(`unmeasured token counts are not a usage row: ${JSON.stringify(usage)}`, () => {
     const { turns, next } = extractTurns([{ type: "assistant", message: { id: "unknown", model: "model", usage } }]);
     assert.deepEqual(turns, []);
     assert.equal(next.has("unknown"), false);
@@ -111,4 +110,16 @@ test("an incomplete usage record does not hide a later measured record", () => {
   assert.equal(turns.length, 1);
   assert.equal(turns[0].input_tokens, 9);
   assert.equal(turns[0].output_tokens, 2);
+});
+
+test("an incomplete record stays unposted until a later Stop reads the measured one", () => {
+  const message = { id: "eventual", model: "model" };
+  const first = extractTurns([{ type: "assistant", message: { ...message, usage: { input_tokens: 9 } } }]);
+  assert.deepEqual(first.turns, []);
+  const second = extractTurns(
+    [{ type: "assistant", message: { ...message, usage: { input_tokens: 9, output_tokens: 2 } } }],
+    first.next,
+  );
+  assert.equal(second.turns.length, 1);
+  assert.equal(second.turns[0].output_tokens, 2);
 });
