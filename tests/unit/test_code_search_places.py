@@ -182,7 +182,7 @@ def test_places_fit_the_budget_and_a_call_can_set_its_own() -> None:
     query = {"query": "quota usage limit of an account", "top_k": 25}
     out = lean_code("code.search", {**_reply(rows), "has_more": False}, query)
     places = out["results"]
-    assert estimate_json_tokens(places) <= code_lean.PLACES_TOKEN_BUDGET
+    assert estimate_json_tokens(places) <= settings.code_search_places_token_budget
     assert 1 < len(places) < 25 and out["has_more"] is True
     assert [row["path"] for row in places] == [row["path"] for row in rows[: len(places)]]
     assert not any("lines" in row for row in places), "lines leave before places do"
@@ -264,7 +264,7 @@ def test_the_first_place_carries_short_source_only_when_nothing_competes() -> No
         first, runner_up = lean_code("code.search", _reply(rows), query)["results"]
         assert ("body" in first) is has_source and ("lines" in first) is not has_source
         assert "body" not in runner_up
-    long = _unit("a.py", SAVE * (code_lean.TOP_SOURCE_MAX_LINES // 5 + 1))
+    long = _unit("a.py", SAVE * (settings.code_search_places_source_max_lines // 5 + 1))
     assert "body" not in lean_code("code.search", _reply([long]), query)["results"][0]
     # two namespaces rank on separate scales: a score lead across them is no lead
     rows = [_unit("a.py", SAVE, namespace="code-a"), _unit("b.py", SAVE, score=0.01)]
