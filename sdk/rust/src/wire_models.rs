@@ -1154,13 +1154,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
-    (
-        "collection.budget_set",
-        true,
-        false,
-        &["org"],
-        &["namespace"],
-    ),
+    ("collection.budget_set", true, false, &["org"], &[]),
     ("collection.create", true, false, &["org"], &[]),
     ("collection.move", true, false, &["org"], &[]),
     ("collection.list", true, true, &["org"], &[]),
@@ -16434,12 +16428,7 @@ pub struct CollectionBudgetSetInput {
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub namespace: Option<String>,
+    pub namespace: String,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -16459,16 +16448,11 @@ pub struct CollectionBudgetSetInput {
     )]
     pub budget_alert_inbox: Option<Option<String>>,
 }
-impl Default for CollectionBudgetSetInput {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 impl CollectionBudgetSetInput {
-    pub fn new() -> Self {
+    pub fn new(namespace: impl Into<String>) -> Self {
         Self {
             org: None,
-            namespace: None,
+            namespace: namespace.into(),
             daily_cost_cap_usd: None,
             daily_user_cost_cap_usd: None,
             budget_alert_inbox: None,
@@ -16476,10 +16460,6 @@ impl CollectionBudgetSetInput {
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
-        self
-    }
-    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.namespace = Some(namespace.into());
         self
     }
     pub fn daily_cost_cap_usd(mut self, daily_cost_cap_usd: f64) -> Self {

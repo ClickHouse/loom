@@ -66,6 +66,19 @@ it("shows a stored 32-bit cap as entered and saves nothing when it is unchanged"
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+it("an inbox-only edit does not resend a cap whose stored value has more digits than shown", async () => {
+  vi.mocked(api.getNamespace).mockResolvedValueOnce({
+    namespace: "col-a",
+    daily_cost_cap_usd: Math.fround(123456.78),
+    daily_user_cost_cap_usd: 1,
+    budget_alert_inbox: "owned",
+  } as api.NamespaceInfo);
+  render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("Budget warning inbox"), { target: { value: "" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
+  expect(api.setCollectionBudget).toHaveBeenCalledWith("o", "col-a", { budget_alert_inbox: "" });
+});
+
 it("keeps a failed save open and sends no write before its policy read succeeds", async () => {
   vi.mocked(api.getNamespace).mockRejectedValueOnce(new TypeError("Failed to fetch"));
   const close = vi.fn();

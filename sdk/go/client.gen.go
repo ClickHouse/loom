@@ -4393,10 +4393,12 @@ func (s CodeService) VerifyCitations(ctx context.Context, text string, opts ...O
 
 // BudgetSet calls collection.budget_set.
 // Use WithInput to supply additional request fields.
-func (s CollectionService) BudgetSet(ctx context.Context, opts ...Option[CollectionBudgetSetInput]) (*CollectionBudgetSetOutput, error) {
+// The namespace must be named explicitly.
+func (s CollectionService) BudgetSet(ctx context.Context, namespace string, opts ...Option[CollectionBudgetSetInput]) (*CollectionBudgetSetOutput, error) {
 	in := applyOptions(opts)
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
+	in.Namespace = namespace
+	if err := requireNamedNamespace("collection.budget_set", in.Namespace); err != nil {
+		return nil, err
 	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org

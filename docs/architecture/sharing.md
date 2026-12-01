@@ -122,7 +122,7 @@ retired collections cannot be configured through this operation.
 
 The audited operation holds the directory-row claim from read through write and carries
 every unrelated directory column forward. It changes no collection membership, tree,
-visibility or login state. `namespace.register` continues to refuse collection names.
+visibility or login state. `namespace.register` refuses collection names.
 Budget status and admission guards read the same directory columns for collections as
 for other namespaces; the operation changes no spend events or enforcement thresholds.
 Both adjacent builds read the same stored fields, so the operation requires no schema

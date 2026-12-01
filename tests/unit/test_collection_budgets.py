@@ -201,7 +201,7 @@ async def test_empty_and_null_patches_do_not_silently_clear_policy(
 
 
 @pytest.mark.parametrize("field", ["daily_cost_cap_usd", "daily_user_cost_cap_usd"])
-@pytest.mark.parametrize("value", [-1, float("inf"), float("-inf"), float("nan")])
+@pytest.mark.parametrize("value", [-1, 1_000_001, 1e39, float("inf"), float("-inf"), float("nan")])
 def test_caps_are_finite_nonnegative_dollar_values(field: str, value: float) -> None:
     with pytest.raises(pydantic.ValidationError):
         request(**{field: value})

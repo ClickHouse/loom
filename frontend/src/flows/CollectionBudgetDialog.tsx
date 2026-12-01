@@ -11,6 +11,11 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, Loading } from "../components/ui";
 import { toast } from "../components/Toast";
 
+/** The collection cap is stored as a 32-bit float: show it at that precision. */
+function shownCap(value: number): string {
+  return String(Number(value.toPrecision(7)));
+}
+
 /** Mounted per collection and open session, so a draft cannot target another collection. */
 export function CollectionBudgetDialog({
   org,
@@ -40,8 +45,7 @@ export function CollectionBudgetDialog({
           budget_alert_inbox: row.budget_alert_inbox ?? "",
         };
         setStored(policy);
-        // The collection cap is stored as a 32-bit float: show it at that precision.
-        setCap(String(Number(policy.daily_cost_cap_usd.toPrecision(7))));
+        setCap(shownCap(policy.daily_cost_cap_usd));
         setUserCap(String(policy.daily_user_cost_cap_usd));
         setInbox(policy.budget_alert_inbox);
       } catch (e) {
@@ -70,8 +74,8 @@ export function CollectionBudgetDialog({
       setError("Caps must be finite, non-negative numbers");
       return;
     }
-    if (Math.fround(next.daily_cost_cap_usd) !== Math.fround(stored.daily_cost_cap_usd))
-      patch.daily_cost_cap_usd = next.daily_cost_cap_usd;
+    // The field shows the stored cap rounded, so an unedited field is compared as text.
+    if (cap.trim() !== shownCap(stored.daily_cost_cap_usd)) patch.daily_cost_cap_usd = next.daily_cost_cap_usd;
     if (next.daily_user_cost_cap_usd !== stored.daily_user_cost_cap_usd)
       patch.daily_user_cost_cap_usd = next.daily_user_cost_cap_usd;
     if (next.budget_alert_inbox !== stored.budget_alert_inbox) patch.budget_alert_inbox = next.budget_alert_inbox;
