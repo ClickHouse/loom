@@ -112,23 +112,28 @@ class CodeClient:
         top_k: int = DEFAULT_POINTERS,
         checkout_prefix: str = "",
         org: str = "",
+        server_defaults: bool = False,
     ) -> str:
         """The code pointer block for a task prompt, to put above it before a
-        coding agent starts: the block the coding-agent plugins' prompt hook
-        builds for the same prompt and indexed commit, or "" when the index
-        does not stand behind its answer (it abstains, or does not label the
-        answer low risk), the answer holds no place to edit, or the prompt is
-        one the hook sends no pointer search for (`loom.pointers`).
+        coding agent starts, built by the rule of the coding-agent plugins'
+        prompt hook: the same query, and the same gate and text for the same
+        answer. "" when the index does not stand behind its answer (it
+        abstains, or does not label the answer low risk), the answer holds no
+        place to edit, or the prompt is one the hook sends no pointer search
+        for (`loom.pointers`). A plugin also sends a request of several lines
+        with its lines, so its answer for such a prompt can differ.
 
         One `code.search` on the code namespace `namespace` (`org` empty = this
         Agent's) with no source, no reranker and no model-backed leg: the query
-        embedding is its one model call. It sends at most 2,000 characters of
+        embedding is its one model call. With `server_defaults` the search runs
+        the reranker and the model-backed legs the deployment configures, a
+        model call each for every block. It sends at most 2,000 characters of
         the request inside the prompt, with credentials replaced;
         `loom.pointers.search_request(prompt)` is the body. `top_k` is the most
         pointers listed (1 to 5); `checkout_prefix` is written before each path
         (`repo/`) for an agent whose working directory is above the checkout.
         A failed request raises: start the agent with no block."""
-        request = search_request(prompt, top_k=top_k)
+        request = search_request(prompt, top_k=top_k, server_defaults=server_defaults)
         if request is None:
             return ""
         body = {"org": org or self._agent.org, "namespace": namespace, **request}

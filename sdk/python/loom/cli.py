@@ -179,7 +179,7 @@ def _connect_url(value: Any, kind: str) -> str:
 
 
 _POINTERS_HELP = """Read a task prompt on standard input and print the code pointer block to
-put above it: the block the coding-agent plugins add to the same prompt.
+put above it, built by the coding-agent plugins' rule: the same query, gate and text.
 
   loom pointers --namespace code-myrepo < task.md
 

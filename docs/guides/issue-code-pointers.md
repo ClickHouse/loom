@@ -9,8 +9,9 @@ A pipeline that hands issues to a coding agent can ask Loom once, before the age
 starts, which places in the code the issue is about, and put a short block of pointers
 at the top of the task prompt. `agent.code.pointer_block` in the Python SDK,
 `agent.pointerBlock` in the TypeScript SDK and the `loom pointers` command build that
-block. It is the block the coding-agent plugins' prompt hook adds to the same prompt:
-the same query, the same gate and the same text. Loom answers the request from its
+block. It is built by the rule of the coding-agent plugins' prompt hook: the same
+query, and the same gate and text for the same answer
+([what the plugins do besides](#the-same-block-as-the-plugins)). Loom answers the request from its
 index: it embeds the query once with the deployment's embedding model and makes no
 text-generation call. This page covers what to index first, how to build the block,
 what is sent, when nothing is sent, what the pattern costs and its limits.
@@ -302,6 +303,14 @@ by default, and the request keeps each one off whatever the deployment sets:
 | Reranker over the fused results                            | `rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `rerank: "none"`       |
 | Listwise pick: a model chooses among the ranked results    | `rerank: "builtin:pick"` and `LOOM_CODE_SEARCH_PICK_MODEL`    | `rerank: "none"`       |
 
+To let a deployment's own settings apply, pass `server_defaults=True` in Python or
+`serverDefaults: true` in TypeScript. The request then names neither `rerank` nor
+`llm_legs`, and every block costs what the deployment configured for `code.search`: a
+model call for the hypothetical-answer leg and an embedding of its passage, one for
+concept expansion and one for the reranker. On the test deployment below, with all
+three configured, one block makes three generation calls and two embedding calls where
+the default request makes none and one. The pipeline waits for them.
+
 One model call is outside the request's control. A deployment that exports scores to
 Langfuse and sets `LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE` above 0 has a model grade a sample
 of searches after their replies are sent. The rate is 0 by default.
@@ -311,7 +320,8 @@ op, for the whole deployment.
 `tests/unit/test_sdk_pointer_block.py` holds the claim: it runs the method against the
 `code.search` op on a deployment with a hypothetical-answer model, a concept-expansion
 model and a model reranker configured, and asserts no generation call and one embedding
-call. The same request without `llm_legs` or `rerank` reaches the model there.
+call. The same request without `llm_legs` or `rerank` reaches the model there, and with
+`server_defaults` it makes the three generation calls.
 
 ## What it costs
 

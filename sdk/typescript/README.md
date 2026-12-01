@@ -450,9 +450,10 @@ const block = await bot.pointerBlock(issueText, { namespace: "code-repo" });
 const taskPrompt = block ? `${block}\n\n${issueText}` : issueText;
 ```
 
-It is the block the coding-agent plugins add to the same prompt, or `""` when the index
-does not stand behind its answer. One `code.search` with no reranker and no model-backed
-leg; of the prompt it sends at most 2,000 characters of the request inside it, with
+It is built by the coding-agent plugins' rule (the same query, and the same gate and
+text for the same answer), or `""` when the index does not stand behind its answer. One
+`code.search` with no reranker and no model-backed leg, unless `serverDefaults: true`
+leaves both to the deployment's settings; of the prompt it sends at most 2,000 characters of the request inside it, with
 credentials replaced. See the
 [code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
 

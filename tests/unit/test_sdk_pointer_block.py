@@ -625,8 +625,10 @@ async def test_without_either_field_the_same_deployment_calls_its_model(
     """The control: the count above is the request's doing, not the fixture's."""
     whole = pointers.search_request
 
-    def without(prompt: str, *, top_k: int = 3) -> dict[str, Any] | None:
-        body = whole(prompt, top_k=top_k)
+    def without(
+        prompt: str, *, top_k: int = 3, server_defaults: bool = False
+    ) -> dict[str, Any] | None:
+        body = whole(prompt, top_k=top_k, server_defaults=server_defaults)
         assert body is not None
         del body[dropped]
         return body
@@ -636,6 +638,28 @@ async def test_without_either_field_the_same_deployment_calls_its_model(
         await bot.code.pointer_block(ISSUE, namespace="code-uploads")
     assert deployment.llm.calls
     assert deployment.answers[0]["retrieval_work"][stage] == 1
+
+
+async def test_with_server_defaults_the_request_names_neither_field_and_the_deployment_runs_its_models(
+    deployment: Deployment,
+) -> None:
+    """The argument's cost on the same deployment: the hypothetical-answer leg, the
+    concept expansion and the reranker each call the model, and the leg's passage is
+    embedded beside the query."""
+    assert pointers.search_request(ISSUE, server_defaults=True) == {
+        k: v
+        for k, v in (pointers.search_request(ISSUE) or {}).items()
+        if k not in ("rerank", "llm_legs")
+    }
+    async with _bot() as bot:
+        assert await bot.code.pointer_block(ISSUE, namespace="code-uploads", server_defaults=True)
+    sent = deployment.requests[0]
+    assert "rerank" not in sent and "llm_legs" not in sent
+    assert len(deployment.llm.calls) == 3
+    assert len(deployment.embedder.calls) == 2
+    work = deployment.answers[0]["retrieval_work"]
+    assert work["hyde_queries"] == 1
+    assert work["rerank_default"] == 1
 
 
 async def test_an_issue_about_another_repository_gets_no_block(deployment: Deployment) -> None:

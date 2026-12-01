@@ -178,9 +178,10 @@ block = await agent.code.pointer_block(issue_text, namespace="code-repo")
 prompt = f"{block}\n\n{task_prompt}" if block else task_prompt
 ```
 
-It is the block the coding-agent plugins add to the same prompt, or `""` when the index
-does not stand behind its answer. One `code.search` with no reranker and no model-backed
-leg; of the prompt it sends at most 2,000 characters of the request inside it, with
+It is built by the coding-agent plugins' rule (the same query, and the same gate and
+text for the same answer), or `""` when the index does not stand behind its answer. One
+`code.search` with no reranker and no model-backed leg, unless `server_defaults=True`
+leaves both to the deployment's settings; of the prompt it sends at most 2,000 characters of the request inside it, with
 credentials replaced. `python -m loom pointers --namespace code-repo < issue.md` prints
 the same block. See the
 [code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
