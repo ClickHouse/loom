@@ -399,13 +399,11 @@ def _verdict_from_status(status: Any, duplicate_of: Any = "") -> str:
     return _STATUS_VERDICT.get(s, s)
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
-    # Exact-key reads are still reads: apply the same token read-scope ceiling
-    # as search before constructing the point-lookup identity. Without this,
-    # a token pinned to one end user could name another user in the body and
-    # retrieve that row by key.
+def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
+    """Exact-key reads are still reads: the token's read-scope ceiling applies before the
+    point-lookup identity is built, so a token pinned to one end user cannot name another
+    user in the body and read that row by key."""
     from server.identity.domain.read_scope import resolve_read_filters
-    from server.operations import read_projection
 
     filters = resolve_read_filters(
         requested="namespace",
@@ -418,8 +416,37 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         identity_updates["user_id"] = filters.user_id
     if filters.session_id is not None and filters.session_id != input.session_id:
         identity_updates["session_id"] = filters.session_id
-    if identity_updates:
-        input = input.model_copy(update=identity_updates)
+    return input.model_copy(update=identity_updates) if identity_updates else input
+
+
+async def readable_version(input: MemoryGetInput) -> tuple[int, str] | None:
+    """(version, content_sha256) of the row `memory.get` would serve the caller at
+    `input.memory_key`, or None when it serves none. Nothing of the row is served, so no
+    read exposure or sensitive-read audit is recorded."""
+    import server.memory.store as memory_repo
+    from server.core.ch import own_write_reads
+
+    if input.memory_key.startswith("chunk:"):
+        return None
+    input = _within_read_scope(input)
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    with own_write_reads():
+        row = await _point_lookup(identity, input)
+    if row is None:
+        return None
+    return int(row.version or 0), served_content_sha256(row.value)
+
+
+async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+    from server.operations import read_projection
+
+    input = _within_read_scope(input)
 
     # Resolve the field whitelist before the read so an unknown name is a 422 that cost no
     # statement; None = every field.
