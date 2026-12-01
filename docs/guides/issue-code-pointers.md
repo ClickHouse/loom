@@ -171,6 +171,12 @@ What the plugins do and the SDKs do not:
   ([below](#the-request-makes-no-text-generation-call)). All of those stages are off by
   default; on a deployment that turns one on, the two searches can rank differently and
   the blocks then list different places.
+- **Send the request with its lines.** Beside a query that is not the whole request
+  (a request of several lines, or of more than 2,000 characters) a plugin sends up to
+  20,000 characters of the request with its line breaks, credentials replaced
+  (`report`). The index reads the definitions the text names from it: the frames of a
+  pasted traceback and the names spelled as code. The SDKs send the query alone, so
+  for such a task the two searches can answer differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)

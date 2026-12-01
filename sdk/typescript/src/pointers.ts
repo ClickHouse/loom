@@ -19,8 +19,9 @@
  * The rule is the plugins' (`integrations/claude-code-plugin/lib/prompt-pack.mjs`), and
  * `integrations/claude-code-plugin/tests/fixtures/pointer-block.json` holds the plugin,
  * this module and the Python SDK to it: the same prompt and answer give the same query
- * and the same block, byte for byte. The plugin's request names neither `rerank` nor
- * `llm_legs`, so its search runs what the deployment configures.
+ * and the same block, byte for byte. The requests are not the same field for field:
+ * docs/guides/issue-code-pointers.md lists what the plugin's carries and this one does
+ * not.
  */
 import { LoomError } from "./errors.js";
 
