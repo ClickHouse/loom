@@ -639,14 +639,11 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
                 _string(part, 128)
 
 
-_T = TypeVar("_T")
-
-
 def _checked_configuration(
     config: MCPSourceConfig, credential: MCPBearer | None
 ) -> tuple[frozenset[str], str]:
-    """The selected ids and configuration fingerprint, or `config` for any refusal: a
-    refusal here is the operator's configuration, never the remote server."""
+    """The selected ids and configuration fingerprint. Any refusal raises `config`, since
+    it is the operator's configuration, never the remote server."""
     try:
         origin = _origin(config.endpoint)
         if credential is None:
@@ -698,6 +695,9 @@ def _checked_configuration(
     return selected, fingerprint
 
 
+_T = TypeVar("_T")
+
+
 class MCPSourceClient:
     """One owner-authorized, bounded session; resources and tools yield evidence."""
 
@@ -713,7 +713,7 @@ class MCPSourceClient:
         self._test_transport = _transport
         self.credential = credential
         self.validate_access = validate_access
-        self._selected_ids, fingerprint = _checked_configuration(self._config, credential)
+        self._selected_ids, self._config_sha256 = _checked_configuration(self._config, credential)
         self._privacy: ExitStack | None = None
         self._owner_task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[None] | None = None
@@ -737,7 +737,6 @@ class MCPSourceClient:
         self._run_cursors: list[set[str]] = []
         self._partial_runs: set[int] = set()
         self._resource_titles: dict[str, str] = {}
-        self._config_sha256 = fingerprint
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
