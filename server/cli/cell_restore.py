@@ -294,7 +294,8 @@ class Restore:
         except Exception as error:
             if self.claim_sent:
                 raise
-            # Nothing before the claim request writes to the directory or to Postgres.
+            # Nothing before the claim request changes cell metadata; restore-read commits only
+            # its audit row.
             raise NotRestored(str(error)) from error
         finally:
             failed = sys.exc_info()[0] is not None
@@ -390,7 +391,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         try:
             try:
                 await budget.call(connect_verified(ch))
-            except Exception as error:  # nothing is written before the claim
+            except Exception as error:  # no cell metadata changes before the claim
                 raise NotRestored(str(error)) from error
             return await Restore(args, router, budget).run(ch)
         finally:

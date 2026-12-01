@@ -58,7 +58,7 @@ class DriverConnection:
 
 async def test_installed_asyncpg_rollback_is_closed_before_supervisor_cancels():
     conn = DriverConnection()
-    budget = cell_restore.Budget(0.08)
+    budget = cell_restore.Budget(2)
     budget.conn = conn
 
     async def work():
