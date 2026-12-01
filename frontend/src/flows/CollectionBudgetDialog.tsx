@@ -171,7 +171,7 @@ export function CollectionBudgetDialog({
                 onChange={setInbox}
                 disabled={busy}
               />
-              <p id="collection-budget-inbox-help" className="text-sm text-text-muted">
+              <p id="collection-budget-inbox-help" className="mt-1.5 text-xs text-text-muted">
                 An existing task inbox owned by this collection. Leave blank to disable warnings.
               </p>
             </>
