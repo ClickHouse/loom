@@ -242,13 +242,10 @@ export function headerMay(payload, env = process.env) {
   );
 }
 
-/** Whether the owned endpoint explicitly selects the plugin profile and a known coding roster. */
+/** Whether the owned endpoint explicitly selects the plugin profile and a known
+ *  coding roster. Its one caller runs only with the code plane on. */
 export function instructionsRouteCode(endpoint) {
-  return (
-    endpoint?.mode !== "memory" &&
-    endpoint?.schemaProfile === "plugin" &&
-    Boolean(endpoint.toolset?.split("+").includes("coding"))
-  );
+  return endpoint?.schemaProfile === "plugin" && Boolean(endpoint.toolset?.split("+").includes("coding"));
 }
 
 /** One line for the primer naming the code namespace every loom_code_* call

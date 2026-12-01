@@ -147,8 +147,6 @@ test("the startup instructions route code only for an owned plugin endpoint with
     assert.equal(instructionsRouteCode({ toolset, schemaProfile: "plugin" }), false, String(toolset));
   for (const schemaProfile of [null, "compact", "full"])
     assert.equal(instructionsRouteCode({ toolset: "coding", schemaProfile }), false, String(schemaProfile));
-  assert.equal(instructionsRouteCode({ toolset: "coding", schemaProfile: "plugin", mode: "memory" }), false);
-  assert.equal(instructionsRouteCode({ toolset: "coding", schemaProfile: "plugin", mode: "code" }), true);
   assert.equal(instructionsRouteCode(null), false);
 });
 

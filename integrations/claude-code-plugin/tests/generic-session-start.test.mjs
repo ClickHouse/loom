@@ -123,6 +123,9 @@ for (const [name, plugin, client, overrides, accepts] of [
       assert.equal(fs.existsSync(stale), false, "the day-old state file is swept");
       if (!accepts) {
         assert.equal(calls.length, 0);
+        // The migration line alone, and nothing on stderr.
+        assert.equal(result.stderr, "");
+        assert.match(result.stdout, /^Loom: configure server_url as the full MCP URL[^\n]*\n$/);
         assert.equal(result.stdout.includes("fixture-primer"), false);
         return;
       }

@@ -154,25 +154,36 @@ const readOf = (dir, rel) => ({
   session_id: "e2e",
 });
 
-test("under an invalid installed endpoint the shunt exits quietly and asks nothing", () => {
+test("under an invalid installed endpoint the shunt and the file-context hook exit quietly", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-invalid-"));
   try {
     const dir = fs.mkdtempSync(path.join(tmp, "work-"));
-    const r = spawnSync(process.execPath, [HOOK, "PreToolUse"], {
-      input: JSON.stringify(readOf(dir, "src/a.cpp")),
-      encoding: "utf8",
-      timeout: 10000,
-      env: hostEnv({
-        PATH: process.env.PATH,
-        HOME: tmp,
-        TMPDIR: tmp,
-        LOOM_API_KEY: "t",
-        CLAUDE_PLUGIN_ROOT: path.join(path.dirname(HOOK), ".."),
-        // An origin alone, as an install made before the complete endpoint.
-        CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9",
-      }),
-    });
-    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
+    const fileContext = path.join(path.dirname(HOOK), "loom-file-context.mjs");
+    const edit = {
+      ...readOf(dir, "src/a.cpp"),
+      tool_name: "Edit",
+      tool_input: { file_path: path.join(dir, "src/a.cpp") },
+    };
+    for (const [hook, payload] of [
+      [HOOK, readOf(dir, "src/a.cpp")],
+      [fileContext, edit],
+    ]) {
+      const r = spawnSync(process.execPath, [hook, "PreToolUse"], {
+        input: JSON.stringify(payload),
+        encoding: "utf8",
+        timeout: 10000,
+        env: hostEnv({
+          PATH: process.env.PATH,
+          HOME: tmp,
+          TMPDIR: tmp,
+          LOOM_API_KEY: "t",
+          CLAUDE_PLUGIN_ROOT: path.join(path.dirname(HOOK), ".."),
+          // An origin alone, as an install made before the complete endpoint.
+          CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9",
+        }),
+      });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], path.basename(hook));
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

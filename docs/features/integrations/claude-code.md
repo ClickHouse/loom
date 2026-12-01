@@ -235,9 +235,8 @@ The hooks do not infer that default.
 
 An origin-only `server_url` needs reconfiguration with
 `/mcp?toolset=coding&schema_profile=plugin` appended (after any proxy prefix). The
-SessionStart hook reports an invalid endpoint. Hooks
-make no requests until the endpoint is valid, but Claude Code can still attempt an
-unauthenticated MCP connection.
+SessionStart hook reports an invalid endpoint. Hooks make no requests until the endpoint
+is valid, but Claude Code can still attempt an unauthenticated MCP connection.
 
 Claude Code asks once for optional settings. Keep the default endpoint or supply a
 complete URL. An empty token uses the [lookups below](#configuration).
