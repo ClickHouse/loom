@@ -134,30 +134,40 @@ export function promptContextOn(env = process.env) {
   return envSwitch("LOOM_PROMPT_CONTEXT", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT", true, env), env);
 }
 
-/** Whether the install asks for the code index's pointers: off unless
- *  LOOM_PROMPT_PACK, else the `prompt_pack` option, turns it on. The
- *  repository's instruction block follows this answer alone
- *  (lib/agent-instructions.mjs): the block is a committed file, and
- *  `prompt_context` off is one session's or one pipeline's choice. */
-export function promptPointersAsked(env = process.env) {
-  return envSwitch("LOOM_PROMPT_PACK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK", false, env), env);
+/** A setting's word as written: trimmed and in lower case, "" when unset or blank. */
+const settingWord = (v) =>
+  String(v ?? "")
+    .trim()
+    .toLowerCase();
+
+/** The setting of the code index's pointers, `auto`, `on` or `off`:
+ *  LOOM_PROMPT_PACK, else the `prompt_pack` option. `auto` when neither is
+ *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
+ *  value. A blank variable is unset and leaves the option in force. The
+ *  repository's instruction block follows this answer and the checkout's
+ *  index, never `prompt_context` (lib/agent-instructions.mjs): the block is a
+ *  committed file, and `prompt_context` off is one session's or one
+ *  pipeline's choice. */
+export function promptPointersSetting(env = process.env) {
+  const v = settingWord(env.LOOM_PROMPT_PACK) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_PACK) || "auto";
+  if (v === "auto") return v;
+  return ON_WORDS.has(v) ? "on" : "off";
 }
 
-/** Whether a prompt is searched in the code index for pointers: asked for
- *  (`promptPointersAsked`), with the prompt's context on. */
-export function promptPointersOn(env = process.env) {
-  return promptPointersAsked(env) && promptContextOn(env);
+/** What a prompt's code pointers do in this session: the setting
+ *  (`promptPointersSetting`), and `off` with the prompt's context off. `on`:
+ *  the hook looks the checkout up and searches where it is indexed. `auto`:
+ *  it searches only where the plugin's last lookup of the checkout found it
+ *  indexed, and asks nothing where it did not (hooks/loom-prompt-pack.mjs). */
+export function promptPointersMode(env = process.env) {
+  return promptContextOn(env) ? promptPointersSetting(env) : "off";
 }
 
 /** The recall's setting as written: LOOM_PROMPT_RECALL, else the
  *  `prompt_recall` option, trimmed and in lower case; "" when neither is set.
  *  A blank variable is unset, as for `envSwitch`, and leaves the option in force. */
 function promptRecallValue(env) {
-  const word = (v) =>
-    String(v ?? "")
-      .trim()
-      .toLowerCase();
-  return word(env.LOOM_PROMPT_RECALL) || word(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
+  return settingWord(env.LOOM_PROMPT_RECALL) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
 }
 
 /** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
@@ -585,14 +595,28 @@ export function gitToplevel(cwd) {
  *  `root`: $TMPDIR/loom-<kind>-<sha1(root)[0:12]>.json. A root path is keyed
  *  as realPath names it, so every spelling of one checkout shares the file. */
 export function checkoutStatePath(kind, root, tmp = tmpdir()) {
-  const key = isAbsolute(String(root)) ? realPath(root) : String(root);
-  return tmpStatePath(kind, key, { tmp });
+  return tmpStatePath(kind, rootKey(root), { tmp });
 }
 
-/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
- *  reads and writes it). */
-export function shuntCachePath(root, tmp = tmpdir()) {
-  return checkoutStatePath("shunt", root, tmp);
+/** A checkout's key: its root as realPath names it; any other key as it is. */
+const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(root));
+
+/** The state file of `kind` for what one server answered one token about the
+ *  checkout at `root`: named, as every state file is, by a short hash of its
+ *  key (`tmpStatePath`), here the checkout's root, the server's URL and the
+ *  token. Which repositories a lookup lists depends on all three, so two
+ *  sessions in one checkout that talk to different servers, or as different
+ *  principals, never read each other's answer.
+ *  `asked` is {serverUrl, token}; unset, this process's own. */
+export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
+  const server = normalizeUrl(asked.serverUrl ?? resolveServerUrl());
+  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${asked.token ?? resolveToken()}`, { tmp });
+}
+
+/** The repository cache the hooks of one checkout share for one server and
+ *  one token (lib/repo-scope.mjs reads and writes it). */
+export function shuntCachePath(root, tmp = tmpdir(), asked = {}) {
+  return askedStatePath("shunt", root, tmp, asked);
 }
 
 /** The remote URL of the repository the checkout's index

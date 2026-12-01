@@ -7,7 +7,8 @@ puts beside a prompt, built by a pipeline that writes its agent's prompt itself.
 One `code.search` for the request inside the prompt, then a short block that names
 the answer's places to edit (file, lines, definition), or "" when the index does not
 stand behind its answer. The request carries no source, no annotations, no memories,
-no reranker and no model-backed leg, so the query embedding is its one model call.
+no reranker and no model-backed leg, so the query embedding is its one model call;
+`server_defaults=True` leaves the last two to the deployment's settings.
 
 What is sent: at most 2,000 characters of the text the index is searched with
 (`search_query`), after common credential shapes in it are replaced with `[redacted]`.
@@ -322,12 +323,19 @@ def _redact_head(text: str, limit: int) -> str:
     return redact_secrets(text)
 
 
-def search_request(prompt: str, *, top_k: int = DEFAULT_POINTERS) -> dict[str, Any] | None:
+def search_request(
+    prompt: str, *, top_k: int = DEFAULT_POINTERS, server_defaults: bool = False
+) -> dict[str, Any] | None:
     """The `code.search` body for `prompt`, without its org and namespace, or None for
     a prompt the hook sends no pointer search for (`_is_searched`). `query` is all of
     the prompt that is sent: at most 2,000 characters of `search_query(prompt)`, with
     credentials replaced first. The server keeps it in its search trace. None too when
-    replacing the credentials leaves no text: the server refuses an empty query."""
+    replacing the credentials leaves no text: the server refuses an empty query.
+
+    The body names no reranker and no model-backed leg. With `server_defaults` it
+    names neither field, so the search runs what the deployment configures for
+    `code.search`: its default reranker and its hypothetical-answer and
+    concept-expansion models, a model call each for every block."""
     if not 1 <= top_k <= MAX_POINTERS:
         raise ValueError(f"top_k must be 1 to {MAX_POINTERS}")
     if not _is_searched(prompt):
@@ -335,17 +343,18 @@ def search_request(prompt: str, *, top_k: int = DEFAULT_POINTERS) -> dict[str, A
     query = _head(_redact_head(search_query(prompt), QUERY_MAX_CHARS), QUERY_MAX_CHARS)
     if not query:
         return None
-    return {
+    request: dict[str, Any] = {
         "query": query,
         "top_k": top_k,
         "token_budget": 600,
         "bodies": "none",  # pointers, no source
         "annotate": False,
         "include_lessons": False,
-        # No model beyond the query embedding, whatever the deployment configures:
-        "rerank": "none",
-        "llm_legs": "none",
     }
+    if not server_defaults:
+        # No model beyond the query embedding, whatever the deployment configures:
+        request |= {"rerank": "none", "llm_legs": "none"}
+    return request
 
 
 # ---------------------------------------------------------------- the place test

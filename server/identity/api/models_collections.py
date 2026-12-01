@@ -101,6 +101,49 @@ class CollectionMoveOutput(BaseModel):
     moved: bool  # False when it already sat there
 
 
+class CollectionBudgetSetInput(BaseModel):
+    """Change only a collection's spend caps and warning destination."""
+
+    org: str
+    namespace: str
+    daily_cost_cap_usd: float | None = Field(
+        default=None,
+        ge=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="Collection cap in USD per rolling 24 hours, at most 1,000,000; "
+        "0 inherits the server default, omit keeps it, null is refused.",
+    )
+    daily_user_cost_cap_usd: float | None = Field(
+        default=None,
+        ge=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="Named-user cap in USD per rolling 24 hours, at most 1,000,000; "
+        "0 inherits the server default, omit keeps it, null is refused.",
+    )
+    budget_alert_inbox: str | None = Field(
+        default=None,
+        max_length=128,
+        description="An existing task inbox owned by this collection; "
+        "'' disables warnings, omit keeps it, null is refused.",
+    )
+
+
+class CollectionBudgetSetOutput(BaseModel):
+    namespace: str
+    changed: bool = Field(
+        description="Whether the stored policy differed and a new row was written."
+    )
+    daily_cost_cap_usd: float = Field(
+        description="The stored collection cap; 0 inherits the default."
+    )
+    daily_user_cost_cap_usd: float = Field(
+        description="The stored named-user cap; 0 inherits the default."
+    )
+    budget_alert_inbox: str = Field(description="The stored warning inbox; '' sends no warnings.")
+
+
 class CollectionListInput(BaseModel):
     """List the collections the caller can read, by name."""
 

@@ -593,6 +593,12 @@ type CodeVerifyOutput = wire.CodeVerifyOutput
 // CodeWorkerStatus is a model used by Loom operations.
 type CodeWorkerStatus = wire.CodeWorkerStatus
 
+// CollectionBudgetSetInput is the request to collection.budget_set.
+type CollectionBudgetSetInput = wire.CollectionBudgetSetInput
+
+// CollectionBudgetSetOutput is the response from collection.budget_set.
+type CollectionBudgetSetOutput = wire.CollectionBudgetSetOutput
+
 // CollectionCreateInput is the request to collection.create.
 type CollectionCreateInput = wire.CollectionCreateInput
 
@@ -4383,6 +4389,21 @@ func (s CodeService) VerifyCitations(ctx context.Context, text string, opts ...O
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeVerifyCitationsOutput](s.client, ctx, "code.verify_citations", in)
+}
+
+// BudgetSet calls collection.budget_set.
+// Use WithInput to supply additional request fields.
+// The namespace must be named explicitly.
+func (s CollectionService) BudgetSet(ctx context.Context, namespace string, opts ...Option[CollectionBudgetSetInput]) (*CollectionBudgetSetOutput, error) {
+	in := applyOptions(opts)
+	in.Namespace = namespace
+	if err := requireNamedNamespace("collection.budget_set", in.Namespace); err != nil {
+		return nil, err
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CollectionBudgetSetOutput](s.client, ctx, "collection.budget_set", in)
 }
 
 // Create calls collection.create.

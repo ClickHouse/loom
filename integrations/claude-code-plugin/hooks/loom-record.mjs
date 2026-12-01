@@ -52,7 +52,7 @@
 // moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`, `gateMode`); the
+// (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `gateMode`); the
 // launcher reads the planes and switches of the scripts the host waits for
 // (WAITED) only to leave one unloaded. What the launcher does itself, keeping
 // the run's begin, is the ledger's.
@@ -67,7 +67,7 @@ import {
   parsePayload,
   planeEnabled,
   printHookAnswer,
-  promptPointersOn,
+  promptPointersMode,
   promptRecallMode,
   readStdinText,
   resolveScope,
@@ -109,7 +109,7 @@ function recordedInHook(event, env = process.env) {
  *  (`runHooksTogether`). */
 export const WAITED = {
   UserPromptSubmit: [
-    { script: "loom-prompt-pack", planes: ["code"], on: promptPointersOn },
+    { script: "loom-prompt-pack", planes: ["code"], on: (env) => promptPointersMode(env) !== "off" },
     { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
   ],
   PostToolUse: [

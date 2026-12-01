@@ -524,6 +524,10 @@
         "collection": {
           "class": "CollectionOps",
           "methods": {
+            "budget_set": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2134,7 +2138,8 @@
           "namespace",
           "top_k",
           "checkout_prefix",
-          "org"
+          "org",
+          "server_defaults"
         ],
         "pr_check": [
           "title",

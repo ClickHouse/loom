@@ -559,7 +559,8 @@ function NavBtn({
     </a>
   );
   return (
-    <Tip content={item.label} side="right" disabled={!collapsed}>
+    // The tip only says the label the collapsed item's name already starts with.
+    <Tip content={item.label} side="right" disabled={!collapsed} describes={false}>
       {anchor}
     </Tip>
   );

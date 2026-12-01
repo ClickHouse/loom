@@ -32,7 +32,7 @@ from array import array
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 import pydantic_core
 from pydantic import TypeAdapter, ValidationError
@@ -339,8 +339,7 @@ _READ = _HEADER | {"files"} | _PATH_LISTS
 # each header field as `ScipDelta` checks it, so a value past its cap is refused as it
 # is read, not held while the entries are parsed
 _HEADER_FIELDS: dict[str, TypeAdapter[Any]] = {
-    key: TypeAdapter(Annotated[ScipDelta.model_fields[key].annotation, ScipDelta.model_fields[key]])
-    for key in _HEADER
+    key: TypeAdapter(ScipDelta.model_fields[key].rebuild_annotation()) for key in _HEADER
 }
 
 

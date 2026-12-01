@@ -1154,6 +1154,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("collection.budget_set", true, false, &["org"], &[]),
     ("collection.create", true, false, &["org"], &[]),
     ("collection.move", true, false, &["org"], &[]),
     ("collection.list", true, true, &["org"], &[]),
@@ -13446,6 +13447,12 @@ pub struct CodeRepoSummary {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub repo_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub branch: Option<String>,
     #[serde(
         default,
@@ -16399,6 +16406,92 @@ impl CodeVerifyCitationsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeVerifyCitationsOutput>, crate::CallFailure> {
         client.call("code.verify_citations", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CollectionBudgetSetOutput {
+    pub namespace: String,
+    pub changed: bool,
+    pub daily_cost_cap_usd: f64,
+    pub daily_user_cost_cap_usd: f64,
+    pub budget_alert_inbox: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CollectionBudgetSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub namespace: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub daily_cost_cap_usd: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub daily_user_cost_cap_usd: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub budget_alert_inbox: Option<Option<String>>,
+}
+impl CollectionBudgetSetInput {
+    pub fn new(namespace: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: namespace.into(),
+            daily_cost_cap_usd: None,
+            daily_user_cost_cap_usd: None,
+            budget_alert_inbox: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn daily_cost_cap_usd(mut self, daily_cost_cap_usd: f64) -> Self {
+        self.daily_cost_cap_usd = Some(Some(daily_cost_cap_usd));
+        self
+    }
+    pub fn daily_cost_cap_usd_null(mut self) -> Self {
+        self.daily_cost_cap_usd = Some(None);
+        self
+    }
+    pub fn daily_user_cost_cap_usd(mut self, daily_user_cost_cap_usd: f64) -> Self {
+        self.daily_user_cost_cap_usd = Some(Some(daily_user_cost_cap_usd));
+        self
+    }
+    pub fn daily_user_cost_cap_usd_null(mut self) -> Self {
+        self.daily_user_cost_cap_usd = Some(None);
+        self
+    }
+    pub fn budget_alert_inbox(mut self, budget_alert_inbox: impl Into<String>) -> Self {
+        self.budget_alert_inbox = Some(Some(budget_alert_inbox.into()));
+        self
+    }
+    pub fn budget_alert_inbox_null(mut self) -> Self {
+        self.budget_alert_inbox = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CollectionBudgetSetOutput>, crate::CallFailure> {
+        client.call("collection.budget_set", &self, options).await
     }
 }
 

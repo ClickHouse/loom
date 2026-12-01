@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 
+from server.auth.revocation import SCIM_PREFIX
 from server.clients._http import get_client as get_http_client
 from server.core import pg
 from server.core.ch import get_client
@@ -139,7 +140,9 @@ async def run_pass() -> None:
     start, end = _reporting_window()
     cursor = start.isoformat()
     if pass_context.resume_cursor() < cursor:
-        report = await window_report(start, end, installation_id, restricted=restricted, ch=ch)
+        report = await window_report(
+            start, end, installation_id, restricted=restricted, scim_prefix=SCIM_PREFIX, ch=ch
+        )
         report.update(metadata)
         if await _send_report(report, "window_start"):
             pass_context.set_cursor(cursor)
