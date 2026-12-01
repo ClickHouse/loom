@@ -73,7 +73,9 @@ The supported command families are closed:
 Tenant policy, org-limit sweeps, arbitrary commands and native store operations are
 not supported. Use `loom cell each --help` for coordinator options. A server lacking
 the capability contract or requested action refuses before business work; the command
-does not fall back to an older API.
+does not fall back to an older API. `blacklist global list` prints the first 512
+characters of each reason and 256 of each author, and sets `reason_truncated` or
+`created_by_truncated` when it shortened one.
 
 The command runs one cell at a time. It reads the directory before the run, again for
 each target, and once after all attempts. Exit zero requires every target to have a
@@ -93,11 +95,14 @@ again with fresh credentials. The original command and router binding cannot cha
 New cells require complete key coverage and are appended only while existing target
 identities remain unchanged. Removed or replaced targets refuse continuation.
 
-A target's identity includes its origin, state, control generation and credential
-fingerprints, so any change to a saved target refuses resume. A routine cell control
-command such as `loom cell update`, or a credential rotation, is such a change. A new
-`--state` run repeats the command on every cell, completed ones included: a second
-signing-key rotation, or a second global blacklist pattern with the same text. To
+A target's identity includes its deployment, origin, state, control generation,
+configuration fingerprints and automation and recovery public identities, so any change
+to a saved target refuses resume. A routine cell control command such as
+`loom cell update` is such a change, and so is re-provisioning the automation or
+recovery key with `loom cell automation`: each control claim rotates the control
+generation. A router credential rotation with `loom cell credential` changes none of
+them. A new `--state` run repeats the command on every cell, completed ones included: a
+second signing-key rotation, or a second global blacklist pattern with the same text. To
 finish the remaining cells instead, read the outcome file: each cell's entry under
 `outcomes` has `status` `completed` or not. Run the same change on each cell that has
 not completed through that cell's own administration: the `loom settings`,

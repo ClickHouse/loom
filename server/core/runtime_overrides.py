@@ -30,6 +30,8 @@ BUDGET_OP = "budget.op"
 BUDGET_CONSUMER = "budget.consumer"
 # key (field,) → the value of a LIVE setting (server.core.settings_overrides)
 SETTING = "setting"
+# The JSON bytes a bounded write may store for one setting row; other kinds take 1 KiB.
+SETTING_BYTES = 16384
 
 Snapshot = dict[str, dict[tuple[str, ...], Any]]
 
@@ -167,7 +169,7 @@ def check_bounded_write(kind: str, key: tuple[str, ...], value: str) -> None:
     """Refuse unsupported local bookkeeping before a bounded point write."""
     if len(_own) > 4096 or ((kind, key) not in _own and len(_own) == 4096):
         raise BoundedReadError("Override bookkeeping exceeds its allowance")
-    maximum = 16384 if kind == SETTING else 1024
+    maximum = SETTING_BYTES if kind == SETTING else 1024
     payload = {
         "kind": kind,
         "key": json.dumps(list(key)),

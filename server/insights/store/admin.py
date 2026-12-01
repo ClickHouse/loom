@@ -14,6 +14,7 @@ from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_mirror_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.core.runtime_overrides import SETTING_BYTES
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # ----------------------------------------------------------------------
@@ -107,6 +108,10 @@ async def setting_changes_bounded(
     """The requested newest setting changes, bounded before their subject JSON decodes."""
     if not name or not 1 <= limit <= 50:
         raise BoundedReadError("Unsupported setting-history selection")
+    # A subject holds the value and the previous one, each at most a stored setting row's
+    # JSON, plus 1 KiB of other fields; JSONEachRow escapes the subject's ASCII JSON to at
+    # most twice its bytes. Another 1 KiB holds the time and the actor.
+    row_bytes = 2 * (2 * SETTING_BYTES + 1024) + 1024
     rows = await read_rows(
         "SELECT toUnixTimestamp64Milli(ts) AS ts_ms, actor, subject FROM loom.audit_log "
         "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} "
@@ -115,8 +120,8 @@ async def setting_changes_bounded(
         {"event": event_type, "name": name, "limit": limit},
         ch=ch or _default_client(),
         deadline=deadline,
-        row_bytes=16384,
-        total_bytes=512 * 1024,
+        row_bytes=row_bytes,
+        total_bytes=limit * row_bytes,
         max_rows=limit,
         tag="cell.each.setting_history",
     )

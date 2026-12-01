@@ -214,17 +214,30 @@ _ROW_KEYS = frozenset(
         "pattern",
         "pattern_type",
         "scope",
-        "reason",
-        "created_by",
+        "reason_prefix",
+        "reason_truncated",
+        "created_by_prefix",
+        "created_by_truncated",
         "hit_count",
         "created_at",
         "tombstoned_at",
         "last_hit_at",
     }
 )
+# blacklist.add bounds a pattern to 4096 characters but not its reason or author, so the
+# bounded reads print a prefix of each. JSONEachRow writes at most six bytes a character
+# (a control character as \u00XX): 6 * (4096 + 512 + 256) plus the other fields stays
+# within the reads' 32 KiB row bound. The prefixes take other aliases because ClickHouse
+# resolves an alias before a column of the same name.
+_REASON_CHARS = 512
+_AUTHOR_CHARS = 256
 _ROW_PROJECTION = (
     "pattern_id, org, namespace, pattern, pattern_type, scope, "
-    "reason, created_by, hit_count, toUnixTimestamp(created_at) AS created_at, "
+    f"substringUTF8(reason, 1, {_REASON_CHARS}) AS reason_prefix, "
+    f"lengthUTF8(reason) > {_REASON_CHARS} AS reason_truncated, "
+    f"substringUTF8(created_by, 1, {_AUTHOR_CHARS}) AS created_by_prefix, "
+    f"lengthUTF8(created_by) > {_AUTHOR_CHARS} AS created_by_truncated, "
+    "hit_count, toUnixTimestamp(created_at) AS created_at, "
     "toUnixTimestamp(tombstoned_at) AS tombstoned_at, "
     "toUnixTimestamp(last_hit_at) AS last_hit_at"
 )
@@ -240,11 +253,16 @@ def _decode_bounded_row(row: dict[str, Any]) -> dict[str, Any]:
         "pattern",
         "pattern_type",
         "scope",
-        "reason",
-        "created_by",
+        "reason_prefix",
+        "created_by_prefix",
     ):
         if type(row[key]) is not str:
             raise BoundedReadError("Malformed blacklist field")
+    for key in ("reason", "created_by"):
+        if row[key + "_truncated"] not in (0, 1):
+            raise BoundedReadError("Malformed blacklist field")
+        row[key] = row.pop(key + "_prefix")
+        row[key + "_truncated"] = bool(row[key + "_truncated"])
     try:
         if str(UUID(row["pattern_id"])) != row["pattern_id"]:
             raise ValueError

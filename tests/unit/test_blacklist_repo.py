@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -101,3 +104,55 @@ async def test_tombstone_pattern_uses_mutations_sync() -> None:
     assert "tombstoned_at = {ts:DateTime}" in sql
     assert "mutations_sync=2" in sql
     assert params["pid"] == "pid-1"
+
+
+class StreamCH:
+    """Answers a bounded read with its rows as ClickHouse's JSONEachRow lines."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.sql: list[str] = []
+
+    @asynccontextmanager
+    async def raw_stream(self, sql, params=None, *, settings=None):
+        self.sql.append(sql)
+
+        async def chunks():
+            for row in self.rows:
+                yield (json.dumps(row) + "\n").encode()
+
+        yield chunks()
+
+
+@pytest.mark.asyncio
+async def test_global_list_prints_a_prefix_of_a_long_reason(monkeypatch) -> None:
+    """A row's reason and author print as their bounded prefixes, the longest pattern and
+    prefixes of control characters (six bytes each in JSON) still fit the row bound."""
+    from server.memory.app import blacklist as blacklist_app
+
+    monkeypatch.setattr(blacklist_app, "require_global_authority", lambda verb: None)
+    # What ClickHouse answers for a row whose reason and author are longer than the
+    # prefixes the projection takes.
+    row = {
+        "pattern_id": "00000000-0000-4000-8000-000000000001",
+        "org": "*",
+        "namespace": "*",
+        "pattern": "\x01" * 4096,
+        "pattern_type": "substring",
+        "scope": "global",
+        "reason_prefix": "\x01" * 512,
+        "reason_truncated": 1,
+        "created_by_prefix": "\x01" * 256,
+        "created_by_truncated": 1,
+        "hit_count": 0,
+        "created_at": 0,
+        "tombstoned_at": None,
+        "last_hit_at": None,
+    }
+    ch = StreamCH([row])
+    out = await blacklist_app.list_global_bounded(5, ch=ch, deadline=time.monotonic() + 2)
+    (listed,) = out["rows"]
+    assert listed["reason"] == "\x01" * 512 and listed["reason_truncated"] is True
+    assert listed["created_by"] == "\x01" * 256 and listed["created_by_truncated"] is True
+    assert "substringUTF8(reason, 1, 512) AS reason_prefix" in ch.sql[0]
+    assert "lengthUTF8(reason) > 512 AS reason_truncated" in ch.sql[0]

@@ -294,7 +294,9 @@ async def list_global_bounded(limit: int, *, ch: Any, deadline: float) -> dict[s
                 "pattern": row["pattern"],
                 "pattern_type": row["pattern_type"],
                 "reason": row["reason"],
+                "reason_truncated": row["reason_truncated"],
                 "created_by": row["created_by"],
+                "created_by_truncated": row["created_by_truncated"],
                 "hit_count": row["hit_count"],
                 "last_hit_at": row["last_hit_at"].isoformat()
                 if row["last_hit_at"] is not None
