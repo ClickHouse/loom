@@ -2327,9 +2327,13 @@ def test_all_receipt_roles_keep_file_safety(monkeypatch, tmp_path, target, fault
         selected.write_bytes(b" " * 65_537)
     else:
         actual = os.fstat
+        st = selected.stat()
+        identity = (st.st_dev, st.st_ino)
 
         def metadata(fd):
             result = actual(fd)
+            if (result.st_dev, result.st_ino) != identity:
+                return result  # any other descriptor, the test runner's own among them
             return SimpleNamespace(st_mode=result.st_mode, st_uid=os.geteuid() + 1)
 
         monkeypatch.setattr(gate.os, "fstat", metadata)

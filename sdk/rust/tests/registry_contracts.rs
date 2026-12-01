@@ -552,6 +552,11 @@ fn memory_search() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["code_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.search:code_note"
+    );
+    assert_eq!(
         encoded["reader_block"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.search:reader_block"
@@ -4064,6 +4069,11 @@ fn knowledge_source_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "knowledge.source.list:accepts_sources"
     );
+    assert_eq!(
+        encoded["self_service"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.source.list:self_service"
+    );
 }
 #[test]
 fn knowledge_source_inspect() {
@@ -5021,6 +5031,16 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "context.pack:procedure_keys_withheld"
     );
+    assert_eq!(
+        encoded["partial"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "context.pack:partial"
+    );
+    assert_eq!(
+        encoded["partial_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "context.pack:partial_reason"
+    );
 }
 #[test]
 fn context_offload() {
@@ -5408,6 +5428,11 @@ fn conflicts_list() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:total"
+    );
+    assert_eq!(
+        encoded["proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:proposals"
     );
     assert_eq!(
         encoded["keys"],
@@ -7967,6 +7992,11 @@ fn procedure_revise() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "procedure.revise:steps"
     );
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("\"opened\"").unwrap(),
+        "procedure.revise:outcome"
+    );
 }
 #[test]
 fn procedure_fork() {
@@ -8443,6 +8473,11 @@ fn code_search() {
         "code.search:retrieval_confidence"
     );
     assert_eq!(
+        encoded["pick_confidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.search:pick_confidence"
+    );
+    assert_eq!(
         encoded["route_agreement"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "code.search:route_agreement"
@@ -8665,13 +8700,18 @@ fn code_symbol() {
     );
     assert_eq!(
         encoded["uses"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:uses"
     );
     assert_eq!(
         encoded["uses_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.symbol:uses_truncated"
+    );
+    assert_eq!(
+        encoded["uses_skipped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.symbol:uses_skipped"
     );
     assert_eq!(
         encoded["uses_tokens"],
@@ -8718,6 +8758,16 @@ fn code_symbol() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.symbol:summary"
     );
+    assert_eq!(
+        encoded["edit_targets"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:edit_targets"
+    );
+    assert_eq!(
+        encoded["read_sources"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.symbol:read_sources"
+    );
 }
 #[test]
 fn code_edit_context() {
@@ -8760,13 +8810,18 @@ fn code_edit_context() {
     );
     assert_eq!(
         encoded["uses"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.edit_context:uses"
     );
     assert_eq!(
         encoded["uses_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.edit_context:uses_truncated"
+    );
+    assert_eq!(
+        encoded["uses_skipped"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.edit_context:uses_skipped"
     );
     assert_eq!(
         encoded["uses_tokens"],
@@ -8812,6 +8867,16 @@ fn code_edit_context() {
         encoded["summary"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:summary"
+    );
+    assert_eq!(
+        encoded["edit_targets"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:edit_targets"
+    );
+    assert_eq!(
+        encoded["read_sources"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.edit_context:read_sources"
     );
 }
 #[test]
@@ -9175,6 +9240,11 @@ fn code_test_gate() {
         "code.test_gate:untested"
     );
     assert_eq!(
+        encoded["unlinked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.test_gate:unlinked"
+    );
+    assert_eq!(
         encoded["changed_files"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.test_gate:changed_files"
@@ -9195,9 +9265,19 @@ fn code_test_gate() {
         "code.test_gate:tests_total"
     );
     assert_eq!(
+        encoded["tests_unnamed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:tests_unnamed"
+    );
+    assert_eq!(
         encoded["untested_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.test_gate:untested_total"
+    );
+    assert_eq!(
+        encoded["unlinked_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.test_gate:unlinked_total"
     );
     assert_eq!(
         encoded["tests_capped"],
@@ -9208,6 +9288,11 @@ fn code_test_gate() {
         encoded["untested_capped"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.test_gate:untested_capped"
+    );
+    assert_eq!(
+        encoded["unlinked_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.test_gate:unlinked_capped"
     );
     assert_eq!(
         encoded["counts_floor"],
@@ -10452,6 +10537,11 @@ fn code_read() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.read:lessons_left_out"
     );
+    assert_eq!(
+        encoded["trace_run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.read:trace_run_id"
+    );
 }
 #[test]
 fn code_tests_for() {
@@ -11647,7 +11737,7 @@ fn code_calibrate() {
     let value: clickhouse_loom::CodeCalibrateInput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::CodeCalibrateOutput = serde_json::from_str("{\"noise_floor\":1.0,\"abstain_threshold\":1.0,\"embedder_model\":\"sample\",\"positives\":1,\"distractors\":1}").unwrap();
+    let value: clickhouse_loom::CodeCalibrateOutput = serde_json::from_str("{\"noise_floor\":1.0,\"abstain_threshold\":1.0,\"rerank_skip_above\":1.0,\"embedder_model\":\"sample\",\"positives\":1,\"distractors\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

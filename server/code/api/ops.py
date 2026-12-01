@@ -416,6 +416,7 @@ OPERATIONS: list[Operation] = [
     Operation(
         name="code.outline",
         maturity="experimental",
+        session_content=True,
         input_model=CodeOutlineInput,
         output_model=CodeOutlineOutput,
         handler=result_lessons.WithLessons(handle_code_outline, result_lessons.outline_paths),
@@ -536,14 +537,16 @@ OPERATIONS: list[Operation] = [
         deployment_scoped=True,
     ),
     # Org-level (no namespace to bind yet); the handler checks the caller belongs to the
-    # org, the quota, and that GitHub answers.
+    # org, the quota, and that GitHub answers. A write: it makes a namespace, its first
+    # admin grant and an indexing job, so the token's own role is writer or above (a
+    # signed-in member's is); grants are per namespace and there is none to read here.
     Operation(
         name="code.repo.add",
         input_model=CodeRepoAddInput,
         output_model=CodeRepoAddOutput,
         handler=handle_code_repo_add,
         idempotent=False,
-        required_role=Role.VIEWER,
+        required_role=Role.WRITER,
         skip_namespace_authz=True,
         audit=True,
         audit_subject=repo_add_audit_subject,

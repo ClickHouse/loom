@@ -66,7 +66,7 @@ def index(monkeypatch):
         return world.result
 
     async def thresholds(org, ns):
-        return 0.3, 0.22
+        return 0.3, 0.22, 0.62
 
     async def all_state(self, org, namespace):
         return {
@@ -427,6 +427,7 @@ async def test_source_quotations_never_persist_in_code_namespace_telemetry(monke
             started=0,
             embedding_model="fake-ngram-3072",
             memo_key=None,
+            scope=search._scope_of(inp),
         )
 
     async def retrieve(*args, **kwargs):

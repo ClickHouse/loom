@@ -10,14 +10,19 @@ const publicPagesFile = new URL("./public-pages.json", import.meta.url);
 const publicPages = new Map(Object.entries(JSON.parse(readFileSync(publicPagesFile, "utf8"))));
 const homeLocales = JSON.parse(readFileSync(new URL("./home-locales.json", import.meta.url), "utf8"));
 const productDates = JSON.parse(readFileSync(new URL(".blume-content/.product-dates.json", docs), "utf8"));
-const adoptionDestination = "/docs/adoption";
+const adoptionDestinations = new Set(["/docs/adoption", "/docs/adoption/open-source"]);
+const snapshotPath = "/api/oss-snapshot";
+const telemetryFunctions = [
+  { path: "/api/v1/adoption", handler: "adoption-collector.mjs", modules: [] },
+  { path: snapshotPath, handler: "oss-snapshot.mjs", modules: ["oss-sources.mjs"] },
+];
 
 if (!Array.isArray(config.routes)) throw new Error("Vercel build manifest has no routes.");
 const siteRoutes = [...publicPages].map(([path, destination]) => {
   const src = path === "/" ? "^/$" : `^${path}/?$`;
-  if (destination === adoptionDestination) {
+  if (adoptionDestinations.has(destination)) {
     // Vercel resolves the destination without matching another route.
-    const adoption = config.routes.find(({ src, dest }) => src === `^${adoptionDestination}$` && dest === "_render");
+    const adoption = config.routes.find(({ src, dest }) => src === `^${destination}$` && dest === "_render");
     if (!adoption || !existsSync(new URL(`functions/${adoption.dest}.func/`, output))) {
       throw new Error("Missing adoption render function.");
     }
@@ -26,6 +31,23 @@ const siteRoutes = [...publicPages].map(([path, destination]) => {
   const file = new URL(`static${destination}/index.html`, output);
   if (!existsSync(file)) throw new Error(`Missing prerendered site page: ${fileURLToPath(file)}`);
   return { src, dest: destination };
+});
+
+const telemetryRoutes = telemetryFunctions.map(({ path, handler, modules }) => {
+  const directory = new URL(`functions${path}.func/`, output);
+  mkdirSync(directory, { recursive: true });
+  for (const module of [handler, ...modules]) {
+    copyFileSync(new URL(`lib/${module}`, docs), new URL(module, directory));
+  }
+  const functionConfig = {
+    runtime: "nodejs24.x",
+    handler,
+    launcherType: "Nodejs",
+    maxDuration: 10,
+    supportsResponseStreaming: true,
+  };
+  writeFileSync(new URL(".vc-config.json", directory), JSON.stringify(functionConfig));
+  return { src: `^${path}$`, dest: path };
 });
 
 const agentIndexRedirects = ["", "-full"].map((suffix) => ({
@@ -49,9 +71,11 @@ config.routes = [
   ...agentIndexRedirects,
   ...aliasRedirects,
   ...translationRedirects,
+  ...telemetryRoutes,
   ...siteRoutes,
   ...config.routes.filter(({ src }) => !publicPaths.has(src)),
 ];
+config.crons = [...(config.crons ?? []), { path: snapshotPath, schedule: "30 2 * * *" }];
 copyFileSync(new URL("../llms-install.md", docs), new URL("static/docs/llms-install.md", output));
 
 if (process.env.VERCEL_TARGET_ENV === "production") {

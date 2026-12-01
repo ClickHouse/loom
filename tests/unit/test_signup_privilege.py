@@ -63,6 +63,47 @@ def _refusal(**kw: Any) -> dict[str, Any]:
     return {"status": ei.value.status_code, **detail}
 
 
+@pytest.mark.parametrize(
+    "email",
+    [
+        "@example.com",
+        "me@@example.com",
+        "my name@example.com",
+        "me..tag@example.com",
+        "me@example..com",
+        "me@-example.com",
+        "me@example.com.",
+        "me@example",
+        "me@example.123",
+        "m" * 65 + "@example.com",
+        "é" * 33 + "@example.com",
+        "an　a@example.com",
+        "ana@-bücher.de",
+        "ana@bücher。de",
+        "ana@ｅxample.com",
+    ],
+)
+def test_signup_rejects_a_malformed_email(ch: _CH, email: str) -> None:
+    got = _refusal(email=email)
+    assert (got["status"], got["code"]) == (400, "INVALID_EMAIL")
+    assert ch.inserts == []
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        " Me+Loom@Team.Example.COM ",
+        "me@gmail.com",
+        "ana@bücher.de",
+        "ana@xn--bcher-kva.de",
+        "δοκιμή@example.com",
+        "ana@example.中国",
+    ],
+)
+def test_signup_accepts_a_valid_email(ch: _CH, email: str) -> None:
+    assert _signup(email=email).subject == "eve"
+
+
 def test_an_operator_email_typed_at_signup_is_not_platform_admin(ch: _CH) -> None:
     info = verify_token(_signup(email="alice@example.com").token)
     assert info.roles == (Role.WRITER,)

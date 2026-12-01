@@ -96,7 +96,10 @@ _OPTIONAL_WHEN_EMPTY: frozenset[str] = frozenset(
         "body_hash",
         "recent_prs",
         "examples",
+        "tests",
+        "test_link_state",
         "lessons",
+        "lessons_unread",
         "churn",
         "amp",
         "tested",
@@ -112,11 +115,12 @@ _OPTIONAL_WHEN_EMPTY: frozenset[str] = frozenset(
     }
 )
 
-# Every served unit says which leg found it. `via` is one of VIA_VALUES; the ranks are
-# 1-based positions inside the leg's pool before fusion (0 = the leg did not return this
-# chunk). Computed from the leg results BEFORE the fusion priors reorder anything, so
-# they answer "what did each leg say", not "where did it end up".
-VIA_VALUES: tuple[str, ...] = ("lexical", "vector", "both", "symbol")
+# Every served unit says which leg found it. `via` names a content leg or both
+# (`lexical`, `vector`, `both`), the symbol route, or the other leg that proposed a unit
+# neither content leg found. The ranks are 1-based positions inside the leg's pool before
+# fusion (0 = the leg did not return this chunk). Computed from the leg results BEFORE the
+# fusion priors reorder anything, so they answer "what did each leg say", not "where did
+# it end up".
 _DEFAULT_GRANULARITY = "unit"
 
 
@@ -153,7 +157,20 @@ class CodeUnit(BaseModel):
     # enrichment blocks (code.symbol fills these; empty lists otherwise)
     recent_prs: list[dict[str, Any]] = Field(default_factory=list)
     examples: list[dict[str, Any]] = Field(default_factory=list)
+    # code.edit_context, for a definition with no test call site to show in `examples`:
+    # the first test files `code.test_gate` lists for an edit of it, as {test_path, why,
+    # evidence, hop, run} (`why` as in code.test_gate; `hop` and `run` when known). Only
+    # a `coverage` or `static_call` row is about the definition itself.
+    tests: list[dict[str, Any]] = Field(default_factory=list)
+    # Beside `tests`: what the index knows of the definition's tests. `executed` or
+    # `unexecuted` when a verified coverage run measured it; else `linked` when a call
+    # chain links a test to it and `unlinked` when none does, which is not proof that no
+    # test runs it.
+    test_link_state: str = ""
     lessons: list[dict[str, Any]] = Field(default_factory=list)
+    # True when `lessons` was asked for but its read failed or ran past
+    # `code_enrich_timeout_s`: the symbol may have lessons this answer does not carry.
+    lessons_unread: bool = False
     # risk annotations + one-hop context (code.search fills these when
     # annotate=True; see code/app/risk.py for exact semantics — churn
     # is a floor bounded by PR-history coverage, tested means "a mapped

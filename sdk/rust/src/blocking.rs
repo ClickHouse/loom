@@ -8,7 +8,10 @@ use std::{fmt, future::Future, pin::Pin, sync::Arc, thread, time::Duration};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::mpsc;
 
-use crate::{CallFailure, CallOptions, CallResult, Error, RetryPolicy};
+use crate::{
+    CallFailure, CallOptions, CallResult, Capabilities, Error, RetryPolicy, RouteRequest,
+    RouteResponse, TokenClaims,
+};
 
 type Job = Box<dyn FnOnce(crate::Client) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
@@ -32,6 +35,7 @@ impl Drop for Worker {
 pub struct Client {
     worker: Arc<Worker>,
     retry: Option<RetryPolicy>,
+    claims: Option<Arc<TokenClaims>>,
 }
 
 /// Endpoint, identity and retry settings for a synchronous client.
@@ -124,6 +128,43 @@ impl Client {
         })
     }
 
+    /// The deployment's served operations with this token's claims; see
+    /// [`crate::Client::permissions`].
+    pub fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
+        self.onboarding(move |client| async move { client.permissions(max_age).await })
+    }
+
+    /// Whether this client's token may call `op`; see [`crate::Client::can_call`].
+    pub fn can_call(&self, op: &str) -> Result<Option<bool>, Error> {
+        let op = op.to_owned();
+        self.onboarding(|client| async move { client.can_call(&op).await })
+    }
+
+    /// The unverified bearer token payload; see [`crate::Client::token_claims`].
+    pub fn token_claims(&self) -> Option<&TokenClaims> {
+        self.claims.as_deref()
+    }
+
+    /// How to use Loom, as Markdown; see [`crate::Client::guide`].
+    pub fn guide(&self, part: crate::MentorGuideInputPart) -> Result<String, Error> {
+        self.onboarding(move |client| async move { client.guide(part).await })
+    }
+
+    /// The store's advice to this agent; see [`crate::Client::mentor`].
+    pub fn mentor(&self) -> Result<crate::MentorBriefOutput, Error> {
+        self.onboarding(|client| async move { client.mentor().await })
+    }
+
+    /// See [`crate::Client::mentor_with_window`]; the response reports the window used.
+    pub fn mentor_with_window(
+        &self,
+        window_seconds: i64,
+    ) -> Result<crate::MentorBriefOutput, Error> {
+        self.onboarding(
+            move |client| async move { client.mentor_with_window(window_seconds).await },
+        )
+    }
+
     pub fn get_with_options(
         &self,
         memory_key: &str,
@@ -172,24 +213,67 @@ impl Client {
         request: &impl Serialize,
         mut options: CallOptions,
     ) -> Result<CallResult<T>, CallFailure> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            return Err(Error::Configuration(
-                "blocking calls require a thread outside a Tokio runtime; use the async client"
-                    .into(),
-            )
-            .into());
-        }
+        outside_runtime()?;
         let body = serde_json::to_value(request)
             .map_err(|e| Error::Input(format!("cannot encode request: {e}")))?;
         let op = op.to_owned();
         if options.retry.is_none() {
             options.retry.clone_from(&self.retry);
         }
+        self.submit(move |client| async move { client.call(&op, &body, options).await })
+    }
+
+    /// Send a request to a route outside the op registry, as the async client's
+    /// [`crate::Client::request`] does.
+    pub fn request(&self, request: RouteRequest) -> Result<RouteResponse, Error> {
+        self.request_with_options(request, CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    /// Request with per-request controls and final-attempt metadata.
+    pub fn request_with_options(
+        &self,
+        request: RouteRequest,
+        options: CallOptions,
+    ) -> Result<CallResult<RouteResponse>, CallFailure> {
+        self.submit(
+            move |client| async move { client.request_with_options(request, options).await },
+        )
+    }
+
+    /// [`Client::request`], decoding the route's JSON body as `T`.
+    pub fn request_json<T: DeserializeOwned + Send + 'static>(
+        &self,
+        request: RouteRequest,
+    ) -> Result<T, Error> {
+        self.request_json_with_options(request, CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    /// `request_json` with per-request controls and final-attempt metadata.
+    pub fn request_json_with_options<T: DeserializeOwned + Send + 'static>(
+        &self,
+        request: RouteRequest,
+        options: CallOptions,
+    ) -> Result<CallResult<T>, CallFailure> {
+        self.submit(move |client| async move {
+            client.request_json_with_options(request, options).await
+        })
+    }
+
+    /// Run one job on the worker and wait for its result.
+    fn submit<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
+        outside_runtime()?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let job: Job = Box::new(move |client| {
             Box::pin(async move {
-                let result = client.call(&op, &body, options).await;
-                let _ = sender.send(result);
+                let _ = sender.send(job(client).await);
             })
         });
         self.worker
@@ -200,10 +284,35 @@ impl Client {
             .map_err(|_| worker_error())?;
         receiver.recv().map_err(|_| worker_error())?
     }
+
+    fn onboarding<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, Error>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let retry = self.retry.clone();
+        self.submit(move |client| async move {
+            let client = match retry {
+                Some(retry) => client.with_retry(retry)?,
+                None => client,
+            };
+            Ok(job(client).await?)
+        })
+        .map_err(|failure| failure.error)
+    }
 }
 
 fn worker_error() -> CallFailure {
     Error::Configuration("blocking client worker stopped".into()).into()
+}
+
+fn outside_runtime() -> Result<(), Error> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err(Error::Configuration(
+            "blocking calls require a thread outside a Tokio runtime; use the async client".into(),
+        ));
+    }
+    Ok(())
 }
 
 macro_rules! setting {
@@ -221,6 +330,7 @@ impl ClientBuilder {
     setting!(user_id, impl Into<String>);
     setting!(session_id, impl Into<String>);
     setting!(run_id, impl Into<String>);
+    setting!(consumer, impl Into<String>);
     setting!(timeout, Duration);
     setting!(retry, RetryPolicy);
     setting!(pacing, bool);
@@ -252,7 +362,7 @@ impl ClientBuilder {
                             return;
                         }
                     };
-                    if ready.send(Ok(())).is_err() {
+                    if ready.send(Ok(client.token_claims().cloned())).is_err() {
                         return;
                     }
                     while let Some(job) = receiver.recv().await {
@@ -264,12 +374,13 @@ impl ClientBuilder {
                 Error::Configuration(format!("cannot start blocking worker: {error}"))
             })?;
         match startup.recv() {
-            Ok(Ok(())) => Ok(Client {
+            Ok(Ok(claims)) => Ok(Client {
                 worker: Arc::new(Worker {
                     sender: Some(sender),
                     thread: Some(worker),
                 }),
                 retry: None,
+                claims: claims.map(Arc::new),
             }),
             result => {
                 drop(sender);
@@ -279,7 +390,7 @@ impl ClientBuilder {
                     Err(_) => Err(Error::Configuration(
                         "blocking client worker stopped during startup".into(),
                     )),
-                    Ok(Ok(())) => unreachable!("success handled above"),
+                    Ok(Ok(_)) => unreachable!("success handled above"),
                 }
             }
         }
