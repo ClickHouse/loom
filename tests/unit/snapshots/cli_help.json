@@ -275,7 +275,7 @@
   "options: -h, --help show this help message and exit"
  ],
  "loom sql-access grant": [
-  "usage: loom sql-access grant [-h] --user USER (--org ORG | --all) [--namespaces NAMESPACES] [--rotate]",
+  "usage: loom sql-access grant [-h] --user USER [--org ORG] [--namespaces NAMESPACES] [--all] [--rotate]",
   "options: -h, --help show this help message and exit --user USER The ClickHouse user name --org ORG The org the user reads --namespaces NAMESPACES Comma-separated namespaces of the org, or * for every one of them --all Every org and namespace: for a deployment whose data belongs to one org --rotate Give an existing user a new password, printed once"
  ],
  "loom sql-access revoke": [
