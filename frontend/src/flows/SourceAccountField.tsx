@@ -120,7 +120,9 @@ export function SourceAccountField({
           </ExternalLink>
         </div>
       )}
-      <p className="text-xs text-text-muted">After connecting, return to this tab. Your source details stay here.</p>
+      {account.entry?.connect_available !== false && !account.entry?.connected && (
+        <p className="text-xs text-text-muted">After connecting, return to this tab. Your source details stay here.</p>
+      )}
       <BusyButton type="secondary" htmlType="button" busy={account.reading} disabled={busy} onClick={account.reload}>
         Refresh account
       </BusyButton>

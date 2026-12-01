@@ -276,7 +276,7 @@ function ScopedSourcesList({
         onSelect: act("edit"),
         reason: expired
           ? "Sign in again to edit items."
-          : reloadingItems || (itemsStale && reading)
+          : itemsStale && reading
             ? "Loading the current items."
             : itemsStale
               ? "Refresh sources to load the current items."

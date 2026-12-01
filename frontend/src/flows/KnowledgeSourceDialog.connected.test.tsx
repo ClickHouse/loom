@@ -289,6 +289,12 @@ describe("connected account to document source", () => {
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
   });
 
+  it("asks to come back to this tab only while the account is not connected", async () => {
+    open();
+    await screen.findByText("Using reader@example.com.");
+    expect(screen.queryByText(/After connecting, return to this tab/)).not.toBeInTheDocument();
+  });
+
   it("says the session ended, keeps the draft and offers no Add until sign-in", async () => {
     open();
     await fill();
