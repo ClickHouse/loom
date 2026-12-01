@@ -35,4 +35,17 @@ describe("IconButton", () => {
     await screen.findByRole("tooltip");
     expect(button).toHaveAccessibleDescription("Couldn't confirm");
   });
+
+  it("keeps a caller's own description beside a tooltip of its own, read once", async () => {
+    render(
+      <>
+        <span id="own">Revision 3</span>
+        <IconButton icon="info-in-circle" label="Guide" tooltip="Revision 3" aria-describedby="own" />
+      </>,
+    );
+    const button = screen.getByRole("button", { name: "Guide" });
+    await userEvent.setup().tab();
+    await screen.findByRole("tooltip");
+    expect(button).toHaveAccessibleDescription("Revision 3");
+  });
 });
