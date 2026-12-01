@@ -410,7 +410,9 @@ async def document(api_key: Credential, document_id: str, *, max_bytes: int) -> 
     return doc
 
 
-async def document_state(api_key: Credential, document_id: str) -> dict[str, Any]:
+async def document_state(
+    api_key: Credential, document_id: str, *, max_bytes: int = _PAGE_MAX_BYTES
+) -> dict[str, Any]:
     """A document's `trashed`, `archivedAt` and `project`; NotFound when the key
     cannot see it."""
     what = f"document {document_id}"
@@ -419,7 +421,7 @@ async def document_state(api_key: Credential, document_id: str) -> dict[str, Any
         _DOCUMENT_STATE,
         {"id": _checked(document_id)},
         what,
-        max_bytes=_PAGE_MAX_BYTES,
+        max_bytes=max_bytes,
     )
     doc = data.get("document")
     if not isinstance(doc, dict):

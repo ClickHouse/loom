@@ -184,11 +184,22 @@ async def test_linear_graphql_errors_never_release_partial_hits(
     monkeypatch: pytest.MonkeyPatch, with_partial_data: bool
 ) -> None:
     access = _access()
-    body = _response([_document()]) if with_partial_data else {}
-    body["errors"] = [{"message": "private upstream detail", "extensions": {"code": "FORBIDDEN"}}]
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body))
-    ) as client:
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        variables = json.loads(request.content)["variables"]
+        body: dict[str, Any] = {}
+        if with_partial_data:
+            if variables == {"id": _DOCUMENT}:
+                body = {"data": {"document": _document()}}
+            else:
+                assert variables == {"term": "plan", "first": 1, "projects": [_PROJECT]}
+                body = _response([_document()])
+        body["errors"] = [
+            {"message": "private upstream detail", "extensions": {"code": "FORBIDDEN"}}
+        ]
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         monkeypatch.setattr(linear, "get_client", lambda: client)
         with pytest.raises(live.SearchUnavailable) as refused:
             await live.search(_source(), access, "plan", top_k=1, deadline=access.deadline)

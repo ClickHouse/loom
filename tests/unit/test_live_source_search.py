@@ -52,6 +52,7 @@ def native(monkeypatch, request):
         owner_subject="canonical@example.test",
         access=MIRRORED_ACCESS,
         kind=kind,
+        items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
     )
     state = SimpleNamespace(
         auth=auth,
@@ -188,6 +189,33 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert result.fresh()
         assert native.events[:4] == ["subject", "sources", "latch", "resolve"]
         assert native.events.count("provider") == native.events.count("membership") == 1
+
+
+@pytest.mark.parametrize(
+    "project",
+    [
+        pytest.param({"type": "project", "slug_id": "123456789abc"}, id="slug-only"),
+        pytest.param({"type": "project", "id": "invalid"}, id="invalid-id"),
+    ],
+)
+async def test_linear_source_without_a_project_id_does_not_take_a_search_slot(
+    native, monkeypatch, project
+):
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_max_sources", 1)
+    ineligible = SimpleNamespace(
+        **{
+            **vars(native.source),
+            "kind": "linear",
+            "name": "ineligible",
+            "source_id": "ineligible-source",
+            "items": [project],
+        }
+    )
+    native.sources = [ineligible, native.source]
+    async with _request(native.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert result is not None and [hit.provider for hit in result.hits] == ["gdrive"]
+    assert [resolved[2] for resolved in native.resolutions] == [native.source.source_id]
 
 
 async def test_live_search_expiry_joins_the_started_native_call(native, monkeypatch):

@@ -35,11 +35,6 @@ query LiveDocuments($term: String!, $first: Int!, $projects: [ID!]!) {
   }
 }
 """
-_LINEAR_DOCUMENT_STATE = """
-query LiveDocumentState($id: String!) {
-  document(id: $id) { id trashed archivedAt project { id } }
-}
-"""
 
 
 @dataclass(frozen=True)
@@ -307,7 +302,7 @@ async def _notion(
     return list(found.values())[:top_k]
 
 
-def _linear_projects(source: KnowledgeSource) -> list[str]:
+def linear_projects(source: KnowledgeSource) -> list[str]:
     return list(
         dict.fromkeys(
             item["id"]
@@ -331,14 +326,14 @@ def _linear_member(source: KnowledgeSource, ident: Any, row: dict[str, Any]) -> 
         and isinstance(project, dict)
         and isinstance(project.get("id"), str)
         and linear.valid_id(project["id"])
-        and project["id"] in _linear_projects(source)
+        and project["id"] in linear_projects(source)
     )
 
 
 async def _linear(
     source: KnowledgeSource, access: CheckedAccess, query: str, top_k: int
 ) -> list[LiveProviderHit]:
-    projects = _linear_projects(source)
+    projects = linear_projects(source)
     if not projects:
         return []
     first = min(top_k, linear.PAGE_SIZE)
@@ -436,15 +431,12 @@ async def revalidate(
                 row = await _notion_json(access, "GET", "/pages/" + hit.id)
                 return row.get("id") == hit.id and await _notion_member(source, access, row)
             if source.kind == "linear" and linear.valid_id(hit.id):
-                data = await linear._query(
+                document = await linear.document_state(
                     access,
-                    _LINEAR_DOCUMENT_STATE,
-                    {"id": hit.id},
-                    "live membership",
+                    hit.id,
                     max_bytes=settings.knowledge_live_search_response_max_bytes,
                 )
-                document = data.get("document")
-                return isinstance(document, dict) and _linear_member(source, hit.id, document)
+                return _linear_member(source, hit.id, document)
         except (VendorError, linear.LinearError):
             return False
         return False

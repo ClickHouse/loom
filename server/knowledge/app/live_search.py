@@ -89,7 +89,12 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                     and source.credential_mode == "connected"
                     and source.owner_subject == subject
                     and source.access == MIRRORED_ACCESS
-                    and source.kind in ("gdrive", "notion", "linear")
+                    and (
+                        source.kind in ("gdrive", "notion")
+                        or (
+                            source.kind == "linear" and live_provider_search.linear_projects(source)
+                        )
+                    )
                 ][: settings.knowledge_live_search_max_sources]
                 if not selected:
                     return None
