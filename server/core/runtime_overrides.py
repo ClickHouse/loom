@@ -32,6 +32,11 @@ BUDGET_CONSUMER = "budget.consumer"
 SETTING = "setting"
 # The JSON bytes a bounded write may store for one setting row; other kinds take 1 KiB.
 SETTING_BYTES = 16384
+# The JSONEachRow bytes of a stored setting value `load_settings` reads: twice a bounded
+# write's, since JSONEachRow escapes the stored ASCII JSON to at most twice its bytes.
+# The ordinary write path stores longer values; `load_settings` maps each to UNREAD.
+_READ_BYTES = 2 * SETTING_BYTES
+UNREAD: Any = object()
 
 Snapshot = dict[str, dict[tuple[str, ...], Any]]
 
@@ -187,51 +192,69 @@ async def load_settings(
     name: str | None = None,
     ch: _CHClient | None = None,
 ) -> Snapshot:
-    """Read setting-kind rows, or one exact setting, without a full override scan."""
+    """Read setting-kind rows, or one exact setting, without a full override scan. A row
+    that does not parse is skipped, as `load` skips it; a value too long to read maps to
+    UNREAD."""
     from server.settings import Settings
 
     maximum = 1024 if name is None else 1
-    params: dict[str, Any] = {"kind": SETTING, "limit": maximum + 1}
+    params: dict[str, Any] = {"kind": SETTING, "limit": maximum + 1, "bytes": _READ_BYTES}
     predicate = ""
     if name is not None:
         predicate = " AND key = {key:String}"
         params["key"] = json.dumps([name])
+    # The value is projected only when its JSONEachRow text fits, so a legal row of any
+    # length fits the row bound. The aliases differ from the columns because ClickHouse
+    # resolves an alias before a column of the same name.
+    row_bytes = _READ_BYTES + 1024
     rows = await read_rows(
-        "SELECT key, value, deleted, version FROM loom.runtime_overrides FINAL "
+        "SELECT key, if(length(toJSONString(value)) <= {bytes:UInt32}, value, '') AS stored, "
+        "length(toJSONString(value)) > {bytes:UInt32} AS unread, deleted, version "
+        "FROM loom.runtime_overrides FINAL "
         "WHERE kind = {kind:String}" + predicate + " LIMIT {limit:UInt32} FORMAT JSONEachRow",
         params,
         ch=ch or _default_client(),
         deadline=deadline,
-        row_bytes=16384,
-        total_bytes=2 * 1024**2,
+        row_bytes=row_bytes,
+        total_bytes=maximum * row_bytes,
         max_rows=maximum,
         tag="cell.each.setting_overrides",
     )
     out: dict[tuple[str, ...], Any] = {}
     seen: dict[tuple[str, ...], int] = {}
     for row in rows:
-        if set(row) != {"key", "value", "deleted", "version"}:
-            raise BoundedReadError("Malformed setting override")
-        if type(row["key"]) is not str or type(row["value"]) is not str:
-            raise BoundedReadError("Malformed setting override")
-        decoded = decode_json(row["key"])
-        if not isinstance(decoded, list) or len(decoded) != 1 or type(decoded[0]) is not str:
-            raise BoundedReadError("Malformed setting override key")
-        key = (decoded[0],)
-        version, deleted = row["version"], row["deleted"]
         if (
-            key in seen
-            or type(version) is not int
+            set(row) != {"key", "stored", "unread", "deleted", "version"}
+            or type(row["key"]) is not str
+            or type(row["stored"]) is not str
+        ):
+            raise BoundedReadError("Malformed setting override")
+        version, deleted, unread = row["version"], row["deleted"], row["unread"]
+        if (
+            type(version) is not int
             or version < 0
             or type(deleted) is not int
             or deleted not in (0, 1)
+            or type(unread) is not int
+            or unread not in (0, 1)
             or name is not None
-            and key != (name,)
+            and row["key"] != params["key"]
         ):
+            raise BoundedReadError("Ambiguous setting override")
+        try:
+            decoded = decode_json(row["key"])
+            if not isinstance(decoded, list) or len(decoded) != 1 or type(decoded[0]) is not str:
+                raise BoundedReadError("Malformed setting override key")
+            value = None if deleted or unread else decode_json(row["stored"])
+        except BoundedReadError as e:
+            _warn_unparsed({"kind": SETTING, **row}, e)
+            continue
+        key = (decoded[0],)
+        if key in seen:
             raise BoundedReadError("Ambiguous setting override")
         seen[key] = version
         if not deleted:
-            out[key] = decode_json(row["value"])
+            out[key] = UNREAD if unread else value
     # Point lookups retain own-write visibility without traversing other override kinds.
     names = Settings.model_fields if name is None else (name,)
     now = time.monotonic_ns()

@@ -9,12 +9,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core.ch_bounded import BoundedReadError, read_rows
+from server.core.ch_bounded import BoundedReadError, decode_json, read_rows
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_mirror_sql
 from server.core.repo_base import _CHClient, _default_client
-from server.core.runtime_overrides import SETTING_BYTES
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # ----------------------------------------------------------------------
@@ -97,6 +96,13 @@ async def setting_changes(
     )
 
 
+# The characters of a value's JSON text the bounded setting history returns. Longer
+# text returns its prefix, with a truncated flag, so a value of any length fits.
+_HISTORY_CHARS = 2048
+_HISTORY_TEXT = ("actor", "value_json", "previous_json", "source_json", "cleared_json")
+_HISTORY_KEYS = {"ts_ms", "value_truncated", "previous_truncated", *_HISTORY_TEXT}
+
+
 async def setting_changes_bounded(
     event_type: str,
     name: str,
@@ -105,15 +111,23 @@ async def setting_changes_bounded(
     deadline: float,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The requested newest setting changes, bounded before their subject JSON decodes."""
+    """The requested newest changes of setting `name`. `value` and `previous` are the
+    decoded values, or the first characters of their JSON text with `value_truncated`
+    or `previous_truncated`."""
     if not name or not 1 <= limit <= 50:
         raise BoundedReadError("Unsupported setting-history selection")
-    # A subject holds the value and the previous one, each at most a stored setting row's
-    # JSON, plus 1 KiB of other fields; JSONEachRow escapes the subject's ASCII JSON to at
-    # most twice its bytes. Another 1 KiB holds the time and the actor.
-    row_bytes = 2 * (2 * SETTING_BYTES + 1024) + 1024
+    # JSONEachRow writes at most six bytes a character (a control character as \u00XX):
+    # two values and a source stay within this, with 2 KiB for the time, actor and flags.
+    row_bytes = 6 * (2 * _HISTORY_CHARS + 256) + 2048
+    fields = ", ".join(
+        f"substringUTF8(JSONExtractRaw(subject, '{field}'), 1, {_HISTORY_CHARS}) AS {field}_json, "
+        f"lengthUTF8(JSONExtractRaw(subject, '{field}')) > {_HISTORY_CHARS} AS {field}_truncated"
+        for field in ("value", "previous")
+    )
     rows = await read_rows(
-        "SELECT toUnixTimestamp64Milli(ts) AS ts_ms, actor, subject FROM loom.audit_log "
+        f"SELECT toUnixTimestamp64Milli(ts) AS ts_ms, actor, {fields}, "
+        "substringUTF8(JSONExtractRaw(subject, 'previous_source'), 1, 256) AS source_json, "
+        "JSONExtractRaw(subject, 'cleared') AS cleared_json FROM loom.audit_log "
         "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} "
         "AND JSONExtractString(subject, 'name') = {name:String} "
         "ORDER BY ts DESC LIMIT {limit:UInt32} FORMAT JSONEachRow",
@@ -125,19 +139,36 @@ async def setting_changes_bounded(
         max_rows=limit,
         tag="cell.each.setting_history",
     )
+    out = []
     for row in rows:
         if (
-            set(row) != {"ts_ms", "actor", "subject"}
+            set(row) != _HISTORY_KEYS
             or type(row["ts_ms"]) is not int
-            or type(row["actor"]) is not str
-            or type(row["subject"]) is not str
+            or any(type(row[key]) is not str for key in _HISTORY_TEXT)
+            or any(row[key] not in (0, 1) for key in ("value_truncated", "previous_truncated"))
         ):
             raise BoundedReadError("Malformed setting-history row")
+        source, cleared = decode_json(row["source_json"]), decode_json(row["cleared_json"])
+        if type(cleared) is not bool or source is not None and type(source) is not str:
+            raise BoundedReadError("Malformed setting-history subject")
         try:
-            row["ts"] = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=row.pop("ts_ms"))
+            ts = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=row["ts_ms"])
         except OverflowError:
             raise BoundedReadError("Invalid setting-history timestamp") from None
-    return rows
+        change: dict[str, Any] = {
+            "ts": ts,
+            "actor": row["actor"],
+            "name": name,
+            "previous_source": source,
+            "cleared": cleared,
+        }
+        for field in ("value", "previous"):
+            truncated = bool(row[f"{field}_truncated"])
+            text = row[f"{field}_json"]
+            change[field] = text if truncated else decode_json(text)
+            change[f"{field}_truncated"] = truncated
+        out.append(change)
+    return out
 
 
 async def events_tail(

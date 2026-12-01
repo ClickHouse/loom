@@ -54,6 +54,12 @@ def _output(
     setup: list[str], sql: str, params: dict[str, Any] | None, *, path: Path | None, fmt: str
 ) -> list[Any]:
     """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`)."""
+    out = stdout(setup, f"{sql} FORMAT {fmt}", params, path=path)
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def stdout(setup: list[str], sql: str, params: dict[str, Any] | None, *, path: Path | None) -> str:
+    """What `sql`, which names its own format, prints after the `setup` statements."""
     script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, sql])
     # The server's own binder, which also keeps a DateTime64 value's fraction; the
     # session is in UTC, as the server's is, since a zone-less one is read in it.
@@ -77,13 +83,13 @@ def _output(
                 data_path,
                 *binds,
             ],
-            input=f"{script} FORMAT {fmt}",
+            input=script,
             capture_output=True,
             text=True,
         )
     if out.returncode != 0:
         raise AssertionError(out.stderr.strip()[-2000:])
-    return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+    return out.stdout
 
 
 # one embedding at the codec's declared width, and the setup its table needs

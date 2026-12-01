@@ -31,6 +31,9 @@ from server.settings._live import coerce, is_live, to_json
 log = logging.getLogger(__name__)
 
 KIND = ro.SETTING
+# The characters of a text value the bounded listing shows: at six JSON bytes a character
+# (a control character as \u00XX), every LIVE setting's row fits the listing's bounds.
+SHOWN_CHARS = 512
 # `change(expected=...)` not given: no compare-and-set.
 NOT_GIVEN: Any = object()
 
@@ -161,14 +164,16 @@ async def change_bounded(
     deadline: float,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Refresh only this setting before the ordinary precondition and stored-first change."""
+    """Refresh only this setting before the ordinary precondition and stored-first change.
+    A stored value too long for the bounded read keeps the value this process's ordinary
+    refresh adopted, and refuses an `expected` it cannot compare."""
     check_change(name, value, clear=clear)
     snapshot = await ro.load_settings(name=name, deadline=deadline, ch=ch)
-    if (name,) in snapshot[KIND]:
-        checked = check(name, snapshot[KIND][(name,)])
-        _finite(name, checked)
-        _apply(name, checked)
-    else:
+    raw = snapshot[KIND].get((name,), NOT_GIVEN)
+    if raw is ro.UNREAD:
+        if expected is not NOT_GIVEN:
+            raise BoundedReadError("The stored setting is too long to compare")
+    elif raw is NOT_GIVEN or not _take({name: raw}):
         _restore(name)
     return await _change(
         name,
@@ -182,24 +187,37 @@ async def change_bounded(
 
 
 async def refresh_bounded(*, deadline: float, ch: _CHClient | None = None) -> None:
-    """Adopt a complete bounded setting snapshot only after all selected values validate."""
+    """Adopt a bounded setting snapshot as `adopt` does, after the adopted values prove
+    finite. A stored value too long for the bounded read keeps the value this process's
+    ordinary refresh adopted."""
     eligible = {
         name
         for name, field in Settings.model_fields.items()
         if is_live(field) and not is_secret_field(name)
     }
     snapshot = await ro.load_settings(deadline=deadline, ch=ch)
+    stored = {key[0]: raw for key, raw in snapshot[KIND].items() if key[0] in eligible}
+    unread = {name for name, raw in stored.items() if raw is ro.UNREAD}
+    taken = _take({name: raw for name, raw in stored.items() if name not in unread})
+    for name in eligible - taken - unread:
+        _restore(name)
+
+
+def _take(stored: dict[str, Any]) -> set[str]:
+    """Apply each stored value that passes `check` and is finite JSON; log and skip the
+    rest, as `adopt` does. Returns the names applied."""
     wanted = {}
-    for key, raw in snapshot[KIND].items():
-        name = key[0]
-        if name in eligible:
+    for name, raw in stored.items():
+        try:
             value = check(name, raw)
-            _finite(name, value)
-            wanted[name] = value
+        except ValidationError as e:
+            _warn(name, raw, e)
+            continue
+        _finite(name, value)
+        wanted[name] = value
     for name, value in wanted.items():
         _apply(name, value)
-    for name in eligible - wanted.keys():
-        _restore(name)
+    return set(wanted)
 
 
 def adopted() -> bool:
@@ -220,14 +238,18 @@ def adopt(snapshot: ro.Snapshot) -> None:
         try:
             wanted[name] = check(name, raw)
         except ValidationError as e:
-            if (name, repr(raw)) not in _warned:
-                _warned.add((name, repr(raw)))
-                log.warning("setting override %s ignored: %s", name, e.message)
+            _warn(name, raw, e)
     for name, value in wanted.items():
         _apply(name, value)
     for name in _applied.keys() - wanted.keys():
         _restore(name)
     _adopted = True
+
+
+def _warn(name: str, raw: Any, e: ValidationError) -> None:
+    if (name, repr(raw)) not in _warned:
+        _warned.add((name, repr(raw)))
+        log.warning("setting override %s ignored: %s", name, e.message)
 
 
 def _apply(name: str, value: Any) -> None:
@@ -329,10 +351,15 @@ def rows(*, prefix: str = "", changed: bool = False) -> list[dict[str, Any]]:
 
 
 def selected_rows(*, prefix: str = "") -> list[dict[str, Any]]:
-    """Bound the non-secret LIVE listing before accumulating its output rows."""
+    """Bound the non-secret LIVE listing before accumulating its output rows. A text value
+    longer than SHOWN_CHARS characters shows its first SHOWN_CHARS, with `value_truncated`."""
     out = []
     consumed = 0
     for item in _rows(prefix=prefix, changed=False, selected=True):
+        value = item["value"]
+        item["value_truncated"] = isinstance(value, str) and len(value) > SHOWN_CHARS
+        if item["value_truncated"]:
+            item["value"] = value[:SHOWN_CHARS]
         try:
             encoded = json.dumps(item, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         except (ValueError, TypeError, OverflowError):

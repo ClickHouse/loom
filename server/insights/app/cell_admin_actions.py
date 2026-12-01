@@ -31,12 +31,13 @@ from server.insights.api.models_cell_admin import (
 from server.insights.app import limit_changes, settings_changes
 from server.insights.app.admin_models import (
     BudgetSetOutput,
+    CellSettingChange,
+    CellSettingRow,
+    CellSettingsHistoryOutput,
+    CellSettingsListOutput,
     RatelimitSetOutput,
-    SettingChange,
     SettingRow,
     SettingSetOutput,
-    SettingsHistoryOutput,
-    SettingsListOutput,
 )
 from server.memory.app.blacklist_guard import compile_regex
 
@@ -96,7 +97,7 @@ async def settings_list(
     async with _allowance(deadline) as deadline:
         await settings_overrides.refresh_bounded(deadline=deadline, ch=ch)
         rows = settings_overrides.selected_rows(prefix=input.prefix)
-        return _result(SettingsListOutput(settings=[SettingRow(**row) for row in rows]))
+        return _result(CellSettingsListOutput(settings=[CellSettingRow(**row) for row in rows]))
 
 
 async def settings_set(
@@ -129,7 +130,9 @@ async def settings_history(
 ) -> dict[str, Any]:
     async with _allowance(deadline) as deadline:
         rows = await settings_changes.history(input.name, input.limit, ch=ch, deadline=deadline)
-        return _result(SettingsHistoryOutput(changes=[SettingChange(**row) for row in rows]))
+        return _result(
+            CellSettingsHistoryOutput(changes=[CellSettingChange(**row) for row in rows])
+        )
 
 
 async def ratelimit_namespace_set(

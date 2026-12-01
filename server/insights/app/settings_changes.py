@@ -12,7 +12,7 @@ from typing import Any
 
 from server.core import settings_overrides
 from server.core.ch import statement_timeout
-from server.core.ch_bounded import BoundedReadError, decode_json
+from server.core.ch_bounded import BoundedReadError
 from server.core.repo_base import _CHClient
 from server.insights.store import admin as admin_repo
 from server.observability import audit
@@ -74,25 +74,14 @@ async def history(
     deadline: float | None = None,
 ) -> list[dict[str, Any]]:
     """The recorded changes of setting `name` ("" = every setting), newest first."""
-    if deadline is None:
-        rows = await admin_repo.setting_changes(EVENT, name, limit, ch=ch)
-    else:
+    if deadline is not None:
         settings_overrides.check_selected(name)
-        rows = await admin_repo.setting_changes_bounded(
+        return await admin_repo.setting_changes_bounded(
             EVENT, name, limit, ch=ch, deadline=deadline
         )
     out = []
-    for r in rows:
-        subject = json.loads(r["subject"]) if deadline is None else decode_json(r["subject"])
-        if deadline is not None and (
-            not isinstance(subject, dict)
-            or not {"name", "value", "previous", "previous_source", "cleared"} <= subject.keys()
-            or subject["name"] != name
-            or type(subject["cleared"]) is not bool
-            or subject["previous_source"] is not None
-            and type(subject["previous_source"]) is not str
-        ):
-            raise BoundedReadError("Malformed setting-history subject")
+    for r in await admin_repo.setting_changes(EVENT, name, limit, ch=ch):
+        subject = json.loads(r["subject"])
         out.append(
             {
                 "ts": r["ts"],

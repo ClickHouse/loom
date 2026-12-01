@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import time
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 
-from server.core.ch_bounded import BoundedReadError
-from server.core.runtime_overrides import SETTING, check_bounded_write
 from server.insights.store import admin as admin_repo
 
 
@@ -114,45 +109,3 @@ async def test_budget_violations_org_filter() -> None:
     # Violations are `budget_violation` events on loom.events
     assert "kind = 'budget_violation'" in sql and "FROM loom.events" in sql
     assert params["org"] == "clickhouse"
-
-
-class StreamCH:
-    """Answers a bounded read with its rows as ClickHouse's JSONEachRow lines."""
-
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
-
-    @asynccontextmanager
-    async def raw_stream(self, sql, params=None, *, settings=None):
-        async def chunks():
-            for row in self.rows:
-                yield (json.dumps(row) + "\n").encode()
-
-        yield chunks()
-
-
-@pytest.mark.asyncio
-async def test_setting_history_reads_the_largest_value_a_setting_stores() -> None:
-    # The longest value of quotes the bounded override write accepts: every layer of
-    # JSON escaping doubles it.
-    value = ""
-    while True:
-        longer = value + '"' * 64
-        try:
-            check_bounded_write(SETTING, ("name",), json.dumps(longer))
-        except BoundedReadError:
-            break
-        value = longer
-    subject = {
-        "name": "name",
-        "value": value,
-        "previous": value,
-        "previous_source": "override",
-        "cleared": False,
-    }
-    row = {"ts_ms": 0, "actor": "human:operator", "subject": json.dumps(subject, sort_keys=True)}
-    ch = StreamCH([row, row])
-    rows = await admin_repo.setting_changes_bounded(
-        "setting.changed", "name", 2, deadline=time.monotonic() + 2, ch=ch
-    )
-    assert [json.loads(r["subject"])["value"] for r in rows] == [value, value]

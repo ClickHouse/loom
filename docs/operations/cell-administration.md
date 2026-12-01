@@ -75,7 +75,13 @@ not supported. Use `loom cell each --help` for coordinator options. A server lac
 the capability contract or requested action refuses before business work; the command
 does not fall back to an older API. `blacklist global list` prints the first 512
 characters of each reason and 256 of each author, and sets `reason_truncated` or
-`created_by_truncated` when it shortened one.
+`created_by_truncated` when it shortened one. `settings list` prints the first 512
+characters of a longer text value and sets `value_truncated`; `settings history` prints
+the first 2048 characters of a longer value's JSON and sets `value_truncated` or
+`previous_truncated`. A stored value whose JSON escapes past 32 KiB is not read by
+`settings list` or `settings set`: the cell keeps the value its own refresh adopted, and
+`settings set --expect` on that setting refuses. A stored value its setting refuses is
+skipped and logged, as each server's refresh skips it.
 
 The command runs one cell at a time. It reads the directory before the run, again for
 each target, and once after all attempts. Exit zero requires every target to have a
