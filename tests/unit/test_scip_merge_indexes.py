@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import sys
 from pathlib import Path
+from typing import Any
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_merge_indexes.py"
 _SPEC = importlib.util.spec_from_file_location("scip_merge_indexes", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
+_VENDOR = _SCRIPT.parent / "vendor"
+
+
+def _scip_pb2() -> Any:
+    if str(_VENDOR) not in sys.path:
+        sys.path.insert(0, str(_VENDOR))
+    return importlib.import_module("scip_pb2")
 
 
 def _index_with_docs(relative_paths: list[str], texts: list[str] | None = None) -> bytes:
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     idx = scip_pb2.Index()
     idx.metadata.project_root = "file:///repo"
     for i, path in enumerate(relative_paths):
@@ -32,7 +42,7 @@ def test_merge_concatenates_documents_and_skips_empty_parts(tmp_path: Path) -> N
     empty.write_bytes(b"")
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([a, empty, b], out)
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     assert merged.metadata.project_root == "file:///repo"
@@ -67,7 +77,7 @@ def test_merge_drops_referenced_documents_in_favor_of_the_owner(tmp_path: Path) 
         out,
         projects=["packages/app", "packages/lib"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -84,7 +94,7 @@ def test_merge_without_projects_keeps_the_last_copy_of_a_path(tmp_path: Path) ->
     second.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["second"]))
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([first, second], out)
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     assert [d.relative_path for d in merged.documents] == ["packages/lib/src/b.ts"]
@@ -107,7 +117,7 @@ def test_merge_prefers_the_longest_project_scope(tmp_path: Path) -> None:
         out,
         projects=["packages/app", "packages/app/widget"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -129,7 +139,7 @@ def test_merge_keeps_documents_from_sibling_tsconfigs(tmp_path: Path) -> None:
         out,
         projects=["packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -152,7 +162,7 @@ def test_merge_sibling_tsconfigs_keep_the_last_copy_of_an_overlapping_path(
         out,
         projects=["packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     assert [d.relative_path for d in merged.documents] == ["packages/app/src/shared.ts"]
@@ -170,7 +180,7 @@ def test_merge_drops_unowned_references_when_the_owner_is_absent(tmp_path: Path)
     )
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([dependent], out, projects=["packages/app"])
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -183,7 +193,7 @@ def test_merge_keeps_documents_from_a_root_level_tsconfig(tmp_path: Path) -> Non
     app.write_bytes(_index_with_docs(["src/main.ts"], ["from-app"]))
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([app], out, projects=["tsconfig.app.json"])
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -206,7 +216,7 @@ def test_merge_prefers_a_nested_member_over_a_root_tsconfig(tmp_path: Path) -> N
         out,
         projects=["tsconfig.app.json", "packages/app"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -231,7 +241,7 @@ def test_merge_drops_followed_docs_from_a_root_tsconfig_when_the_member_is_absen
         projects=["tsconfig.app.json"],
         known_projects=["tsconfig.app.json", "packages/app"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -251,7 +261,7 @@ def test_merge_keeps_docs_when_project_is_a_generated_tsconfig_scip_json(
         projects=["packages/app/tsconfig.scip.json"],
         known_projects=["packages/app"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -283,7 +293,7 @@ def test_merge_drops_root_docs_when_sibling_app_configs_share_the_owner_scope(
             "tsconfig.app.json",
         ],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
@@ -312,8 +322,68 @@ def test_merge_prefers_a_one_character_member_over_a_root_tsconfig(tmp_path: Pat
         projects=["tsconfig.app.json", "a"],
         known_projects=["tsconfig.app.json", "a"],
     )
-    scip_pb2 = _MOD._ensure_scip_pb2()
+    scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
     assert docs == {"src/main.ts": "from-root", "a/src/a.ts": "from-a"}
+
+
+def test_merge_copies_a_document_whose_strings_are_not_utf8(tmp_path: Path) -> None:
+    """scip-typescript can write a string that is not UTF-8. The merge copies
+    the document as it is and leaves the decision to the converter."""
+    part = tmp_path / "app.scip"
+    raw = _index_with_docs(
+        ["packages/app/src/a.ts", "packages/app/src/bad.ts", "packages/lib/src/b.ts"],
+        ["from-app", "ZZBADUTF8ZZ", "from-app-ref"],
+    )
+    part.write_bytes(raw.replace(b"ZZBADUTF8ZZ", b"\xff\xfeBADUTF8ZZ"))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [part],
+        out,
+        projects=["packages/app"],
+        known_projects=["packages/app", "packages/lib"],
+    )
+    data = out.read_bytes()
+    assert b"\xff\xfeBADUTF8ZZ" in data
+    merged = _scip_pb2().Index()
+    merged.ParseFromString(data.replace(b"\xff\xfeBADUTF8ZZ", b"ZZBADUTF8ZZ"))
+    assert merged.metadata.project_root == "file:///repo"
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {"packages/app/src/a.ts": "from-app", "packages/app/src/bad.ts": "ZZBADUTF8ZZ"}
+
+
+def test_merge_keeps_every_parts_external_symbols(tmp_path: Path) -> None:
+    scip_pb2 = _scip_pb2()
+    parts = []
+    for name in ("lodash", "react"):
+        idx = scip_pb2.Index()
+        idx.metadata.project_root = "file:///repo"
+        idx.external_symbols.add().symbol = f"scip-typescript npm {name} 1.0.0 `index.d.ts`/"
+        part = tmp_path / f"{name}.scip"
+        part.write_bytes(idx.SerializeToString())
+        parts.append(part)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(parts, out)
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [s.symbol for s in merged.external_symbols] == [
+        "scip-typescript npm lodash 1.0.0 `index.d.ts`/",
+        "scip-typescript npm react 1.0.0 `index.d.ts`/",
+    ]
+
+
+def test_merge_may_write_over_one_of_its_inputs(tmp_path: Path) -> None:
+    a = tmp_path / "a.scip"
+    b = tmp_path / "b.scip"
+    a.write_bytes(_index_with_docs(["packages/app/src/a.ts"]))
+    b.write_bytes(_index_with_docs(["packages/lib/src/b.ts"]))
+    _MOD.merge_indexes([a, b], a)
+    merged = _scip_pb2().Index()
+    merged.ParseFromString(a.read_bytes())
+    assert [d.relative_path for d in merged.documents] == [
+        "packages/app/src/a.ts",
+        "packages/lib/src/b.ts",
+    ]
+    assert not (tmp_path / "a.scip.tmp").exists()
