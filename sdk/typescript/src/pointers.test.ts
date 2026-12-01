@@ -3,17 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
-import {
-  blockFor,
-  DOC_WORDS,
-  INTENT_HEAD_LEXEMES,
-  LONG_QUERY_LEXEMES,
-  type PointerReply,
-  type PointerUnit,
-  redactSecrets,
-  searchRequest,
-  TEST_WORDS,
-} from "./pointers.js";
+import { type PointerReply, type PointerRequest, type PointerUnit, pointerBlockFor, pointerRequest } from "./index.js";
+import { DOC_WORDS, INTENT_HEAD_LEXEMES, LONG_QUERY_LEXEMES, redactSecrets, TEST_WORDS } from "./pointers.js";
 import { Transport } from "./transport.js";
 
 const FIXTURES = new URL("../../../integrations/claude-code-plugin/tests/fixtures/", import.meta.url);
@@ -58,14 +49,14 @@ describe("the pointer block", () => {
   it.each(SHARED.cases.map((c) => [c.name, c] as const))("%s", (_name, c) => {
     const prompt = textOf(c);
     const topK = c.top_k ?? (SHARED.request.top_k as number);
-    const request = searchRequest(prompt, { topK });
+    const request: PointerRequest | null = pointerRequest(prompt, { topK });
     if (c.query === null) {
       expect(request).toBeNull();
       return;
     }
     if (!request) throw new Error("no request for a prompt the hook searches for");
     expect(request).toEqual({ ...SHARED.request, query: c.query, top_k: topK });
-    expect(blockFor(prompt, request, replyOf(c))).toBe(c.block);
+    expect(pointerBlockFor(prompt, request, replyOf(c))).toBe(c.block);
   });
 
   it("reads what a query asks for as the index and the hook do", () => {
@@ -93,8 +84,8 @@ describe("the pointer block", () => {
     const block = await agent.pointerBlock(c.prompt, { namespace: "code-repo", topK: 5, checkoutPrefix: "repo/" });
     expect(block).toBe(c.block.replaceAll("\n- ", "\n- repo/"));
     expect(calls[0].body.top_k).toBe(5);
-    expect(() => searchRequest(c.prompt, { topK: 6 })).toThrow(/topK/);
-    expect(() => searchRequest(c.prompt, { topK: 0 })).toThrow(/topK/);
+    expect(() => pointerRequest(c.prompt, { topK: 6 })).toThrow(/topK/);
+    expect(() => pointerRequest(c.prompt, { topK: 0 })).toThrow(/topK/);
   });
 
   it("sends no request for a prompt the hook does not search for", async () => {
@@ -114,7 +105,7 @@ describe("the pointer block", () => {
 
   it("never sends half of a character at the cut", () => {
     const prompt = `The upload retry gives up. ${"𝒜".repeat(1200)}`;
-    const request = searchRequest(prompt);
+    const request = pointerRequest(prompt);
     expect(request?.query.length).toBe(1999);
     expect(request?.query.endsWith("𝒜")).toBe(true);
   });
