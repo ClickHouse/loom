@@ -509,8 +509,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
-        "memories whose files[] facet names the path "
-        "(repo-relative or bare filename both match). Rows tagged `constraint` "
+        "memories whose files[] facet names the path (the path itself, a tail of "
+        "it such as a bare file name, or an absolute path ending in it; give the "
+        "path from the repository's root). Rows tagged `constraint` "
         "come first, then pinned, then by confidence; `rendered` is a "
         "prompt-ready block: decisions and constraints whole, the other rows "
         "cut at token_budget. The Claude Code plugin calls "
@@ -1351,7 +1352,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "derivable from the path (never guessed: run_unknown says so) — "
         "`untested`: the touched definitions a coverage run measured "
         "unexecuted, and `unlinked`: the ones no coverage run measured and "
-        "no call chain links a test to. `obligations` is true while `tests` "
+        "no call chain links a test to. The one test file named after a "
+        "Python module you changed carries `named_for` and comes ahead of "
+        "the call-chain rows. A change linked to tests only through other "
+        "definitions names at most four of them, and `tests_unnamed` is a "
+        "lower bound on the rest. `obligations` is true while `tests` "
         "or `untested` is non-empty: run the tests; write a test for the "
         "untested rows or say why not. A green `stem_partner`, `test_map` or "
         "`file_neighbor` test is about the file and may not run the changed "
@@ -1415,8 +1420,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.search": (
         "Find implementations by question, behavior or identifier using `query`. "
-        "Returns indexed source, file:line spans and linked project decisions and lessons. "
-        "Use returned evidence before reading more files. For a definition use "
+        "Returns places with matching lines; `bodies: 'auto'` adds source and `next_cursor`, "
+        "a larger `top_k` or `token_budget` more places. For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "

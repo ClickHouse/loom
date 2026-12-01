@@ -4,7 +4,7 @@
 // that reports the checkout as indexed and answers every other op with an
 // empty result. No client, no model and no Loom server.
 //
-// The session: start, one prompt, a whole-file read, a one-file grep, an
+// The session: the MCP entry's headers helper, start, one prompt, a whole-file read, a one-file grep, an
 // edit, a test run, a stop and the session's end. `runSession` returns the
 // ops the stub received, and what the hooks printed for the first request:
 // the SessionStart text and the prompt's additional context.
@@ -17,6 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { instructionBlock } from "../lib/agent-instructions.mjs";
+import { hostStarts } from "./hook-if.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
@@ -89,11 +90,13 @@ function sandbox(pointers) {
   return { dir, home, tmp, cwd, transcript: path.join(dir, "session.jsonl") };
 }
 
-/** The hooks hooks.json wires for `event` whose matcher takes `tool`. */
-function wired(manifest, event, tool) {
+/** The hooks hooks.json wires for `event` whose matcher takes `tool`, and
+ *  whose `if`, where one has it, takes the call's `input`. */
+function wired(manifest, event, tool, input) {
   return (manifest.hooks[event] || [])
     .filter((g) => !g.matcher || g.matcher === "*" || (tool && new RegExp(`^(?:${g.matcher})$`).test(tool)))
-    .flatMap((g) => g.hooks);
+    .flatMap((g) => g.hooks)
+    .filter((h) => hostStarts(h, tool, input));
 }
 
 function runHook(hook, plugin, env, cwd, stdin) {
@@ -145,6 +148,8 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
     HOME: box.home,
     TMPDIR: box.tmp,
     CLAUDE_PLUGIN_ROOT: plugin,
+    // The folder the client was started in, which its MCP headers helper reads too.
+    CLAUDE_PROJECT_DIR: box.cwd,
     CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
     LOOM_AUTO_SIGNUP: "off",
     ...(mode === undefined ? {} : { CLAUDE_PLUGIN_OPTION_MODE: mode }),
@@ -166,7 +171,8 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
       cwd: box.cwd,
       ...payload,
     });
-    const done = await Promise.all(wired(manifest, event, tool).map((h) => runHook(h, plugin, env, box.cwd, stdin)));
+    const hooks = wired(manifest, event, tool, payload.tool_input);
+    const done = await Promise.all(hooks.map((h) => runHook(h, plugin, env, box.cwd, stdin)));
     for (const d of done) {
       if (d.code !== 0 || d.stderr.trim()) throw new Error(`${d.script} ${event}: exit ${d.code} ${d.stderr}`);
       if (d.stdout.trim()) outputs.push({ event, tool, script: d.script, stdout: d.stdout });
@@ -194,6 +200,17 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
   };
 
   try {
+    // The client connects the plugin's MCP entry at start: its headers helper
+    // gives the connection the checkout's repository and notes that it did.
+    const url = `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=${mode || "both"}#${box.cwd}`;
+    await new Promise((resolve) => {
+      const helper = spawn(process.execPath, [path.join(plugin, "bin", "loom-mcp-headers.mjs")], {
+        env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: url },
+        cwd: plugin,
+        stdio: "ignore",
+      });
+      helper.on("close", resolve);
+    });
     const start = await fire("SessionStart", { source: "startup" });
     const prompt = "Fix f1 in src/app.py so it returns its index plus one. Keep the public behaviour.";
     const asked = await fire("UserPromptSubmit", { prompt });
@@ -226,6 +243,8 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
       },
     });
     await fire("Stop", { stop_hook_active: false, last_assistant_message: reply });
+    // Let the detached prompt and recording jobs finish before closing the run.
+    await settled(box, server);
     await fire("SessionEnd", { reason: "exit" });
     await settled(box, server);
     const context = asked.map((d) => {

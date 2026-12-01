@@ -2433,6 +2433,13 @@
           "type": "string",
           "description": "code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {\"pattern\": <regex over the repo-relative test path>, \"run\": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed."
         },
+        "code_test_neighbor_rows": {
+          "default": 200,
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
+        },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
           "minimum": 1,
@@ -4839,6 +4846,11 @@
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
         },
+        "memory_extract_session_captures": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost)."
+        },
         "memory_extract_size_segment_chars": {
           "default": 60000,
           "type": "integer",
@@ -5118,7 +5130,7 @@
             "all_mine"
           ],
           "type": "string",
-          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces."
+          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it for a request that names its repository: under \"all_mine\" it also serves the rows the caller wrote in their other namespaces."
         },
         "memory_search_digest_descent_k": {
           "default": 5,
@@ -6462,7 +6474,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True: served to a principal whose token names the namespace AND who holds a live direct grant. False: every read is refused while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,

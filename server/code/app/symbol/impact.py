@@ -53,7 +53,7 @@ from server.code.app.symbol.test_links import (
     touched_of,
 )
 from server.code.domain.index.epistemic import envelope as _envelope
-from server.code.domain.index.test_gate import NEIGHBOR_FILL, is_test_path
+from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
@@ -63,6 +63,7 @@ from server.code.domain.index.verdicts import (
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +214,7 @@ async def _test_links(
         definitions,
         depth=LINK_DEPTH,
         read_limit=READ_LIMIT,
-        neighbors=NEIGHBOR_FILL,
+        neighbors=settings.code_test_neighbor_rows,
     )
     return touched, links
 

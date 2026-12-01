@@ -113,6 +113,16 @@ test("sums exactly the domains in the directory", () => {
   assert.deepEqual(values(["first.example", "second.example"]), [2, 9, 4, 100000]);
 });
 
+test("includes unassigned activity without counting it as a company domain", () => {
+  const metrics = {
+    "company.example": { active_accounts: 3, active_installations: 2, successful_requests: 80 },
+    "-": { active_accounts: 1, active_installations: 4, successful_requests: 20 },
+  };
+  const values = (names) => domainOverviewStats(names, metrics).map(({ value }) => value);
+  assert.deepEqual(values(["company.example", "-"]), [1, 4, 6, 100]);
+  assert.deepEqual(values(["-"]), [0, 1, 4, 20]);
+});
+
 test("sums available domain counts and distinguishes zero from missing data", () => {
   const names = ["first.example", "second.example"];
   const stats = domainOverviewStats(names, {
@@ -123,7 +133,7 @@ test("sums available domain counts and distinguishes zero from missing data", ()
     stats.map(({ value }) => value),
     [2, 0, 3, 30],
   );
-  assert.equal(stats[1].note, "Counts available for 1 of 2 domains");
+  assert.equal(stats[1].note, "Counts available for 1 of 2 rows");
   assert.deepEqual(
     domainOverviewStats(names).map(({ value }) => value),
     [2, null, null, null],

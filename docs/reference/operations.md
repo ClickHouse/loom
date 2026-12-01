@@ -506,7 +506,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.extraction_retry_mine`](operations/memory.md#memoryextraction_retry_mine) | Replay your failed deferred memory.set_from_messages batches once more, by queue_id. | writer | idempotent | no |  |
 | [`memory.extraction_status`](operations/memory.md#memoryextraction_status) | State of deferred set_from_messages batches. | viewer | read | no |  |
 | [`memory.extraction_status_mine`](operations/memory.md#memoryextraction_status_mine) | Your deferred memory.set_from_messages batches, by the queue_id each call returned. | viewer | read | no |  |
-| [`memory.for_file`](operations/memory.md#memoryfor_file) | What Loom knows about ONE file, shaped for the moment before an edit: memories whose files[] facet names the path (repo-relative or bare filename both match). | viewer | read | yes |  |
+| [`memory.for_file`](operations/memory.md#memoryfor_file) | What Loom knows about ONE file, shaped for the moment before an edit: memories whose files[] facet names the path (the path itself, a tail of it such as a bare file name, or an absolute path ending… | viewer | read | yes |  |
 | [`memory.get`](operations/memory.md#memoryget) | WHAT: Fetch one memory by exact `memory_key`. | viewer | read | yes |  |
 | [`memory.get_by_id`](operations/memory.md#memoryget_by_id) | Fetch a memory by its UUID (not memory_key). | viewer | read | yes |  |
 | [`memory.health`](operations/memory.md#memoryhealth) | Knowledge-base health for (org, namespace): how much of what is stored is ever recalled, what is silent, what earns its keep. agent + user_id are sentinels — the report aggregates across them. | viewer | read | yes |  |

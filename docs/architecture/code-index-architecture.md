@@ -498,8 +498,10 @@ reports the count.
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
-holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors and
-`dependents_pending`. The `as_of` block on every answer and
+holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
+ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
+The `as_of` block on every answer and
 `loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
 a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
 `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.

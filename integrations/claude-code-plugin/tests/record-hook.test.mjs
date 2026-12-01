@@ -1,8 +1,8 @@
-// The launcher: at a prompt, after a tool call and at Stop the host waits for
-// a hand-off, not for a recording request; it also waits, in the same
-// process, for the scripts whose answer it reads (a prompt's two lookups, a
-// tool call's context and tests line, the gates at Stop); at SessionEnd and
-// before a compaction it waits for the records.
+// The launcher: at a prompt, after a tool call, at Stop and at SessionEnd the
+// host waits for a hand-off, not for a recording request; it also waits, in
+// the same process, for the scripts whose answer it reads (a prompt's two
+// lookups, a tool call's context and test line, the gates at Stop); before a
+// compaction it waits for the records.
 // Each case runs hooks/loom-record.mjs as the host does against a fake Loom
 // that keeps its answers back until the test lets them go, so "the hook
 // returned" and "the record arrived" are observed apart.
@@ -18,8 +18,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
 import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
+import { codeStashPath } from "../lib/after-tool.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
+import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -250,6 +252,219 @@ test("with no credential the launcher hands nothing off", async () => {
   }
 });
 
+const LOOM_TOOL = "mcp__plugin_loom_loom__";
+/** Tool calls by what they are to the capture script and the scripts the host waits for. */
+const CALLS = {
+  shellRead: { tool_name: "Bash", tool_input: { command: "grep -n combine parser.py | head -5" } },
+  shellSlice: { tool_name: "Bash", tool_input: { command: "sed -n 1,40p parser.py" } },
+  shellRun: { tool_name: "Bash", tool_input: { command: "npm test" } },
+  read: (box) => ({ tool_name: "Read", tool_input: { file_path: path.join(box.cwd, "parser.py") } }),
+  glob: { tool_name: "Glob", tool_input: { pattern: "**/*.py" } },
+  fetch: { tool_name: "WebFetch", tool_input: { url: "https://example.com/" } },
+  edit: (box) => ({ tool_name: "Edit", tool_input: { file_path: path.join(box.cwd, "parser.py") } }),
+  meta: { tool_name: "TodoWrite", tool_input: { todos: [] } },
+  toolSearch: { tool_name: "ToolSearch", tool_input: { query: "select:loom_code_search" } },
+  memoryRead: {
+    tool_name: `${LOOM_TOOL}loom_search`,
+    tool_input: { query: "parser" },
+    tool_response: { structuredContent: { memory: { results: [{ memory_key: "repo/decision/parser" }] } } },
+  },
+  codeAnswer: {
+    tool_name: `${LOOM_TOOL}loom_code_search`,
+    tool_input: { query: "combine" },
+    tool_response: { structuredContent: { trace_run_id: "trace-1", results: [{ path: "parser.py" }] } },
+  },
+};
+const callOf = (name, box) => (typeof CALLS[name] === "function" ? CALLS[name](box) : CALLS[name]);
+
+test("a tool call that leaves nothing to add or record starts no copy and sends nothing", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const nothing = {
+      code: ["shellRead", "shellSlice", "read", "glob", "fetch", "meta", "toolSearch", "memoryRead"],
+      memory: ["meta", "toolSearch"],
+      both: ["meta", "toolSearch"],
+    };
+    for (const event of ["PostToolUse", "PostToolUseFailure"]) {
+      for (const [mode, names] of Object.entries(nothing)) {
+        for (const name of names) {
+          // A copy, had one been started, would die here and leave its job file.
+          const hookEnv = env(box, loom.url, { ...dyingCopy(box), LOOM_MODE: mode });
+          const r = await runLauncher([event], hookEnv, payload(event, box, callOf(name, box)));
+          assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, `${event} ${mode} ${name}`);
+          assert.deepEqual(fs.readdirSync(box.tmp), [], `${event} ${mode} ${name}`);
+        }
+      }
+    }
+    assert.deepEqual(loom.ops, []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an edit and a shell command that may have written are handed to a copy with the memory plane, and to none in code mode", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    for (const name of ["edit", "shellRun"]) {
+      for (const [mode, copies] of [
+        ["code", 0],
+        ["both", 1],
+      ]) {
+        // A copy dies at its start and leaves its job file.
+        const hookEnv = env(box, loom.url, { ...dyingCopy(box), LOOM_MODE: mode });
+        const r = await runLauncher(["PostToolUse"], hookEnv, payload("PostToolUse", box, callOf(name, box)));
+        assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, `${mode} ${name}`);
+        assert.equal(handedOff(box).length, copies, `${mode} ${name}`);
+        for (const job of handedOff(box)) fs.rmSync(path.join(box.tmp, job));
+      }
+    }
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("in code mode a session that holds a code answer still reports the read and the grep after it", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  const fire = (name) =>
+    runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { LOOM_MODE: "code" }),
+      payload("PostToolUse", box, callOf(name, box)),
+    );
+  const outcomes = () => loom.ops.filter((op) => op === "code.outcome").length;
+  try {
+    // Before the answer a read is no outcome, and nothing is handed off.
+    await fire("read");
+    assert.deepEqual(fs.readdirSync(box.tmp), []);
+    // The answer's trace is kept by the copy, with no request.
+    assert.deepEqual(await fire("codeAnswer"), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await recorded(box));
+    assert.ok(fs.existsSync(codeStashPath(SESSION, box.tmp)), "the trace is kept");
+    assert.equal(outcomes(), 0);
+    await fire("read");
+    assert.ok(await until(() => outcomes() === 1), "the read of a returned path is reported");
+    await fire("shellRead");
+    assert.ok(await until(() => outcomes() === 2), "the grep after the answer is reported");
+    assert.ok(await recorded(box));
+    // A command that neither reads a returned path nor greps says nothing about the answer.
+    await fire("shellSlice");
+    assert.deepEqual(handedOff(box), []);
+    assert.equal(outcomes(), 2);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("in code mode a read whose hook starts before the answer's copy has kept the trace is not handed off", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  const held = heldCopy(box);
+  const fire = (name) =>
+    runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { ...held.env, LOOM_MODE: "code" }),
+      payload("PostToolUse", box, callOf(name, box)),
+    );
+  const outcomes = () => loom.ops.filter((op) => op === "code.outcome").length;
+  try {
+    await fire("codeAnswer");
+    assert.equal(handedOff(box).length, 1);
+    // The answer's copy has not run: the session holds no trace, and the read leaves nothing to record.
+    await fire("read");
+    assert.equal(handedOff(box).length, 1);
+    assert.ok(!fs.existsSync(codeStashPath(SESSION, box.tmp)));
+    held.go();
+    assert.ok(await recorded(box));
+    await fire("read");
+    assert.ok(await until(() => outcomes() === 1), "a read after the trace is kept is reported");
+    assert.ok(await recorded(box));
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+/** Environment in which a detached copy of the launcher notes that it started. */
+function notedCopy(box) {
+  const preload = path.join(box.dir, "note-copy.cjs");
+  const note = path.join(box.dir, "copy-started");
+  fs.writeFileSync(
+    preload,
+    `if (process.argv[4] && /loom-record\\.mjs$/.test(process.argv[1])) require("node:fs").writeFileSync(${JSON.stringify(note)}, "");\n`,
+  );
+  return { env: { NODE_OPTIONS: `--require ${preload}` }, started: () => fs.existsSync(note) };
+}
+
+test("the launcher hands a tool call to a copy where the capture script, started by the host itself, records something of it, and the copy records the same", async () => {
+  // What the capture script leaves behind: its two requests, and the files it keeps for the session.
+  const left = (box, loom) => ({
+    ops: loom.ops.filter((op) => op === "observe.record" || op === "code.outcome").sort(),
+    files: fs
+      .readdirSync(box.tmp)
+      .filter((name) => /^loom-(code-trace|recalled|capture-seen)-/.test(name))
+      .sort(),
+  });
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const cases = [];
+  for (const mode of ["memory", "code", "both"]) {
+    for (const name of Object.keys(CALLS)) cases.push({ mode, name, traced: false });
+  }
+  // A session that holds a code answer: the outcome of what follows it.
+  for (const name of ["read", "shellRead", "shellSlice", "glob"]) cases.push({ mode: "code", name, traced: true });
+  for (const { mode, name, traced } of cases) {
+    const label = `${mode} ${name}${traced ? ", a code answer held" : ""}`;
+    let alone;
+    for (const script of [path.join(root, "hooks", "loom-capture.mjs"), HOOK]) {
+      const box = sandbox();
+      const loom = await heldLoom();
+      loom.release();
+      const copy = notedCopy(box);
+      try {
+        if (traced) {
+          const held = [{ ts: Date.now(), traceId: "trace-1", paths: ["parser.py"], abstained: false }];
+          writeJsonFile(codeStashPath(SESSION, box.tmp), held);
+        }
+        // The file context, the mentor hint, the test line and the blast radius are the
+        // launcher's other scripts: off, the capture script's work is all there is to see.
+        const hookEnv = env(box, loom.url, {
+          ...copy.env,
+          LOOM_MODE: mode,
+          LOOM_FILE_CONTEXT: "off",
+          LOOM_MENTOR_HINTS: "off",
+          LOOM_TEST_GATE: "off",
+          LOOM_BLAST_RADIUS: "off",
+        });
+        const stdin = payload("PostToolUse", box, callOf(name, box));
+        const r = await runLauncher(["PostToolUse"], hookEnv, stdin, { script });
+        assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, label);
+        assert.ok(await quiet(box), label);
+        if (script !== HOOK) {
+          alone = left(box, loom);
+          continue;
+        }
+        const records = alone.ops.length + alone.files.length - (traced ? 1 : 0) > 0;
+        assert.equal(copy.started(), records, `${label}: a copy was started`);
+        // The copy's requests leave after its job file is gone.
+        if (records) await until(() => same(left(box, loom), alone));
+        assert.deepEqual(left(box, loom), alone, label);
+      } finally {
+        await loom.close();
+        await removeSandbox(box);
+      }
+    }
+  }
+});
+
 test("a copy that dies before it records leaves its job file and no cursor, and the replay delivers it", async () => {
   const box = sandbox();
   const loom = await heldLoom();
@@ -377,7 +592,7 @@ test("a prompt's hook prints what both lookups found and waits for neither the r
 
 const FOR_FILE = { total: 1, rendered: "- [decision] f stays pure: the cache keys on its result" };
 const TEST_GATE = {
-  tests: [{ test_path: "tests/test_a.py", why: "calls", run: "pytest tests/test_a.py" }],
+  tests: [{ test_path: "tests/test_app.py", why: "stem_partner", run: "pytest tests/test_app.py" }],
   untested: [],
 };
 
@@ -387,23 +602,30 @@ function changedCheckout(box) {
   const git = (...a) =>
     execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: box.cwd, stdio: "ignore" });
   for (const d of ["src", "tests"]) fs.mkdirSync(path.join(box.cwd, d));
-  fs.writeFileSync(path.join(box.cwd, "src", "a.py"), "def f():\n    return 0\n");
-  fs.writeFileSync(path.join(box.cwd, "tests", "test_a.py"), "def test_f():\n    assert True\n");
+  fs.writeFileSync(path.join(box.cwd, "src", "app.py"), "def f():\n    return 0\n");
+  fs.writeFileSync(path.join(box.cwd, "tests", "test_app.py"), "def test_f():\n    assert True\n");
+  // The checkout runs its tests with pytest, so a test line names the command.
+  fs.writeFileSync(path.join(box.cwd, "pytest.ini"), "[pytest]\n");
   git("add", "-A");
   git("commit", "-qm", "base");
-  fs.writeFileSync(path.join(box.cwd, "src", "a.py"), "def f():\n    return 1\n");
+  fs.writeFileSync(path.join(box.cwd, "src", "app.py"), "def f():\n    return 1\n");
+  // An interpreter of the checkout's own, untracked: the line needs one whatever the host has.
+  const python = venvPython(path.join(box.cwd, ".venv"));
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.writeFileSync(python, "");
 }
 
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
-test("after a shell command one hook prints the file's memory and its tests line, each as the script alone prints it", async () => {
+test("after a shell command one hook prints the file's memory and its test line, each as the script alone prints it", async () => {
   const box = sandbox();
   changedCheckout(box);
   indexed(box);
   const loom = await heldLoom({ replies: { "memory.for_file": FOR_FILE, "code.test_gate": TEST_GATE } });
   loom.release();
-  const read = (session) =>
-    payload("PostToolUse", box, { session_id: session, tool_input: { command: "cat src/a.py" } });
+  // A command that reads the file and then changes it.
+  const read = (session, command = "cat src/app.py; sed -i s/0/1/ src/app.py") =>
+    payload("PostToolUse", box, { session_id: session, tool_input: { command } });
   const alone = (name, session) =>
     runLauncher(["PostToolUse"], env(box, loom.url), read(session), {
       script: path.join(root, "hooks", `${name}.mjs`),
@@ -419,10 +641,10 @@ test("after a shell command one hook prints the file's memory and its tests line
     const memory = context(await alone("loom-file-context", "alone"));
     const tests = context(await alone("loom-test-gate", "alone"));
     assert.match(memory, /f stays pure/);
-    assert.match(tests, /tests\/test_a\.py/);
+    assert.match(tests, /tests\/test_app\.py/);
     assert.equal(context(r), `${memory}\n${tests}`);
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
-    // Index only: the tests line alone, and nothing asked of or sent to memory.
+    // Index only: the test line alone, and nothing asked of or sent to memory.
     const before = loom.ops.length;
     const code = await runLauncher(
       ["PostToolUse"],
@@ -433,6 +655,28 @@ test("after a shell command one hook prints the file's memory and its tests line
     assert.equal(context(code), tests);
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
     assert.deepEqual([...new Set(loom.ops.slice(before))], ["code.test_gate"]);
+    // A command that only reads changed no file: its result carries the file's
+    // memory alone, and in code mode the hook loads no script and asks nothing.
+    const asked = loom.ops.length;
+    const onlyReads = await runLauncher(["PostToolUse"], env(box, loom.url), read("only-reads", "cat src/app.py"));
+    assert.equal(onlyReads.stderr, "");
+    assert.equal(context(onlyReads), memory);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    assert.ok(!loom.ops.slice(asked).includes("code.test_gate"), loom.ops.slice(asked).join(", "));
+    const quietFrom = loom.ops.length;
+    const codeReads = await runLauncher(
+      ["PostToolUse"],
+      env(box, loom.url, { CLAUDE_PLUGIN_OPTION_MODE: "code" }),
+      read("code-only-reads", "cat src/app.py"),
+    );
+    assert.deepEqual(codeReads, { code: 0, stdout: "", stderr: "" });
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    // Code mode records no observation: one that arrives now is the read's before it,
+    // which its copy sends without waiting for the answer.
+    assert.deepEqual(
+      loom.ops.slice(quietFrom).filter((op) => op !== "observe.record"),
+      [],
+    );
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -453,14 +697,17 @@ function unboundedOp(box, ...ops) {
   return { NODE_OPTIONS: `--require ${preload}` };
 }
 
-test("after a shell command the hook waits two seconds for the file's memory, and prints the tests line without it", async () => {
+test("after a shell command the hook waits two seconds for the file's memory, and prints the test line without it", async () => {
   const box = sandbox();
   changedCheckout(box);
   indexed(box);
-  // The server answers the tests line at once and the file's memory never.
+  // The server answers the test line at once and the file's memory never.
   const loom = await heldLoom({ replies: { "code.test_gate": TEST_GATE }, now: ["code.test_gate"] });
   const read = (session) =>
-    payload("PostToolUse", box, { session_id: session, tool_input: { command: "cat src/a.py" } });
+    payload("PostToolUse", box, {
+      session_id: session,
+      tool_input: { command: "cat src/app.py; sed -i s/0/1/ src/app.py" },
+    });
   try {
     const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file"));
     const r = await runLauncher(["PostToolUse"], hookEnv, read("launcher"));
@@ -470,7 +717,7 @@ test("after a shell command the hook waits two seconds for the file's memory, an
     const tests = await runLauncher(["PostToolUse"], env(box, loom.url), read("alone"), {
       script: path.join(root, "hooks", "loom-test-gate.mjs"),
     });
-    assert.match(context(tests), /tests\/test_a\.py/);
+    assert.match(context(tests), /tests\/test_app\.py/);
     assert.equal(context(r), context(tests));
     loom.release();
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
@@ -541,30 +788,37 @@ test("a Stop's gates answer as one block, and a mode runs its own plane's gates 
   }
 });
 
-test("a Stop the test gate holds is held through the launcher: its reason alone in code mode, and before the validate gate's", async () => {
+test("a Stop the test gate holds, where the install asks for it, is held through the launcher: its reason alone in code mode, and before the validate gate's", async () => {
   const box = sandbox();
   // The session edited a source file of an indexed checkout and ran no test since.
   changedCheckout(box);
   indexed(box);
-  toolCall(box, "Edit", { file_path: path.join(box.cwd, "src", "a.py") });
+  toolCall(box, "Edit", { file_path: path.join(box.cwd, "src", "app.py") });
   toolCall(box, "mcp__plugin_loom_loom__loom_memory_set", { memory_key: "repo/decision/x" });
   // What the server answers for a change that owes a test run.
   const owed = { ...TEST_GATE, obligations: true };
   const loom = await heldLoom({ replies: { "code.test_gate": owed, "namespace.validate": VALIDATE } });
   loom.release();
   // The audit a first Stop asks is a third gate's: these cases are the other two.
+  // The install turns the test gate's stop on.
   const stop = (session, extra, script) =>
     runLauncher(
       ["Stop"],
-      env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off", ...extra }),
+      env(box, loom.url, { LOOM_NAMESPACE_HEALTH: "off", CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "true", ...extra }),
       payload("Stop", box, { session_id: session, stop_hook_active: false }),
       { script },
     );
   try {
+    // By default the stop is not the test gate's: in code mode the hook loads no
+    // script and asks the server nothing about the change.
+    const off = { CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE: "false", CLAUDE_PLUGIN_OPTION_MODE: "code" };
+    assert.deepEqual(await stop("default", off), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.ok(!loom.ops.includes("code.test_gate"), loom.ops.join(", "));
     // The gate as a hook of its own, as another wiring starts it.
     const alone = JSON.parse((await stop("alone", {}, path.join(root, "hooks", "loom-test-gate.mjs"))).stdout);
     assert.equal(alone.decision, "block");
-    assert.match(alone.reason, /pytest tests\/test_a\.py/);
+    assert.match(alone.reason, /pytest tests\/test_app\.py/);
     const code = await stop("code-mode", { CLAUDE_PLUGIN_OPTION_MODE: "code" });
     assert.equal(code.stderr, "");
     assert.deepEqual(JSON.parse(code.stdout), alone);
@@ -738,12 +992,16 @@ test("scripts the launcher runs side by side read one parse of the payload, each
 /** A fake Loom that answers each op after `delays[op]` ms (at once without one). */
 async function slowLoom({ replies = {}, delays = {} } = {}) {
   const ops = [];
+  // The ops whose answer went out to a client still connected to take it.
+  const answered = [];
   const server = http.createServer((req, res) => {
     req.resume();
     req.on("end", () => {
       const op = String(req.url).replace("/v1/", "");
       ops.push(op);
       setTimeout(() => {
+        if (res.destroyed || req.socket.destroyed) return;
+        res.on("finish", () => answered.push(op));
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(replies[op] || { rendered: "", results: [], repos: [] }));
       }, delays[op] || 0);
@@ -753,6 +1011,7 @@ async function slowLoom({ replies = {}, delays = {} } = {}) {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     ops,
+    answered,
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -768,12 +1027,15 @@ test("a file whose memory comes after the hook stopped waiting for it is asked a
   // the test gate still holds the process for its own answer.
   const delays = { "memory.for_file": 2300, "code.test_gate": 2800 };
   const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE, "code.test_gate": TEST_GATE }, delays });
-  const read = payload("PostToolUse", box, { session_id: "late", tool_input: { command: "cat src/a.py" } });
+  const read = payload("PostToolUse", box, {
+    session_id: "late",
+    tool_input: { command: "cat src/app.py; sed -i s/0/1/ src/app.py" },
+  });
   try {
     const hookEnv = env(box, loom.url, unboundedOp(box, "memory.for_file", "code.test_gate"));
     const late = await runLauncher(["PostToolUse"], hookEnv, read);
     assert.equal(late.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
-    assert.match(context(late), /tests\/test_a\.py/);
+    assert.match(context(late), /tests\/test_app\.py/);
     assert.doesNotMatch(context(late), /f stays pure/);
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
     // The session was not shown the memory, so the file is not one it has seen.
@@ -875,9 +1137,11 @@ test("a session that ends before the prompt's copy has started leaves no run ope
     // The hook is back and its copy has asked nothing: the begin is on disk all the same.
     assert.deepEqual(runOps(), []);
     assert.equal(withTmpdir(box.tmp, () => readRunState(SESSION)).body.goal, PROMPT.prompt);
-    // The session ends first (an abort right after the prompt): its hook opens the run and closes it.
+    // The session ends first (an abort right after the prompt): its own copy opens the run and closes it.
     assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await until(() => runOps().length >= 2), `run ops: ${runOps().join(", ")}`);
     assert.deepEqual(runOps(), ["run.begin", "run.complete"]);
+    assert.ok(await until(() => handedOff(box).length === 1), `left behind: ${handedOff(box)}`);
     // The copy starts now. A begin sent after the close would open the run again, with nothing left to close it.
     copy.go();
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
@@ -968,14 +1232,82 @@ test("a Stop asks in place when the prompt's copy asked long ago and left no ver
   }
 });
 
-test("the SessionEnd hook returns with its records sent, and the run's close does not end the scripts beside it", async () => {
+test("the SessionEnd hook returns while the server has answered nothing, and the session's close still arrives", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  try {
+    withTmpdir(box.tmp, () => writeRunBegun(SESSION, `cc-${SESSION}`));
+    const started = Date.now();
+    const r = await runHook("SessionEnd", box, loom.url);
+    const waited = Date.now() - started;
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    // The host waited for a hand-off: one job file, and no answer from the server.
+    assert.equal(handedOff(box).length, 1, `handed off: ${handedOff(box)}`);
+    assert.ok(waited < 1500, `the hook returned after ${waited} ms, inside the budget a client gives the event`);
+    // The copy sends the close and the crystallize to a server that holds its answers.
+    await arrived(loom, ["observe.crystallize", "run.complete"]);
+    loom.release();
+    // The conversation hook reads the transcript only after its settle, which
+    // outlasts the run's close; it, session memory and the brief go through
+    // the flusher.
+    await arrived(loom, ["memory.set_from_messages", "conversation.append", "session.brief_save"]);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session's close lands when the host is gone the moment its SessionEnd hook returns", {
+  skip: process.platform === "win32",
+}, async () => {
+  const box = sandbox();
+  // A server slower than the 1.5 s a client gives the event's hooks before it ends them.
+  const loom = await slowLoom({ delays: { "run.complete": 2000, "observe.crystallize": 2000 } });
+  withTmpdir(box.tmp, () => writeRunBegun(SESSION, `cc-${SESSION}`));
+  // A stand-in host in its own process group: it runs the hook and says when it returned.
+  const host = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { spawn } = require("node:child_process");
+       const hook = spawn(process.execPath, [process.argv[1], "SessionEnd"], { stdio: ["pipe", "ignore", "ignore"] });
+       hook.on("close", () => process.stdout.write("returned"));
+       hook.stdin.end(process.argv[2]);
+       setInterval(() => {}, 1000);`,
+      HOOK,
+      payload("SessionEnd", box),
+    ],
+    { env: env(box, loom.url), cwd: os.tmpdir(), detached: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  try {
+    await new Promise((resolve) => host.stdout.once("data", resolve));
+    // The host and everything in its process group end at once, as a client that exits does.
+    const gone = new Promise((resolve) => host.once("close", resolve));
+    process.kill(-host.pid, "SIGKILL");
+    await gone;
+    assert.deepEqual(loom.answered, [], "nothing was answered while the host lived");
+    // The close and the crystallize are answered two seconds later, to a process the host did not end.
+    assert.ok(
+      await until(() => ["run.complete", "observe.crystallize"].every((op) => loom.answered.includes(op))),
+      `answered: ${loom.answered.join(", ")}`,
+    );
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("with LOOM_SESSION_END_WAIT the SessionEnd hook returns with its records sent, for a host that ends with the client", async () => {
   const box = sandbox();
   const loom = await heldLoom();
   loom.release(); // run.complete is awaited: answer at once
   try {
     withTmpdir(box.tmp, () => writeRunBegun(SESSION, `cc-${SESSION}`));
     // A hand-off, had there been one, would stay: the copy dies at its start.
-    const r = await runHook("SessionEnd", box, loom.url, dyingCopy(box));
+    const waiting = { ...dyingCopy(box), LOOM_SESSION_END_WAIT: "true" };
+    const r = await runHook("SessionEnd", box, loom.url, waiting);
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // Nothing is left to a process that a torn-down host would end first.
     assert.deepEqual(handedOff(box), []);
@@ -996,22 +1328,23 @@ test("the SessionEnd hook does not wait on a stdin its host leaves open", async 
   loom.release();
   try {
     withTmpdir(box.tmp, () => writeRunBegun(SESSION, `cc-${SESSION}`));
-    // An exit grace no test waits out: the hook returns when its records are sent.
+    // An exit grace no test waits out: the hook returns when it has handed off.
     const hookEnv = env(box, loom.url, { LOOM_HOOK_EXIT_MS: "60000" });
     const started = Date.now();
     const r = await runLauncher(["SessionEnd"], hookEnv, payload("SessionEnd", box), { leaveOpen: true });
     const waited = Date.now() - started;
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
-    assert.ok(loom.ops.includes("run.complete"), `run.complete not sent; seen: ${loom.ops.join(", ")}`);
-    // The launcher's own bound ends a process that stdin holds open at 16 s.
+    // Stdin is read for a second at most, then the hook hands off and exits.
     assert.ok(waited < 10000, `the hook returned after ${waited} ms`);
+    await arrived(loom, ["run.complete"]);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
   } finally {
     await loom.close();
     await removeSandbox(box);
   }
 });
 
-// SessionEnd: five scripts in the hook ask for the scope. A prompt: two
+// SessionEnd: five scripts in the copy ask for the scope. A prompt: two
 // lookups in the hook, two recorders in the copy. Asked once per script,
 // their git calls would keep the first script's request from leaving.
 for (const [event, processes] of [

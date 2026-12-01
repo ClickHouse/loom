@@ -407,7 +407,33 @@ def _gone(pid: int) -> bool:
     stat = Path(f"/proc/{pid}/stat")
     if not stat.exists():
         return False  # alive, and no /proc to tell a zombie: not gone
-    return stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    try:
+        status = stat.read_text()
+    except FileNotFoundError:
+        return True  # The process can be reaped after the existence check.
+    return status.rsplit(")", 1)[1].split()[0] == "Z"
+
+
+@pytest.mark.parametrize(
+    ("read_error", "gone"), [(FileNotFoundError, True), (PermissionError, False)]
+)
+def test_worker_status_read_handles_reaping(
+    monkeypatch: pytest.MonkeyPatch, read_error: type[OSError], gone: bool
+) -> None:
+    class _Stat:
+        def exists(self) -> bool:
+            return True
+
+        def read_text(self) -> str:
+            raise read_error
+
+    monkeypatch.setattr(os, "kill", lambda _pid, _signal: None)
+    monkeypatch.setattr(f"{__name__}.Path", lambda _path: _Stat())
+    if gone:
+        assert _gone(12345)
+    else:
+        with pytest.raises(read_error):
+            _gone(12345)
 
 
 def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_runs_under(
@@ -589,6 +615,44 @@ async def test_a_sigterm_after_the_parent_pipe_closes_lets_the_batch_flush(
     with reader, writer, pytest.raises(SystemExit, match="run stopped during its batch"):
         await cancel_on_sigterm(pool._until_closed(reader, _batch(), 1))
     assert flushed
+
+
+async def test_parent_pipe_close_stops_a_batch_during_timeout_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from collections.abc import Callable
+
+    from server.cli._proc import cancel_on_sigterm
+
+    loop = asyncio.get_running_loop()
+    add_reader = loop.add_reader
+    pipe_seen = asyncio.Event()
+    reader, writer = multiprocessing.Pipe()
+
+    def _watch_pipe(fd: int, callback: Callable[[], None]) -> None:
+        def _on_readable() -> None:
+            callback()
+            pipe_seen.set()
+
+        add_reader(fd, _on_readable)
+
+    monkeypatch.setattr(loop, "add_reader", _watch_pipe)
+
+    async def _batch() -> None:
+        try:
+            async with asyncio.timeout(0):
+                try:
+                    await asyncio.Future()
+                finally:
+                    writer.close()
+                    await pipe_seen.wait()
+        except TimeoutError:
+            return  # the timeout alone lets the worker continue
+
+    with reader, writer, pytest.raises(SystemExit, match="run stopped during its batch"):
+        await cancel_on_sigterm(pool._until_closed(reader, _batch(), 1))
+    assert pipe_seen.is_set()
 
 
 def test_the_edge_pass_in_a_worker_resolves_imports_to_files_another_worker_wrote(

@@ -12,8 +12,8 @@ import {
   adoptionGrowthForRange,
   adoptionPaths,
   daysBefore,
+  domainActivityForRange,
   firstDailyAccountReport,
-  periodOffset,
   thresholds,
   usageMetricGroups,
 } from "../lib/adoption-view.mjs";
@@ -64,25 +64,20 @@ const summary = selfHosted.totals?.find(
 const firstAccountDay = firstDailyAccountReport(selfHosted.activity, cutoff, today);
 const growthMetrics = [
   { value: "installations", label: "Installations" },
+  { value: "domains", label: "Active domains" },
   { value: "accounts", label: "Users" },
   { value: "requests", label: "Requests" },
 ] as const;
 const selectedGrowth = growthMetrics.find(({ value }) => value === input("growth"))?.value ?? "installations";
 
-const domainSeries = (selfHosted.companyTrends ?? [])
-  .filter(
-    ({ grain: periodGrain, period, period_end }) => grain === periodGrain && period_end > cutoff && period < today,
-  )
-  .map(({ period, period_end, companies, days_reported, complete_days_reported }) => ({
-    day: period,
-    value: companies,
-    days: days_reported,
-    current: period_end > today,
-    partial:
-      period < cutoff ||
-      complete_days_reported == null ||
-      complete_days_reported < periodOffset(period, period_end, "day"),
-  }));
+const domainSeries = domainActivityForRange(selfHosted.companyTrends, grain, cutoff, today);
+const directoryCutoff = daysBefore(today, directoryDays);
+const activeDomainSeries = domainActivityForRange(
+  selfHosted.activeDomainTrends?.[directoryDays],
+  grain,
+  directoryCutoff,
+  today,
+);
 const growth = adoptionGrowthForRange(selfHosted.growth, filters, today);
 const observation = selfHosted.firstObservation;
 
@@ -101,6 +96,7 @@ const versionRows = selfHosted.versions ?? [];
 const hasOpeningPeriod =
   events.some(({ opening }) => opening) ||
   growth.some(({ period }) => period < cutoff) ||
+  (selectedGrowth === "domains" && activeDomainSeries.some(({ day }) => day < cutoff)) ||
   domainSeries.some(({ day }) => day < cutoff);
 
 const lifecycleGrain = filters.cohort;
@@ -229,7 +225,19 @@ const directory = {
         </form>
         {selectedGrowth === "installations"
           ? <AdoptionGrowth rows={growth} {grain} rangeStart={cutoff} rangeEnd={lastDay} />
-          : <AdoptionActivity
+          : selectedGrowth === "domains"
+            ? <AdoptionMetricPair
+                label="Active domains"
+                description={"Each assigned domain with a successful request counts once per period." +
+                  (directoryDays === days ? "" : ` Uses the ${directoryDays}-day directory.`)}
+                rows={activeDomainSeries}
+                {grain}
+                kind="gauge"
+                observedLabel={"Active domains per " + grain}
+                axisStart={directoryCutoff}
+                axisEnd={lastDay}
+              />
+            : <AdoptionActivity
               rows={events}
               {grain}
               view={selectedGrowth}
@@ -248,8 +256,8 @@ const directory = {
         </div>
         <div class="activity-details">
           <AdoptionMetricPair
-            label="Active domains"
-            description="Each domain counts once per period across its active installations."
+            label="Active contact domains"
+            description="Each reported namespace contact domain counts once per period."
             rows={domainSeries}
             {grain}
             kind="gauge"

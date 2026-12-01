@@ -45,8 +45,8 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   client's tool search, and the startup paragraph says nothing about the code
   tools, so in `code` mode there are no instructions. The Claude Code plugin
   sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
-  its instruction block names the search only for a task that does not say where its
-  code is. Any other value, and the header on
+  its instruction block names the search only for code the agent's own search misses
+  and for a task that names no file or symbol. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
   list still loads its tools. A `plugin` connection's `tools/list` follows this
   header, so its `cacheScope` is `private`.
@@ -83,7 +83,8 @@ The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
 memory tools; the Claude Code plugin installed in code mode (`?mode=code`) lists
-the code tools alone. The lists of a `coding` connection whose URL carries
+the code tools alone, and its `initialize` and `server/discover` answers declare
+the `tools` capability alone. The lists of a `coding` connection whose URL carries
 `schema_profile=compact` follow that header, so their `cacheScope` is `private`
 with the header or without it.
 
@@ -280,6 +281,21 @@ What a client gets with and without a plugin is in
   always stays. On a `coding` connection whose URL carries `schema_profile=compact`
   the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
   startup instructions to the code tools ([Endpoint](#endpoint)).
+- **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
+  on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
+  repository (`owner/name`), its name, or a code namespace without its `code-` prefix
+  names that repository's code namespace. A code namespace that ends in a commit hash
+  is also named by the same name with a longer or shorter hash (7 to 40 hexadecimal
+  characters, one a prefix of the other), when the caller can read exactly one such
+  namespace; one the caller cannot read is never resolved to or counted. While the
+  read check of any such namespace cannot run, the call resolves to none of them: it
+  is refused as an unknown name, and the refusal does not suggest the unchecked
+  namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
+  that ends in such a word or number is matched the same way. Any other unknown name
+  is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
+  told of (`did_you_mean`). A token whose claim covers every namespace is not
+  refused on the name it gives, so its call runs on that name and nothing is
+  resolved. Over HTTP a namespace is taken as given.
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -434,6 +450,11 @@ its per-hit score breakdown).
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
+
+A `loom_code_search` reply lists places (path, span, definition, `reason` and
+matching lines) within 600 estimated tokens, without `next_cursor`. Pass
+`bodies: "auto"` for source and paging
+([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 
 ### The assistant toolset
 

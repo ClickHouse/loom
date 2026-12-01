@@ -1,44 +1,60 @@
 #!/usr/bin/env node
 // loom-test-gate — PostToolUse (Bash|PowerShell) and Stop.
 //
-// PostToolUse, the default (LOOM_TEST_GATE unset): after a shell command
+// PostToolUse, unless LOOM_TEST_GATE says block or off: after a shell command
 // that changed files in a loom-indexed repo, ask `code.test_gate` about each
-// one and attach ONE line per file naming the command of the tests the
-// index links to it, or of the file itself when it is a test, or the changed
-// functions the index links no test to when there is no test to name; once
-// per file and once per test per session. The line rides the tool result, so it
-// costs no model request, and it arrives while the file is still being
-// edited. An edit tool's call gets the same line from loom-blast-radius, the
-// one script run after those tools.
+// one and attach a line for a file that has a test of its own: the one
+// tracked test file named after it, a test a coverage run measured executing
+// the change, or the file itself when it is a test. The line gives that
+// test's command and what the index knows of it; once per file and once per
+// test per session. It rides the tool result, so it costs no model request.
+// It is sent only for a runner the checkout configures (`provenRuns` in
+// lib/test-gate.mjs), with an interpreter found for pytest, and not after a
+// prompt that ends by ruling a test run out; a file with no such test gets
+// no line.
+// A command that only reads (`readsOnly` in lib/shell-command.mjs) wrote no
+// file, so it starts no git process and asks nothing: a file changed out of
+// the hooks' sight (a formatter run that names no file) gets its line on the
+// next command that names it and may have written, not on a read of it. An
+// edit tool's call gets the same line from loom-blast-radius, the one script
+// run after those tools.
 //
-// Stop: if the working tree has uncommitted changes THIS SESSION made
-// in a loom-indexed repo, ask `code.test_gate` for the change's obligations
+// Stop, only where the install opts in (the `stop_test_gate` option, or
+// LOOM_TEST_GATE=stop): if the working tree has uncommitted changes THIS
+// SESSION made in a loom-indexed repo, ask `code.test_gate` for the change's
+// obligations
 // (tests to run, touched definitions measured unexecuted) and block the stop ONCE per
 // distinct change with a reason that names them. "This session's" is read
 // from the transcript: dirty paths an edit tool targeted or a shell command
 // named, written since the session began (by the file's modification time);
 // a tree left dirty before the session does not gate a turn that changed
-// nothing. By default any test run since the session's last code change
+// nothing. Any test run since the session's last code change
 // lets the stop pass, whatever it ran and however it went (`testedSince`,
 // `lastCodeChange` in lib/test-gate.mjs): the stop is held for a session
 // that ran no test since its last code change, and nothing is asked of the
 // server for one that ran some. A documentation file changed after the run
-// holds nothing.
+// holds nothing. The reason names tests as the edit-time line does: a
+// command only for a runner the checkout configures. By default no stop is
+// held and nothing is asked at Stop: a held stop costs the session at least
+// one more model request.
 //
 // With LOOM_TEST_GATE=block nothing is named at edit time, and the stop
 // passes only when a Claude Code transcript shows the named tests ran on the
 // tree as it stands (`runAnswered`); a Codex rollout answers nothing there,
-// so its stop blocks.
+// so its stop blocks. Its reason names the command the stop is held for,
+// whatever the checkout configures.
 //
 // Fail-open everywhere: no token, not an indexed repo, clean tree, nothing
 // of the tree touched this session, server down, second stop on the same
-// change — the agent stops as normal. Without a transcript path the default
-// holds no stop, and LOOM_TEST_GATE=block takes the whole dirty tree as the
-// change.
+// change — the agent stops as normal. Without a transcript path
+// LOOM_TEST_GATE=stop holds no stop, and LOOM_TEST_GATE=block takes the whole
+// dirty tree as the change.
 // LOOM_TEST_GATE=off disables both; LOOM_TEST_GATE_DEPTH (1-3) sets the hops.
 
 import crypto from "node:crypto";
 import {
+  commandText,
+  gateMode,
   git,
   gitToplevel,
   normalizeToolName,
@@ -53,6 +69,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { cachedUnindexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { readsOnly } from "../lib/shell-command.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { readAllLines } from "../lib/transcript.mjs";
 import {
@@ -63,11 +80,11 @@ import {
   commentOnlyDiff,
   decideBlock,
   gateDepth,
-  gateMode,
   gatePayload,
   gateSignature,
   lastCodeChange,
   newestChange,
+  provenRuns,
   renderGate,
   runAnswered,
   sessionScope,
@@ -86,8 +103,9 @@ async function advise(payload, token) {
   const tool = normalizeToolName(payload.tool_name);
   if (tool !== "Bash" && tool !== "PowerShell") return null;
   const cwd = payload.cwd || process.cwd();
-  // This runs after every shell command: a checkout already known to have no index costs no git call.
-  if (cachedUnindexed(cwd)) return null;
+  // This runs after every shell command: one that only reads wrote no file, and
+  // a checkout already known to have no index has no tests to name. Neither costs a git call.
+  if (readsOnly(commandText(payload.tool_input)) || cachedUnindexed(cwd)) return null;
   const { root, files } = adviceFiles(payload, { cwd });
   if (!files.length) return null;
   const repo = await resolveIndexedRepo(root, { consumer: "claude-code-testgate" });
@@ -97,7 +115,8 @@ async function advise(payload, token) {
 }
 
 async function main() {
-  if (MODE === "off" || (AFTER_TOOL && MODE === "block")) {
+  // After a tool call only a mode that names tests has work; at Stop only one that holds stops.
+  if (MODE === "off" || (AFTER_TOOL ? MODE === "block" : MODE === "advise")) {
     scheduleExit(0);
     return;
   }
@@ -140,8 +159,8 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  // The default holds the stop of a session whose transcript shows no test run since its last code change.
-  if (MODE === "advise" && (!transcript || testedSince(rows, lastCodeChange(root, changed)))) {
+  // `stop` holds the stop of a session whose transcript shows no test run since its last code change.
+  if (MODE === "stop" && (!transcript || testedSince(rows, lastCodeChange(root, changed)))) {
     scheduleExit(0);
     return;
   }
@@ -195,9 +214,12 @@ async function main() {
   }
   // An answered stop returned above, so it keeps the change's one block.
   writeSessionState("testgate", payload.session_id, decision.cache);
-  const needsPython = (gate?.tests || []).some((t) => /^pytest(\s|$)/.test(String(t?.run || "")));
+  // The reason names a command only for a runner the checkout configures, except
+  // where the stop passes on that command alone: `block` holds for the run it names.
+  const named = gate && MODE !== "block" ? { ...gate, tests: provenRuns(gate.tests, root) } : gate;
+  const needsPython = (named?.tests || []).some((t) => /^pytest(\s|$)/.test(String(t?.run || "")));
   scheduleExit(0);
-  return gatePayload(renderGate(gate, { python: needsPython ? checkoutPython(root) : undefined, testExists }));
+  return gatePayload(renderGate(named, { python: needsPython ? checkoutPython(root) : undefined, testExists }));
 }
 
 runHookMain(main);

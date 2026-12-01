@@ -1546,7 +1546,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise pick for an… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
-| `bodies` | `Literal['auto', 'none'] \| None` | `None` | Source response mode: auto includes source, none returns pointers. |
+| `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |
 | `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
@@ -1748,6 +1748,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `touched_symbols` | `list[dict[str, Any]]` | The source definitions the change touches, {qualified_name, path, start_line, tier}, by path and line (first 200). |
 | `obligations` | `bool` | True while `tests` or `untested` is non-empty: run the tests, whose green says as much as each row's `why` (a `coverage` test was measured executing a touched definition; a `static_call` test is linked to one by a call chain and usually… |
 | `tests_total` | `int` | Rows of `tests` before `limit`. |
+| `tests_unnamed` | `int` | At least this many test files are left out of `tests` when every row is a lead: a `static_call` row at two or more hops or a `file_neighbor` row, as for a base class every test reaches through its subclasses. |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
 | `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`. |

@@ -215,6 +215,8 @@ async def _step_llm_extract(
         extract_from_messages,
     )
 
+    if _is_session_capture(state) and not settings.memory_extract_session_captures:
+        return await _session_capture_unread(state)
     judge_enabled = bool(config.get("judge", False))
     segments = await _plan_segments(state)
     state.segments = len(segments)
@@ -367,6 +369,22 @@ async def _step_llm_extract(
     ]
     if _is_session_capture(state):
         fix_records.settle(state, activity, _repository_tags(state))
+    return state
+
+
+async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
+    """The extract step of a session capture on a deployment that turned its model calls
+    off (`memory_extract_session_captures`): no model reads its turns, so what the user
+    said and what the session worked out are not extracted. Its one extracted fact is
+    the fix record stated from what the client named (`fix_record.written`), when the
+    session's tests passed on a change whose definitions the client named. It is marked
+    as a model's record is (`fix_records.mark`)."""
+    from server.memory.app import fix_records
+    from server.memory.domain import fix_record
+
+    activity = await fix_records.activity_of(state)
+    record = fix_record.written(activity, _repository_tags(state), str(state.session_id))
+    fix_records.mark(state, [record] if record else [])
     return state
 
 

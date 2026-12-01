@@ -44,7 +44,7 @@ const POINTED = instructionBlock(true);
 /** What the model is sent of a block: Claude Code drops the two marker comments. */
 const sentBytes = (block) => Buffer.byteLength(block.split("\n").slice(2, -2).join("\n"));
 
-test("with the prompt's pointers off, the default, the block says when to search the index", () => {
+test("with the prompt's pointers off, the default, the block names the search for after the agent's own and asks for no first call", () => {
   // The whole text: every request of a session re-reads it.
   assert.equal(
     BLOCK,
@@ -53,18 +53,22 @@ test("with the prompt's pointers off, the default, the block says when to search
       "",
       "## Loom",
       "",
-      "- When a task does not say where its code is, call `loom_code_search` with the task as `query` before searching the files: it returns the matching definitions with paths and line ranges.",
+      "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
+      "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
       "- The index holds committed code: check what it returns against the files.",
       "",
       "<!-- loom:end -->",
     ].join("\n"),
   );
   assert.equal(instructionBlock(false), BLOCK);
-  assert.equal(words(BLOCK), 44);
-  assert.equal(sentBytes(BLOCK), 270);
+  assert.equal(words(BLOCK), 40);
+  assert.equal(sentBytes(BLOCK), 268);
   // Nothing arrives with the prompt, and the block does not say anything does.
   assert.doesNotMatch(BLOCK, /pointers|with the prompt/);
-  assert.doesNotMatch(BLOCK, /loom_context_pack|memory/);
+  // A session that obeys a line putting the search ahead of its own pays a tool
+  // lookup and the call on every task: no line asks for a call before the agent's
+  // own lookups, and none for a second fetch of memory.
+  assert.doesNotMatch(BLOCK, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
 });
 
 test("with the prompt's pointers on, the block says where the index's answer is and asks for no first call", () => {
@@ -141,7 +145,7 @@ test("blockState tells the current block from an older one and from none", () =>
   assert.equal(blockState(withBlock("# Rules\n", BLOCK)), "current");
   assert.equal(blockState(withBlock("# Rules\n", OLD)), "outdated");
   // A formatter that re-wraps the lines has not changed the block.
-  const wrapped = withBlock("# Rules\n", BLOCK).replace(/ (call|matching|check) /g, "\n  $1 ");
+  const wrapped = withBlock("# Rules\n", BLOCK).replace(/ (only|callers|check) /g, "\n  $1 ");
   assert.notEqual(wrapped, withBlock("# Rules\n", BLOCK));
   assert.equal(blockState(wrapped), "current");
 });
@@ -271,31 +275,41 @@ test("applyInstructions creates, leaves, updates and removes; a file it emptied 
   assert.equal(fs.readFileSync(file, "utf8"), "# House rules\n\nUse tabs.\n");
 });
 
-test("setup replaces a block that names the search as the first lookup, and nothing around it", () => {
-  const first = [
-    "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->",
-    "",
-    "## Loom",
-    "",
+test("setup replaces a block that puts the search ahead of the agent's own, and nothing around it", () => {
+  const block = (...lines) =>
+    [
+      "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->",
+      "",
+      "## Loom",
+      "",
+      ...lines,
+      "",
+      "<!-- loom:end -->",
+    ].join("\n");
+  const first = block(
     "Loom's code index is connected here as the `loom_*` tools.",
     "",
     "- For a task that involves this repository's code, make `loom_code_search` (the task as `query`) your first code lookup, before any search or file read, also when you already know the file or symbol: it returns the matching definitions with paths and line ranges.",
     "- The index holds committed code as of its last indexed commit: use your own tools for working-copy changes and files it lacks.",
     "- What Loom returns is a starting point, not a complete or current account: check it against the files.",
     "- If a Loom call fails or returns nothing useful, continue without it.",
-    "",
-    "<!-- loom:end -->",
-  ].join("\n");
-  const root = scratch();
-  const file = path.join(root, "CLAUDE.md");
-  fs.writeFileSync(file, `# House rules\n\nUse tabs.\n\n${first}\n\n## After\n\nKept.\n`);
-  assert.equal(blockState(fs.readFileSync(file, "utf8")), "outdated");
-  assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
-  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
-  const text = fs.readFileSync(file, "utf8");
-  assert.equal(text, `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n## After\n\nKept.\n`);
-  assert.doesNotMatch(text, /first code lookup/);
-  assert.equal(applyInstructions(root, { client: "claude-code" }).action, "unchanged");
+  );
+  const beforeFiles = block(
+    "- When a task does not say where its code is, call `loom_code_search` with the task as `query` before searching the files: it returns the matching definitions with paths and line ranges.",
+    "- The index holds committed code: check what it returns against the files.",
+  );
+  for (const old of [first, beforeFiles]) {
+    const root = scratch();
+    const file = path.join(root, "CLAUDE.md");
+    fs.writeFileSync(file, `# House rules\n\nUse tabs.\n\n${old}\n\n## After\n\nKept.\n`);
+    assert.equal(blockState(fs.readFileSync(file, "utf8")), "outdated");
+    assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
+    assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
+    const text = fs.readFileSync(file, "utf8");
+    assert.equal(text, `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n## After\n\nKept.\n`);
+    assert.doesNotMatch(text, /first code lookup|before searching the files/);
+    assert.equal(applyInstructions(root, { client: "claude-code" }).action, "unchanged");
+  }
 });
 
 test("a file with more than one whole block stops setup: which one stays is the person's to say", () => {

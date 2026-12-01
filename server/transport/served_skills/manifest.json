@@ -3,13 +3,13 @@
     {
       "frontmatter": {
         "name": "loom-memory",
-        "description": "Loom memory, not code. Use before you write anything to Loom, when the user states, decides or corrects a fact to keep, and to review what to save at the end of a substantial task. Settles durable versus scratchpad, the shape of a write and how to read Loom's answer. NOT for duplicate or bisect checks."
+        "description": "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task."
       },
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:458d16c821cd97e1619bc66224378428ff4d8e4c74e37a251a36d700d6c191cf",
-          "size": 4371
+          "digest": "sha256:b459810822aa3689b7b43ec69d73772a366320cfc948ca1a520f3fa05d8ab929",
+          "size": 4216
         },
         {
           "path": "reference.md",
@@ -21,18 +21,18 @@
     {
       "frontmatter": {
         "name": "loom-code",
-        "description": "Use before you grep, glob or open files to answer a question about a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change or a stack trace touches. NOT for unindexed repositories or your own uncommitted files."
+        "description": "Use before you grep or open files to answer how Loom-indexed code works, where it is defined, who calls it, what a change touches."
       },
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:002dd7dfaee262f123a00ec20a003dd17e7c41b623d8e30116613c481c5809ee",
-          "size": 3162
+          "digest": "sha256:9d43666c8dc77a249946bc5a9a32e457d7d5155ddbc8f2c316b3dca5279a0951",
+          "size": 3043
         },
         {
           "path": "reference.md",
-          "digest": "sha256:6bfc0257cd5ad91a1189bfd7050df748e279214d41378b24903080810b0ab9f8",
-          "size": 7213
+          "digest": "sha256:6b14e2b375a5bda4f117118b22f1d5fac148b90d0070cc0f565cfb8b9a847f03",
+          "size": 7553
         }
       ]
     }

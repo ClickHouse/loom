@@ -599,7 +599,7 @@ async def _test_callers(
     chain with an `overrides` or `inherits` edge in it is the gate's to run and no
     evidence that a test runs the subject: a test that overrides it, or calls an override
     of it, is not listed. Each file's row is its test with the shortest, surest chain."""
-    _, _, links = await definition_links(repo, org, ns, rows, depth=LINK_DEPTH)
+    _, _, links = await definition_links(repo, org, ns, rows, depth=LINK_DEPTH, walk_only=True)
     called = {
         sid: {**node, "hop": node["call_hop"]}
         for sid, node in links.impacted.items()

@@ -4,31 +4,32 @@
 // conversation, usage, the working-memory note, the run's open and close,
 // the namespace audit, the session's hand-offs) prints nothing the host
 // reads, so one process runs an event's recording scripts, and the host
-// waits for it only where nothing may be left to finish the work afterwards.
+// waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups,
-// the context and the tests line after a tool call, the gates at Stop) run
+// the context and the test line after a tool call, the gates at Stop) run
 // in the hook itself, side by side, and what they answer goes to the host as
 // one answer: what has come when the wait for each is over, so one that is
 // still running then has no answer and the others keep theirs. Of those it
 // starts only the ones wired for the call's tool whose plane the install's
-// mode runs, and of a prompt's two lookups only the ones the install's
-// options turn on: where none is, the hook loads no script.
+// mode runs, of a prompt's two lookups and the test gate at Stop only the
+// ones the install's options turn on, and after a shell command the tests
+// line only when the command may have written a file: where none is, the
+// hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
-//       At a prompt, after a tool call and at Stop the payload goes to a
-//       private job file, one detached copy of this script is started on
-//       it, and the hook exits; at a prompt it first keeps the run's begin
-//       for the copy to ask. The scripts the host waits for run meanwhile,
-//       and the hook prints what they answered.
+//       At a prompt, after a tool call, at Stop and at SessionEnd the payload
+//       goes to a private job file, one detached copy of this script is
+//       started on it, and the hook exits; at a prompt it first keeps the
+//       run's begin for the copy to ask. The scripts the host waits for run
+//       meanwhile, and the hook prints what they answered.
 //       With no credential there is nothing to record, and nothing is
-//       started.
-//       At SessionEnd and before a compaction the event's scripts run here
-//       and the hook exits when they have returned. At SessionEnd a host
-//       that is torn down when the client exits (a container whose
-//       entrypoint is the client, a CI runner that kills what a job leaves
-//       behind) would end a detached copy before it had sent anything; a
-//       compaction's primer reads the working-memory note they write.
+//       started; nor is a copy after a tool call the capture script records
+//       nothing of (`recordsToolCall`, lib/after-tool.mjs).
+//       Before a compaction the event's scripts run here and the hook exits
+//       when they have returned: the compaction's primer reads the
+//       working-memory note they write. So they do at SessionEnd where
+//       LOOM_SESSION_END_WAIT is on, for a host that ends with the client.
 //   node loom-record.mjs <Event> <client or -> <job file>
 //       the detached copy, and the replay of a job file a dead copy left:
 //       runs the event's recording scripts in this one process, each as if
@@ -36,22 +37,33 @@
 //
 // A hand-off outlives the hook and the host process: the job file is on disk
 // before the hook returns, and the copy runs in its own session with no
-// inherited stdio (lib/flush-job.mjs), so neither's exit ends it. It does
-// not outlive the machine: a host torn down at the client's exit loses what
-// a copy had not sent by then. A copy that cannot be started records
-// nothing for that event, and one that dies leaves its job file to be
-// replayed; no cursor has moved, so the next Stop sends the conversation
-// turns again.
+// inherited stdio (lib/flush-job.mjs), so neither's exit ends it, and the
+// host cannot cancel it: a client gives its SessionEnd hooks a second or two
+// and ends the ones still running, which is less than one slow request. It
+// does not outlive the machine: a host torn down at the client's exit (a
+// container whose entrypoint is the client, a CI runner that kills what a
+// job leaves behind) loses what a copy had not sent by then, so such a host
+// sets LOOM_SESSION_END_WAIT: its SessionEnd hook then runs the event's
+// scripts itself, inside the client's budget, and returns when they have:
+// the run's close is answered by then, and session memory, the brief and the
+// last turns are with the flushers those scripts start, which such a host
+// can still end. A copy that cannot be started records nothing for that
+// event, and one that dies leaves its job file to be replayed; no cursor has
+// moved, so the next Stop sends the conversation turns again.
 //
 // Each script checks the install's mode and its own switch itself
-// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`); the launcher reads
-// the planes and switches of the scripts the host waits for (WAITED) only to
-// leave one unloaded. What the launcher does itself, keeping the run's begin,
-// is the ledger's.
+// (`planeEnabled`, `promptPointersOn`, `promptRecallMode`, `gateMode`); the
+// launcher reads the planes and switches of the scripts the host waits for
+// (WAITED) only to leave one unloaded. What the launcher does itself, keeping
+// the run's begin, is the ledger's.
 
+import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
+  commandText,
+  envSwitch,
+  gateHoldsStop,
   parsePayload,
   planeEnabled,
   printHookAnswer,
@@ -63,6 +75,7 @@ import {
   runHooksTogether,
 } from "../lib/loom-client.mjs";
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
+import { readsOnly } from "../lib/shell-command.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -77,16 +90,21 @@ export const RECORDERS = {
   SessionEnd: ["loom-capture", "loom-conversation", "loom-run", "loom-session-memory", "loom-session-brief"],
 };
 
-/** The events whose recording scripts run in the hook, which exits when they
- *  have returned. */
-const RECORDED_IN_HOOK = new Set(["PreCompact", "SessionEnd"]);
+/** Whether `event`'s recording scripts run in the hook, which exits when they
+ *  have returned: before a compaction, and at SessionEnd where
+ *  LOOM_SESSION_END_WAIT is on, for a host that is torn down when the client
+ *  exits and would end a detached copy before it had sent anything. */
+function recordedInHook(event, env = process.env) {
+  return event === "PreCompact" || (event === "SessionEnd" && envSwitch("LOOM_SESSION_END_WAIT", false, env));
+}
 
 /** The scripts whose answer the host waits for, in the order their answers
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
  *  hook of its own, read as Claude Code reads one (names take the whole tool
  *  name, an expression any part of it); `planes` are the planes the script
  *  needs, every one of them; `on` is the switch a script returns at once
- *  without, read as the script reads it; `waitMs` is how long its answer is
+ *  without, read as the script reads it; `when` reads the payload for a call
+ *  the script has nothing to say about; `waitMs` is how long its answer is
  *  waited for where that is less than the launcher's own wait
  *  (`runHooksTogether`). */
 export const WAITED = {
@@ -100,10 +118,19 @@ export const WAITED = {
     { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
     { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
-    { script: "loom-test-gate", tools: "Bash|PowerShell", planes: ["code"] },
+    // The test line rides a command that may have written a file. One that only
+    // reads wrote none: a file changed out of the hooks' sight waits for the next
+    // command that names it and may have written.
+    {
+      script: "loom-test-gate",
+      tools: "Bash|PowerShell",
+      planes: ["code"],
+      when: (payload) => !readsOnly(commandText(payload.tool_input)),
+    },
   ],
   Stop: [
-    { script: "loom-test-gate", planes: ["code"] },
+    // A held stop is one more model request: only where the install asks for it.
+    { script: "loom-test-gate", planes: ["code"], on: gateHoldsStop },
     { script: "loom-validate-gate", planes: ["memory"] },
     { script: "loom-namespace-health", planes: ["memory"] },
   ],
@@ -122,7 +149,8 @@ function waitedRows(event, payload, env = process.env) {
   return (WAITED[event] || [])
     .filter((row) => row.planes.every((plane) => planeEnabled(plane, env)))
     .filter((row) => !row.on || row.on(env))
-    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""));
+    .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""))
+    .filter((row) => !row.when || row.when(payload));
 }
 
 /** The scripts of those rows. */
@@ -137,6 +165,14 @@ function run(raw, names, payload, waits) {
     payload,
     waits,
   );
+}
+
+/** Whether `event`'s recording scripts have anything to record of `payload`.
+ *  After a tool call the capture script is the one recorder, and it says
+ *  (`recordsToolCall`); every other event has a script that always records
+ *  (the ledger runs in every mode). */
+function records(event, payload) {
+  return RECORDERS[event].some((name) => name !== "loom-capture") || recordsToolCall(payload);
 }
 
 /** One answer for the host from what each script answered, in their order,
@@ -167,7 +203,7 @@ function keepBegin(payload) {
 
 async function hook(script, event, client) {
   const raw = await readStdinText();
-  if (RECORDED_IN_HOOK.has(event)) {
+  if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
     process.stdin.destroy();
@@ -183,7 +219,7 @@ async function hook(script, event, client) {
   const waited = names.length ? run(raw, names, payload, waits) : null;
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
-  if (agentMode() || resolveToken()) {
+  if (records(event, payload) && (agentMode() || resolveToken())) {
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   }

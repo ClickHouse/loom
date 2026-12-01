@@ -346,7 +346,10 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   them; otherwise the `entity_extractor` worker fills them. They drive the entity boost
   and the [entity graph](../features/entity-graph.md).
 - `files` are repository paths the memory is about; `memory.for_file` serves them before
-  an edit of those files.
+  an edit of those files. An entry names a file as its path from the repository's root, as
+  a tail of that path (`search/handler.py`; a bare file name, which names every file of
+  that name), or as an absolute path that ends in it. A longer relative path is another
+  directory's file.
 
 `memory.for_file` renders one line per memory. A decision or a constraint prints whole,
 up to the ceiling below, and does not count against the request's `token_budget` (300
@@ -666,7 +669,13 @@ The links are read where the code is:
   live link check, or a configured lesson budget use file-level selection. Use
   `memory.for_file` to read the broader file history.
 - `memory.for_file` serves memories linked to code in the file beside those whose
-  `files` name it. A line whose code changed, was not found again or went says so and
+  `files` name it (the rule under [tags, entities and files](#tags-entities-and-files):
+  never the file's name alone under another directory), from the addressed namespace
+  and the namespaces the call names;
+  where the deployment's default scope is `all_mine` and the call carries a `repo:`
+  tag, also the rows the caller wrote in their other namespaces
+  ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
   `context.pack` decision lines carry the same note, and its memory lines a
@@ -711,6 +720,13 @@ The links are read where the code is:
   block, and the `note` of a review brief's `rationale` section, whose rows carry the
   `memory.for_file` line. A block takes the sentence's room from the budget of the row
   that prints with it, so a row left out takes its part of the sentence with it.
+- A link compares a memory with the repository as indexed. What a coding session wrote
+  of code as it was before a change the session then made (the cause of a bug it fixed,
+  its fix record) is marked for a second comparison, which only the caller can make: a
+  `context.pack` memory line carries `changed_in=<commit>`, the commit that holds the
+  session's change, and the Claude Code and Codex plugins leave such a memory out of a
+  prompt in a checkout that has the commit
+  ([facts the session's change ended](../features/memory/extraction.md#facts-the-sessions-change-ended)).
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.

@@ -24,12 +24,12 @@
 // For Claude Code's plugin entry (its URL names `schema_profile=plugin`) it
 // also asks the server to mark no tool schema to load up front:
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
-// (the instruction block names the search for a task that does not say where
-// its code is, or for one the prompt's pointers miss where they are on), and a
-// schema loaded up front is read on every request of a session that may never
-// call it; the tools stay listed for the client's tool search. An entry in
-// memory mode sends none: its listing holds no code tool and loads none up
-// front.
+// (the instruction block names the search for code the agent's own search
+// misses and for a task that names no file or symbol, or for one the prompt's
+// pointers miss where they are on), and a schema loaded up front is read on
+// every request of a session that may never call it; the tools stay listed
+// for the client's tool search. An entry in memory mode sends none: its
+// listing holds no code tool and loads none up front.
 //
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
@@ -53,7 +53,7 @@ import {
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
-import { readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
+import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
  *  waits on this process for the headers, so it is shorter than the shunt's.
@@ -93,7 +93,10 @@ export function loadingHeader(env = process.env) {
 }
 
 /** The session's indexed repository for the project directory `dir`: the
- *  shared cache, else one bounded lookup (which also fills the cache).
+ *  shared cache, else one bounded lookup (which also fills the cache, and
+ *  which the session's first hook shares when it asks in the same instant).
+ *  What it answers is noted for the SessionStart hook, which tells its
+ *  session the namespace unless the note says the connection carries it.
  *  Outside a checkout the repository named by LOOM_CODE_REPO / `code_repo`
  *  stands in; null when there is neither, without a token, in memory mode,
  *  or when disabled. */
@@ -103,12 +106,12 @@ export async function checkoutScope(dir = process.cwd(), { env = process.env, to
   // unsubstituted `${CLAUDE_PROJECT_DIR}`) against the helper's own directory.
   const root = isAbsolute(dir) ? gitToplevel(dir) : "";
   const key = scopeKey(root, env);
-  if (!key || !token) return null;
-  const cached = readCache(key);
-  if (cached) return cached;
+  if (!key) return null;
   const opts = { env, token, timeoutMs: HELPER_LOOKUP_MS, consumer: "claude-code-mcp-headers" };
   if (post) opts.post = post;
-  return resolveIndexedRepo(root, opts);
+  const entry = token ? readCache(key) || (await resolveIndexedRepo(root, opts)) : null;
+  noteHeaderScope(key, entry);
+  return entry;
 }
 
 /** The token of a first-session sign-up, "" when none happened. */
