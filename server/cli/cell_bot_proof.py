@@ -32,9 +32,11 @@ def _refuse() -> ValueError:
 
 @dataclass(frozen=True)
 class Inputs:
-    """The cell's origin, both bots, their private keys and the TLS trust, read and checked
-    locally."""
+    """The cell's identity and origin, both bots, their private keys and the TLS trust,
+    read and checked locally."""
 
+    cell: str
+    deployment_id: str
     origin: str
     automation: BotKey
     recovery: BotKey
@@ -70,7 +72,7 @@ def read_inputs(
         transport.bot_signing_key(pem, bot.thumbprint)
         pems.append(pem)
     tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
-    return Inputs(origin, automation, recovery, (pems[0], pems[1]), tls)
+    return Inputs(cell, deployment_id, origin, automation, recovery, (pems[0], pems[1]), tls)
 
 
 # A newer server may add whoami fields; only these are proved.
@@ -182,11 +184,11 @@ async def _one(
     _registration(answer, cell, deployment_id, bot, org)
 
 
-async def prove_pair(*, cell: str, deployment_id: str, inputs: Inputs) -> list[dict[str, str]]:
+async def prove_pair(inputs: Inputs) -> list[dict[str, str]]:
     """Return public records after two live proofs; perform no metadata write or action."""
     import httpx
 
-    origin = inputs.origin
+    cell, deployment_id, origin = inputs.cell, inputs.deployment_id, inputs.origin
     deadline = time.monotonic() + 30.0
     async with asyncio.timeout_at(deadline):
         async with httpx.AsyncClient(

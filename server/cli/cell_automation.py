@@ -36,11 +36,7 @@ async def provision(
     )
     row = await cell_control.claim(owner.conn, call, row)
     bots = await owner.call(
-        lambda: cell_bot_proof.prove_pair(
-            cell=row["cell"],
-            deployment_id=row["deployment_id"],
-            inputs=inputs,
-        ),
+        lambda: cell_bot_proof.prove_pair(inputs),
         total_s=35.0,
     )
     public = cell_admin.public_pair(json.dumps(bots, ensure_ascii=True, separators=(",", ":")))

@@ -233,10 +233,10 @@ async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, 
             return {**row, "mutation_generation": str(UUID(int=2))}
         return row
 
-    async def prove(**kwargs):
+    async def prove(inputs):
         events.append("proof")
-        inputs = kwargs["inputs"]
         assert isinstance(inputs, cell_bot_proof.Inputs)
+        assert (inputs.cell, inputs.deployment_id) == (row["cell"], row["deployment_id"])
         assert inputs.origin == "https://loom.example"
         assert inputs.pems == (
             keys["automation_key"].read_bytes(),
@@ -304,7 +304,7 @@ async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkey
         ("short_thumbprint", ValueError, "Bot provisioning proof refused"),
         ("same_name", ValueError, "Bot provisioning proof refused"),
         ("bad_host", ValueError, "Cell administration refused"),
-        ("missing_key_file", FileNotFoundError, ""),
+        ("missing_key_file", FileNotFoundError, None),
         ("other_key", ValueError, "Cell administration refused"),
         ("open_key_permissions", ValueError, "Invalid private cell administration state"),
         ("bad_ca_file", ValueError, "Cell administration refused"),

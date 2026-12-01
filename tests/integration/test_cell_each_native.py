@@ -80,9 +80,7 @@ def test_real_provisioning_short_tokens_and_each_write_readback(cells):
         asyncio.run(access(cells, node))
         pair = asyncio.run(
             cell_bot_proof.prove_pair(
-                cell=node["cell"],
-                deployment_id=node["deployment_id"],
-                inputs=cell_bot_proof.read_inputs(
+                cell_bot_proof.read_inputs(
                     node["cell"],
                     node["deployment_id"],
                     node["origin"].removeprefix("https://"),  # the router row's host

@@ -1227,7 +1227,8 @@ def _nonces_shaped(nonces: Any) -> bool:
     )
 
 
-# Cell administration reads the deployment id back under the same bound.
+# Cell administration reads the deployment id back, so registration and attach/begin
+# refuse one past IDENTITY_BYTES.
 _DEPLOYMENT_ID_REFUSAL = (
     f"deployment_id is text of 1 to {IDENTITY_BYTES} UTF-8 bytes, with no control character"
 )
