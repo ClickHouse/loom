@@ -189,7 +189,6 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
     async def _encode_live(self, text: str, *, request_id: int | str = 1, extra: str = ""):
         from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
 
         from starlette.responses import JSONResponse
 
@@ -236,7 +235,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             patch("server.knowledge.app.mcp_worker_live_op.protected_live_read", read),
             patch("server.transport.post_rows.post_handler_rows", AsyncMock()),
         ):
-            output = await read_source_live(request, unittest.mock.Mock(spec=LiveSourceDirectory))
+            output = await read_source_live(request, Mock(spec=LiveSourceDirectory))
             mcp = await _success_response(call, output, 0, (None, None), None)
         http = response_body(knowledge_source_live, arguments, output)
         return retain, JSONResponse(http).body, JSONResponse(mcp).body
