@@ -67,7 +67,7 @@ current. Feed writers require SharedMergeTree storage or a single self-hosted se
 following the [read-your-writes guarantees](clickhouse.md#read-your-writes).
 The setting alone does not cover acknowledged writes on self-hosted replicated tables.
 Writer validation accepts only `ReplacingMergeTree` and `SharedReplacingMergeTree`
-for the five feed tables in the connected record database. Replicated, distributed
+for the six feed tables in the connected record database. Replicated, distributed
 and unrecognized table engines are refused before the job can publish.
 
 Each repository has independent item, issue-comment and review-comment cursors. The
@@ -123,6 +123,43 @@ configuration and publication share it so concurrent first-time identity observa
 cannot bypass serialization. An uncertain database write retains its claim through the bounded
 server send window. Record erasure requires the team to stop all writers first.
 
+## Providers
+
+The record holds GitHub repositories and [Linear teams](../features/tracker/linear-feed.md)
+under one engine: ownership, the writer lease, visibility expiry, publication versions and
+the contract views are shared. A provider supplies its repository-name check, its
+visibility observation, its streams and their scans, its secret purpose and its process
+actor (`process:tracker-github-feed`, `process:tracker-linear-feed`).
+
+The `feed_providers` table names each repository's provider. A repository without a row
+is a GitHub one, which covers every repository configured before the table existed.
+Schema version 2 marks a record that has the table. Rerunning `init` on a version-1
+record creates the table first and then writes the version-2 owner row, so a build that
+reads only version 1 refuses the record from then on rather than misreading a Linear
+row. Serving reads only the views and is unaffected. Configuration refuses a provider
+other than the stored one before any provider request, and writes the marker before the
+repository row under the writer lease. Sync reads the marker and has no provider choice.
+
+A Linear team is stored as the repository `<workspace>/<TEAM>`, so `source_id`, the
+tracker's repository filter and contract UUIDs need no change. Its `repository_id` and
+each comment's `comment_id` are 64-bit folds of the Linear UUID through SHA-256, under
+separate prefixes. They are compared only for equality; two ids collide with odds near
+2^-64 per pair. Every Linear row is private, so the public-reset path never runs, and
+configuration refuses a team listed in a standard namespace. The visibility check reads
+the workspace URL key and the teams with the configured key in one request and passes
+only for exactly one unarchived team whose names match, ignoring case.
+
+Linear scans filter by team id and an inclusive `updatedAt` window and list newest
+first; a scan whose stamps increase is refused rather than skipping rows. Each stream's
+cursor is `{"since", "until", "next"}`. A complete scan moves `since` to its newest
+stamp. A spent page budget sets `until` to the lowest stamp read, replayed inclusively
+on the next turn, and keeps the first turn's newest stamp as `next`; the backfill
+continues downward until a complete scan sets `since` to `next`. A budget filled by one
+stamp is a capacity error, as for GitHub. Without a backfill the upper bound is a fixed
+far-future stamp, so the query text and its variables' types never vary. Requests use
+POST on the fixed API origin, refuse redirects and non-2xx answers, send ids only as
+variables and report failures by error class, never by response text.
+
 ## Validation and rollout
 
 Fakes cover pagination ties, partial responses, rate limits, retries, visibility changes,
@@ -145,6 +182,10 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities and
   choose replay boundaries through `next_cursor`.
+- [Linear provider](../../server/tracker/app/linear_feed.py): `observe` and `fetch`, over
+  the [Linear client](../../server/clients/linear_feed.py) and the
+  [Linear domain rules](../../server/tracker/domain/linear_feed.py), whose `next_window`
+  chooses each stream's window.
 
 ## Invariants
 
@@ -158,5 +199,7 @@ registered trackers are unchanged until an operator initializes and schedules a 
   replay retained content without dropping its private classification prematurely.
 - The record-wide writer lease covers publication and checkpoint writes. An uncertain
   send retains its claim until it settles; a cursor advances only after acknowledged writes.
+- A repository keeps the provider its marker names; the marker lands before the
+  repository's configuration, and a version-1 record holds only GitHub repositories.
 - Whole-millisecond content versions increase across every repository in the record,
   so combined item/comment bodies remain visible to existing tracker cursors.

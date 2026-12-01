@@ -10,6 +10,7 @@ import pytest
 
 from server.tracker.app import github_feed as app
 from server.tracker.domain import github_feed as domain
+from server.tracker.domain import linear_feed as linear_domain
 from server.tracker.store import github_feed as store
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.embed import EmbedReads
@@ -198,11 +199,12 @@ async def test_contract_reader_keeps_publication_privacy_when_repository_metadat
     )
     assert await app._publish(
         ch,
+        app._PROVIDERS["github"],
         current,
         owner,
         "00000000-0000-0000-0000-000000000002",
         stream,
-        now,
+        now.isoformat(),
         {table: [item if publication == "item" else comment]},
         app._Observation(7, bool(published_private), now),
     )
@@ -292,3 +294,62 @@ async def test_repository_controls_replace_future_versions_in_the_record(change)
     assert int(rows[0]["visible_ms"]) == expected_visible_ms
     assert int(rows[0]["version_ms"]) == prior_ms + 1
     assert int(rows[0]["visible_items"]) == (0 if change == "hide" else 1)
+
+
+def test_linear_rows_read_through_the_issue_view_as_private_issues():
+    team = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
+    issue = linear_domain.item_row(
+        "acme/ENG",
+        dict(
+            number=7.0,
+            title="Retention decision",
+            description="Issue body",
+            priority=1,
+            createdAt="2025-01-02T00:00:00.000Z",
+            updatedAt="2025-01-02T00:00:05.000Z",
+            completedAt="2025-01-02T00:00:04.000Z",
+            state={"type": "completed"},
+            labels={"nodes": [{"name": "bug"}]},
+        ),
+    )
+    comment = linear_domain.comment_row(
+        dict(
+            id="3a2b1c0d-1111-4222-8333-444455556666",
+            body="Linear reply",
+            createdAt="2025-01-02T00:00:06.000Z",
+            updatedAt="2025-01-02T00:00:06.000Z",
+            issue={"number": 7, "team": {"id": team}},
+        ),
+        team,
+    )
+    identity = app.identity("team", "process:tracker-linear-feed") | {"repository": "acme/ENG"}
+    setup = [
+        *_record()[:-1],
+        "INSERT INTO feed_repositories "
+        "(org, repository, owner_uuid, is_private, available, visible_until) "
+        "VALUES ('team', 'acme/ENG', '00000000-0000-0000-0000-000000000001', "
+        "1, 1, '2100-01-01 00:00:00')",
+        _insert_recorded("feed_providers", identity | {"provider": "linear"}),
+        _insert_recorded("feed_issues", issue | identity | {"is_private": 1}),
+        _insert_recorded("feed_comments", comment | identity | {"is_private": 1}),
+    ]
+    select = (
+        "SELECT body, is_private, toString(id) AS id, url, severity_level, state_reason, "
+        "labels, toString(closed_at) AS closed FROM github_issues FINAL "
+    )
+    rows = run(setup, select + "WHERE splitByChar('#', source_id)[1] IN ('acme/ENG')")
+    assert rows == [
+        {
+            "body": "Issue body\nLinear reply",
+            "is_private": 1,
+            "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "github_issue_private:acme/ENG#7")),
+            "url": "https://linear.app/acme/issue/ENG-7",
+            "severity_level": "critical",
+            "state_reason": "completed",
+            "labels": ["bug"],
+            "closed": "2025-01-02 00:00:04.000",
+        }
+    ]
+    ordinary = object.__new__(SourceBase)
+    ordinary.cfg = SimpleNamespace(restricted=False)
+    assert run(setup, select + f"WHERE {ordinary._privacy()}1") == []

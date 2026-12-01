@@ -165,7 +165,15 @@ async def test_repository_controls_replace_persisted_rows_despite_clock_rollback
         )
     else:
         assert await app._publish(
-            ch, original, owner, target, "items", NOW, {}, app._Observation(7, True, NOW)
+            ch,
+            app._PROVIDERS["github"],
+            original,
+            owner,
+            target,
+            "items",
+            NOW.isoformat(),
+            {},
+            app._Observation(7, True, NOW),
         )
     written = ch.inserted("feed_repositories")[3:]
     expected_version = max(NOW, prior + timedelta(milliseconds=1))
@@ -190,3 +198,26 @@ async def test_repository_controls_replace_persisted_rows_despite_clock_rollback
         assert current["is_private"] == 1 and current["available"] == 1
         assert json.loads(current["cursors"])["items"] == NOW.isoformat()
         assert current["token_enc"] == original["token_enc"]
+
+
+@pytest.mark.asyncio
+async def test_provider_marker_reads_the_latest_acknowledged_row_ignoring_case():
+    ch = RecordingCH().on("FROM feed_providers FINAL", [{"provider": "linear"}])
+    assert await store.provider(ch, "team", "ACME/eng") == "linear"
+    (call,) = ch.statements("feed_providers")
+    assert call.params == {"org": "team", "repo": "ACME/eng"}
+    assert "lower(repository) = lower({repo:String}) LIMIT 1" in call.sql
+    assert call.sql.endswith("SETTINGS select_sequential_consistency = 1")
+    assert await store.provider(RecordingCH().on("FROM feed_providers", []), "team", "a/B") is None
+
+
+@pytest.mark.asyncio
+async def test_provider_marker_writes_only_its_columns():
+    ch = RecordingCH()
+    row = IDENTITY | {"repository": "acme/ENG", "provider": "linear", "token_enc": "secret"}
+    await store.put_provider(ch, row)
+    assert ch.inserted("feed_providers") == [
+        IDENTITY | {"repository": "acme/ENG", "provider": "linear"}
+    ]
+    assert "feed_providers" in store.TABLES
+    assert any("CREATE TABLE IF NOT EXISTS feed_providers" in sql for sql in store.statements())

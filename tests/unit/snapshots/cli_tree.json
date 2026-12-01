@@ -14321,6 +14321,7 @@
             "writer_password_env",
             "source",
             "repo",
+            "provider",
             "token_env",
             "read_only_token",
             "max_pages"
@@ -14417,7 +14418,25 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "A repository in the source's allowlist",
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--provider"
+           ],
+           "dest": "provider",
+           "action": "_StoreAction",
+           "default": "github",
+           "const": null,
+           "choices": [
+            "github",
+            "linear"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Where the repository's issues come from; sync reads it from the record",
            "metavar": null
           },
           {
@@ -14426,13 +14445,13 @@
            ],
            "dest": "token_env",
            "action": "_StoreAction",
-           "default": "LOOM_TRACKER_FEED_GITHUB_TOKEN",
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Credential variable; by provider LOOM_TRACKER_FEED_GITHUB_TOKEN or LOOM_TRACKER_FEED_LINEAR_API_KEY",
            "metavar": null
           },
           {
@@ -14447,7 +14466,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Attest the token has only read permissions",
+           "help": "Attest the token or API key has only read permissions",
            "metavar": null
           },
           {
@@ -14587,7 +14606,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "A repository in the source's allowlist",
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
            "metavar": null
           }
          ]
@@ -17019,7 +17038,7 @@
     },
     {
      "dest": "tracker-feed",
-     "help": "Maintain a team's GitHub tracker record",
+     "help": "Maintain a team's GitHub or Linear tracker record",
      "metavar": "tracker-feed"
     },
     {

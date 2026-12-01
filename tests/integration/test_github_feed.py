@@ -151,10 +151,12 @@ async def test_feed_record_roundtrip_visibility_and_recent_comments(feed_record,
     assert public["body"].count("comment-") == 64
     row = await store.repository(record, org, "WIDGETS/REPO")
     assert row and feed.unseal(domain.SECRET_PURPOSE, row["token_enc"]) == "read-only-fixture"
-    await feed._put(record, row | {"is_private": 1})
+    await feed._put(record, row | {"is_private": 1}, domain.SECRET_PURPOSE)
     private = await record.query_one("SELECT id, is_private FROM github_issues LIMIT 1")
     assert private["is_private"] == 1 and private["id"] != public["id"]
-    await feed._put(record, row | {"visible_until": now - timedelta(seconds=1)})
+    await feed._put(
+        record, row | {"visible_until": now - timedelta(seconds=1)}, domain.SECRET_PURPOSE
+    )
     assert await record.query_one("SELECT count() AS n FROM github_issues") == {"n": 0}
     with pytest.raises(domain.FeedInputError, match="another deployment or organization"):
         await feed.initialize(record, org, str(uuid.uuid4()))

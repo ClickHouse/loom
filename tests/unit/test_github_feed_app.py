@@ -274,7 +274,7 @@ async def test_initializer_resumes_an_interrupted_owner_insert(env, monkeypatch)
     monkeypatch.setattr(
         app.store,
         "owner",
-        AsyncMock(side_effect=[None, dict(org="team", owner_uuid=OWNER, schema_version=1)]),
+        AsyncMock(side_effect=[None, dict(org="team", owner_uuid=OWNER, schema_version=2)]),
     )
     await app.initialize(ch, "team", OWNER)
     assert ch.insert.await_count == 1
@@ -525,3 +525,70 @@ async def test_interrupted_public_replay_retains_reset_cursors(env, monkeypatch)
     assert env.row["is_private"] == 0
     assert app.json.loads(env.row["cursors"]) == {}
     assert app.provider.pages.await_args.args[3] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version,upgrades", [(1, True), (2, False)])
+async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
+    env, monkeypatch, version, upgrades
+):
+    events = []
+    ch = SimpleNamespace(
+        execute=AsyncMock(side_effect=lambda sql: events.append(sql.split(" (")[0])),
+        insert=AsyncMock(side_effect=lambda table, rows: events.append(rows[0]["schema_version"])),
+    )
+    names = ["feed_owner", "feed_repositories", "feed_issues", "feed_prs", "feed_comments"]
+    monkeypatch.setattr(app.store, "objects", AsyncMock(return_value=[{"name": n} for n in names]))
+    monkeypatch.setattr(
+        app.store, "owner_marker", AsyncMock(return_value=app.store.owner_tag("team", OWNER))
+    )
+    monkeypatch.setattr(
+        app.store,
+        "owner",
+        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=version)),
+    )
+    await app.initialize(ch, "team", OWNER)
+    assert "CREATE TABLE IF NOT EXISTS feed_providers" in events
+    assert events.count(2) == int(upgrades)
+    if upgrades:
+        # The version-2 marker follows every table, feed_providers included.
+        assert events[-1] == 2
+    assert env.marks[-1] is False
+
+
+@pytest.mark.asyncio
+async def test_unknown_schema_version_is_refused(env, monkeypatch):
+    monkeypatch.setattr(
+        app.store,
+        "owner",
+        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=3)),
+    )
+    with pytest.raises(FeedInputError, match="another deployment or schema"):
+        await sync()
+    app.provider.metadata.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_github_configure_on_a_version_two_record_writes_its_provider(env, monkeypatch):
+    markers = []
+    monkeypatch.setattr(
+        app.store,
+        "owner",
+        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=2)),
+    )
+    monkeypatch.setattr(app.store, "provider", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        app.store, "put_provider", AsyncMock(side_effect=lambda ch, row: markers.append(row))
+    )
+    monkeypatch.setattr(app, "seal", lambda *args: "sealed-secret")
+    await app.configure(
+        object(),
+        org="team",
+        owner_uuid=OWNER,
+        repo="widgets/repo",
+        token="read-only-secret",
+        allowed_repos={"widgets/repo"},
+    )
+    assert [(row["repository"], row["provider"]) for row in markers] == [("widgets/repo", "github")]
+    assert markers[0]["actor"] == "process:tracker-github-feed"
+    assert await sync() == dict(items=0, comments=0, review_comments=0)

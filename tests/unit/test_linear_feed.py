@@ -1,0 +1,229 @@
+"""A copied Linear team keeps contract identities and complete newest-first windows."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from server.tracker.domain import linear_feed as feed
+
+NOW = datetime(2025, 1, 2, tzinfo=UTC)
+TEAM = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
+OTHER_TEAM = "0b7f6f55-5a3b-4b56-8f41-0c8e3f9e2d22"
+
+
+def stamp(seconds: int = 0) -> str:
+    return (NOW + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def issue(number=7, **fields):
+    return {
+        "number": float(number),
+        "title": "Retention decision",
+        "description": "Keep an explicit retention period.",
+        "priority": 2,
+        "createdAt": stamp(),
+        "updatedAt": stamp(5),
+        "completedAt": None,
+        "canceledAt": None,
+        "state": {"type": "started"},
+        "creator": {"displayName": "reader"},
+        "assignee": {"displayName": "owner"},
+        "labels": {"nodes": [{"name": "bug"}, {"name": "storage"}]},
+        "relations": {"nodes": []},
+        **fields,
+    }
+
+
+def comment(**fields):
+    return {
+        "id": "3a2b1c0d-1111-4222-8333-444455556666",
+        "body": "Agreed.",
+        "createdAt": stamp(),
+        "updatedAt": stamp(6),
+        "user": {"displayName": "reviewer"},
+        "issue": {"number": 7, "trashed": False, "team": {"id": TEAM}},
+        **fields,
+    }
+
+
+def test_issue_maps_onto_the_github_issue_contract():
+    row = feed.item_row("acme/ENG", issue())
+    assert row["source_id"] == "acme/ENG#7" and row["number"] == 7
+    assert row["id"] == uuid.uuid5(uuid.NAMESPACE_DNS, "github_issue:acme/ENG#7")
+    assert row["url"] == "https://linear.app/acme/issue/ENG-7"
+    assert row["title"] == "Retention decision"
+    assert row["body"] == "Keep an explicit retention period."
+    assert row["author"] == "reader" and row["assignees"] == ["owner"]
+    assert row["labels"] == ["bug", "storage"] and row["severity_level"] == "major"
+    assert row["created_at"] == NOW and row["updated_at"] == NOW + timedelta(seconds=5)
+    assert row["closed_at"] == feed.EPOCH and row["state_reason"] == ""
+    assert row["has_test"] is None and row["is_private"] == 0
+    assert row["triage_component"] == "" and row["fix_versions"] == []
+
+
+def test_issue_cuts_text_and_omits_missing_people():
+    row = feed.item_row(
+        "acme/ENG",
+        issue(title="t" * 2000, description="d" * 70000, creator=None, assignee=None),
+    )
+    assert len(row["title"]) == 1024 and len(row["body"]) == 65536
+    assert row["author"] == "" and row["assignees"] == []
+
+
+@pytest.mark.parametrize(
+    "priority,severity",
+    [(0, ""), (1, "critical"), (2.0, "major"), (3, "medium"), (4, "low"), (5, ""), (True, "")],
+)
+def test_priority_maps_to_severity(priority, severity):
+    assert feed.item_row("acme/ENG", issue(priority=priority))["severity_level"] == severity
+
+
+@pytest.mark.parametrize(
+    "fields,closed,reason",
+    [
+        (dict(state={"type": "completed"}, completedAt=stamp(9)), 9, "completed"),
+        (dict(state={"type": "canceled"}, canceledAt=stamp(8)), 8, "not_planned"),
+        (
+            dict(
+                state={"type": "canceled"},
+                canceledAt=stamp(8),
+                relations={"nodes": [{"type": "related"}, {"type": "duplicate"}]},
+            ),
+            8,
+            "duplicate",
+        ),
+        # A closed issue without its stamp closes at its update time.
+        (dict(state={"type": "completed"}), 5, "completed"),
+        (dict(state={"type": "backlog"}, completedAt=stamp(9)), None, ""),
+    ],
+)
+def test_state_maps_to_closed_at_and_reason(fields, closed, reason):
+    row = feed.item_row("acme/ENG", issue(**fields))
+    expected = feed.EPOCH if closed is None else NOW + timedelta(seconds=closed)
+    assert row["closed_at"] == expected and row["state_reason"] == reason
+
+
+@pytest.mark.parametrize("number", [1.5, "7", True, 0, -3, None])
+def test_issue_number_must_be_a_whole_positive_value(number):
+    with pytest.raises(feed.FeedInputError, match="number"):
+        feed.item_row("acme/ENG", issue() | {"number": number})
+
+
+@pytest.mark.parametrize(
+    "repo", ["acme", "acme/ENG/1", "-acme/ENG", "acme/EN-G", "acme/ENG#1", "a/" + "K" * 17]
+)
+def test_repository_must_be_workspace_and_team_key(repo):
+    with pytest.raises(feed.FeedInputError, match="workspace/TEAM"):
+        feed.repository(repo)
+
+
+def test_comment_keeps_its_parent_issue_and_folds_its_id():
+    row = feed.comment_row(comment(), TEAM)
+    assert row["item_number"] == 7 and row["review"] == 0
+    assert row["comment_id"] == feed.folded_id("comment", comment()["id"])
+    assert row["author"] == "reviewer" and row["body"] == "Agreed."
+    assert row["updated_at"] == NOW + timedelta(seconds=6)
+
+
+@pytest.mark.parametrize(
+    "parent", [None, {"number": 7}, {"number": 7, "team": {"id": OTHER_TEAM}}, "issue"]
+)
+def test_comment_on_another_team_is_refused(parent):
+    with pytest.raises(feed.FeedInputError, match="configured team"):
+        feed.comment_row(comment(issue=parent), TEAM)
+
+
+@pytest.mark.parametrize("value", [TEAM.upper(), "not-a-uuid", None, 7])
+def test_folded_id_accepts_only_canonical_ids(value):
+    with pytest.raises(feed.FeedInputError, match="id"):
+        feed.folded_id("comment", value)
+
+
+def test_folded_ids_are_stable_positive_and_separate_by_kind():
+    team = feed.folded_id("team", TEAM)
+    assert team == feed.folded_id("team", TEAM)
+    assert team != feed.folded_id("comment", TEAM) != feed.folded_id("team", OTHER_TEAM)
+    assert 0 < team < 2**64
+
+
+def team_data(url_key="acme", key="ENG", archived=None, count=1):
+    node = {"id": TEAM, "key": key, "archivedAt": archived}
+    return {"organization": {"urlKey": url_key}, "teams": {"nodes": [node] * count}}
+
+
+def test_team_identity_matches_ignoring_case():
+    assert feed.team_identity("Acme/eng", team_data()) == (feed.folded_id("team", TEAM), TEAM)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        team_data(url_key="other"),
+        team_data(key="OPS"),
+        team_data(archived=stamp()),
+        team_data(count=0),
+        team_data(count=2),
+        {"teams": {"nodes": [{"id": TEAM, "key": "ENG"}]}},
+        {"organization": {"urlKey": "acme"}, "teams": {"nodes": [{"id": "x", "key": "ENG"}]}},
+    ],
+)
+def test_team_identity_refuses_unverifiable_teams(data):
+    with pytest.raises(feed.FeedInputError):
+        feed.team_identity("acme/ENG", data)
+
+
+def rows(*seconds):
+    return [{"updatedAt": stamp(s)} for s in seconds]
+
+
+def test_first_window_reads_everything_and_complete_scan_advances_to_newest():
+    assert feed.window(None) == (feed.EPOCH, feed.FAR_FUTURE)
+    assert feed.next_window(None, rows(9, 4, 4), complete=True) == {
+        "since": (NOW + timedelta(seconds=9)).isoformat()
+    }
+    state = {"since": NOW.isoformat()}
+    assert feed.next_window(state, [], complete=True) is None
+
+
+def test_spent_budget_backfills_down_then_resumes_from_the_first_turns_newest():
+    first = feed.next_window(None, rows(9, 7, 5), complete=False)
+    assert first == {
+        "since": feed.EPOCH.isoformat(),
+        "until": (NOW + timedelta(seconds=5)).isoformat(),
+        "next": (NOW + timedelta(seconds=9)).isoformat(),
+    }
+    assert feed.window(first) == (feed.EPOCH, NOW + timedelta(seconds=5))
+    second = feed.next_window(first, rows(5, 3, 2), complete=False)
+    assert second == first | {"until": (NOW + timedelta(seconds=2)).isoformat()}
+    assert feed.next_window(second, rows(2, 1), complete=True) == {"since": first["next"]}
+
+
+def test_completed_backfill_resumes_even_when_its_window_is_empty():
+    state = {"since": NOW.isoformat(), "until": stamp(5), "next": stamp(9)}
+    assert feed.next_window(state, [], complete=True) == {"since": stamp(9)}
+
+
+def test_one_timestamp_filling_the_budget_is_a_capacity_error():
+    state = {"since": NOW.isoformat(), "until": stamp(5), "next": stamp(9)}
+    with pytest.raises(feed.FeedCapacityError, match="max-pages"):
+        feed.next_window(state, rows(5, 5, 5), complete=False)
+
+
+def test_scan_that_is_not_newest_first_is_refused():
+    with pytest.raises(feed.FeedInputError, match="newest first"):
+        feed.next_window(None, rows(1, 2), complete=True)
+
+
+def test_row_outside_the_window_is_refused():
+    state = {"since": stamp(3)}
+    with pytest.raises(feed.FeedInputError, match="outside its window"):
+        feed.next_window(state, rows(4, 2), complete=True)
+
+
+@pytest.mark.parametrize(
+    "state", ["2025-01-02T00:00:00+00:00", {}, {"since": "x"}, {"since": stamp(), "until": stamp()}]
+)
+def test_malformed_state_is_refused(state):
+    with pytest.raises(feed.FeedInputError):
+        feed.window(state)

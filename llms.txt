@@ -85,6 +85,7 @@ Start with [the docs map](docs/index.md). To install Loom, a coding agent reads 
 - [Telemetry](docs/features/observability/telemetry.md): Loom reports on itself in three layers:
 - [Issue duplicate checks and regression candidates for agents](docs/features/tracker/overview.md): With `LOOM_TRACKER_ORG` set and a registered source, Loom lets agents check whether a bug is already reported and rank changes that may have introduced a regression, using tracker records and indexed PR history.
 - [Maintain a GitHub tracker record](docs/features/tracker/github-feed.md): `loom tracker-feed` copies repository issues, pull requests, issue comments and inline review comments into a team's dedicated ClickHouse database.
+- [Maintain a Linear tracker record](docs/features/tracker/linear-feed.md): `loom tracker-feed configure --provider linear` copies one Linear team's issues and comments into the same team-owned ClickHouse record the GitHub feed maintains.
 - [Tracker record contract](docs/features/tracker/record-contract.md): The `tracker.*` ops, and the tracker legs of `code.*` and `loom_search`, read a team's issues, pull requests and incidents live from the team's own ClickHouse with a read-only credential.
 
 ## Guides

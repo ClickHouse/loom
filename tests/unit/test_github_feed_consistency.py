@@ -97,6 +97,7 @@ async def test_old_public_observation_cannot_replace_acknowledged_private_revisi
     private_revision = state.latest["revision"]
     published = await app._publish(
         state.client,
+        app._PROVIDERS["github"],
         dict(state.stale),
         OWNER,
         TARGET,

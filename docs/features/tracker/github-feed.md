@@ -114,5 +114,6 @@ and exclude the repository before restarting. Dropping a Loom namespace removes 
 derived data; it does not erase the team's database or backups. Initialization binds a
 record to one deployment and organization. Use a separate record for another deployment.
 
+The same record can also hold Linear teams; see the [Linear feed](linear-feed.md).
 See the [feed architecture](../../architecture/github-feed.md) for cursor boundaries,
 concurrency and ownership.

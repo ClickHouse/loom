@@ -13,6 +13,11 @@ from typing import Any
 from server.core.github_values import FeedInputError
 from server.core.retirement import unfinished
 
+_TOKEN_ENV = {
+    "github": "LOOM_TRACKER_FEED_GITHUB_TOKEN",
+    "linear": "LOOM_TRACKER_FEED_LINEAR_API_KEY",
+}
+
 
 def _environment(name: str) -> str:
     value = os.environ.get(name, "")
@@ -21,7 +26,9 @@ def _environment(name: str) -> str:
     return value
 
 
-async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], str]:
+async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
+    """The registered endpoint, its allowlisted repositories, those listed in a standard
+    namespace, and its reader."""
     from server.settings import settings
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
@@ -37,15 +44,14 @@ async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], str]:
     reader, _password = sources.credentials_for(args.source)
     if not reader or args.writer_user == reader:
         raise FeedInputError("feed writer and registered reader must be separate credentials")
-    repos = {
-        repo
-        for entry in sources.namespace_entries().values()
-        if entry.source == args.source
-        for repo in entry.repos
-    }
+    entries = [
+        entry for entry in sources.namespace_entries().values() if entry.source == args.source
+    ]
+    repos = {repo for entry in entries for repo in entry.repos}
     if not repos:
         raise FeedInputError("registered source has no repository allowlist")
-    return endpoint, repos, reader
+    open_repos = {repo for entry in entries if not entry.restricted for repo in entry.repos}
+    return endpoint, repos, open_repos, reader
 
 
 async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) -> Any:
@@ -123,6 +129,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 await check_acceptance(orgs=(args.org,))
                 owner = await store.database_uuid(deployment)
                 allowed: set[str] = set()
+                open_repos: set[str] = set()
                 if args.feed_command == "init":
                     endpoint = SimpleNamespace(
                         host=args.host,
@@ -131,7 +138,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         database=args.database,
                     )
                 else:
-                    endpoint, allowed, _reader = await _registered(args)
+                    endpoint, allowed, open_repos, _reader = await _registered(args)
                 record = await _connection(args, endpoint, deployment)
                 if args.feed_command == "init":
                     await feed.initialize(record, args.org, owner)
@@ -146,8 +153,10 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         org=args.org,
                         owner_uuid=owner,
                         repo=args.repo,
-                        token=_environment(args.token_env),
+                        token=_environment(args.token_env or _TOKEN_ENV[args.provider]),
                         allowed_repos=allowed,
+                        provider_name=args.provider,
+                        open_repos=open_repos,
                         max_pages=args.max_pages,
                     )
                     result = {"configured": True}
@@ -194,7 +203,9 @@ def _command(args: argparse.Namespace) -> int:
 
 
 def register_tracker_feed(sub: Any) -> None:
-    parser = sub.add_parser("tracker-feed", help="Maintain a team's GitHub tracker record")
+    parser = sub.add_parser(
+        "tracker-feed", help="Maintain a team's GitHub or Linear tracker record"
+    )
     commands = parser.add_subparsers(dest="feed_command", required=True)
     for name in ("init", "configure", "sync"):
         command = commands.add_parser(name)
@@ -212,14 +223,26 @@ def register_tracker_feed(sub: Any) -> None:
         else:
             command.add_argument("--source", required=True)
             command.add_argument(
-                "--repo", required=True, help="A repository in the source's allowlist"
+                "--repo",
+                required=True,
+                help="A repository in the source's allowlist: owner/name, or workspace/TEAM",
             )
         if name == "configure":
-            command.add_argument("--token-env", default="LOOM_TRACKER_FEED_GITHUB_TOKEN")
+            command.add_argument(
+                "--provider",
+                choices=sorted(_TOKEN_ENV),
+                default="github",
+                help="Where the repository's issues come from; sync reads it from the record",
+            )
+            command.add_argument(
+                "--token-env",
+                help="Credential variable; by provider LOOM_TRACKER_FEED_GITHUB_TOKEN "
+                "or LOOM_TRACKER_FEED_LINEAR_API_KEY",
+            )
             command.add_argument(
                 "--read-only-token",
                 action="store_true",
-                help="Attest the token has only read permissions",
+                help="Attest the token or API key has only read permissions",
             )
             command.add_argument(
                 "--max-pages", type=int, default=5, help="Pages per stream, from 2 to 100"

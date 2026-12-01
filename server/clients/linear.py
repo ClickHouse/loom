@@ -207,10 +207,18 @@ def _raise_for(status: int, body: Any, what: str) -> None:
 
 
 async def _query(
-    api_key: Credential, query: str, variables: dict[str, Any], what: str, *, max_bytes: int
+    api_key: Credential,
+    query: str,
+    variables: dict[str, Any],
+    what: str,
+    *,
+    max_bytes: int,
+    strict: bool = False,
 ) -> dict[str, Any]:
-    """The `data` of one GraphQL request, its answer read up to `max_bytes`."""
+    """The `data` of one GraphQL request, its answer read up to `max_bytes`. `strict`
+    refuses redirects and any non-2xx answer, as a checked credential does."""
     checked = api_key if isinstance(api_key, CheckedAccess) else None
+    strict = strict or checked is not None
     if isinstance(api_key, str):
         api_key = api_key.strip()  # a pasted key often ends in a newline
     if not valid_key(api_key):
@@ -227,7 +235,7 @@ async def _query(
                 _GRAPHQL_URL,
                 headers={"Authorization": authorization, "Content-Type": "application/json"},
                 json={"query": query, "variables": variables},
-                follow_redirects=False if checked is not None else httpx.USE_CLIENT_DEFAULT,
+                follow_redirects=False if strict else httpx.USE_CLIENT_DEFAULT,
             ) as resp:
                 raw = await read_capped(resp, max_bytes)
             if checked is not None:
@@ -241,7 +249,7 @@ async def _query(
     except ValueError:
         body = None
     _raise_for(resp.status_code, body, what)
-    if checked is not None and not resp.is_success:
+    if strict and not resp.is_success:
         raise LinearError(what, f"http_{resp.status_code}", status=resp.status_code)
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict):
