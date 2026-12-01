@@ -13,7 +13,9 @@ class SourceTreeContracts(unittest.TestCase):
     def test_source_export_reads_normalized_roots_as_literal_paths_in_real_git(self):
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())) / "mirror"
         names = ("src/x/a.py", "src/*/b.py", "tests/t.py", "docs/d.md", "other/o.py")
-        for name in (*names, ".hidden/h.py"):
+        committed = (*names, ".hidden/h.py")
+        tree = {name: name for name in committed}
+        for name in committed:
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text(name)
         git(repo, "init", "--quiet")
@@ -29,7 +31,6 @@ class SourceTreeContracts(unittest.TestCase):
                 exported = source_files(repo, commit, roots)
                 self.assertEqual(exported, {name: name for name in expected})
                 # The task-source verifier selects with indexed_files; both must agree.
-                tree = {name: name for name in (*names, ".hidden/h.py")}
                 self.assertEqual(indexed_files(tree, index_roots(roots)), exported)
         # Without literal pathspecs, ':/src/x' matches src/x from the top and
         # ls-tree refuses ':(glob)' magic.
