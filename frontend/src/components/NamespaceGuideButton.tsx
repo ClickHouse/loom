@@ -74,7 +74,7 @@ export function NamespaceGuideButton({
           onClick={() => setOpen(true)}
         />
       ) : (
-        <Tip content={about}>
+        <Tip content={about} describes={false}>
           <Button
             type="secondary"
             htmlType="button"

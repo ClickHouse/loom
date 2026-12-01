@@ -17,9 +17,8 @@ import { Tooltip } from "@clickhouse/click-ui/Tooltip";
  * shows on touch or to keyboard focus.
  *
  * The open tooltip is the trigger's accessible description, unless it is the child's
- * `aria-label` or the child names its own `aria-describedby` (`undefined` too): then the
- * child's stands alone, so a tooltip that repeats the name, or a reason the child points
- * at, is not read twice.
+ * `aria-label` or `describes` is false, so a tooltip that repeats the name, or a reason
+ * the child points at, is not read twice.
  *
  * Under the provider main.tsx mounts (tests get the same one from src/test/rtl.tsx). Its
  * layer comes from styles.css, which lifts every Radix popper over dialogs and toasts.
@@ -32,9 +31,12 @@ export interface TipProps {
   /** Keep the tooltip shut, for callers that toggle it. The child stays mounted (and keeps
    *  its focus) either way. */
   disabled?: boolean;
+  /** False when the child's name or its own description already says what the tooltip
+   *  says. */
+  describes?: boolean;
 }
 
-export function Tip({ content, children, side = "top", disabled = false }: TipProps) {
+export function Tip({ content, children, side = "top", disabled = false, describes = true }: TipProps) {
   // Controlled for its whole life: Click UI's `disabled` alone would switch Radix between
   // controlled and uncontrolled, and Radix would keep an open state from before the switch.
   // While off, the hover and focus that open it never reach Radix: an open Radix cannot show
@@ -42,12 +44,11 @@ export function Tip({ content, children, side = "top", disabled = false }: TipPr
   // Radix compares a close with the `open` it last rendered and drops it if that is false.
   const [open, setOpen] = useState(false);
   if (disabled && open) setOpen(false); // an open state from before it was turned off
-  const own = children.props as Record<string, unknown>;
   return (
     <Tooltip open={open} onOpenChange={(next) => flushSync(() => setOpen(next))}>
       <Tooltip.Trigger asChild>
         <Trigger
-          quiet={"aria-describedby" in own || own["aria-label"] === content}
+          quiet={!describes || (children.props as { "aria-label"?: unknown })["aria-label"] === content}
           {...(disabled && { onPointerMove: skipRadix, onFocus: skipRadix })}
         >
           {children}

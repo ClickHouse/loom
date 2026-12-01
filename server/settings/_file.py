@@ -73,7 +73,8 @@ def _load_yaml(f: Any) -> Any:
                 sources, expected = value_node.value, "a mapping"
             else:
                 sources, expected = [value_node], "a mapping or list of mappings"
-            for source in reversed(sources):
+            pairs: list[list[tuple[yaml.Node, yaml.Node]]] = []
+            for source in sources:  # in document order, so an error names the first bad one
                 if not isinstance(source, yaml.MappingNode):
                     raise yaml.constructor.ConstructorError(
                         "while constructing a mapping",
@@ -82,7 +83,9 @@ def _load_yaml(f: Any) -> Any:
                         source.start_mark,
                     )
                 loader.flatten_mapping(source)
-                merged.extend(source.value)
+                pairs.append(source.value)
+            for source_pairs in reversed(pairs):
+                merged.extend(source_pairs)
         node.value = merged + own
 
     def _own_keys_once(loader: _Strict, node: yaml.MappingNode) -> None:

@@ -357,14 +357,13 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
   const [el, setEl] = useState<HTMLButtonElement | null>(null);
   const clamped = useClamped(el, goal);
   return (
-    <Tip content={goal} disabled={!clamped}>
+    <Tip content={goal} disabled={!clamped} describes={false}>
       <button
         ref={setEl}
         type="button"
         data-row-open=""
         onClick={onClick}
         className={`min-w-0 max-w-full truncate text-left rounded ${dim ? "text-text-muted" : ""}`}
-        aria-describedby={undefined}
       >
         {goal || <span className="text-text-muted">(no goal)</span>}
       </button>
