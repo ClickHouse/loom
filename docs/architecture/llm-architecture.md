@@ -674,8 +674,7 @@ persistence. A fact is dropped as non-durable only when every verifier says drop
 failed secondary verifier blocks that drop. Same-claim folds, replacements of an earlier
 fact and restatements of a stored memory come from the primary alone, so a successful
 primary can still apply them. If the primary fails, the batch is kept. The conflict
-resolver judges after a write, on the leader, and can revise stored content. These model
-judgments do not replace authorization or the direct write's admission checks. Answers,
+resolver can revise stored content after a write. These model judgments do not replace authorization or the direct write's admission checks. Answers,
 summaries and titles also use models.
 
 **Why.** A model-decided authorization or admission check cannot be reproduced,
