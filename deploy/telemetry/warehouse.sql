@@ -212,12 +212,10 @@ SELECT
     groupBitOr(toUInt8(if(window_start = toDateTime(day, 'UTC'), 1, 2))) AS report_windows,
     report_windows = 3 OR isNotNull(maxOrNullIf(daily_successful_requests, complete_day)) AS day_complete,
     maxOrNullIf(active_accounts, complete_day) AS active_accounts,
-    maxOrNullIf(active_accounts_30d, complete_day) AS active_accounts_30d,
-    maxOrNullIf(active_accounts_90d, complete_day) AS active_accounts_90d,
-    maxOrNullIf(active_accounts_365d, complete_day) AS active_accounts_365d,
     maxOrNullIf(registered_users, complete_day) AS registered_users,
-    -- Each contact address has one domain, so the domain counts add up to distinct contacts.
-    -- A report without domains names no contacts, which is not a count of zero.
+    -- The distinct contact addresses at domains with successful requests that day: each
+    -- address has one domain, so the domain counts add up. A report without domains names
+    -- no contacts, which is not a count of zero.
     maxOrNullIf(if(empty(user_domains), NULL, arraySum(item -> item.user_count, user_domains)),
                 complete_day) AS contact_users,
     maxOrNullIf(serving_processes, complete_day) AS serving_processes
@@ -456,8 +454,10 @@ WITH
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
     -- Each installation's users: its signed-up users from its latest complete day in the
-    -- window that reports them, else its distinct contact addresses from its latest complete
-    -- day that reports any. Without either the count is unknown.
+    -- window that reports them, else the distinct contact addresses at domains with requests
+    -- on its latest complete day that names any. Without either the count is unknown.
+    -- Signed-up users count each owner once per org, restricted namespaces included; contacts
+    -- count each address once, standard namespaces only. A domain row can add both kinds.
     measured AS (
         SELECT installation_id, range_days,
                coalesce(argMaxOrNullIf(registered_users, day, isNotNull(registered_users)),

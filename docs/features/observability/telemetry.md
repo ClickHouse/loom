@@ -57,8 +57,7 @@ A failed delivery is retried while its window is the latest completed one.
 | `active_orgs`, `active_namespaces`, `active_agents`, `active_sessions`                                                 | Approximate distinct identifiers with a successful call in the window, excluding missing identifiers. Namespaces and agents are scoped to an org, and sessions to an org and namespace.                                                  |
 | `daily_successful_requests`                                                                                            | Total eligible successful requests in the complete UTC day. Included in the second report of that day.                                                                                                                                   |
 | `active_accounts`                                                                                                      | Distinct authenticated users per organization with at least one eligible successful request in the complete UTC day. Included in the second report of that day.                                                                          |
-| `active_accounts_30d`, `active_accounts_90d`, `active_accounts_365d`                                                   | Distinct authenticated users per organization with at least one eligible successful request in the 30, 90, and 365 complete UTC days ending with the reported day. Included when the installation can measure the counts.                |
-| `registered_users`                                                                                                     | Signed-up users at report time: distinct owners per organization of active accounts that name a contact address. Agent, service, and deactivated accounts are excluded. Included in the second report of the day when measurable.        |
+| `registered_users`                                                                                                     | Signed-up users at report time: distinct owners per organization of active accounts that name a contact address. Agent, service, released, and SCIM-deactivated accounts are excluded. Sent in the second report of the day.             |
 | `serving_processes`                                                                                                    | Distinct known server processes with at least one eligible successful request in the complete UTC day. Included in the second report of that day.                                                                                        |
 | `domain_activity`                                                                                                      | Daily active users, successful requests, and serving processes in standard namespaces grouped by shared contact domain. Included in the second report of the UTC day.                                                                    |
 | `memory_requests`, `code_requests`, `knowledge_requests`, `conversation_requests`, `tracker_requests`, `task_requests` | Successful requests by operation prefix                                                                                                                                                                                                  |
@@ -79,15 +78,17 @@ unclassified routes. It contains no full email addresses, names, operation strin
 actor identifiers, process identifiers, customer content, or credentials. Email domains come from contact
 addresses on active standard namespaces, including self-reported addresses from password
 signup. Active users include service identities. Loom counts each authenticated identity
-once per organization and installation in the reported window using its retained
-request history. The public totals add
-these counts across installations, so an identity shared by multiple installations
-can count more than once.
+once per organization and installation in the complete UTC day. The public activity chart
+adds these daily counts across installations, so an identity shared by multiple
+installations can count more than once.
 The adoption directory's users are signed-up users. Each installation adds its
-`registered_users` from its latest complete day in the window that reports it. An
-installation that has not reported it adds the distinct contact addresses in its latest
-complete day in the window that names a domain. An installation with neither adds none,
-and the directory says for how many installations it has counts.
+`registered_users` from its latest complete day in the window that reports it. Until an
+installation reports it, the installation adds the distinct contact addresses at domains
+with successful requests on its latest complete day in the window that names a domain:
+the sum of `user_count` over that day's `user_domains`. That count leaves out contacts at
+domains without requests that day and contacts on restricted namespaces. An installation
+with neither count adds none, and the directory says for how many installations it has
+counts.
 Serving process counts include web workers and can include more than one process when a
 server restarts during the day. A reporting installation with zero successful requests is idle
 for that window. A missing report leaves its activity unknown.

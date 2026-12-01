@@ -8,6 +8,7 @@ import pytest
 from asyncpg import InvalidPasswordError
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.auth.revocation import SCIM_PREFIX
 from server.core.errors import BackendTimeoutError
 from server.insights.store import adoption_telemetry as adoption_store
 from server.insights.workers import adoption_telemetry
@@ -60,39 +61,26 @@ async def test_postgres_version_is_reported_with_implicit_host(
 
 
 @pytest.mark.parametrize(
-    "error", [BackendTimeoutError(), DatabaseError("Code: 159. Timeout exceeded.")]
+    "error",
+    [
+        BackendTimeoutError(),
+        DatabaseError("Code: 159. Timeout exceeded."),
+        DatabaseError("Code: 241. Memory limit exceeded."),
+    ],
 )
-async def test_window_user_count_timeout_preserves_daily_report(error: Exception) -> None:
+async def test_registered_user_count_limit_preserves_daily_report(error: Exception) -> None:
     ch = AsyncMock()
-    ch.query_all.side_effect = [[], error, [{"registered_users": 4}]]
+    ch.query_all.side_effect = [[], error]
     ch.query_one.return_value = {"daily_successful_requests": 3, "active_accounts": 2}
     end = datetime(2026, 11, 27, tzinfo=UTC)
 
     report = await adoption_store.window_report(
-        end - timedelta(hours=12), end, uuid4(), restricted=set(), ch=ch
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
     )
 
     assert report["schema_version"] == 3
     assert report["daily_successful_requests"] == 3
     assert report["active_accounts"] == 2
-    assert report["registered_users"] == 4
-    assert all(f"active_accounts_{days}d" not in report for days in (30, 90, 365))
-
-
-@pytest.mark.parametrize(
-    "error", [BackendTimeoutError(), DatabaseError("Code: 241. Memory limit exceeded.")]
-)
-async def test_registered_user_count_limit_preserves_daily_report(error: Exception) -> None:
-    ch = AsyncMock()
-    ch.query_all.side_effect = [[], [{"active_accounts_30d": 1}], error]
-    ch.query_one.return_value = {"daily_successful_requests": 3, "active_accounts": 2}
-    end = datetime(2026, 11, 27, tzinfo=UTC)
-
-    report = await adoption_store.window_report(
-        end - timedelta(hours=12), end, uuid4(), restricted=set(), ch=ch
-    )
-
-    assert report["active_accounts_30d"] == 1
     assert "registered_users" not in report
 
 
@@ -103,7 +91,12 @@ async def test_half_day_report_omits_registered_users() -> None:
     start = datetime(2026, 11, 27, tzinfo=UTC)
 
     report = await adoption_store.window_report(
-        start, start + timedelta(hours=12), uuid4(), restricted=set(), ch=ch
+        start,
+        start + timedelta(hours=12),
+        uuid4(),
+        restricted=set(),
+        scim_prefix=SCIM_PREFIX,
+        ch=ch,
     )
 
     assert report["schema_version"] == 2
@@ -114,12 +107,14 @@ async def test_half_day_report_omits_registered_users() -> None:
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_completed_report_counts_signed_up_users() -> None:
     """Each person with an active account naming a contact address counts once per org:
-    a second namespace they own does not add one. Agent, personal and deactivated accounts
-    and private mirrors do not count."""
+    a second namespace they own does not add one. Agent, personal, released and
+    SCIM-deactivated accounts and private mirrors do not count; a SCIM revocation narrowed
+    by a reactivation leaves its owner counted."""
     end = datetime(2026, 11, 27, tzinfo=UTC)
     ch = LocalCH(
         ddl("agent_events"),
         ddl("namespaces"),
+        ddl("revoked_tokens"),
         """
         INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active, tags)
         VALUES
@@ -127,55 +122,57 @@ async def test_completed_report_counts_signed_up_users() -> None:
             ('a', 'alex-team', 'alex', 'alex@example.com', 1, []),
             ('a', 'robin', 'robin', 'robin@example.com', 1, ['sso']),
             ('b', 'alex', 'alex', 'alex@example.com', 1, []),
+            ('a', 'casey', 'casey', 'casey@example.com', 1, ['sso']),
+            ('a', 'drew', 'drew', 'drew@example.com', 1, ['sso']),
             ('a', 'helper', 'helper', '', 1, ['agent']),
             ('a', 'personal-sam', 'sam', '', 1, []),
             ('a', 'gone', 'gone', 'gone@example.com', 0, []),
             ('a', 'acl-0123456789abcdef01234567', 'alex2', 'alex2@example.com', 1, [])
         """,
+        """
+        INSERT INTO loom.revoked_tokens (jti, expires_at, issued_before)
+        VALUES
+            (concat(char(0), 'scim:casey'), '2100-01-01 00:00:00', NULL),
+            (concat(char(0), 'scim:drew'), '2100-01-01 00:00:00', '2026-11-01 00:00:00'),
+            ('robin', '2100-01-01 00:00:00', NULL)
+        """,
     )
     report = await adoption_store.window_report(
-        end - timedelta(hours=12), end, uuid4(), restricted=set(), ch=ch
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
     )
-    assert report["registered_users"] == 3
+    assert report["registered_users"] == 4
+    assert not [name for name in report if name.startswith("active_accounts_")]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_completed_report_counts_distinct_successful_users_in_each_window() -> None:
+async def test_completed_report_names_only_contact_domains_with_requests_that_day() -> None:
+    """The complete day's contact counts cover domains with successful requests that day:
+    an idle domain's contacts are not in `user_domains`, so the warehouse's contact
+    fallback counts only the addresses at domains with requests."""
     end = datetime(2026, 11, 27, tzinfo=UTC)
     ch = LocalCH(
         ddl("agent_events"),
         ddl("namespaces"),
+        ddl("revoked_tokens"),
         """
-        INSERT INTO loom.agent_events (ts, org, subject, status_class, traffic_class, kind, slo_class)
-        SELECT toDateTime64('2026-11-27 00:00:00', 3, 'UTC') - toIntervalSecond(seconds_ago),
-               org, subject, status_class, traffic_class, kind, slo_class
-        FROM VALUES(
-            'seconds_ago UInt32, org String, subject String, status_class String, traffic_class String,
-             kind String, slo_class String',
-            (1, 'a', 'alex', 'ok', '', 'request', 'interactive'),
-            (86400, 'a', 'alex', 'ok', '', 'request', 'interactive'),
-            (2592000, 'b', 'alex', 'ok', '', 'request', 'interactive'),
-            (2592001, 'a', 'robin', 'ok', '', 'request', 'interactive'),
-            (7776000, 'a', 'sam', 'ok', '', 'request', 'interactive'),
-            (31536000, 'a', 'asha', 'ok', '', 'request', 'interactive'),
-            (31536001, 'a', 'taylor', 'ok', '', 'request', 'interactive'),
-            (0, 'a', 'emery', 'ok', '', 'request', 'interactive'),
-            (1, 'a', '-', 'ok', '', 'request', 'interactive'),
-            (1, 'a', 'denied', 'client', '', 'request', 'interactive'),
-            (1, 'a', 'benchmark', 'ok', 'bench', 'request', 'interactive'),
-            (1, 'a', 'maintenance', 'ok', 'background', 'request', 'interactive'),
-            (1, 'a', 'unclassified', 'ok', '', 'request', ''),
-            (1, 'a', 'worker', 'ok', '', 'worker', 'interactive')
-        )
+        INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+        VALUES
+            ('a', 'busy-1', 'one', 'one@busy.example'),
+            ('a', 'busy-2', 'two', 'two@busy.example'),
+            ('a', 'idle', 'three', 'three@idle.example')
+        """,
+        """
+        INSERT INTO loom.agent_events (ts, org, namespace, subject, status_class, kind, slo_class)
+        VALUES ('2026-11-26 10:00:00', 'a', 'busy-1', 'one', 'ok', 'request', 'interactive')
         """,
     )
     report = await adoption_store.window_report(
-        end - timedelta(hours=12), end, uuid4(), restricted=set(), ch=ch
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
     )
-    assert report["active_accounts"] == 1
-    assert report["active_accounts_30d"] == 2
-    assert report["active_accounts_90d"] == 4
-    assert report["active_accounts_365d"] == 5
+    assert report["user_domains"] == [
+        {"domain": "busy.example", "user_count": 2, "successful_requests": 1}
+    ]
+    assert report["registered_users"] == 3
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -931,9 +928,11 @@ async def test_delivery_retries_without_recounting_after_ack(
         installation_id: UUID,
         *,
         restricted: set[tuple[str, str]],
+        scim_prefix: str,
         ch: object,
     ) -> dict[str, str]:
         assert installation_id != deployment_id
+        assert scim_prefix == SCIM_PREFIX
         assert start == datetime(2026, 11, 23, 12, tzinfo=UTC)
         assert end == datetime(2026, 11, 24, tzinfo=UTC)
         assert restricted == restricted_pairs
@@ -1084,7 +1083,7 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_public_directory_counts_window_users_and_reports_coverage() -> None:
+def test_public_directory_counts_users_and_reports_coverage_and_versions() -> None:
     telemetry = ROOT / "deploy" / "telemetry"
     # The warehouse view uses the fixture clock, while the snapshot TTL uses real UTC.
     today = datetime.now(UTC).date()

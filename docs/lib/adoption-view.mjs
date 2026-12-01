@@ -193,7 +193,11 @@ export function domainOverviewStats(names, metrics = {}) {
   const installations = rows.reduce((total, row) => total + (row?.active_installations ?? 0), 0);
   const reporting = rows.reduce((total, row) => total + (row?.account_reporting_installations ?? 0), 0);
   const counts = [
-    ["Users", "active_accounts", "Signed-up users, or contact addresses where an installation reports no sign-ups"],
+    [
+      "Users",
+      "active_accounts",
+      "Signed-up users, or for an installation that has not reported them, contact addresses at domains with requests on its latest complete day",
+    ],
     ["Active installations", "active_installations", "Each installation counts once"],
     ["Successful requests", "successful_requests", "Through the last complete UTC day"],
   ];

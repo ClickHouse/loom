@@ -148,30 +148,10 @@ test("stores daily activity, including a measured zero and missing process count
   }
 });
 
-test("stores only complete, ordered window user counts on a completed daily report", async () => {
-  const counts = { active_accounts_30d: 5, active_accounts_90d: 8, active_accounts_365d: 9 };
-  const packet = { ...dailyReport, ...counts };
-  const settings = { env, now: dailyReportNow };
-  const response = await handleAdoption(request(JSON.stringify(packet)), {
-    ...settings,
-    fetcher: (_url, options) => {
-      assert.deepEqual(JSON.parse(options.body), packet);
-      return Promise.resolve(new Response());
-    },
-  });
-  assert.equal(response.status, 200);
-
-  const invalid = [
-    { ...report, schema_version: 2, ...counts },
-    { ...dailyReport, active_accounts_30d: 5 },
-    { ...packet, active_accounts_90d: 10 },
-    { ...packet, active_accounts_30d: -1 },
-  ];
-  for (const value of invalid) {
-    const result = await handleAdoption(request(JSON.stringify(value)), {
-      ...settings,
-      fetcher: () => assert.fail("invalid report reached storage"),
-    });
+test("refuses window user counts", async () => {
+  const settings = { env, now: dailyReportNow, fetcher: () => assert.fail("invalid report reached storage") };
+  for (const name of ["active_accounts_30d", "active_accounts_90d", "active_accounts_365d"]) {
+    const result = await handleAdoption(request(JSON.stringify({ ...dailyReport, [name]: 5 })), settings);
     assert.equal(result.status, 400);
   }
 });

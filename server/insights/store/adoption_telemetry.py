@@ -163,47 +163,46 @@ WHERE {_REQUEST_SCOPE} AND status_class = 'ok'
 """
 
 
-_PERIOD_ACCOUNTS_SQL = f"""
-SELECT
-    countIf(last_success >= {{end:DateTime('UTC')}} - INTERVAL 30 DAY) AS active_accounts_30d,
-    countIf(last_success >= {{end:DateTime('UTC')}} - INTERVAL 90 DAY) AS active_accounts_90d,
-    count() AS active_accounts_365d
-FROM (
-    SELECT max(ts) AS last_success
-    FROM loom.agent_events
-    WHERE {_REQUEST_SCOPE} AND status_class = 'ok' AND {_IDENTIFIED_ACCOUNT}
-    GROUP BY org, subject
-)
-"""
 # Signed-up people: password and SSO accounts name a contact address on their account row.
-# Agent and service identities, and personal or default namespaces, carry none.
+# Agent and service identities, and personal or default namespaces, carry none. A SCIM
+# deactivation leaves the account row and revokes its owner outright under the SCIM key,
+# bound as hex because the key prefix starts with a NUL.
 _REGISTERED_USERS_SQL = f"""
+WITH unhex({{scim_hex:String}}) AS scim_prefix
 SELECT uniqExact(org, owner_email) AS registered_users
 FROM loom.namespaces FINAL
 WHERE active = 1 AND contact_email != '' AND owner_email != '' AND {not_mirror_sql()}
+  AND concat(scim_prefix, owner_email) NOT IN (
+      SELECT jti FROM loom.revoked_tokens FINAL
+      WHERE startsWith(jti, scim_prefix) AND issued_before IS NULL AND expires_at > now()
+  )
 SETTINGS optimize_move_to_prewhere_if_final = 0
 """
-_BOUNDED_COUNT_LIMITS = {
+_REGISTERED_USERS_LIMITS = {
     "max_execution_time": 20,
     "max_memory_usage": 256 * 1024**2,
     "timeout_overflow_mode": "throw",
     "read_overflow_mode": "throw",
 }
-_BOUNDED_COUNT_LIMIT_CODES = (
+_REGISTERED_USERS_LIMIT_CODES = (
     *_READ_LIMIT_CODES,
     159,
     241,
 )  # TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED
 
 
-async def _bounded_counts(sql: str, params: dict[str, Any], ch: CHClient) -> dict[str, Any]:
-    """The counts `sql` returns, or none when it exceeds its limits: the report goes without."""
+async def _registered_users(scim_prefix: str, ch: CHClient) -> dict[str, Any]:
+    """The signed-up user count, or none when the read exceeds its limits."""
     try:
-        rows = await ch.query_all(sql, params, settings=_BOUNDED_COUNT_LIMITS)
+        rows = await ch.query_all(
+            _REGISTERED_USERS_SQL,
+            {"scim_hex": scim_prefix.encode().hex()},
+            settings=_REGISTERED_USERS_LIMITS,
+        )
     except BackendTimeoutError:
         return {}
     except DatabaseError as exc:
-        if error_code(exc) in _BOUNDED_COUNT_LIMIT_CODES:
+        if error_code(exc) in _REGISTERED_USERS_LIMIT_CODES:
             return {}
         raise
     return rows[0] if rows else {}
@@ -251,8 +250,10 @@ async def window_report(
     installation_id: UUID,
     *,
     restricted: set[tuple[str, str]],
+    scim_prefix: str,
     ch: CHClient,
 ) -> dict[str, Any]:
+    """`scim_prefix` is the key prefix of SCIM's revocations in `loom.revoked_tokens`."""
     complete_day = end.hour == 0
     activity_params = {"start": end - timedelta(days=1) if complete_day else start, "end": end}
     params = {
@@ -279,9 +280,7 @@ async def window_report(
         # Read totals last so late ledger rows can only increase the total.
         report = await ch.query_one(ADOPTION_SQL, params)
         if complete_day and report is not None:
-            period = {"start": end - timedelta(days=365), "end": end}
-            report.update(await _bounded_counts(_PERIOD_ACCOUNTS_SQL, period, ch))
-            report.update(await _bounded_counts(_REGISTERED_USERS_SQL, {}, ch))
+            report.update(await _registered_users(scim_prefix, ch))
     if report is None:
         raise RuntimeError("adoption aggregation returned no row")
     if complete_day:
