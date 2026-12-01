@@ -1372,8 +1372,9 @@ async def update_configuration(
             )
         new = sorted(set(orgs) - {row["org"] for row in placed})
         if not found.row.is_first and found.row.state != "serving":
-            if desired_orgs != prior_orgs:
-                raise OperatorRefused("a later cell must be serving before configured orgs change")
+            held = (expected.values["current_fp"], expected.values["next_fp"])
+            if reason := fingerprints.org_change_refusal([*held, current, pending]):
+                raise OperatorRefused(reason)
         if set(new) & prior_orgs:
             if found.row.state != "attaching":
                 raise OperatorRefused(

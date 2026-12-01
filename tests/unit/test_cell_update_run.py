@@ -272,6 +272,7 @@ async def test_a_later_cell_row_with_a_recorded_pair_takes_the_directory_path(
     assert events == ["local-write", "durable"]
 
 
+@pytest.mark.asyncio
 async def test_a_later_attaching_cell_updates_with_its_configured_orgs_unplaced(
     coordinator, monkeypatch
 ):
@@ -309,3 +310,28 @@ async def test_a_later_attaching_cell_updates_with_its_configured_orgs_unplaced(
     assert asked == [["acme"]]
     assert result["directory_reserved"] is True
     assert events == [("local-write", []), "durable"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orgs", [("acme",), ("acme", "beta", "gamma")])
+async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_any_write(
+    coordinator, monkeypatch, orgs
+):
+    """Until it serves, a later cell keeps its configured orgs: a target naming others
+    refuses before the directory publish and before the local write, so no finish is
+    left to be refused after the cell's Postgres moved."""
+    run, _events = coordinator
+    held = value(orgs=("acme", "beta"))
+    run.row = row(held) | {"is_first": False, "state": "attaching"}
+    run.state = replace(run.state, is_first=False, current=held, pending=None)
+    run.args.config, run.target = Path("target"), value("new", orgs=orgs)
+    monkeypatch.delattr(run, "publish")
+    monkeypatch.delattr(run, "held_orgs")
+
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("refused before any publish or write")
+
+    monkeypatch.setattr(cell_update_run.probe, "post", forbidden)
+    monkeypatch.setattr(cell_update_pg, "write", forbidden)
+    with pytest.raises(cell_control.Refused, match="must be serving before configured orgs change"):
+        await run.configuration()
