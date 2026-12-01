@@ -2527,9 +2527,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_crawl_max_groups: int = Field(default=2000, ge=1)
     # Distinct files across every person's complete listing; a larger union publishes nothing.
     knowledge_crawl_max_files: int = Field(default=10000, ge=1)
-    # Crawl registry rows one reseal or restore read takes: the orgs, then each org's
-    # sources, and each key's approvals. A larger set refuses instead of doing partial
-    # work.
+    # Crawl registry rows one reseal or restore reads: the orgs, each org's raw source
+    # versions, the source names a reseal pages through in all, and each name's
+    # approvals. A larger set refuses instead of doing partial work.
     knowledge_crawl_registry_scan_limit: int = Field(default=4096, ge=1)
     # Crawl sources per root-secret reseal page.
     knowledge_crawl_registry_page_size: int = Field(default=256, ge=1, le=4096)

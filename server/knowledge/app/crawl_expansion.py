@@ -124,14 +124,12 @@ class _Expansion:
             token, key, customer_id=self.customer, max_bytes=self.limits.body_bytes
         )
         await self.guard()
-        person = Person(
-            found.customer_id, found.id, found.email.lower(), tuple(sorted(set(found.aliases)))
-        )
+        person = Person(found.customer_id, found.id, found.email, tuple(sorted(set(found.aliases))))
         old = self.people.get(person.id)
         if old is not None and old != person:
             raise VendorError("crawl person changed")
         # A person SCIM deactivated or deleted, under any address, is left out of the turn.
-        denied = await scim.any_deactivated(sorted(person.addresses))
+        denied = await scim.any_deactivated(list(person.addresses))
         await self.guard()
         admitted = None if denied else person
         for spelling in (person.id, *person.addresses):

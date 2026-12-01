@@ -308,7 +308,8 @@ def _email(value: Any) -> str:
     email = _text(value, maximum=512)
     if email.count("@") != 1 or not all(email.split("@")):
         raise VendorError("invalid directory response")
-    return email
+    # The Directory may answer an address in any case; every comparison uses one spelling.
+    return email.lower()
 
 
 async def directory_identity(token: DelegatedToken, *, max_bytes: int) -> DirectoryUser:

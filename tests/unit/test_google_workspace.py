@@ -623,3 +623,18 @@ def test_a_directory_person_holds_their_domain_alias_addresses() -> None:
         }
     )
     assert set(found.aliases) == {"alias@example.com", "person@example.net"}
+
+
+def test_a_directory_person_answered_in_mixed_case_reads_lower_case() -> None:
+    found = google._user(
+        {
+            "id": "person-id",
+            "primaryEmail": "Person@Example.com",
+            "aliases": ["Alias@example.com"],
+            "nonEditableAliases": [],
+            "customerId": "workspace",
+            "suspended": False,
+            "archived": False,
+        }
+    )
+    assert (found.email, found.aliases) == ("person@example.com", ("alias@example.com",))

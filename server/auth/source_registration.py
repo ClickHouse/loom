@@ -56,6 +56,9 @@ class AdminPermit:
     _approval: Approval
 
     async def validate(self, org: str, *, fresh: bool = True) -> None:
+        """Fresh by default, as one request's own authority check is. A check repeated
+        around many reads in one operation passes `fresh=False`; the crawl's own
+        `validate` methods default to that instead, since they are those repeats."""
         if org != self._approval.scope.org or current_auth() is not self._auth:
             raise Refused()
         await self._approval.validate(fresh=fresh)
@@ -219,7 +222,7 @@ class Approval:
         identity = await resolve_reader(scope.org, claims.subject)
         if identity is None or identity.subject != self.registrant:
             raise Refused()
-        if await scim.any_deactivated(sorted(identity.emails)):
+        if await scim.any_deactivated(list(identity.emails)):
             raise Refused()
         # Same metadata and role law as a real request, with fresh target grants and lineage.
         if fresh:

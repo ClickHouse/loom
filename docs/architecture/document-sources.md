@@ -386,16 +386,15 @@ SCIM has deactivated or deleted ([erasure](#erasure-and-audit)).
 
 The probe checks that the delegation grants no write on what the crawl reads: it asks
 for each of the three scopes, which must be granted, and for
-`https://www.googleapis.com/auth/drive`, `admin.directory.user`,
-`admin.directory.group` and the distinct `admin.directory.group.member` write scope,
-which the store must refuse; a credential the store grants any
-of them is refused (`CREDENTIAL_REFUSED`). It cannot prove the delegation grants nothing
-else (a mail scope, say), and the page says so to the admin who registers it. The audit
-rows of `add`, `update` and `rotate` record the configured subjects as keyed hashes (an
-HMAC under the root secret, as SCIM's audit rows hash a subject, so a list of the org's
-addresses does not reverse them). Audit rows also record the scopes granted and the
-number of members resolved: the audit trail outlives erasure and keeps no crawled
-person's address.
+`https://www.googleapis.com/auth/drive`, `admin.directory.user`, `admin.directory.group`
+and the distinct `admin.directory.group.member` write scope, which the store must
+refuse; a credential the store grants any of them is refused (`CREDENTIAL_REFUSED`). It
+cannot prove the delegation grants nothing else (a mail scope, say), and the page says
+so to the admin who registers it. The audit rows of `add`, `update` and `rotate` record
+the configured subjects as keyed hashes (an HMAC under the root secret, as SCIM's audit
+rows hash a subject, so a list of the org's addresses does not reverse them). Audit rows
+also record the scopes granted and the number of members resolved: the audit trail
+outlives erasure and keeps no crawled person's address.
 
 Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
@@ -1032,10 +1031,11 @@ mirrored document once the stale bound passes.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a
-copy retires only once every eligible presenter's complete listing no longer reaches it. A removed or retired source queues its copies for retirement under its
-mirror and source id, and its row keeps no credential, selection or approval. An offline
-restore retires every crawl source the same way and clears every stored approval, so no
-restored row admits a reader until an administrator registers the source again.
+copy retires only once every eligible presenter's complete listing no longer reaches it.
+A removed or retired source queues its copies for retirement under its mirror and source
+id, and its row keeps no credential, selection or approval. An offline restore retires
+every crawl source the same way and clears every stored approval, so no restored row
+admits a reader until an administrator registers the source again.
 
 ### Threat model
 
