@@ -227,10 +227,10 @@ function ScopedSourcesList({
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
     const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: busy || reloadingItems }));
-    // The namespace's admin may sync or retire another person's connected source; only its
-    // owner checks it, edits its items or manages its connection.
+    // The namespace's admin may check, sync or retire another person's connected source; only
+    // its owner edits its items or manages its connection.
     if (s.credential_mode === "connected" && !(connectedManageable && owned))
-      return manageable ? disable(closed ? [retire] : [sync, retire]) : [];
+      return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
     if (s.credential_mode !== "connected" && !manageable) return [];
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && s.credential_mode !== "connected";
@@ -243,7 +243,9 @@ function ScopedSourcesList({
         icon: "connect",
         onSelect: () => setConnectionKind(s.kind),
       });
-    if (!closed && manageable && ["gdrive", "notion", "linear"].includes(s.kind)) {
+    // Push notifications serve only a shared-credential source read by the whole namespace.
+    const pushes = s.credential_mode !== "connected" && s.access !== "mirrored";
+    if (!closed && manageable && pushes && ["gdrive", "notion", "linear"].includes(s.kind)) {
       items.splice(2, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     return disable(items);
@@ -341,7 +343,7 @@ function ScopedSourcesList({
           <ExternalLink href={`/settings/connected-accounts?kind=${connectionKind}`}>
             Manage your connection
           </ExternalLink>{" "}
-          Return here after connecting, then check the source again.
+          Reconnecting replaces your connection and retires the sources that use it: add them again afterwards.
         </div>
       )}
       {state.kind === "ready" && (

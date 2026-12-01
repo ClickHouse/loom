@@ -6,6 +6,7 @@ import { listKnowledgeSources, parseKnowledgeSourceLinks, updateKnowledgeSource 
 import type { KnowledgeSource } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
+import { ApiError } from "../lib/errors";
 
 vi.mock("../api/knowledgeSources", async (load) => ({
   ...(await load<typeof import("../api/knowledgeSources")>()),
@@ -156,7 +157,20 @@ describe("EditSourceItemsDialog", () => {
     expect(updateKnowledgeSource).not.toHaveBeenCalled();
   });
 
-  it("preserves input and selected removals after a save refusal without retrying it", async () => {
+  it("keeps the review after a definite refusal and needs no reload", async () => {
+    vi.mocked(updateKnowledgeSource).mockRejectedValue(
+      new ApiError({ status: 400, code: "SOURCE_UNREACHABLE", message: "Provider refused the selected file" }),
+    );
+    open();
+    addLink();
+    await review();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(/Provider refused the selected file/)).toBeInTheDocument();
+    expect(screen.queryByText(/Save could not be confirmed/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
+  it("preserves input and selected removals when a save's outcome is unknown, without retrying it", async () => {
     vi.mocked(updateKnowledgeSource).mockRejectedValue(new Error("Provider refused the selected file"));
     const callbacks = open();
     addLink();

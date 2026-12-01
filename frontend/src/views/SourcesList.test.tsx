@@ -243,7 +243,22 @@ describe("SourcesList", () => {
     expect(screen.queryByRole("button", { name: "Actions for private-selection" })).not.toBeInTheDocument();
   });
 
-  it("lets an admin only sync or retire another person's connected source", async () => {
+  it("offers no push notifications on a connected or mirrored source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("own-files", "alice"), { ...LISTED.sources[0]!, name: "mirrored", access: "mirrored" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    for (const name of ["own-files", "mirrored"]) {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      expect(within(menu).queryByRole("menuitem", { name: "Push notifications" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+    }
+  });
+
+  it("lets an admin only check, sync or retire another person's connected source", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -256,7 +271,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Sync now", "Retire"]);
+    ).toEqual(["Check", "Sync now", "Retire"]);
   });
 
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
@@ -305,7 +320,11 @@ describe("SourcesList", () => {
       "href",
       "/settings/connected-accounts?kind=notion",
     );
-    expect(screen.getByText("Return here after connecting, then check the source again.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Reconnecting replaces your connection and retires the sources that use it: add them again afterwards.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByLabelText(/password|integration token|service account key/i)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
     await waitFor(() => expect(screen.queryByRole("link", { name: /Manage your connection/ })).toBeNull());

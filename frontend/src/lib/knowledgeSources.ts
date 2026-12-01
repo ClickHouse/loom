@@ -212,7 +212,7 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
         tone: "danger",
         tip:
           credentialMode === "connected"
-            ? "Reconnect your account in Connected accounts, then check this source again."
+            ? "Your account connection stopped working. Reconnecting replaces it and retires this source: add the source again afterwards."
             : "The stored credential no longer works: rotate it.",
       };
     case "failed":

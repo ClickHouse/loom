@@ -136,6 +136,17 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
         }
         setReload((n) => n + 1);
       } else {
+        // The server replaces a connection on reconnect and retires the sources that use it.
+        if (entry.connected) {
+          const confirmed = await confirmAction({
+            title: `Reconnect ${PROVIDER_LABELS[entry.kind]}?`,
+            message:
+              "Reconnecting replaces this connection and stops the document sources that use it. Add them again afterwards.",
+            confirmLabel: "Reconnect",
+            danger: true,
+          });
+          if (!confirmed || !current()) return;
+        }
         const result = await startConnection(entry.kind, { signal: actions.current?.signal });
         if (current()) goToConnectionConsent(result.authorization_url);
       }

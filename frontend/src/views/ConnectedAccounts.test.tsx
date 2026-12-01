@@ -185,10 +185,24 @@ describe("Connected accounts", () => {
     expect(screen.queryByText(/consent-proof/)).toBeNull();
   });
 
-  it("offers reconnect through the same consent route", async () => {
+  it("confirms that reconnect retires the sources using the connection, then starts consent", async () => {
     render(<ConnectedAccounts />);
     await userEvent.click(await screen.findByRole("button", { name: "Reconnect Google Drive" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message:
+          "Reconnecting replaces this connection and stops the document sources that use it. Add them again afterwards.",
+        confirmLabel: "Reconnect",
+      }),
+    );
     expect(api.startConnection).toHaveBeenCalledWith("gdrive", { signal: expect.any(AbortSignal) });
+  });
+
+  it("starts no consent when the reconnect is not confirmed", async () => {
+    vi.mocked(confirmAction).mockResolvedValue(false);
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Reconnect Google Drive" }));
+    expect(api.startConnection).not.toHaveBeenCalled();
   });
 
   it("confirms that disconnect stops owned sources, then refreshes status", async () => {

@@ -9,6 +9,7 @@ import {
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
 import {
   actorScope,
@@ -29,6 +30,12 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
+}
+
+/** A definite refusal: the server answered that it wrote nothing. A lost answer, a timeout,
+ *  a conflict or a server error leaves the outcome unknown. */
+function refused(e: unknown): boolean {
+  return e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409;
 }
 
 export function EditSourceItemsDialog(props: Props) {
@@ -105,6 +112,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       if (save && committedAnyway("Update source", e)) {
         onUpdated();
         onClose();
+      } else if (save && refused(e)) {
+        // A refusal wrote nothing: the review stands and the error says what to change.
+        setError(humanizeError(e));
       } else {
         setReview(null);
         if (save) setNeedsReload(true);

@@ -15,7 +15,11 @@ class ConnectionEntry(BaseModel):
     kind: Literal["gdrive", "notion", "linear"]
     connected: bool
     connect_available: bool = Field(
-        description="Whether this deployment is configured to start consent for the provider."
+        default=True,
+        description=(
+            "Whether this deployment is configured to start consent for the provider; "
+            "an older server omits it, which reads as available."
+        ),
     )
     account_email: str | None = None
     scopes: list[str] = Field(default_factory=list)
