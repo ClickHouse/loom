@@ -119,16 +119,6 @@ FROM loom_product_analytics.adoption_domain_snapshots
 WHERE if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)
     AND loom_version != '0.0.0-smoke' AND clickhouse_version != '0.0.0-smoke';
 
--- The rule above records no snapshot that omits whether auth is required. Remove a day whose
--- retained snapshots all omit it, so a day recorded under another rule does not stay unassigned.
-DELETE FROM loom_product_analytics.adoption_unassigned_snapshot_days
-WHERE (installation_id, day) IN (
-    SELECT installation_id, day
-    FROM loom_product_analytics.adoption_domain_snapshots
-    GROUP BY installation_id, day
-    HAVING countIf(isNotNull(auth_required)) = 0
-);
-
 INSERT INTO loom_product_analytics.adoption_unassigned_snapshot_days (installation_id, day)
 SELECT DISTINCT installation_id, day
 FROM loom_product_analytics.adoption_domain_snapshots
