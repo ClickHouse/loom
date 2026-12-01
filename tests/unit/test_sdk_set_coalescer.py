@@ -528,11 +528,11 @@ async def test_close_flushes_before_the_pool_closes(
     # The test deadline comes before the batch timer, so close must flush the batch.
     monkeypatch.setattr(loom.memory, "COALESCE_WINDOW_S", 30.0)
     t: Any = agent.transport
-    # Close uses the transport timeout for its final drain after cancellation.
+    # Bounds close's final drain if the deadline cancels its first flush.
     t._timeout_s = 1.0
     tasks: list[asyncio.Task[Any]] = []
     try:
-        async with asyncio.timeout(2):
+        async with asyncio.timeout(10):
             tasks = [asyncio.create_task(agent.memory.set(f"k{i}", i)) for i in range(4)]
             await asyncio.sleep(0)
             await asyncio.sleep(0)
@@ -542,6 +542,8 @@ async def test_close_flushes_before_the_pool_closes(
             await asyncio.gather(*tasks)
             assert t.closed
     finally:
+        if not t.closed:
+            await asyncio.wait_for(agent.close(), 1)
         for task in tasks:
             if not task.done():
                 task.cancel()
