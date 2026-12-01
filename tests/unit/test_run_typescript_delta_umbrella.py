@@ -455,3 +455,16 @@ def test_unowned_package_json_skips_the_indexer(tmp_path: Path) -> None:
     log = _run(tmp_path, repo, base, head)
     assert _runs(log) == []
     assert not (tmp_path / "delta.json").exists()
+
+
+def test_delta_with_a_non_utf8_file_name_in_the_window(tmp_path: Path) -> None:
+    """git prints a name as the tree stores it; a Latin-1 byte must not fail the pass."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / os.fsdecode(b"packages/lib/caf\xe9.md")).write_text("notes\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "latin-1 name")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]

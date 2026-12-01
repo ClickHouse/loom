@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -277,7 +278,11 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
 def _read_lines(path: Path | None) -> list[str]:
     if path is None or not path.is_file():
         return []
-    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    # git_paths prints a name as the tree stores it, which need not be UTF-8.
+    # Decode it as argv is decoded, so it compares equal to a member path
+    # passed on the command line and is printed back unchanged.
+    text = os.fsdecode(path.read_bytes())
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -321,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     # One path per line so a member whose path contains a space is not split
     # by the shell when it loads the list.
     for project in projects:
-        sys.stdout.write(f"{project}\n")
+        sys.stdout.buffer.write(os.fsencode(project) + b"\n")
     return 0
 
 
