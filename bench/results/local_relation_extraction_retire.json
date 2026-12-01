@@ -1,0 +1,2854 @@
+{
+  "check_retire": [
+    {
+      "note": "multi-001",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "report-builder",
+              "own_by",
+              "growth team"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "growth team",
+            "session-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "session-redis",
+            "growth team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "session-redis",
+            "growth team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "session-redis",
+            "growth team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-002",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "catalog-db"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "cart-service"
+            ],
+            [
+              "checkout-api",
+              "own_by",
+              "data infra team"
+            ]
+          ],
+          "traverse": [
+            "cart-service",
+            "catalog-db",
+            "data infra team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "catalog-db"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "cart-service"
+            ]
+          ],
+          "traverse": [
+            "cart-service",
+            "catalog-db",
+            "data infra team",
+            "depend"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "catalog-db"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "cart-service"
+            ]
+          ],
+          "traverse": [
+            "cart-service",
+            "catalog-db",
+            "depend",
+            "data infra team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "catalog-db"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "cart-service"
+            ]
+          ],
+          "traverse": [
+            "cart-service",
+            "catalog-db",
+            "depend",
+            "data infra team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-003",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "billing-worker",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "billing-worker",
+              "depend_on",
+              "shipping-planner"
+            ],
+            [
+              "billing-worker",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "devi ranganathan",
+            "orders-postgre",
+            "shipping-planner"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "billing-worker",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "billing-worker",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "orders-postgre",
+            "owned",
+            "ranganathan",
+            "shipping-planner"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "billing-worker",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "billing-worker",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "orders-postgre",
+            "owned",
+            "ranganathan",
+            "shipping-planner"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "billing-worker",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "billing-worker",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "orders-postgre",
+            "owned",
+            "ranganathan",
+            "shipping-planner"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-004",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "report-builder",
+              "own_by",
+              "data infra team"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "data infra team",
+            "events-kafka"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "data infra team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "data infra team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "data infra team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-005",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "image-resizer",
+              "depend_on",
+              "audit-postgre"
+            ],
+            [
+              "image-resizer",
+              "depend_on",
+              "auth-gateway"
+            ],
+            [
+              "image-resizer",
+              "own_by",
+              "data infra team"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "auth-gateway",
+            "data infra team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "image-resizer",
+              "depend_on",
+              "auth-gateway"
+            ],
+            [
+              "image-resizer",
+              "depend_on",
+              "audit-postgre"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "auth-gateway",
+            "depend",
+            "data infra team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "image-resizer",
+              "depend_on",
+              "auth-gateway"
+            ],
+            [
+              "image-resizer",
+              "depend_on",
+              "audit-postgre"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "auth-gateway",
+            "depend",
+            "data infra team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "image-resizer",
+              "depend_on",
+              "auth-gateway"
+            ],
+            [
+              "image-resizer",
+              "depend_on",
+              "audit-postgre"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "auth-gateway",
+            "depend",
+            "data infra team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-006",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "shipping-planner",
+              "depend_on",
+              "report-builder"
+            ],
+            [
+              "shipping-planner",
+              "own_by",
+              "aiko morland"
+            ],
+            [
+              "shipping-planner",
+              "depend_on",
+              "orders-postgre"
+            ]
+          ],
+          "traverse": [
+            "aiko morland",
+            "orders-postgre",
+            "report-builder"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "shipping-planner",
+              "own_by",
+              "aiko morland"
+            ],
+            [
+              "shipping-planner",
+              "depend_on",
+              "orders-postgre"
+            ]
+          ],
+          "traverse": [
+            "aiko",
+            "aiko morland",
+            "depend",
+            "morland",
+            "orders-postgre",
+            "owned",
+            "report-builder"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "shipping-planner",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "shipping-planner",
+              "own_by",
+              "aiko morland"
+            ]
+          ],
+          "traverse": [
+            "aiko",
+            "aiko morland",
+            "depend",
+            "morland",
+            "orders-postgre",
+            "owned",
+            "report-builder"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "shipping-planner",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "shipping-planner",
+              "own_by",
+              "aiko morland"
+            ]
+          ],
+          "traverse": [
+            "aiko",
+            "aiko morland",
+            "depend",
+            "morland",
+            "orders-postgre",
+            "owned",
+            "report-builder"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-007",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "events-kafka"
+            ],
+            [
+              "pricing-engine",
+              "own_by",
+              "platform team"
+            ]
+          ],
+          "traverse": [
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-008",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": false,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "image-resizer"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "payments team"
+            ]
+          ],
+          "traverse": [
+            "image-resizer",
+            "payments team",
+            "queue-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "image-resizer"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "payments team"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "image-resizer",
+            "payments team",
+            "queue-redis"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "image-resizer"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "image-resizer",
+            "queue-redis",
+            "payments team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "image-resizer"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "image-resizer",
+            "queue-redis",
+            "payments team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-009",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "image-resizer"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "aiko morland"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "aiko morland",
+            "image-resizer",
+            "queue-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "aiko morland"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "aiko",
+            "aiko morland",
+            "depend",
+            "image-resizer",
+            "morland",
+            "owned",
+            "queue-redis"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "aiko morland"
+            ]
+          ],
+          "traverse": [
+            "aiko",
+            "aiko morland",
+            "depend",
+            "morland",
+            "owned",
+            "queue-redis",
+            "image-resizer"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "aiko morland"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "aiko",
+            "aiko morland",
+            "depend",
+            "morland",
+            "owned",
+            "queue-redis",
+            "image-resizer"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-010",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "export-scheduler",
+              "own_by",
+              "platform team"
+            ],
+            [
+              "export-scheduler",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "export-scheduler",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "export-scheduler",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "export-scheduler",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "platform team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-011",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": false,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "checkout-api",
+              "own_by",
+              "payments team"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "profile-api"
+            ]
+          ],
+          "traverse": [
+            "orders-postgre",
+            "payments team",
+            "profile-api"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "profile-api"
+            ],
+            [
+              "checkout-api",
+              "own_by",
+              "payments team"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "orders-postgre",
+            "payments team",
+            "profile-api"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "profile-api"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "orders-postgre",
+            "profile-api",
+            "payments team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "profile-api"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "orders-postgre",
+            "profile-api",
+            "payments team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-012",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": false,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "session-redis"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "notification-service"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "tomas okafor"
+            ]
+          ],
+          "traverse": [
+            "notification-service",
+            "session-redis",
+            "tomas okafor"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "tomas okafor"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "session-redis"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "notification-service"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "notification-service",
+            "okafor",
+            "owned",
+            "session-redis",
+            "toma",
+            "tomas okafor"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "session-redis"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "tomas okafor"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "okafor",
+            "owned",
+            "session-redis",
+            "toma",
+            "tomas okafor",
+            "notification-service"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "session-redis"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "tomas okafor"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "okafor",
+            "owned",
+            "session-redis",
+            "toma",
+            "tomas okafor",
+            "notification-service"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-013",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "session-redis"
+            ],
+            [
+              "checkout-api",
+              "own_by",
+              "growth team"
+            ]
+          ],
+          "traverse": [
+            "growth team",
+            "session-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "session-redis",
+            "growth team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "session-redis",
+            "growth team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "session-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "session-redis",
+            "growth team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-014",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "profile-api"
+            ],
+            [
+              "notification-service",
+              "own_by",
+              "growth team"
+            ],
+            [
+              "notification-service",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "growth team",
+            "profile-api"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "profile-api"
+            ],
+            [
+              "notification-service",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "depend",
+            "growth team",
+            "profile-api"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "profile-api"
+            ],
+            [
+              "notification-service",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "depend",
+            "profile-api",
+            "growth team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "profile-api"
+            ],
+            [
+              "notification-service",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "depend",
+            "profile-api",
+            "growth team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-015",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": false,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "cart-service",
+              "own_by",
+              "tomas okafor"
+            ],
+            [
+              "cart-service",
+              "depend_on",
+              "audit-postgre"
+            ],
+            [
+              "cart-service",
+              "depend_on",
+              "fraud-scorer"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "fraud-scorer",
+            "tomas okafor"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "cart-service",
+              "own_by",
+              "tomas okafor"
+            ],
+            [
+              "cart-service",
+              "depend_on",
+              "audit-postgre"
+            ],
+            [
+              "cart-service",
+              "depend_on",
+              "fraud-scorer"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "depend",
+            "fraud-scorer",
+            "okafor",
+            "owned",
+            "toma",
+            "tomas okafor"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "cart-service",
+              "own_by",
+              "tomas okafor"
+            ],
+            [
+              "cart-service",
+              "depend_on",
+              "audit-postgre"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "depend",
+            "okafor",
+            "owned",
+            "toma",
+            "tomas okafor",
+            "fraud-scorer"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "cart-service",
+              "depend_on",
+              "audit-postgre"
+            ],
+            [
+              "cart-service",
+              "own_by",
+              "tomas okafor"
+            ]
+          ],
+          "traverse": [
+            "audit-postgre",
+            "depend",
+            "okafor",
+            "owned",
+            "toma",
+            "tomas okafor",
+            "fraud-scorer"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-016",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "auth-gateway",
+              "own_by",
+              "risk team"
+            ],
+            [
+              "auth-gateway",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "risk team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "auth-gateway",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "depend",
+            "risk team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "auth-gateway",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "depend",
+            "risk team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "auth-gateway",
+              "depend_on",
+              "catalog-db"
+            ]
+          ],
+          "traverse": [
+            "catalog-db",
+            "depend",
+            "risk team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-017",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "profile-api",
+              "depend_on",
+              "shipping-planner"
+            ],
+            [
+              "profile-api",
+              "own_by",
+              "data infra team"
+            ],
+            [
+              "profile-api",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "data infra team",
+            "events-kafka",
+            "shipping-planner"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "profile-api",
+              "depend_on",
+              "shipping-planner"
+            ],
+            [
+              "profile-api",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "shipping-planner",
+            "data infra team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "profile-api",
+              "depend_on",
+              "events-kafka"
+            ],
+            [
+              "profile-api",
+              "depend_on",
+              "shipping-planner"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "shipping-planner",
+            "data infra team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "profile-api",
+              "depend_on",
+              "shipping-planner"
+            ],
+            [
+              "profile-api",
+              "depend_on",
+              "events-kafka"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "events-kafka",
+            "shipping-planner",
+            "data infra team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-018",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "fraud-scorer"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "devi ranganathan",
+            "fraud-scorer",
+            "ledger-db"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "ledger-db",
+            "owned",
+            "ranganathan",
+            "fraud-scorer"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "ledger-db",
+            "owned",
+            "ranganathan",
+            "fraud-scorer"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "inventory-api",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "ledger-db",
+            "owned",
+            "ranganathan",
+            "fraud-scorer"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-019",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "pricing-engine",
+              "own_by",
+              "storefront team"
+            ]
+          ],
+          "traverse": [
+            "ledger-db",
+            "storefront team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "ledger-db",
+            "storefront team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "ledger-db",
+            "storefront team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "ledger-db",
+            "storefront team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-020",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "pricing-engine",
+              "own_by",
+              "platform team"
+            ],
+            [
+              "pricing-engine",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "pricing-engine",
+              "depend_on",
+              "billing-worker"
+            ]
+          ],
+          "traverse": [
+            "billing-worker",
+            "platform team",
+            "queue-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "pricing-engine",
+              "depend_on",
+              "billing-worker"
+            ]
+          ],
+          "traverse": [
+            "billing-worker",
+            "depend",
+            "platform team",
+            "queue-redis"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "pricing-engine",
+              "depend_on",
+              "billing-worker"
+            ]
+          ],
+          "traverse": [
+            "billing-worker",
+            "depend",
+            "queue-redis",
+            "platform team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "pricing-engine",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "pricing-engine",
+              "depend_on",
+              "billing-worker"
+            ]
+          ],
+          "traverse": [
+            "billing-worker",
+            "depend",
+            "queue-redis",
+            "platform team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-021",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "search-indexer",
+              "depend_on",
+              "fraud-scorer"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "search-indexer",
+              "own_by",
+              "ines carvalho"
+            ]
+          ],
+          "traverse": [
+            "fraud-scorer",
+            "ines carvalho",
+            "ledger-db"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "search-indexer",
+              "own_by",
+              "ines carvalho"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "carvalho",
+            "depend",
+            "fraud-scorer",
+            "ine",
+            "ines carvalho",
+            "ledger-db",
+            "owned"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "search-indexer",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "search-indexer",
+              "own_by",
+              "ines carvalho"
+            ]
+          ],
+          "traverse": [
+            "carvalho",
+            "depend",
+            "ine",
+            "ines carvalho",
+            "ledger-db",
+            "owned",
+            "fraud-scorer"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "search-indexer",
+              "own_by",
+              "ines carvalho"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "carvalho",
+            "depend",
+            "ine",
+            "ines carvalho",
+            "ledger-db",
+            "owned",
+            "fraud-scorer"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-022",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "invoice-renderer",
+              "own_by",
+              "payments team"
+            ],
+            [
+              "invoice-renderer",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "ledger-db",
+            "payments team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "invoice-renderer",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "ledger-db",
+            "payments team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "invoice-renderer",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "ledger-db",
+            "payments team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "invoice-renderer",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "ledger-db",
+            "payments team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-023",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "inventory-api"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "ledger-db"
+            ],
+            [
+              "report-builder",
+              "own_by",
+              "platform team"
+            ]
+          ],
+          "traverse": [
+            "inventory-api",
+            "ledger-db",
+            "platform team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "inventory-api"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "inventory-api",
+            "ledger-db",
+            "platform team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "inventory-api"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "inventory-api",
+            "ledger-db",
+            "platform team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "inventory-api"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "ledger-db"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "inventory-api",
+            "ledger-db",
+            "platform team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-024",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "search-indexer",
+              "depend_on",
+              "fraud-scorer"
+            ],
+            [
+              "search-indexer",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "fraud-scorer",
+            "jonas petrov",
+            "queue-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "search-indexer",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "fraud-scorer",
+            "jona",
+            "jonas petrov",
+            "owned",
+            "petrov",
+            "queue-redis"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "search-indexer",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "jona",
+            "jonas petrov",
+            "owned",
+            "petrov",
+            "queue-redis",
+            "fraud-scorer"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "search-indexer",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "search-indexer",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "jona",
+            "jonas petrov",
+            "owned",
+            "petrov",
+            "queue-redis",
+            "fraud-scorer"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-025",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": false,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "checkout-api",
+              "own_by",
+              "payments team"
+            ],
+            [
+              "checkout-api",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "payments team",
+            "queue-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "checkout-api",
+              "own_by",
+              "payments team"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "payments team",
+            "queue-redis"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "queue-redis",
+            "payments team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "checkout-api",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "queue-redis",
+            "payments team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-026",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "report-builder",
+              "own_by",
+              "growth team"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "metrics-clickhouse"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "rate-limiter"
+            ]
+          ],
+          "traverse": [
+            "growth team",
+            "metrics-clickhouse",
+            "rate-limiter"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "rate-limiter"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "growth team",
+            "metrics-clickhouse",
+            "rate-limiter"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "rate-limiter"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "metrics-clickhouse",
+            "rate-limiter",
+            "growth team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "rate-limiter"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "metrics-clickhouse",
+            "rate-limiter",
+            "growth team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-027",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "shipping-planner",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "shipping-planner",
+              "depend_on",
+              "cart-service"
+            ],
+            [
+              "shipping-planner",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "cart-service",
+            "jonas petrov",
+            "queue-redis"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "shipping-planner",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "shipping-planner",
+              "own_by",
+              "jonas petrov"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "jona",
+            "jonas petrov",
+            "owned",
+            "petrov",
+            "queue-redis",
+            "cart-service"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "shipping-planner",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "shipping-planner",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "jona",
+            "jonas petrov",
+            "owned",
+            "petrov",
+            "queue-redis",
+            "cart-service"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "shipping-planner",
+              "own_by",
+              "jonas petrov"
+            ],
+            [
+              "shipping-planner",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "jona",
+            "jonas petrov",
+            "owned",
+            "petrov",
+            "queue-redis",
+            "cart-service"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-028",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "notification-service",
+              "own_by",
+              "risk team"
+            ],
+            [
+              "notification-service",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "metrics-clickhouse",
+            "risk team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "metrics-clickhouse",
+            "risk team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "metrics-clickhouse",
+            "risk team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "notification-service",
+              "depend_on",
+              "metrics-clickhouse"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "metrics-clickhouse",
+            "risk team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-029",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": true,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "shipping-planner"
+            ],
+            [
+              "report-builder",
+              "own_by",
+              "storefront team"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "queue-redis"
+            ]
+          ],
+          "traverse": [
+            "queue-redis",
+            "shipping-planner",
+            "storefront team"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "shipping-planner"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "queue-redis",
+            "shipping-planner",
+            "storefront team"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "shipping-planner"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "queue-redis",
+            "shipping-planner",
+            "storefront team"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "report-builder",
+              "depend_on",
+              "queue-redis"
+            ],
+            [
+              "report-builder",
+              "depend_on",
+              "shipping-planner"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "queue-redis",
+            "shipping-planner",
+            "storefront team"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    },
+    {
+      "note": "multi-030",
+      "erasure": "completed",
+      "set": true,
+      "revise_at_once": false,
+      "revise": true,
+      "delete": false,
+      "erase": true,
+      "reads": {
+        "set": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "notification-service"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "orders-postgre"
+            ]
+          ],
+          "traverse": [
+            "devi ranganathan",
+            "notification-service",
+            "orders-postgre"
+          ]
+        },
+        "revise_at_once": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "orders-postgre"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "notification-service"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "notification-service",
+            "orders-postgre",
+            "owned",
+            "ranganathan"
+          ]
+        },
+        "revise": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "orders-postgre"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "orders-postgre",
+            "owned",
+            "ranganathan",
+            "notification-service"
+          ]
+        },
+        "delete": {
+          "triples": [
+            [
+              "inventory-api",
+              "own_by",
+              "devi ranganathan"
+            ],
+            [
+              "inventory-api",
+              "depend_on",
+              "orders-postgre"
+            ]
+          ],
+          "traverse": [
+            "depend",
+            "devi",
+            "devi ranganathan",
+            "orders-postgre",
+            "owned",
+            "ranganathan",
+            "notification-service"
+          ]
+        },
+        "erase": {
+          "triples": [],
+          "traverse": []
+        }
+      }
+    }
+  ]
+}

@@ -2,9 +2,9 @@
 
 Compares extractors on one labeled corpus of synthetic service ownership and
 dependency notes, with a fixed set of entity types (service, datastore, team,
-person) and relation types (owned_by, depends_on). Offline: no Loom server and
-no hosted provider. Each arm runs in its own process, so its peak memory and
-cold start are its own.
+person) and relation types (owned_by, depends_on). No hosted provider; only
+the Loom arms need a Loom server. Each arm runs in its own process, so its peak
+memory and cold start are its own.
 
 Arms (`--arms`, comma-separated):
 

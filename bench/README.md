@@ -157,7 +157,9 @@ built from it is right.
 - **`local_relation_extraction.py`** — entity and relation extraction on a
   labeled corpus of service ownership and dependency notes, per extractor:
   precision, recall, span accuracy, wrong-direction relations, coverage,
-  throughput, cold start and peak memory. Offline; each arm in its own process.
+  throughput, cold start and peak memory; each arm in its own process. The
+  Loom arms write through a running server and `--check-retire` checks that
+  revising, deleting and erasing a note retires its relations.
 - **`retention_curve.py`** / **`entity_drift.py`** — do seeded facts survive N
   periods of unrelated writes; how far an entity's summary moves between
   versions.

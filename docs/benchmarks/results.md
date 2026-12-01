@@ -57,6 +57,7 @@ reproduction command.
 | [`code.ask` cache threshold](#codeask-answer-cache-threshold)                         | Determine whether paraphrased questions can share an answer without sharing across materially different questions.                                                                                                         | 42 paraphrase pairs, 43 different-question pairs, 22 one-identifier near-misses and 2 unlabelled pairs.                                                                                                                                                            | About 130 embedding calls for each tested embedding model; cosine sweep with and without the identifier guard.                                                                                                                                                                                                 | Paraphrase hits versus false hits at each threshold; the shipped threshold requires zero false hits on the 65 labelled different pairs.                                                                                                                                                                                                                   |
 | [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm. | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                           | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                 | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                        |
 | [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                 | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits. | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run. | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files. |
+| [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations.                                | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check.                                                                                     | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`.          | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm. No held-out split.                                                                                                                              |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                         | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                             | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; fake 3072-dimension embedder.                               | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                          |
 
 These protocols cover the public measurements, not every runnable harness. The
@@ -1277,6 +1278,174 @@ arm, restores the org triggers within its cleanup bound and emits a final verdic
 after cleanup and artifact sync. It records the ownership-receipt digest supplied by
 the fixture owner.
 Source tests and the diagnostic figures above are not evidence that this workload passes.
+
+### Local entity and relation extraction
+
+`bench/local_relation_extraction.py` scores extractors that read a short service note and
+return what a writer passes to `memory.set` as `entities` and `relations`: four entity
+types (service, datastore, team, person) and two relation types (`owned_by`,
+`depends_on`). The corpus, `bench/fixtures/service_notes.jsonl`, holds 240 synthetic
+notes with fictional names, generated from the harness's templates: 80 plain statements,
+40 in inverted word order, 30 with several relations, 40 that deny a relation, 25 with
+ambiguous names and 25 that state only relations outside the declared set; 533 labeled
+entities and 233 labeled relations. Each note that denies a relation labels it under
+`denied`, with its wording under `negation`.
+
+Arms, each in its own process:
+
+- **Writer:** the labels, as a writer that already knows them passes them: the
+  reference, at no compute.
+- **Rules:** regular expressions written with the corpus templates. They check the
+  pipeline end to end; their scores say nothing about notes the templates did not make.
+- **GLiNER2 base and large:** `fastino/gliner2-base-v1` and `fastino/gliner2-large-v1`
+  (gliner2 2.2.0), one span model for entities and relations, zero-shot on the declared
+  types, at thresholds 0.8 and 0.6.
+- **Chat:** `qwen2.5:3b` in Ollama, at temperature 0, asked for the declared types as
+  JSON.
+- **Loom stated:** GLiNER2 large's candidates written through `memory.set` and read back
+  with `facts.list`, one namespace per note.
+- **Loom extract:** each note through `memory.set_from_messages`, so the server's own
+  extractor writes the triples (`LOOM_LLM_PROVIDER=local`, `LOOM_LLM_MODEL=qwen2.5:3b`,
+  fake embedder), read back with `facts.list`, one namespace per note.
+
+The graph keeps no entity types and stores names normalised, so a Loom arm reads each
+endpoint as the stated entity it names: GLiNER2's for Loom stated, the labels for Loom
+extract, whose entity scores are therefore an upper bound. Every written relation of Loom
+stated came back (`round_trip_lost` is empty).
+
+Each model arm ran on one x86_64 machine without a GPU, capped at 8 CPUs: the span
+models in a 7 GB container, the chat model's server in a 5 GB one, restarted before each
+run so its cold start includes loading the model. Each of the three model arms ran three
+times; quality was identical in every run, as the models are deterministic on CPU, so
+only the timings vary. The chat arm ran a fourth time after a fix to its reply parser;
+its row is that run, and its relation scores match the first three.
+
+| Measure (240 notes)       | Writer | Rules | GLiNER2 base | GLiNER2 large |  Chat | Loom stated |
+| ------------------------- | -----: | ----: | -----------: | ------------: | ----: | ----------: |
+| Coverage                  |  1.000 | 1.000 |        1.000 |         1.000 | 1.000 |       1.000 |
+| Entity precision          |  1.000 | 0.994 |        0.769 |         0.898 | 0.885 |       0.955 |
+| Entity recall             |  1.000 | 0.940 |        0.736 |         0.927 | 0.809 |       0.713 |
+| Span accuracy             |  1.000 | 1.000 |        0.945 |         0.996 | 1.000 |       0.997 |
+| Relation precision        |  1.000 | 0.941 |        0.636 |         0.733 | 0.815 |       0.767 |
+| Relation recall           |  1.000 | 0.687 |        0.292 |         0.661 | 0.511 |       0.691 |
+| Wrong-direction relations |      0 |     0 |            0 |            12 |     6 |          12 |
+| Corrections per note      |  0.000 | 0.492 |        1.833 |         0.900 | 1.221 |       1.163 |
+
+Loom stated reads back a relation between two names; a name GLiNER2 typed twice takes the
+type that fits the relation, which is why its relation scores are above GLiNER2 large's.
+Its entities are the endpoints of the relations read back, so its entity recall is lower.
+Corrections per note count the edits that turn the candidates into the labels.
+
+**Denied relations.** A relation a note denies, once extracted, is a wrong edge in the
+graph. Counted apart from the other false relations, by the wording of the denial (47
+denied relations, in the 40 negated notes and 7 ambiguous ones):
+
+| Wording                              | Rules | GLiNER2 base | GLiNER2 large | Chat | Loom stated |
+| ------------------------------------ | ----: | -----------: | ------------: | ---: | ----------: |
+| "no longer depends on"               |     0 |            2 |             2 |    0 |           2 |
+| "does not depend on"                 |     0 |            0 |             0 |    0 |           0 |
+| "is not the owner of"                |     0 |            0 |             3 |    0 |           3 |
+| "stopped reading from"               |     0 |            2 |             8 |    0 |           8 |
+| "moved away from"                    |     0 |            1 |             0 |    0 |           0 |
+| "owned by X, not Y"                  |     0 |            0 |             0 |    0 |           0 |
+| All false relations on negated notes |     0 |            6 |            13 |    1 |          13 |
+
+GLiNER2 large extracts every "stopped reading from" denial at every threshold from 0.3 to
+0.8, so a threshold does not remove them; base drops most of its denied edges at 0.8, at
+the cost of relation recall (0.395 at 0.5, 0.292 at 0.8). The chat model states none.
+
+**Compute.** Mean over three runs, the range in brackets:
+
+| Measure (8 CPUs)   | GLiNER2 base   | GLiNER2 large    | Chat                     |
+| ------------------ | -------------- | ---------------- | ------------------------ |
+| Notes a second     | 2.53 (2.3–3.0) | 0.77 (0.7–0.9)   | 0.121 (one run)          |
+| CPU seconds a note | 3.2 (2.7–3.5)  | 10.7 (9.4–11.4)  | not measured             |
+| Cold start, s      | 7.5 (7.1–8.1)  | 16.2 (13.5–20.0) | 29.6 (27.2–31.7, 4 runs) |
+| Peak memory, MB    | 2,079          | 4,200            | not measured             |
+
+On the same CPUs GLiNER2 large reads 6.4 times as many notes a second as the chat model,
+and base 21 times. The chat arm's CPU and memory are the model server's, which the harness
+does not measure; the first three chat runs recorded throughput rounded to 0.1. Loom
+stated ran at 0.29 notes a second with a 71 s cold start, on a machine shared with the
+ClickHouse and server containers; its time is GLiNER2 large's plus a `memory.set` and a
+`facts.list` a note.
+
+**Loom extract** ran on the first 10 notes of each category (60 notes; the 240 take
+about 5 hours on this hardware): relation precision 1.000, recall 0.121, no denied
+relation, 0.018 notes a second and a 188 s cold start. 46 of the 60 notes gave no triple
+at all (their memories were written, with the right entities), and 7 of the 8 `own_by`
+triples it wrote name the team as the subject; the harness drops those as they fit no
+declared signature. The server keeps the direction a writer passes on `memory.set`, so
+the reversal is the model's. Loom's extraction prompt is about 2,500 tokens against the
+chat arm's 150: a note takes 13–15 s when the model server reuses the cached prompt and
+100–136 s when the relation backfill call has evicted it.
+
+**Retiring edges.** `--check-retire` writes each of the 30 notes with several relations
+through `memory.set` (labels as `relations`), revises it with `memory.update_by_id` to a
+value that states all but one relation, deletes it with `memory.delete` and erases its
+namespace with `erasure.request`, reading `facts.list` and `facts.traverse` after each
+step (fake LLM provider, no extraction):
+
+| Step                                                     | Notes passing |
+| -------------------------------------------------------- | ------------: |
+| Set: every written relation in the graph                 |         30/30 |
+| Revise, read at once: dropped relation closed, rest open |         24/30 |
+| Revise, read after 5 s                                   |         30/30 |
+| Delete: no relation from the note, traversal empty       |      **0/30** |
+| Erase: nothing left in the graph tables                  |         30/30 |
+
+A revision closes the relations it drops through a ClickHouse mutation, so a read right
+after it can still return them; every one was closed 2 s later. A delete closes none:
+after `memory.delete` the 50 relations of the 30 notes stay open, `facts.list` and
+`facts.traverse` return them, and `include_source_status` reports their deleted source as
+`active`. An erasure removes them.
+
+**Limits.**
+
+- The corpus is synthetic and templated, and the thresholds were chosen on it: there is
+  no held-out split, so the scores rank the arms on these notes and do not predict
+  real-world recall.
+- One chat model, 3 billion parameters; a larger model may change the chat and Loom
+  extract rows.
+- A triple carries the server's `llm_model` as its `adapter_name` whichever extractor
+  stated it, so triples a client-side extractor passed on `memory.set` cannot be expired
+  on their own with `facts.expire_by_adapter`.
+
+Artifacts: `bench/results/local_relation_extraction_offline.json` (writer, rules),
+`..._gliner2_base_run{1,2,3}.json`, `..._gliner2_large_run{1,2,3}.json`,
+`..._chat.json` and `..._chat_run{1,2,3}.json`, `..._loom_stated.json`,
+`..._loom_extract.json`, `..._retire.json`. Each model arm's file names its model and
+version under `version`, the machine under `hardware`.
+
+```bash
+# offline arms
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms writer,rules
+# span arms (pip install "gliner2[local]==2.2.0")
+PYTHONPATH=$PWD python bench/local_relation_extraction.py --arms spans \
+    --span-model fastino/gliner2-large-v1 --threshold 0.6
+PYTHONPATH=$PWD python bench/local_relation_extraction.py --arms spans \
+    --span-model fastino/gliner2-base-v1 --threshold 0.8
+# chat arm (ollama pull qwen2.5:3b)
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms chat \
+    --chat-base-url http://localhost:11434/v1 --chat-model qwen2.5:3b
+# Loom arms, against a server started with LOOM_LLM_PROVIDER=local and LOOM_LLM_MODEL=qwen2.5:3b;
+# erase the namespaces under --loom-run afterwards
+PYTHONPATH=$PWD python bench/local_relation_extraction.py --arms loom-stated \
+    --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
+python3 - > sample60.jsonl <<'SAMPLE'
+import collections, json
+seen = collections.Counter()
+for line in open("bench/fixtures/service_notes.jsonl"):
+    category = json.loads(line)["id"].rsplit("-", 1)[0]
+    seen[category] += 1
+    if seen[category] <= 10:
+        print(line, end="")
+SAMPLE
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
+    --dataset sample60.jsonl --loom-url http://localhost:7777
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
+    --loom-url http://localhost:7777
+```
 
 ## Reference computations
 
