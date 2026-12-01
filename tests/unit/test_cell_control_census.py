@@ -730,10 +730,17 @@ async def unclassified(conn):
 
 
 def test_restore_page_reuses_bounded_directory_owner_without_global_lock():
-    assert (
-        "_control_transaction(lambda conn: _restore_page(conn, cell_name, deployment_id, after, expected_sha256), seconds=RESTORE_READ_MAX_S)"
-        in calls(function("server/router/directory.py", "restore_read"))
-    )
+    (owner,) = [
+        node
+        for node in ast.walk(function("server/router/directory.py", "restore_read"))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "_control_transaction"
+    ]
+    (work,) = owner.args
+    assert isinstance(work, ast.Lambda) and isinstance(work.body, ast.Call)
+    assert ast.unparse(work.body.func) == "_restore_page"
+    assert [(kw.arg, ast.unparse(kw.value)) for kw in owner.keywords] == [
+        ("seconds", "RESTORE_READ_MAX_S")
+    ]
     page = calls(function("server/router/directory.py", "_restore_page"))
     assert not any(
         "advisory" in call or "transaction(" in call or "__aenter__" in call for call in page
