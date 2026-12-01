@@ -15,6 +15,8 @@ import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../
 
 /** One document source as knowledge.source.inspect answers it: its settings, its last
  *  sync and the documents it wrote. */
+const UNAVAILABLE = "Not available to you";
+
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -37,6 +39,8 @@ export function SourceDetailsDialog({
     [org, namespace, name],
   );
   const okTurn = detail?.sync.status === "ok";
+  // The server shows a connected source's details only to its verified owner.
+  const hidden = detail?.credential_mode === "connected" && detail.owned_by_caller !== true;
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -68,15 +72,16 @@ export function SourceDetailsDialog({
               ))
             )}
             {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
-            <MetaRow label="Added by">{detail.created_by || "—"}</MetaRow>
+            <MetaRow label="Added by">{hidden ? UNAVAILABLE : detail.created_by || "—"}</MetaRow>
             <MetaRow label="Last sync">
-              {detail.sync.last_synced_at && (
+              {hidden && UNAVAILABLE}
+              {!hidden && detail.sync.last_synced_at && (
                 <>
                   <ListTime time={detail.sync.last_synced_at} />
                   {" · "}
                 </>
               )}
-              {syncBadge(detail.sync, detail.credential_mode).text}
+              {!hidden && syncBadge(detail.sync, detail.credential_mode).text}
             </MetaRow>
             {/* A failed turn's error, or why an ok turn stopped early. */}
             {detail.sync.error && (
@@ -87,7 +92,9 @@ export function SourceDetailsDialog({
           </MetaList>
           <section>
             <SectionHeading label="Documents" level={3} count={detail.documents.length} />
-            {detail.documents.length === 0 ? (
+            {hidden ? (
+              <p className="text-sm text-text-muted">The documents are not available to you.</p>
+            ) : detail.documents.length === 0 ? (
               <p className="text-sm text-text-muted">No document yet.</p>
             ) : (
               <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">

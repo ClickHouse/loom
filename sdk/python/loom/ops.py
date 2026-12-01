@@ -12045,6 +12045,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]

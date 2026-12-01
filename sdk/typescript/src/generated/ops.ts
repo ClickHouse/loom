@@ -4559,6 +4559,7 @@ export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
   credential_mode?: string;
+  owned_by_caller?: boolean;
   access?: string;
   owner_subject?: string;
   items?: Array<Record<string, unknown>>;

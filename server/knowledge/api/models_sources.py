@@ -383,6 +383,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
+    # Whether the caller may read this connected source's details; false when ownership
+    # or access cannot be verified.
+    owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
     # Canonical connected owner, only in the owner's permitted detail projection.

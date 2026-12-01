@@ -124,9 +124,9 @@ Markdown built from its text, and the `X-Loom-Download-Source` header says `blob
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents
-from. A source lives on the namespace its documents live in, so whoever reads the
-namespace sees where its documents come from, and only the namespace's admins change
-that. Any shared namespace can hold sources: a team's, a shared collection, or a
+from, and its writers register sources from their own connected accounts. A source lives
+on the namespace its documents live in, so whoever reads the namespace sees where its
+documents come from; only its admins and each connected source's owner change that. Any shared namespace can hold sources: a team's, a shared collection, or a
 repository's trunk code namespace, whose sources' documents also carry the repository's
 `repo:<id>` tag so the repository's documentation legs read them. Four kinds are served:
 `gdrive`, a shared folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents,
@@ -180,13 +180,15 @@ repository). The Library's button shows once the list answers; on a place that t
 new source (a person's own, or an inactive one) its list offers no Add, and it shows
 only while the place still holds a source; a reader who cannot add one sees no button on
 a place that holds none, nor when the list cannot be read, where an admin sees the
-error. A caller with the role the table below names gets the verbs: Add a source, Edit
+error. The table's role is the one each op needs: a shared-credential source also needs
+the namespace's admin, and a connected one its owner or that admin. A caller with it gets
+the verbs: Add a source, Edit
 items, Check, Sync now, Rotate credential and Retire. A writer gets them for the sources
 they added from their own connected account, without Rotate credential; a namespace
 admin can also check, sync and retire those. Add a source first chooses the account:
 your connected account, where you can use one, or a shared credential for an admin. With
-your account, paste content links: the form shows what each one resolves to before
-Check. With a shared credential it takes a kind, then that kind's `config` fields as
+your account, paste content links: Check first shows what each one resolves to, then
+checks access. With a shared credential it takes a kind, then that kind's `config` fields as
 listed below (a `gdrive` folder or a `notion` page or database may also be given as a
 pasted link, a `zoom` meeting id with the spaces it is shown with) and its credential.
 Edit items adds pasted links to a source or removes its items. The form checks the
@@ -202,12 +204,12 @@ changing the provider also clears the ids typed for the other one.
 | [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                               |
 | [`knowledge.source.parse_links`](../reference/operations/knowledge.md#knowledgesourceparse_links) | viewer | Read pasted links as items, each with the kind that reads it or why it is unreadable; no store request, nothing written.          |
 | [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it.                               |
-| [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | admin  | Probe the credential, then store the source; `dry_run` only probes.                                                               |
-| [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | admin  | Probe the items it adds with the stored credential, then store the source with its items added and removed and its new `include`. |
-| [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | admin  | Probe a stored source with its own credential now; nothing is written.                                                            |
+| [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | writer | Probe the credential, then store the source; `dry_run` only probes.                                                               |
+| [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | writer | Probe the items it adds with the stored credential, then store the source with its items added and removed and its new `include`. |
+| [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential now; nothing is written.                                                            |
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                              |
-| [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | admin  | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                        |
-| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | admin  | Record a request for a sync pass over this source (`full`: list every document).                                                  |
+| [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                        |
+| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync pass over this source (`full`: list every document).                                                  |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every

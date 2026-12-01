@@ -42,6 +42,24 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("Sync failed")).toBeInTheDocument();
   });
 
+  it("shows another person's connected source's hidden details as not available", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      credential_mode: "connected",
+      owned_by_caller: false,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
+    expect(screen.getAllByText("Not available to you")).toHaveLength(2);
+    expect(screen.queryByText("Never synced")).toBeNull();
+    expect(screen.queryByText("No document yet.")).toBeNull();
+  });
+
   it("words the last turn as the source row does, and shows an ok turn's note as a note", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

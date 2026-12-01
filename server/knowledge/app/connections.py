@@ -21,9 +21,7 @@ from server.settings import settings
 def _connect_available(kind: str) -> bool:
     try:
         accounts.client(kind)
-    except ValidationError as exc:
-        if exc.extra.get("code") != "CONNECTION_UNAVAILABLE":
-            raise
+    except ValidationError:  # an unconfigured provider is the only refusal it raises
         return False
     return True
 

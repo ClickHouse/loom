@@ -481,6 +481,7 @@ async def handle_knowledge_source_inspect(
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=src.owner_subject if details else "",
+            owned_by_caller=src.credential_mode == "connected" and details,
             items=src.items if details else [],
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},

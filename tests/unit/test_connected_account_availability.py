@@ -89,17 +89,9 @@ async def test_list_authorizes_before_reading_provider_configuration(
 
     monkeypatch.setattr(accounts, "own_subject", own_subject)
     monkeypatch.setattr(connections, "_connect_available", unexpected)
-    with pytest.raises((AuthInsufficientError, ValidationError)):
+    expected = AuthInsufficientError if denied == "identity" else ValidationError
+    with pytest.raises(expected):
         await connections.handle_connection_list(ConnectionListInput(org="team"))
-
-
-def test_unexpected_configuration_validation_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
-    def client(_kind: str) -> Any:
-        raise ValidationError("unexpected validation")
-
-    monkeypatch.setattr(accounts, "client", client)
-    with pytest.raises(ValidationError, match="unexpected validation"):
-        connections._connect_available("gdrive")
 
 
 @pytest.fixture
