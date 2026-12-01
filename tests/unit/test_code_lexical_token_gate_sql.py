@@ -54,6 +54,20 @@ async def test_gate_subtokens_without_an_exact_lexeme_do_not_become_hits(
 
 
 @pytest.mark.asyncio
+async def test_score_is_the_sum_of_the_idfs_of_the_tokens_a_chunk_holds() -> None:
+    """One pass finds every token: each one a chunk holds adds its idf once, in
+    whatever order the chunk stores them, and a token that is only part of a
+    stored lexeme adds nothing."""
+    repo = _repo(
+        _row("src/both.py", "tree_parts merge tree"),
+        _row("src/one.py", "merge_tree tree"),
+        _row("src/none.py", "merger trees"),
+    )
+    rows = await repo.lexical_search_chunks("o", "n", "m", ["merge", "tree", "parts"], [2.5, 0.75, 4.0])
+    assert [(r["path"], r["lex_score"]) for r in rows] == [("src/both.py", 3.25), ("src/one.py", 0.75)]
+
+
+@pytest.mark.asyncio
 async def test_identifier_gate_keeps_identity_model_prefix_and_pool() -> None:
     repo = _repo(
         _row("src/one.py", "__init__"),

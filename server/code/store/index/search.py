@@ -44,12 +44,17 @@ class SearchMixin(CodeRepoBase):
         pool: int = 200,
         scope: SearchScope | None = None,
     ) -> list[dict[str, Any]]:
-        """Lexical leg over app-tokenized lexemes: the idf-weighted sum of
-        `countSubstrings` over the deduplicated lexemes. tf counts space-bounded
-        token occurrences (0 or 1: the writer stores each token once), so a long
-        chunk wins by covering more query subtokens and pays nothing for its
-        length. idfs are app-computed from the corpus-stat MVs and bound
-        positionally (memory-plane convention).
+        """Lexical leg over app-tokenized lexemes: the sum of the idfs of the
+        query tokens a chunk's deduplicated lexemes hold. tf is 0 or 1 (the
+        writer stores each token once), so a long chunk wins by covering more
+        query subtokens and pays nothing for its length. idfs are app-computed
+        from the corpus-stat MVs and bound positionally (memory-plane
+        convention).
+
+        One `multiSearchAllPositions` finds every space-bounded token in one
+        pass over a row's lexemes: a search per token read the row once for
+        each, and that was most of the leg's time. The function takes at most
+        255 needles; the leg sends `LEXICAL_TOKEN_CAP`.
 
         Rows with one score come in file order, the earlier lines first
         (`path, start_line, chunk_id`). A short query's rows tie by the
@@ -78,10 +83,12 @@ class SearchMixin(CodeRepoBase):
             if all(tok.strip("_") for tok in tokens)
             else ""
         )
+        # UInt64, as a count is: the product and the sum stay Float64
         score = (
-            "arraySum(arrayMap((tok, idf) -> idf * countSubstrings("
-            "concat(' ', lexemes, ' '), concat(' ', tok, ' ')), "
-            "{tokens:Array(String)}, {idfs:Array(Float32)}))"
+            "arraySum(arrayMap((pos, idf) -> idf * toUInt64(pos > 0), "
+            "multiSearchAllPositions(concat(' ', lexemes, ' '), "
+            "arrayMap(tok -> concat(' ', tok, ' '), {tokens:Array(String)})), "
+            "{idfs:Array(Float32)}))"
         )
         scope_sql, scope_params = _scope_sql(scope)
         return await self._ch.query_all(

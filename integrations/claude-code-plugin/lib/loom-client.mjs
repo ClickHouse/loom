@@ -8,6 +8,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import {
   chmodSync,
   lstatSync,
@@ -1180,6 +1181,9 @@ export function diffHeaders(diff, max) {
 // process ends when every main has returned, not when the first one is done.
 let shared = null;
 
+// Node's fetch publishes here when a request's body has been written to its socket.
+const REQUEST_SENT = channel("undici:request:bodySent");
+
 /**
  * Import the hook scripts at `urls` and run their mains in this process, in
  * that order, each on the payload text `raw` as if the host had started it.
@@ -1196,8 +1200,15 @@ let shared = null;
  * called with a signal that is aborted then: a main that records what its
  * answer showed reads it, since it runs on while another holds the process.
  * Without `waits` every main runs to its end, or to the exit.
+ *
+ * `aside` is work of the caller's that no script waits for and that holds
+ * the process while it runs (a git lookup, a spawn). It is called once,
+ * while the scripts still share their lookups: when the first request a
+ * script sends has been written, so that work runs while the server
+ * answers, and otherwise when every script has returned. What it throws is
+ * swallowed.
  */
-export async function runHooksTogether(raw, urls, payload, waits) {
+export async function runHooksTogether(raw, urls, payload, waits, aside) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
@@ -1233,7 +1244,23 @@ export async function runHooksTogether(raw, urls, payload, waits) {
       clearTimeout(timer);
     }
   };
+  let pending = aside;
+  const runAside = () => {
+    REQUEST_SENT.unsubscribe(onSent);
+    const work = pending;
+    pending = null;
+    try {
+      if (work) work();
+    } catch (e) {
+      reportSwallowed(e, "hand-off");
+    }
+  };
+  // After the turn of the loop that wrote the request: a second script's request,
+  // ready in the same turn, is written before the process is held.
+  const onSent = () => setImmediate(runAside);
+  if (aside) REQUEST_SENT.subscribe(onSent);
   const answers = await Promise.all(shared.mains.map(run));
+  runAside();
   shared = null;
   scheduleExit(0); // the grace each hook gives its last fire-and-forget post
   return answers;

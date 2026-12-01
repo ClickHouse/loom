@@ -1,4 +1,4 @@
-"""The code lexical leg's statement: the idf-weighted count over the gated rows,
+"""The code lexical leg's statement: the idf-weighted sum over the gated rows,
 held byte for byte, and the corpus statistics its idfs come from."""
 
 from __future__ import annotations
@@ -15,12 +15,12 @@ _TODAY = (
     """
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
-                   arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(' ', lexemes, ' '), concat(' ', tok, ' ')), {tokens:Array(String)}, {idfs:Array(Float32)})) AS lex_score
+                   arraySum(arrayMap((pos, idf) -> idf * toUInt64(pos > 0), multiSearchAllPositions(concat(' ', lexemes, ' '), arrayMap(tok -> concat(' ', tok, ' '), {tokens:Array(String)})), {idfs:Array(Float32)})) AS lex_score
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND tombstoned_at IS NULL
               AND hasAnyTokens(lexemes, {gate_query:String})
-              AND arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(' ', lexemes, ' '), concat(' ', tok, ' ')), {tokens:Array(String)}, {idfs:Array(Float32)})) > 0
+              AND arraySum(arrayMap((pos, idf) -> idf * toUInt64(pos > 0), multiSearchAllPositions(concat(' ', lexemes, ' '), arrayMap(tok -> concat(' ', tok, ' '), {tokens:Array(String)})), {idfs:Array(Float32)})) > 0
 """
     + " " * 14
     + "\n"

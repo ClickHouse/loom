@@ -22,7 +22,10 @@
 //       goes to a private job file, one detached copy of this script is
 //       started on it, and the hook exits; at a prompt it first keeps the
 //       run's begin for the copy to ask. The scripts the host waits for run
-//       meanwhile, and the hook prints what they answered.
+//       meanwhile, and the hook prints what they answered. A prompt's
+//       lookups are sent before its hand-off, which then runs while the
+//       server answers them: the prompt does not wait for the git lookup
+//       the run's begin needs.
 //       With no credential there is nothing to record, and nothing is
 //       started; nor is a copy after a tool call the capture script records
 //       nothing of (`recordsToolCall`, lib/after-tool.mjs).
@@ -158,12 +161,13 @@ export function waitedScripts(event, payload, env = process.env) {
   return waitedRows(event, payload, env).map((row) => row.script);
 }
 
-function run(raw, names, payload, waits) {
+function run(raw, names, payload, waits, aside) {
   return runHooksTogether(
     raw,
     names.map((name) => new URL(`./${name}.mjs`, import.meta.url).href),
     payload,
     waits,
+    aside,
   );
 }
 
@@ -216,13 +220,19 @@ async function hook(script, event, client) {
   const rows = waitedRows(event, payload);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
-  const waited = names.length ? run(raw, names, payload, waits) : null;
-  // An agent's token is left to the copy, or at a prompt to what the hook runs
-  // anyway: renewing one is a request.
-  if (records(event, payload) && (agentMode() || resolveToken())) {
+  const handOff = () => {
+    // An agent's token is left to the copy, or at a prompt to what the hook runs
+    // anyway: renewing one is a request.
+    if (!records(event, payload) || !(agentMode() || resolveToken())) return;
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
-  }
+  };
+  // A prompt's lookups are sent before the hand-off: keeping the run's begin
+  // looks the checkout's remote up, a git process the prompt would wait for
+  // ahead of its own request. Every other hand-off is one spawn, made at once.
+  const lookupsFirst = event === "UserPromptSubmit" && names.length > 0;
+  const waited = names.length ? run(raw, names, payload, waits, lookupsFirst ? handOff : undefined) : null;
+  if (!lookupsFirst) handOff();
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
