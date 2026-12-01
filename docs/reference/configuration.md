@@ -434,6 +434,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` | `float` | `0.3` |  | Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 = commits may take it all. |
 | `LOOM_CODE_INGEST_ROUND_FILES` | `int` | `25` |  | Files per round in the walk, the bootstrap slice and a commit's file list; a round prefetches its per-file resolution reads in two statements. 0 = per-file reads. |
 | `LOOM_CODE_INGEST_LANES` | `int` | `1` |  | Entries whose commits ingest side by side in the commit phase. Each entry's own commits stay one at a time, oldest first (the watermark contract); a lane waits on ClickHouse round trips, not on its capacity, so lanes add throughput. 1 = one commit at a time across all entries. |
+| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host: one per two CPUs and per GiB of free memory, at most 8, one per 50 files, and one when a hosted embedder embeds inline or the host's free memory cannot be read (no /proc/meminfo and no cgroup memory limit). Set it on a host the backfill shares with a busy server. |
 
 ### Vector table compaction
 

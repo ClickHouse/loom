@@ -39,7 +39,7 @@ def test_the_command_s_own_process_embeds_on_every_cpu(
     assert local.shares == [1]
 
 
-def test_a_worker_embeds_on_its_share_among_the_workers(
+def test_a_worker_embeds_on_its_share_among_the_workers_started(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
     _harness(monkeypatch, tmp_path, ["a.py"])
@@ -47,8 +47,9 @@ def test_a_worker_embeds_on_its_share_among_the_workers(
     local = _Local()
     monkeypatch.setattr(embedder, "get_embedder", lambda: local)
     args = argparse.Namespace(org="acme", namespace="code-x", embed=True, workers=4, concurrency=2)
-    run = asyncio.run(code_backfill.worker_run(args, "f" * 40))
-    assert run.embedder is local and local.shares == [4]
+    # four asked for, two started: the run had two batches to hand out
+    run = asyncio.run(code_backfill.worker_run(args, "f" * 40, 2))
+    assert run.embedder is local and local.shares == [2]
 
 
 def test_a_run_that_does_not_embed_or_embeds_with_a_hosted_model_shares_nothing(
