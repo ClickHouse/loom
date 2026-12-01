@@ -714,6 +714,18 @@ def operation_facts() -> str:
     return "\n".join(facts)
 
 
+def namespace_hint_exclusions() -> str:
+    from server.operations.registry import ALL_OPERATIONS
+
+    names = [
+        op.name
+        for op in ALL_OPERATIONS
+        if (op.skip_namespace_authz or op.deployment_scoped or op.row_scoped)
+        and "namespace" in operation_identity_fields(op)[0]
+    ]
+    return "\n".join(f"{rust_string(name)}," for name in sorted(names))
+
+
 def selected_operations(selected: tuple[str, ...] | None = None) -> list[Any]:
     from server.operations.registry import ALL_OPERATIONS
 
@@ -780,6 +792,9 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "(&'static str, bool, bool, &'static [&'static str], &'static [&'static str]);\n"
         + "\npub(crate) const OP_POLICIES: &[OperationPolicy] = &[\n"
         + operation_facts()
+        + "\n];\n"
+        + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
+        + namespace_hint_exclusions()
         + "\n];\n"
         + "\n\n".join(em.declarations.values())
         + "\n"

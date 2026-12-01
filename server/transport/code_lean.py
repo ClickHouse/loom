@@ -14,6 +14,11 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 `retrieval_risk`, a stale or lagging index, a truncated or floor count.
 `trace_run_id` stays: the plugin's capture hook labels outcomes with it.
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
+
+A `code.search` answer lists places unless the call asks for source with
+`bodies: "auto"` (`_search_places`). An agent pays for a search reply on
+every later request of its session, and whole bodies of five results are
+mostly source it does not read: a place says where to read and why.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
 from server.code.domain.symbol_documentation import description_repeats_body
+from server.code.domain.units import estimate_json_tokens
 from server.settings import settings
 
 # Accounting counters and ranking internals no agent acts on.
@@ -429,8 +435,32 @@ def _grep_continuation(
     elif not exact_read:
         return
     params = {"ranges": [_grep_read_range(item.span) for item in selected], **options}
-    out["next"] = "For the full source, call loom_code_read with " + json.dumps(
-        params, separators=(",", ":")
+    lead = (
+        _GREP_READ_CUT
+        if any(_grep_contract_cut(item.span, contexts) for item in selected)
+        else _GREP_READ
+    )
+    out["next"] = lead + json.dumps(params, separators=(",", ":"))
+
+
+_GREP_READ = "For the full source, call loom_code_read with "
+# An excerpt can look like the whole definition; this one is missing its contract.
+_GREP_READ_CUT = (
+    "The excerpts leave out signature or docstring lines of the definitions they sit in. "
+    "Read a definition in full before editing it: call loom_code_read with "
+)
+
+
+def _grep_contract_cut(span: CodeReadRangeInput, contexts: list[dict[str, Any]]) -> bool:
+    """Whether excerpts omit the definition's first line or part of its docstring."""
+    windows = [window for window in contexts if window["path"] == span.path]
+    last = span.end_line if span.end_line is not None else span.start_line
+    return bool(contexts) and (
+        not any(window["start_line"] <= span.start_line <= window["end_line"] for window in windows)
+        or any(
+            window.get("docstring_elided") and span.start_line <= window["end_line"] <= last
+            for window in windows
+        )
     )
 
 
@@ -585,6 +615,153 @@ def _lean_search(out: dict[str, Any]) -> None:
 _NO_DOC = "No documentation available."
 # Search hits past this rank keep where they are, not what they do.
 _DESCRIBED_HITS = 3
+
+# A place of a search reply: where a result is, what it defines, why it ranked
+# and the lines of it that hold the query's words.
+_PLACE_KEYS: tuple[str, ...] = (
+    "path",
+    "start_line",
+    "end_line",
+    "symbol",
+    "kind",
+    "namespace",
+    "description",
+    "lessons",
+    "lessons_unread",
+)
+PLACE_MATCHING_LINES = 2
+PLACE_LINE_CHARS = 120
+# The first place carries its source when no other result competes with it (it is
+# the only one, or its score is this many times the second's) and the source is
+# short: a body costs its lines on every later request, a missing one a read.
+TOP_SOURCE_LEAD = 2.0
+_QUERY_WORD = re.compile(r"\w{3,}")
+# A three-letter word is common inside longer ones (`set` in `offset`, `for` in
+# `format`): it matches a whole word or one part of an identifier (`set_quota`,
+# `setQuota`). A longer word matches anywhere, so `symbol` finds `free_symbols`.
+_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_IDENTIFIER_PART = re.compile(r"[^\W_]+")
+# A line the chunker wrote, not source: a continued piece's header, an elided body,
+# a window's pointer to the next, after the language's comment leader if it has one.
+_CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
+# A leg that proposes a unit neither content leg ranked.
+_VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
+# What `_compact_as_of` keeps of a fresh index.
+_FRESH_AS_OF = {"branch", "status", "commit"}
+
+
+def _source_lines(row: dict[str, Any]) -> tuple[list[str], int]:
+    """The body's lines and the line number of the first, 0 when the body is not the
+    span line for line (a class skeleton, a continued chunk)."""
+    body, start, end = row.get("body"), row.get("start_line"), row.get("end_line")
+    if not isinstance(body, str) or not body:
+        return [], 0
+    lines = body.splitlines()
+    whole = isinstance(start, int) and isinstance(end, int) and len(lines) == end - start + 1
+    return lines, start if whole and isinstance(start, int) else 0
+
+
+def _query_words(query: Any) -> list[str]:
+    words = {word.lower() for word in _QUERY_WORD.findall(str(query or ""))}
+    return sorted(words, key=lambda word: (-len(word), word))[
+        : settings.code_search_places_query_max_words
+    ]
+
+
+def _matching_lines(row: dict[str, Any], words: list[str]) -> list[str]:
+    """The lines holding most of the query's words by length, in source order, each
+    with its line number when the body maps onto the span."""
+    lines, first = _source_lines(row)
+    hits = []
+    for offset, line in enumerate(lines):
+        text = line.strip()
+        if _CHUNK_MARKER.match(text):
+            continue
+        low = text.lower()
+        parts = set(_IDENTIFIER_PART.findall(_CAMEL_HUMP.sub(" ", text).lower()))
+        weight = sum(len(word) for word in words if word in (low if len(word) > 3 else parts))
+        if weight:
+            hits.append((-weight, offset, text[:PLACE_LINE_CHARS]))
+    shown = sorted(sorted(hits)[:PLACE_MATCHING_LINES], key=lambda hit: hit[1])
+    return [f"{first + offset}: {text}" if first else text for _, offset, text in shown]
+
+
+def _place_reason(row: dict[str, Any]) -> str:
+    """Where each content leg ranked the unit in its own pool, or the leg that proposed it."""
+    ranks = [
+        f"{leg} #{row[key]}"
+        for leg, key in (("words", "lexical_rank"), ("meaning", "vector_rank"))
+        if row.get(key)
+    ]
+    via = str(row.get("via") or "")
+    return ", ".join(ranks) or _VIA_REASON.get(via, via)
+
+
+def _top_source(rows: list[dict[str, Any]]) -> bool:
+    lines, first = _source_lines(rows[0])
+    if not first or len(lines) > settings.code_search_places_source_max_lines:
+        return False
+    if len(rows) == 1:
+        return True
+    lead, second = rows[0].get("score"), rows[1].get("score")
+    return (
+        isinstance(lead, (int, float))
+        and isinstance(second, (int, float))
+        and second > 0
+        and lead >= TOP_SOURCE_LEAD * second
+        # scores of two namespaces are not on one scale
+        and rows[0].get("namespace") == rows[1].get("namespace")
+    )
+
+
+def search_as_places(arguments: dict[str, Any] | None) -> bool:
+    """A search reply lists places unless the call asks for source."""
+    return (arguments or {}).get("bodies") != "auto"
+
+
+def _places_budget(arguments: dict[str, Any]) -> int:
+    try:
+        return max(int(arguments["token_budget"]), 0)
+    except (KeyError, TypeError, ValueError):
+        return settings.code_search_places_token_budget
+
+
+def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
+    """The reply as places within the budget. Matching lines leave the last places
+    first, then the last places do and `has_more` says so. A call that pages keeps
+    its cursor and every place, because the cursor continues after the op's page.
+    A fresh index is named by its commit alone."""
+    rows = [row for row in served or [] if isinstance(row, dict)]
+    paging = bool(arguments.get("cursor"))
+    if rows:
+        words = _query_words(arguments.get("query"))
+        places = []
+        for rank, (row, lean_row) in enumerate(zip(rows, out["results"], strict=True)):
+            place = {key: lean_row[key] for key in _PLACE_KEYS if key in lean_row}
+            if reason := _place_reason(row):
+                place["reason"] = reason
+            if rank == 0 and _top_source(rows):
+                place["body"] = row["body"]
+            elif lines := _matching_lines(row, words):
+                place["lines"] = lines
+            places.append(place)
+        budget = _places_budget(arguments)
+        for place in reversed(places):
+            if not budget or estimate_json_tokens(places) <= budget:
+                break
+            place.pop("lines", None)
+        while not paging and budget and len(places) > 1 and estimate_json_tokens(places) > budget:
+            places.pop()
+            out["has_more"] = True
+        out["results"] = places
+    if not paging:
+        out.pop("next_cursor", None)
+    as_of = out.get("as_of")
+    if isinstance(as_of, dict) and as_of.get("commit") and as_of.keys() <= _FRESH_AS_OF:
+        out["as_of"] = {"commit": as_of["commit"]}
+    for key in ("abstain", "matched_files"):
+        if not out.get(key):
+            out.pop(key, None)
 
 
 def _lean_symbol(out: dict[str, Any]) -> None:
@@ -778,6 +955,9 @@ def lean_code(
     fn = _PER_OP.get(op_name)
     if fn is not None:
         fn(out)
+    if op_name == "code.search" and search_as_places(arguments):
+        _search_places(out, payload.get("results"), arguments or {})
+        return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)
     _hoist_defaults(out)

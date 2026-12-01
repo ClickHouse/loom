@@ -22,8 +22,9 @@ class ContextPackInput(_Identity):
     # procedures and runs sections, and the rows filed under no user in the stack and
     # working-memory sections.
     user_id: str = Field(default=SENTINEL)
-    # The session the pack reads for; "-" reads every session in the memories section,
-    # and the rows filed under no session in the stack and working-memory sections.
+    # The session that reads: its rows fill the stack and working-memory sections ("-":
+    # the rows under no session), and bound the memories, decisions and procedures
+    # sections only when `read_scope` is "own_session".
     session_id: str = Field(default=SENTINEL)
     query: str = Field(
         default="",
@@ -106,6 +107,9 @@ class ContextPackInput(_Identity):
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
     include_decisions: bool = True
+    # How long the caller waits for the answer, in ms (0 = no deadline): a section still
+    # running after three quarters of it is left out, and the answer says `partial`.
+    deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
 
 
 class ContextBlock(BaseModel):
@@ -171,3 +175,9 @@ class ContextPackOutput(BaseModel):
     # the "not shown" side of the same ledger. Rides agent_events as
     # out_procedure_keys_withheld.
     procedure_keys_withheld: list[str] = Field(default_factory=list)
+    # True when `deadline_ms` stopped a section: the pack holds the sections that
+    # finished by then.
+    partial: bool = False
+    # The deadline and the sections it left out (`deadline 3000 ms: procedures not
+    # finished`); empty when `partial` is false.
+    partial_reason: str = ""

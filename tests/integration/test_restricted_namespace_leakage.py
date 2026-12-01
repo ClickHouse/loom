@@ -201,17 +201,21 @@ def seed(control_plane_url: str, ch_client, mint_test_token) -> _Seed:
         from server.embedding.fake import FakeNGramEmbedder
         from server.settings import settings
 
-        await get_client().connect()
-        stats = await ingest_file(
-            CodeRepo(),
-            s.org,
-            s.ns_code,
-            path=s.path,
-            source=source,
-            commit_sha="a" * 40,
-            embedding_model="fake-ngram-1024",
-            embedder=FakeNGramEmbedder(dim=settings.embedding_dim),
-        )
+        client = get_client()
+        await client.connect()
+        try:
+            stats = await ingest_file(
+                CodeRepo(),
+                s.org,
+                s.ns_code,
+                path=s.path,
+                source=source,
+                commit_sha="a" * 40,
+                embedding_model="fake-ngram-1024",
+                embedder=FakeNGramEmbedder(dim=settings.embedding_dim),
+            )
+        finally:
+            await client.disconnect()
         assert stats.chunks_new > 0, stats
 
     asyncio.run(_ingest())

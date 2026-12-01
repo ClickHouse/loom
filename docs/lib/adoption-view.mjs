@@ -121,35 +121,42 @@ function openingActivity(days) {
       return [key, values.length ? values.reduce((total, value) => total + value, 0) : null];
     }),
   );
-  const peakActivity = (key, coverage, installations) => {
-    const reported = days.filter((row) => Number.isFinite(row[key]));
-    const peak = reported.reduce((highest, row) => {
-      if (!highest || row[key] > highest[key] || (row[key] === highest[key] && row.period > highest.period)) return row;
-      return highest;
-    }, null);
-    return { [key]: peak?.[key] ?? null, [coverage]: reported.length, [installations]: peak?.[installations] ?? null };
-  };
+  const reported = days.filter(({ active_accounts }) => Number.isFinite(active_accounts));
+  const peak = reported.reduce((highest, row) => {
+    if (
+      !highest ||
+      row.active_accounts > highest.active_accounts ||
+      (row.active_accounts === highest.active_accounts && row.period > highest.period)
+    )
+      return row;
+    return highest;
+  }, null);
   return {
     ...totals,
-    ...peakActivity("active_accounts", "accounts_days_reported", "account_reporting_installations"),
-    ...peakActivity("serving_processes", "processes_days_reported", "process_reporting_installations"),
+    active_accounts: peak?.active_accounts ?? null,
+    accounts_days_reported: reported.length,
+    account_reporting_installations: peak?.account_reporting_installations ?? null,
     selected_days_reported: days.length,
   };
 }
 
 export function activityForRange(rows, filters, today) {
   const start = daysBefore(today, filters.days);
-  return rows
+  const selected = rows.filter(({ range_days }) => range_days === undefined || range_days === filters.days);
+  return selected
     .filter(({ period, period_end, grain }) => grain === filters.grain && period_end > start && period < today)
     .sort((left, right) => left.period.localeCompare(right.period))
     .map((row) => {
       const current = row.period_end > today;
       const opening = row.period < start;
-      if (opening) {
-        const daily = rows.filter(
+      if (opening && row.range_days === undefined) {
+        const daily = selected.filter(
           ({ period, grain }) => grain === "day" && period >= start && period < row.period_end && period < today,
         );
-        return { ...row, ...openingActivity(daily), estimate: null, current, opening };
+        return { ...row, ...openingActivity(daily), active: null, estimate: null, current, opening };
+      }
+      if (opening) {
+        return { ...row, selected_days_reported: row.days_reported, estimate: null, current, opening };
       }
       const elapsed = (Date.parse(today) - Date.parse(row.period)) / dayMs;
       const duration = (Date.parse(row.period_end) - Date.parse(row.period)) / dayMs;
@@ -162,23 +169,106 @@ export function activityForRange(rows, filters, today) {
 }
 
 /**
- * @param {ReadonlyArray<{grain: string, period: string, active_accounts?: number | null, serving_processes?: number | null}>} rows
- * @param {"active_accounts" | "serving_processes"} key
+ * @param {ReadonlyArray<{grain: string, period: string, active_accounts?: number | null}>} rows
  * @param {string} start
  * @param {string} end
  */
-export function dailyActivityForRange(rows, key, start, end) {
+export function firstDailyAccountReport(rows, start, end) {
   return rows
-    .filter((row) => row.grain === "day" && row.period >= start && row.period < end && Number.isFinite(row[key]))
-    .sort((left, right) => left.period.localeCompare(right.period));
+    .filter(
+      ({ grain, period, active_accounts }) =>
+        grain === "day" && period >= start && period < end && Number.isFinite(active_accounts),
+    )
+    .map(({ period }) => period)
+    .sort()[0];
+}
+
+/**
+ * @param {readonly string[] | null} names
+ * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, active_installations: number, successful_requests: number}>} metrics
+ */
+export function domainOverviewStats(names, metrics = {}) {
+  const number = new Intl.NumberFormat("en-US");
+  const rows = (names ?? []).map((domain) => (Object.hasOwn(metrics, domain) ? metrics[domain] : undefined));
+  const installations = rows.reduce((total, row) => total + (row?.active_installations ?? 0), 0);
+  const reporting = rows.reduce((total, row) => total + (row?.account_reporting_installations ?? 0), 0);
+  const counts = [
+    [
+      "Users",
+      "active_accounts",
+      "Signed-up users, or for an installation that has not reported them, contact addresses at domains with requests on its latest complete day",
+    ],
+    ["Active installations", "active_installations", "Each installation counts once"],
+    ["Successful requests", "successful_requests", "Through the last complete UTC day"],
+  ];
+  return [
+    {
+      label: "Active domains",
+      value: names?.filter((domain) => domain !== "-").length ?? null,
+      note: names === null ? "Directory unavailable" : "With successful requests",
+    },
+    ...counts.map(([label, key, note]) => {
+      const values = rows.map((row) => row?.[key]).filter(Number.isFinite);
+      if (names === null || (rows.length > 0 && values.length === 0)) {
+        return { label, value: null, note: "Counts unavailable" };
+      }
+      return {
+        label,
+        value: values.reduce((total, value) => total + value, 0),
+        note:
+          key === "active_accounts" && reporting < installations
+            ? `Counts available for ${number.format(reporting)} of ${number.format(installations)} installations`
+            : values.length === rows.length
+              ? note
+              : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
+      };
+    }),
+  ];
 }
 
 export function adoptionGrowthForRange(rows, filters, today) {
   const start = daysBefore(today, filters.days);
-  return (rows ?? [])
+  const reported = rows ?? [];
+  return reported
     .filter(({ period, period_end, grain }) => grain === filters.grain && period_end > start && period < today)
     .sort((left, right) => left.period.localeCompare(right.period))
-    .map((row) => ({ ...row, current: row.period_end > today }));
+    .map((row) => ({
+      ...row,
+      first_active:
+        row.period < start
+          ? reported.reduce(
+              (total, day) =>
+                day.grain === "day" && day.period >= start && day.period < row.period_end
+                  ? total + day.first_active
+                  : total,
+              0,
+            )
+          : row.first_active,
+      current: row.period_end > today,
+    }));
+}
+
+/**
+ * @param {ReadonlyArray<{ grain: string, period: string, period_end: string, companies: number, days_reported?: number, complete_days_reported?: number }> | null | undefined} rows
+ * @param {string} grain
+ * @param {string} start
+ * @param {string} today
+ */
+export function domainActivityForRange(rows, grain, start, today) {
+  return (rows ?? [])
+    .filter(
+      ({ grain: bucketGrain, period, period_end }) => grain === bucketGrain && period_end > start && period < today,
+    )
+    .map(({ period, period_end, companies, days_reported, complete_days_reported }) => ({
+      day: period,
+      value: companies,
+      days: days_reported,
+      current: period_end > today,
+      partial:
+        period < start ||
+        complete_days_reported == null ||
+        complete_days_reported < periodOffset(period, period_end, "day"),
+    }));
 }
 
 export function summarizeOss(metrics, range, today) {
@@ -229,8 +319,6 @@ export function adoptionCsv(dataset, activity, lifecycle, oss) {
           "in_progress",
           "active_accounts",
           "account_days_reported",
-          "serving_processes",
-          "process_days_reported",
         ],
         ...activity.map((row) => [
           row.period,
@@ -242,8 +330,6 @@ export function adoptionCsv(dataset, activity, lifecycle, oss) {
           row.current,
           row.active_accounts,
           row.accounts_days_reported,
-          row.serving_processes,
-          row.processes_days_reported,
         ]),
       ];
     case "usage": {

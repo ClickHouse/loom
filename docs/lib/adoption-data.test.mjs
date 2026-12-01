@@ -86,7 +86,6 @@ test("calls the saved aggregate endpoint and reports monthly coverage and missin
   assert.equal(selfHosted.selfHosted.domainDirectories, null);
   assert.equal(selfHosted.selfHosted.domainAccounts, null);
   assert.equal(selfHosted.selfHosted.firstObservation, null);
-  assert.equal(selfHosted.selfHosted.versionTrends, null);
   assert.equal(selfHosted.selfHosted.companyTrends, null);
   assert.equal(selfHosted.selfHosted.growth, null);
   assert.equal(selfHosted.selfHosted.growthCoverage, null);
@@ -253,23 +252,41 @@ test("reads the names-only directory and retained deployment growth from the agg
   assert.equal(fallback.growthCoverage, null);
 });
 
-test("reads measured company activity and excludes smoke versions and private fields", async (t) => {
+test("reads selected-window domain counts and excludes smoke versions and private fields", async (t) => {
   const day = "2026-11-09";
   const period = { grain: "day", period: day, period_end: "2026-11-10" };
   const total = { range_days: 30, comparison: "current", reporting: 6 };
   const versions = { loom_version: "1.2.3", clickhouse_version: "26.1", active_installations: 4 };
   const firstObservation = { day: "2026-09-11", loom_version: "1.0.0", clickhouse_version: "25.12" };
-  const versionTrend = { ...period, product: "loom", version: "1.2.3", active_installations: 4 };
   const companyTrend = { ...period, companies: 0, days_reported: 1, complete_days_reported: 1 };
+  const activeDomainTrend = { ...companyTrend, companies: 1 };
   const measurements = {
     day,
     active_accounts: 0,
-    serving_processes: null,
+    account_reporting_installations: 2,
     successful_requests: 13,
     active_installations: 2,
     loom_version: "1.2.3",
     first_seen: "2026-10-01",
     last_seen: "2026-11-07",
+  };
+  const databaseVersions = {
+    clickhouse_versions: [
+      ["", "25.12"],
+      ["cloud", "26.1"],
+    ],
+    postgres_versions: [
+      ["", "16.8"],
+      ["cloud", ""],
+      ["oss", "17.5"],
+    ],
+  };
+  const namesOnly = {
+    ...measurements,
+    day: null,
+    active_accounts: null,
+    account_reporting_installations: 0,
+    ...databaseVersions,
   };
   const activity = { ...period, active_accounts: 0, accounts_days_reported: 1, account_reporting_installations: 2 };
   const rows = {
@@ -285,17 +302,30 @@ test("reads measured company activity and excludes smoke versions and private fi
     lifecycle: [],
     oss: [],
     domain_directories: [
-      { range_days: 30, domains: ["measured.example", "names-only.example"] },
+      {
+        range_days: 30,
+        domains: ["measured.example", "names-only.example"],
+        active_domain_trends: [JSON.stringify({ ...activeDomainTrend, installation_id: "private" })],
+      },
       { range_days: 90, domains: ["measured.example", "earlier.example"] },
+      { range_days: 365, domains: ["measured.example"] },
     ],
     domain_accounts: [
-      { range_days: 30, domain: "measured.example", ...measurements, installation_id: "private" },
+      {
+        range_days: 30,
+        domain: "measured.example",
+        ...measurements,
+        ...databaseVersions,
+        serving_processes: 7,
+        installation_id: "private",
+      },
+      { range_days: 30, domain: "names-only.example", ...namesOnly },
       { range_days: 30, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "private.example", ...measurements },
+      { range_days: 365, domain: "measured.example", ...measurements, active_accounts: 7 },
     ],
     first_observation: [{ ...firstObservation, installation_id: "private" }],
-    version_trends: [versionTrend, { ...versionTrend, version: "0.0.0-smoke" }],
     company_trends: [{ ...companyTrend, domains: ["private.example"] }],
   };
   t.mock.method(globalThis, "fetch", async () =>
@@ -317,18 +347,27 @@ test("reads measured company activity and excludes smoke versions and private fi
   assert.deepEqual(selfHosted.versions, [versions]);
   assert.deepEqual(selfHosted.activity, [activity]);
   assert.deepEqual(selfHosted.domainAccounts, {
-    30: { "measured.example": measurements },
-    90: { "earlier.example": measurements },
+    30: { "measured.example": { ...measurements, ...databaseVersions }, "names-only.example": namesOnly },
+    90: { "earlier.example": { ...measurements, clickhouse_versions: [], postgres_versions: [] } },
+    365: {
+      "measured.example": { ...measurements, active_accounts: 7, clickhouse_versions: [], postgres_versions: [] },
+    },
   });
   assert.deepEqual(selfHosted.firstObservation, firstObservation);
-  assert.deepEqual(selfHosted.versionTrends, [versionTrend]);
   assert.deepEqual(selfHosted.companyTrends, [companyTrend]);
+  assert.deepEqual(selfHosted.activeDomainTrends, { 30: [activeDomainTrend], 90: null, 365: null });
 
-  rows.domain_accounts[0].active_accounts = null;
+  delete rows.domain_accounts[0].account_reporting_installations;
+  assert.equal((await read()).selfHosted.domainAccounts[30]["measured.example"].active_accounts, null);
+
+  rows.domain_accounts[0].clickhouse_versions = [["custom.example", "26.1"]];
   rows.company_trends[0].period_end = day;
+  rows.domain_directories[0].active_domain_trends = ["invalid"];
   const malformed = (await read()).selfHosted;
   assert.equal(malformed.domainAccounts, null);
   assert.equal(malformed.companyTrends, null);
+  assert.equal(malformed.activeDomainTrends[30], null);
+  assert.deepEqual(malformed.domainDirectories[30], ["measured.example", "names-only.example"]);
   assert.deepEqual(malformed.firstObservation, firstObservation);
 });
 

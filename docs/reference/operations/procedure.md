@@ -57,7 +57,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `gate_beta` | `float` | `0.2` | sprt mode: missed-drop error rate; lower needs more evidence before accepting. |
 | `gate_max_runs` | `int` | `50` | sprt mode: runs on the revision after which the point estimate decides. |
 | `strike_limit` | `int \| None` | `None` | Consecutive failed runs that quarantine the procedure; None = LOOM_PROCEDURE_STRIKE_LIMIT (3), 0 = never. |
-| `gate_cost_tolerance` | `float` | `0.25` | Cost tie-break on an accepted revision: revert when its successful runs cost more than this fraction above the prior revision's (first of duration, steps, tokens both reported); both sides need `gate_cost_min_samples` costed successes… |
+| `gate_cost_tolerance` | `float` | `0.25` | Cost tie-break on an accepted revision: revert when its successful runs cost more than this fraction above the accepted graph's, over every revision number it served under (first of duration, steps, tokens both reported); both sides need… |
 | `gate_cost_min_samples` | `int \| None` | `None` | Costed successful runs each side needs for the cost check; `None` = `gate_min_runs`. |
 
 | Output field | Type | Meaning |
@@ -71,9 +71,9 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `gate` | `Literal['none', 'undecided', 'accept', 'revert']` | Acceptance gate on a pending revision: none (nothing pending), undecided (not enough runs yet), accept, revert. |
 | `gate_mode` | `str` | The gate mode used (`sprt` or `margin`); "" when no revision was pending. |
 | `gate_llr` | `float` | sprt: accumulated log-likelihood ratio (positive favours "the revision made things worse"); the verdict fires when it crosses a boundary. |
-| `gate_before` | `dict[str, int]` | {total, ok} prior revision |
+| `gate_before` | `dict[str, int]` | {total, ok} of the accepted graph, over every revision number it served under. |
 | `gate_after` | `dict[str, int]` | {total, ok} revision under test |
-| `gate_cost_before` | `dict[str, float]` | Median cost of successful runs per side, and why a revision that passed the success gate was still reverted ("cost"). |
+| `gate_cost_before` | `dict[str, float]` | Median cost of the accepted graph's successful runs, over every revision number it served under. |
 | `gate_cost_after` | `dict[str, float]` | Median cost of the successful runs on the revision under test. |
 | `gate_reason` | `str` | `success` or `cost` on a revert; "" otherwise. |
 | `dead_end_steps` | `list[str]` | Step texts no folded run ever traversed (demoted from the linear `steps`). |
@@ -253,8 +253,9 @@ Propose an edited topology for a procedure — you are the refiner.
 | `memory_key` | `str` | Key of the revised procedure. |
 | `version` | `int` | Version of the procedure row this call wrote. |
 | `revision` | `int` | The new revision number; runs recorded from now on count against it. |
-| `prior_revision` | `int` | The revision it replaces (restored if the gate reverts). |
+| `prior_revision` | `int` | The last number the accepted graph served under before `revision`. |
 | `digest` | `str` | Hash of the proposed topology; the gate uses it to recognise a rejected one. |
 | `steps` | `list[str]` | The linear step list derived from the new graph. |
+| `outcome` | `Literal['opened', 'superseded', 'withdrawn']` | `opened` (a revision under test), `superseded` (it replaced one under test) or `withdrawn` (the accepted graph was proposed again: nothing is under test). |
 
 <!-- prettier-ignore-end -->

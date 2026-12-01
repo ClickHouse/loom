@@ -1,7 +1,7 @@
-// Package loom calls Loom's memory operations over HTTP.
+// Package loom calls Loom operations over HTTP.
 //
 // Every operation is POST /v1/<op> with a JSON body. A Client binds the org,
-// namespace and agent once and sends them with every call.
+// namespace and agent once and uses them for operations that accept caller identity.
 package loom
 
 import (
@@ -41,9 +41,7 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
-// Client calls the memory operations as one org, namespace and agent.
-// It is safe for concurrent use.
-type Client struct {
+type clientTransport struct {
 	baseURL  string
 	apiKey   string
 	identity identity
@@ -69,13 +67,16 @@ func New(cfg Config) *Client {
 		// Following one would resend the memory body and the bearer token to wherever it points.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		// An exported but empty LOOM_API_KEY must not send "Bearer " and turn a clear 401 into a puzzle.
-		apiKey:   firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
-		identity: identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
-		http:     &client,
+	c := &Client{
+		clientTransport: clientTransport{
+			baseURL:  strings.TrimRight(baseURL, "/"),
+			apiKey:   firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
+			identity: identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
+			http:     &client,
+		},
 	}
+	c.initServices()
+	return c
 }
 
 func firstNonBlank(values ...string) string {
@@ -88,7 +89,7 @@ func firstNonBlank(values ...string) string {
 }
 
 // call posts in to /v1/<op> and decodes a 2xx answer into out.
-func (c *Client) call(ctx context.Context, op string, in, out any) error {
+func (c *clientTransport) call(ctx context.Context, op string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return fmt.Errorf("%s: encode request: %w", op, err)

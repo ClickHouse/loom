@@ -45,6 +45,7 @@
           "start_line": 10,
           "end_line": 14,
           "symbol": "Parser.parse_record",
+          "kind": "function",
           "signature": "(value)"
         }
       ]
