@@ -306,6 +306,12 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             **_served,
             scope=scope,
         )
+    # Sampled before the rows so a poller never misses a write, and again after: a write in
+    # between leaves rows newer than the version, so none is served (a pager reads it as moved).
+    if namespace_version and not count_only:
+        after = await memory_repo.namespace_version(input.org, input.namespace)
+        if str(after) != namespace_version:
+            namespace_version = ""
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
     rows_read = len(rows)
