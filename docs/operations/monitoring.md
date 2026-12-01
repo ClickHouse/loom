@@ -471,10 +471,10 @@ missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS` drops
 request spans but not call spans. Builds that do not set `loom.call.root` are
 not counted, so panels on it undercount while such a build still serves during
 a rolling upgrade. A call's `loom.operation` is the op it resolves to, or for
-a refusal the op its ledger row names; a call that resolves no op
-(`loom_activate`, an unknown tool, one refused before its tool resolves, such
-as an unsupported protocol version) keeps its tool label (`loom_op`,
-`loom_activate` or `tools/call`); a `loom_op` catalog read is `loom_op.help`.
+a refusal the op its ledger row names. A call that resolves no op keeps its
+tool label (`loom_op`, `loom_activate` or `tools/call`): `loom_activate`, an
+unknown tool, or a call refused before its tool resolves, such as an
+unsupported protocol version. A `loom_op` catalog read is `loom_op.help`.
 
 A call span covers the call's gates, its handler and the rows written after
 it; op budgets measure the handler alone. The request span adds response
