@@ -765,8 +765,8 @@ the hook script that sent them, also for detached work. When the host
 supplies them, a hook request also carries the conversation ID, `prompt_id`
 or `turn_id`, tool-call ID and hook event. Missing IDs stay absent and
 conflicting prompt and turn IDs are dropped. The headers carry no prompt
-text, and an identifier the secret redaction would change is not sent. A server that
-does not read the headers ignores them.
+text, and an identifier the secret redaction would change is not sent. A
+server that does not read the headers ignores them.
 
 See [Loom call observations](../../docs/operations/monitoring.md#loom-call-observations)
 for the fields and how to count calls.
