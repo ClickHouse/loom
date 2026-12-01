@@ -188,9 +188,28 @@ class WorkflowAuditIssues(unittest.TestCase):
             {AUDIT.fingerprint(group["rule"], group["path"]) for group in groups.values()},
         )
 
+    def test_finding_with_several_primary_lines_in_one_file_is_one_observation(self):
+        row = finding()
+        row["locations"].append(copy.deepcopy(row["locations"][0]))
+        row["locations"][1]["concrete"]["location"]["start_point"]["row"] = 4
+        groups = AUDIT.public_findings([row])
+        self.assertEqual(
+            [group["path"] for group in groups.values()], [".github/workflows/example.yml"]
+        )
+        self.assertEqual([len(group["observations"]) for group in groups.values()], [1])
+
     def test_invalid_paths_and_report_shape_fail_before_api(self):
+        no_primary = finding()
+        no_primary["locations"] = []
+        two_files = finding()
+        two_files["locations"].append(copy.deepcopy(two_files["locations"][0]))
+        two_files["locations"][1]["symbolic"]["key"]["Local"]["verbatim_path"] = (
+            "./.github/workflows/other.yml"
+        )
         for value in (
             None,
+            [no_primary],
+            [two_files],
             [finding(path="../secret.yml")],
             [finding(path=".github/workflows/../../secret.yml")],
             [finding(severity="invalid")],

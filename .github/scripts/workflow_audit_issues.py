@@ -40,10 +40,15 @@ def public_findings(findings: object) -> dict[str, dict[str, Any]]:
         rule = finding["ident"]
         if rule not in _PUBLIC_RULES:
             continue  # Complete security findings stay in the hosted audit and Security tab.
-        primary = [item for item in finding["locations"] if item["symbolic"]["kind"] == "Primary"]
-        if len(primary) != 1:
-            raise ValueError("Expected exactly one primary finding location")
-        path = primary[0]["symbolic"]["key"]["Local"]["verbatim_path"].removeprefix("./")
+        # One finding can mark several lines of one file, such as each undocumented permission.
+        paths = {
+            item["symbolic"]["key"]["Local"]["verbatim_path"]
+            for item in finding["locations"]
+            if item["symbolic"]["kind"] == "Primary"
+        }
+        if len(paths) != 1:
+            raise ValueError("Expected primary finding locations in exactly one file")
+        path = paths.pop().removeprefix("./")
         parts = PurePosixPath(path).parts
         if (
             len(path) > 240
