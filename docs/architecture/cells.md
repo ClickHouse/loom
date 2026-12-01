@@ -1060,8 +1060,8 @@ read-only scope, lists any tenancy row the directory does not place.
   before it sets the cell's mode), and only with the calling process's configuration
   fingerprint, whose fields must match a value of the cell's directory row; a prepared first
   cell's row holds no issuers or org patterns until attach writes them, and a prepared later
-  cell's row holds its registered pair but the cell is not `serving`, so the call answers
-  503. A failed call, one unanswered within
+  cell's row holds its registered pair but the cell is not `serving`, so the call gets a
+  503 answer. A failed call, one unanswered within
   `LOOM_CELL_ROUTER_TIMEOUT_S`, a cell not yet attached or closed to new orgs, or a
   fingerprint that matches neither value answers 503 and writes nothing; a retry is
   safe, since the read-back makes it idempotent. For an org the directory already
