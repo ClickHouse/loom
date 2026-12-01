@@ -360,3 +360,32 @@ def test_an_unready_cell_without_identities_answers_unready_not_unprovisioned(
         answer = client.get(path, headers=headers)
         assert answer.status_code == 503
         assert answer.json() == {"error": "cell administration census is unavailable"}
+
+
+@pytest.mark.parametrize("change", [{"state": "attaching"}, {"mode": "recording"}])
+def test_an_unready_cell_reading_its_identity_answers_unavailable_not_unprovisioned(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, str]
+) -> None:
+    token = "lcr_later"
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    row = _row(administration="[]", credential_sha256=digest, **change)
+
+    async def credentials() -> dict[str, tuple[str, ...]]:
+        return {"later": (digest,)}
+
+    class Connection:
+        async def fetchrow(self, _sql: str, *args: Any, **options: Any) -> Any:
+            return row
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield Connection()
+
+    monkeypatch.setattr(directory, "credentials", credentials)
+    monkeypatch.setattr(directory, "_administration_read", connection)
+    client = TestClient(router_app.build_app(router_app.Router()))
+    answer = client.get(
+        "/cells/v1/cells/later/administration", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert answer.status_code == 503
+    assert answer.json()["error"] == "cell administration identity is unavailable"

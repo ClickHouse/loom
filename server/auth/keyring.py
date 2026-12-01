@@ -832,15 +832,27 @@ def _signers_left(kid: str, view: _View, now: datetime) -> str | None:
     return None
 
 
-async def retire_refusal(kid: str, *, ch: _CHClient) -> str | None:
-    """Why `retire` would refuse `kid`, from a fresh read and without its claim or any
-    write: a keyring recorded under another root secret, or no key left to sign with.
-    None when neither holds or the read failed: the retire itself then decides."""
+async def _other_root(ch: _CHClient) -> tuple[_View | None, str | None]:
+    """A fresh read, and `_same_root`'s refusal of it without its root record: the
+    keyring was recorded under another root secret. No refusal when the read failed:
+    the change itself then decides."""
     view = await _read(ch=ch)
-    if view is None:
-        return None
-    if view.root_row == "other":
-        return _OTHER_ROOT
+    return view, _OTHER_ROOT if view is not None and view.root_row == "other" else None
+
+
+async def rotate_refusal(activate_in_s: float, *, ch: _CHClient) -> str | None:
+    """Why `rotate` would refuse, without any write: a keyring recorded under another
+    root secret, or an activation sooner than `too_soon` allows."""
+    _, refusal = await _other_root(ch)
+    return refusal or await too_soon(activate_in_s, ch=ch)
+
+
+async def retire_refusal(kid: str, *, ch: _CHClient) -> str | None:
+    """Why `retire` would refuse `kid`, without its claim or any write: a keyring
+    recorded under another root secret, or no key left to sign with."""
+    view, refusal = await _other_root(ch)
+    if view is None or refusal:
+        return refusal
     return _signers_left(kid, view, await _ch_now(ch))
 
 

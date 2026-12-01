@@ -56,7 +56,8 @@ async def signing_keys_list(input: CellSigningKeysListInput) -> dict[str, Any]:
 
 
 async def signing_keys_rotate(input: CellSigningKeysRotateInput) -> dict[str, Any]:
-    # `check_arguments` made the CLI's pre-checks before the started audit.
+    # `check_arguments` made the refusals `loom signing-key rotate` makes before the started
+    # audit: a change since is unsettled.
     key = await keyring.rotate(input.algorithm, activate_in_s=input.activate_in, ch=get_client())
     return {"kid": key.kid, "algorithm": key.algorithm, "activate_at": key.activate_at.isoformat()}
 

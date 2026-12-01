@@ -245,17 +245,24 @@ async def test_a_retire_the_keyring_would_refuse_is_a_known_no_action(
     retire.assert_not_awaited()
 
 
-async def test_a_rotate_too_soon_is_a_known_no_action(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("root_row", "soon"), [("match", "--activate-in must be at least 60 s"), ("other", None)]
+)
+async def test_a_rotate_the_keyring_would_refuse_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch, root_row: str, soon: str | None
+) -> None:
+    """Too soon, or a keyring recorded under another root secret, which `rotate` refuses."""
     from server.insights.app import cell_admin_actions
 
+    keyring = cell_admin_actions.keyring
     _authenticated(monkeypatch)
     emit = _verified(monkeypatch)
     monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
     monkeypatch.setattr(
         type(cell_admin_actions.settings), "jwt_secret_is_dev_default", lambda self: False
     )
-    too_soon = AsyncMock(return_value="--activate-in must be at least 60 s")
-    monkeypatch.setattr(cell_admin_actions.keyring, "too_soon", too_soon)
+    monkeypatch.setattr(keyring, "_read", AsyncMock(return_value=keyring._View(root_row=root_row)))
+    monkeypatch.setattr(keyring, "too_soon", AsyncMock(return_value=soon))
     rotate = AsyncMock(side_effect=AssertionError("business reached"))
     monkeypatch.setattr(routes.security_actions.keyring, "rotate", rotate)
     body, state = _sent("signing_keys_rotate", {"algorithm": "HS256", "activate_in": 10.0})

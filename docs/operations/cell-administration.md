@@ -172,7 +172,7 @@ verification and before the started audit is confirmed; both answer 503 and can 
 router, and no retry passes until the cause is fixed: run `loom cell automation` when the
 router names no automation bot for the cell, fix the cell's router URL and credential
 configuration, or replace a stale cell credential with `loom cell credential`. A census that
-holds such a cell stops the run before any action, with a message that names the cell.
+holds a cell with no automation bot stops the run before any action, naming the cell.
 A `known-no-action` cell is attempted again on resume; `dispatching` and `UNSETTLED` stop
 resume as described above.
 

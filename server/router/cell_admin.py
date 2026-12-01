@@ -100,11 +100,17 @@ def selected_record(raw: Any) -> dict[str, Any]:
     return row
 
 
-def target(row: Any) -> dict[str, Any]:
-    # Readiness comes first: only a serving, enforced cell is told to run `loom cell automation`.
+def ready_host(row: Any) -> str:
+    """The host of a serving, enforced cell. Checked before `identity`: only such a cell
+    is told to run `loom cell automation`, which refuses any other."""
     host = _text(row["host"], 512)
     if normalise_host(host) != host or row["state"] != "serving" or row["mode"] != "enforced":
         raise InvalidAdministration("Cell is not ready for administration")
+    return host
+
+
+def target(row: Any) -> dict[str, Any]:
+    host = ready_host(row)
     public = identity(row)
     generation = str(row["mutation_generation"])
     try:

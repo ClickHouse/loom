@@ -78,10 +78,10 @@ async def check_arguments(input: CellActionInput) -> None:
             if reason := principals.revocation_refusal(input.subject):
                 raise ValidationError(reason)
         elif isinstance(input, CellSigningKeysRotateInput):
-            # The checks `loom signing-key rotate` makes before it calls the same owner.
+            # What `loom signing-key rotate` refuses, from read-only checks.
             if settings.jwt_secret_is_dev_default():
                 raise ValidationError("LOOM_JWT_SECRET here is the dev default")
-            if problem := await keyring.too_soon(input.activate_in, ch=get_client()):
+            if problem := await keyring.rotate_refusal(input.activate_in, ch=get_client()):
                 raise ValidationError(problem)
         elif isinstance(input, CellSigningKeysRetireInput):
             listed = {row["kid"] for row in await keyring.listing(ch=get_client())}

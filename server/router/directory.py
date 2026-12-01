@@ -336,7 +336,8 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
     """Authenticate this exact row before exposing its two public bot identities."""
     async with _administration_read() as conn:
         row = await conn.fetchrow(
-            f"SELECT {_ADMINISTRATION}, credential_sha256, credential_next_sha256 "
+            f"SELECT {_ADMINISTRATION}, left(host, 513) AS host, state, mode, "
+            "credential_sha256, credential_next_sha256 "
             "FROM loom_router.cells WHERE cell = $1 LIMIT 1",
             name,
             timeout=_ADMINISTRATION_READ_S,
@@ -346,6 +347,7 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
             [value for value in (row["credential_sha256"], row["credential_next_sha256"]) if value],
         ):
             return None
+        cell_admin.ready_host(row)
         return cell_admin.identity(row)
 
 
