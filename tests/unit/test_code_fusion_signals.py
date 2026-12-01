@@ -270,9 +270,22 @@ def test_without_globs_only_the_built_in_shapes_are_generated(monkeypatch) -> No
 def test_a_glob_the_scope_parser_refuses_is_left_out(monkeypatch) -> None:
     from server.code.app.search.priors import is_generated_file
 
-    monkeypatch.setattr(settings, "code_search_generated_globs", "x" * 201 + ",clients/**")
+    monkeypatch.setattr(
+        settings, "code_search_generated_globs", "x" * 201 + ",clients/[z-a],clients/**"
+    )
     assert is_generated_file("clients/go/model_request.go")
     assert not is_generated_file("api/http.py")
+
+
+def test_a_mock_keeps_its_score_on_a_test_question(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_generated_globs", "")
+    units = [_u("internal/store/mocks/store.go", 0.030), _u("internal/store/helper.go", 0.029)]
+    question = "how is the store mock set up in tests"
+    plain = _apply_fusion_signals(units, question)
+    demoted = _apply_fusion_signals(units, question, generated_penalty=0.25)
+    assert [(u.path, u.score) for u in demoted] == [(u.path, u.score) for u in plain]
+    other = _apply_fusion_signals(units, "background merge selection", generated_penalty=0.25)
+    assert other[-1].path == "internal/store/mocks/store.go"
 
 
 def test_generated_penalty_reads_code_search_generated_penalty(monkeypatch) -> None:

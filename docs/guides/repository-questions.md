@@ -122,7 +122,8 @@ Measure that choice against both source and documentation questions.
 A repository that keeps generated API clients or specifications beside the code that
 serves them can rank the generated copy of a request model above its source. A
 `code_search_generated_penalty` below `1.0` ranks those files lower without removing
-them from search. Name the trees the built-in path shapes miss:
+them from search; a question about tests leaves mocks where they rank. The built-in
+path shapes always apply while the penalty is on, so name the trees they miss:
 
 ```yaml
 version: 1

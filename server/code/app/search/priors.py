@@ -172,7 +172,7 @@ def _generated_globs(csv: str) -> tuple[re.Pattern[str], ...]:
     for glob in filter(None, (g.strip() for g in csv.split(","))):
         try:
             out.append(re.compile(glob_to_re2(glob)))
-        except ValidationError as e:
+        except (ValidationError, re.error) as e:
             logger.warning("code_search_generated_globs: %r left out: %s", glob, e)
     return tuple(out)
 
@@ -316,7 +316,7 @@ def _apply_fusion_signals(
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
             s *= prose_penalty
-        if generated_penalty != 1.0 and is_generated_file(u.path):
+        if generated_penalty != 1.0 and not test_intent and is_generated_file(u.path):
             s *= generated_penalty
         if max_fan_in and u.fan_in > 0 and not test_intent and not noisy:
             s *= code_fan_in.prior_factor(u.fan_in, max_fan_in, prior_cap)
