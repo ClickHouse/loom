@@ -86,7 +86,11 @@ async function main() {
   const payload = await readStdinJson();
   // An invalid endpoint throws here, before any request.
   saveInstall();
-  const project = hookClient() === "claude-code" && !entryIsFixed() ? publishProject(payload) : null;
+  // Only the headers helper reads the context, and only to scope code calls.
+  const project =
+    hookClient() === "claude-code" && !entryIsFixed() && planeEnabled("code") && envSwitch("LOOM_MCP_CODE_SCOPE", true)
+      ? publishProject(payload)
+      : null;
   // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
   // `claude plugin install --config token=…` reaches the hooks but never the
   // MCP header helper of Claude Code's plugin; write it once to

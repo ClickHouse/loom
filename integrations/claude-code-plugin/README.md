@@ -185,8 +185,8 @@ longer, especially when no new session starts. The log of which tool calls the p
 or let through (no prompt or file content) stays until you remove it
 (`LOOM_SHUNT_LOG=off` stops it).
 
-Claude Code's SessionStart also writes `loom-mcp-project-<hash>.json` in the system
-temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600.
+Where the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off, Claude Code's SessionStart
+also writes `loom-mcp-project-<hash>.json` in the system temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600.
 It holds the checkout's absolute working directory, session ID, native client PID,
 parent PID, process name and OS process creation marker. It contains no credential
 or transcript. The MCP header helper uses it to find this client's checkout and
@@ -195,7 +195,7 @@ that is over 12 hours old, removes it once its client has exited and refreshes i
 the client runs. This is best-effort cleanup, with no deletion deadline.
 Codex does not write or read this artifact.
 
-To match that native client identity, Claude Code reads `/proc/<pid>/stat` and
+To match that native client identity, the plugin reads `/proc/<pid>/stat` and
 `/proc/sys/kernel/random/boot_id` on Linux. On macOS it runs:
 
 ```sh
@@ -217,8 +217,8 @@ read the process name, parent PID and creation marker, without collecting proces
 command lines or environments. The header helper checks at most three ancestors,
 through known shells to the nearest client, and waits nominally 1.5 seconds for its
 checkout context; one process query can finish after that interval. SessionStart's
-cleanup queries the client of each context file over 12 hours old, once per file and
-half day. Codex's fixed MCP entry skips these process queries.
+cleanup queries the client of a context file over 12 hours old, at most three per start
+and each file at most twice a day. Codex's fixed MCP entry skips these process queries.
 
 Two skills reach other services when you run them. `loom-status` can install
 Node.js after you agree: on Linux, as root or with passwordless sudo, it
@@ -428,8 +428,8 @@ but the client may still attempt an unauthenticated MCP connection.
 The header helper gets the session checkout from a private temporary file written
 from SessionStart's structured payload, rather than from shell arguments. The file
 contains the cwd, session identifier, client PID, parent PID, process name and
-OS process creation marker; it contains no token. It survives session end. A later
-SessionStart attempts to remove state files untouched for a day. If context or the
+OS process creation marker; it contains no token. It survives session end, and a later
+Claude Code SessionStart removes it once its client has exited. If context or the
 repository lookup is unavailable, no implicit code scope is sent; pass org and
 namespace explicitly.
 

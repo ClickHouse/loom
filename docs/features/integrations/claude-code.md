@@ -129,8 +129,8 @@ day. They can remain longer, especially when no new session starts. The log of w
 tool calls the plugin redirected or let through (no prompt or file content) stays until
 you remove it (`LOOM_SHUNT_LOG=off` stops it).
 
-Claude Code's SessionStart also writes `loom-mcp-project-<hash>.json` in the system
-temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600.
+Where the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off, Claude Code's SessionStart
+also writes `loom-mcp-project-<hash>.json` in the system temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600.
 It holds the checkout's absolute working directory, session ID, native client PID,
 parent PID, process name and OS process creation marker. It contains no credential
 or transcript. The MCP header helper uses it to find this client's checkout and
@@ -139,7 +139,7 @@ that is over 12 hours old, removes it once its client has exited and refreshes i
 the client runs. This is best-effort cleanup, with no deletion deadline.
 Codex does not write or read this artifact.
 
-To match that native client identity, Claude Code reads `/proc/<pid>/stat` and
+To match that native client identity, the plugin reads `/proc/<pid>/stat` and
 `/proc/sys/kernel/random/boot_id` on Linux. On macOS it runs:
 
 ```sh
@@ -161,8 +161,8 @@ read the process name, parent PID and creation marker, without collecting proces
 command lines or environments. The header helper checks at most three ancestors,
 through known shells to the nearest client, and waits nominally 1.5 seconds for its
 checkout context; one process query can finish after that interval. SessionStart's
-cleanup queries the client of each context file over 12 hours old, once per file and
-half day. Codex's fixed MCP entry skips these process queries.
+cleanup queries the client of a context file over 12 hours old, at most three per start
+and each file at most twice a day. Codex's fixed MCP entry skips these process queries.
 
 Two skills reach other services, each only when you ask for it. The `loom-status` skill
 can install Node.js from NodeSource through apt, dnf or yum, or from apk or Homebrew, and
@@ -859,8 +859,8 @@ its own live process ancestors and waits for a bounded interval. An unavailable
 process identity, missing context, unindexed checkout or failed repository lookup
 leaves the connection without an implicit code scope; pass org and namespace
 explicitly in that case. A helper error does not prevent Claude Code from attempting
-an MCP connection. A later SessionStart attempts to remove state files untouched
-for a day.
+an MCP connection. A later Claude Code SessionStart removes the file once its client has
+exited ([Data handling](#data-handling)).
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. The plugin names a remote on github.com as

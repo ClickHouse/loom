@@ -73,8 +73,11 @@ test("an exited client's old context file is removed, a live one's refreshed, a 
     assert.equal(sweepStaleStateFiles({ tmp }), 0);
     let queried = 0;
     const counted = (pid) => (queried++, identity(pid));
+    // One call queries at most `limit` files and leaves the rest to the next.
+    removeExitedProjects({ tmp, identity: counted, limit: 1 });
+    assert.equal(queried, 1);
+    queried = 0;
     removeExitedProjects({ tmp, identity: counted });
-    assert.equal(queried, 2);
     assert.deepEqual(files().map(session), ["a"]);
     assert.ok(Date.now() - fs.statSync(path.join(tmp, files()[0])).mtimeMs < 60 * 1000);
     // A recently refreshed file costs no process query.

@@ -83,8 +83,14 @@ export function projectReceiptKey(project, endpoint) {
  *  leaves these alone: a session can keep one MCP connection, and so never
  *  rerun its headers helper, for longer than the sweep's age. A file costs a
  *  process query only once it is older than CHECK_AFTER_MS, and a live one's
- *  time is then refreshed, so each is queried at most twice a day. */
-export function removeExitedProjects({ tmp = os.tmpdir(), identity = processIdentity, now = Date.now() } = {}) {
+ *  time is then refreshed, so each is queried at most twice a day; one call
+ *  queries at most `limit` files and leaves the rest to the next. */
+export function removeExitedProjects({
+  tmp = os.tmpdir(),
+  identity = processIdentity,
+  now = Date.now(),
+  limit = 3,
+} = {}) {
   let names = [];
   try {
     names = fs.readdirSync(tmp);
@@ -101,6 +107,7 @@ export function removeExitedProjects({ tmp = os.tmpdir(), identity = processIden
     } catch {
       continue;
     }
+    if (limit-- <= 0) return;
     const client = readJsonFile(file, null)?.identity;
     if (Number.isSafeInteger(client?.pid) && client.born && identity(client.pid)?.born === client.born)
       touchPrivateFile(file);

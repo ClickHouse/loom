@@ -84,8 +84,7 @@ export function loadingHeader(env = process.env) {
  *  or when disabled. */
 export async function checkoutScope(dir = process.cwd(), { env = process.env, token = "", post } = {}) {
   if (!planeEnabled("code", env) || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return null;
-  // Only an absolute directory: git would read "" or a relative one (an
-  // unsubstituted `${CLAUDE_PROJECT_DIR}`) against the helper's own directory.
+  // Only an absolute directory: git would read "" against the helper's own directory.
   const root = isAbsolute(dir) ? gitToplevel(dir) : "";
   const key = scopeKey(root, env);
   if (!key) return null;
