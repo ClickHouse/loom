@@ -202,8 +202,9 @@ configured restricted namespace, so a private repository is set up in this order
    and `join_policy: "approval"` or `"closed"`; both are required); then set
    `classification: "restricted"` on the entry as well to align the configured default
    with the stored policy. A stored access decision takes precedence over the
-   configured classification and join policy. Wait the `effective_within_s` seconds
-   that `code.repo.set_access` returns for the change to reach all serving processes. Check
+   configured classification and join policy. Wait the number of seconds
+   `code.repo.set_access` returns in `effective_within_s` for the change to reach all
+   serving processes. Check
    `code.repos` with the maintainer's token and with a same-org token outside the
    restricted scope. The maintainer's row has `readable: true`; the other token must
    not get a readable row. If the check fails, do not index the repository. Once
