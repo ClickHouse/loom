@@ -16,7 +16,7 @@ from server.auth.grant_claims import NotClaimed
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.errors import GrantBusyError
-from server.core.principals import org_of_end_user_revocation
+from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
 from server.insights.app.admin_routes import require_admin
 
@@ -308,7 +308,7 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         raise _invalid(ValueError(f"org must name one org, got {org!r}"))
     # A cell acts only in the orgs it holds (the body names this one).
     await tenancy.ensure_held(org, info)
-    problem = subject_revocation.refusal(subject)
+    problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
     end_user_org = org_of_end_user_revocation(subject)

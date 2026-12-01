@@ -116,7 +116,6 @@ async def test_a_deadline_inside_finish_after_record_is_not_a_refusal(
     _authenticated(monkeypatch)
     _verified(monkeypatch)
     monkeypatch.setattr(routes, "ACTION_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(subject_revocation, "refusal", lambda subject: "")
     record = AsyncMock(return_value=({"jti": "sa:retired"}, False))
 
     async def finish(*args: Any, **kwargs: Any) -> Any:

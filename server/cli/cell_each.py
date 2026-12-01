@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from server.core.principals import revocation_refusal
+
 MAX_MULTIPLIER_BYTES = 32  # not a setting: canonical multiplier width is part of the wire grammar
 
 
@@ -175,10 +177,8 @@ def _revoke(tokens: list[str]) -> Command:
     options = _options(tokens, {"--subject", "--reason"})
     if "--subject" not in options:
         raise _refuse()
-    from server.auth.subject_revocation import refusal
-
     subject = _text(options["--subject"], 512)
-    if "/user:" in subject or refusal(subject):
+    if "/user:" in subject or revocation_refusal(subject):
         raise _refuse()
     return _command(
         "subject_revoke",

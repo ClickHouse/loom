@@ -11,9 +11,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.auth import subject_revocation
 from server.auth.context import current_auth
-from server.core import settings_overrides
+from server.core import principals, settings_overrides
 from server.core.errors import ValidationError
 from server.core.ratelimit import DEFAULT_LIMITS
 from server.insights.api.models_cell_admin import (
@@ -71,7 +70,7 @@ def check_arguments(input: CellActionInput) -> None:
             if input.op != "*" and input.op not in OPERATIONS_BY_NAME:
                 raise ValidationError(f"no operation is named {input.op!r}")
         elif isinstance(input, CellSubjectRevokeInput):
-            if reason := subject_revocation.refusal(input.subject):
+            if reason := principals.revocation_refusal(input.subject):
                 raise ValidationError(reason)
         elif isinstance(input, CellBlacklistGlobalAddInput) and input.pattern_type == "regex":
             compile_regex(input.pattern)
