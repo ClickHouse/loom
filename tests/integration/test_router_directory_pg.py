@@ -1121,7 +1121,7 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
             )
             == []
         )
-        # A later cell's own configured org stays a reservation until attach places it.
+        # A later cell's own configured org stays an unplaced reservation: no attach places it.
         coded = f"cd-{uuid.uuid4().hex[:8]}"
         with_org = _fp(coded, configured_orgs=[f"org-{coded}"])
         _, written = await directory.register(_later(coded, current_fp=with_org))
