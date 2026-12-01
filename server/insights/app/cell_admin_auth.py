@@ -263,7 +263,7 @@ def _registered(machine: machines.Machine | None, name: str, auth: AuthInfo) -> 
         or machine["claims"]
         or machine["ns_roles"]
         or any(machine[field] for field in ("issuer", "audience", "agent_claim", "jwks_uri"))
-        or not 60 <= machine["max_access_token_s"] <= 86400
+        or not machines.MIN_TOKEN_TTL <= machine["max_access_token_s"] <= machines.MAX_TOKEN_TTL
     ):
         raise _refuse("automation_required")
     return _public_thumbprint(machine["public_keys"])

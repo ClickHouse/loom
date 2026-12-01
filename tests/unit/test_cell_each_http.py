@@ -715,3 +715,24 @@ async def test_a_run_reaching_its_deadline_during_preflight_leaves_the_cell_pend
     assert "deadline; continue it with --resume" in capsys.readouterr().err
     outcome = history.read_state(path)["outcomes"]["alpha"]
     assert outcome == {"status": "pending", "attempt": 0, "code": "", "completion": None}
+
+
+@pytest.mark.asyncio
+async def test_a_preflight_request_the_deadline_cuts_short_leaves_the_cell_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state, path = _state(tmp_path)
+    _preflight(monkeypatch)
+
+    async def cut_short(*args: Any, **kwargs: Any) -> tuple[str, float]:
+        raise TimeoutError
+
+    monkeypatch.setattr(client, "_token", cut_short)
+    manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
+    deadline = time.monotonic() + client.DISPATCH_NEEDS_S - 1
+    assert not await client._cell(
+        None, _target(), state, manifest, state["router"], "unit-root", path, deadline
+    )
+    assert "deadline; continue it with --resume" in capsys.readouterr().err
+    outcome = history.read_state(path)["outcomes"]["alpha"]
+    assert outcome == {"status": "pending", "attempt": 0, "code": "", "completion": None}

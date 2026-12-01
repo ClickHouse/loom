@@ -659,6 +659,10 @@ async def _cell(
         if len(_encoded({"context": preview, **state["command"]["arguments"]})) > _BODY_LIMIT:
             raise _refuse()
     except Exception as e:  # noqa: BLE001 — preflight has invoked no administration business helper
+        # A request the run's deadline cut short leaves the cell pending, as above.
+        if deadline - time.monotonic() < DISPATCH_NEEDS_S:
+            _deadline_reached()
+            return False
         refusal = history.RATE_LIMITED if isinstance(e, RateLimited) else history.PREFLIGHT_REFUSED
         _mark(state, target, "known-no-action", code=refusal)
         history.write_state(path, state)
