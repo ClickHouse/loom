@@ -188,7 +188,7 @@ async def stats_by_revision(
 
 
 async def cost_by_revision(
-    *, org: str, namespace: str, memory_key: str, pool: list[int] | None = None
+    *, org: str, namespace: str, memory_key: str, pool: list[int]
 ) -> dict[int, dict[str, float]]:
     """{revision: {samples, p50_steps, p50_duration_ms, p50_tokens}} over the
     *successful* runs that reported any cost. The gate compares the revision
@@ -197,7 +197,6 @@ async def cost_by_revision(
     the first, since medians cannot be combined after the fact."""
     from server.core.ch import get_client
 
-    pool = pool or []
     rows = await get_client().query_all(
         f"""
         SELECT if(has({{pool:Array(UInt32)}}, revision), {{head:UInt32}}, revision) AS rev,
@@ -215,7 +214,7 @@ async def cost_by_revision(
             "ns": namespace,
             "key": memory_key,
             "pool": pool,
-            "head": pool[0] if pool else 0,
+            "head": pool[0],
         },
     )
     return {
