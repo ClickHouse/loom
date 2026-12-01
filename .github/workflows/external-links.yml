@@ -83,7 +83,7 @@ jobs:
                   raise SystemExit(f"Install redirect returned the wrong status or destination: {link}")
           PYTHON
       - name: Check public documentation URLs
-        working-directory: ${{ github.event_name == 'pull_request' && 'link-baseline' || '.' }}
+        if: github.event_name != 'pull_request'
         run: |
           "$RUNNER_TEMP/lychee" --scheme https --scheme http --exclude-all-private \
             --exclude '^https?://([^/]+\.)?example\.(com|org|net)([:/]|$)' \
@@ -94,7 +94,7 @@ jobs:
             --output "$RUNNER_TEMP/external-links.md" \
             README.md CONTRIBUTING.md 'docs/getting-started/**/*.md' 'sdk/*/README.md'
       - name: Report the checked links
-        if: "!cancelled()"
+        if: "!cancelled() && github.event_name != 'pull_request'"
         run: |
           if [ -f "$RUNNER_TEMP/external-links.md" ]; then
             cat "$RUNNER_TEMP/external-links.md" >> "$GITHUB_STEP_SUMMARY"
