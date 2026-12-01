@@ -56,7 +56,7 @@ async def test_registration_requires_the_crawl_migration_on_every_process(
 
 
 @pytest.mark.asyncio
-async def test_an_unreadable_scim_standing_refuses_a_crawl_op_as_retryable(
+async def test_an_unreadable_scim_standing_refuses_a_crawl_op_as_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.auth import login
@@ -67,3 +67,27 @@ async def test_an_unreadable_scim_standing_refuses_a_crawl_op_as_retryable(
         async with crawl_sources.private():
             raise login.SignInUnavailable()
     assert error_class(refused.value.code, refused.value.status_code)[1] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised", ["refused", "scim"])
+async def test_remove_and_sync_refuse_without_a_server_error(
+    monkeypatch: pytest.MonkeyPatch, raised: str
+) -> None:
+    from server.auth import login
+    from server.core.errors import BackendUnavailableError, ValidationError
+
+    async def permit(_scope: object) -> object:
+        if raised == "scim":
+            raise login.SignInUnavailable()
+        raise crawl_sources.source_registration.Refused()
+
+    monkeypatch.setattr(crawl_sources.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "scope", lambda _source: object())
+    monkeypatch.setattr(crawl_sources.source_registration, "current_permit", permit)
+    source = KnowledgeSource(
+        "org", "namespace", "name", "gdrive", "source", credential_mode="crawl"
+    )
+    expected = BackendUnavailableError if raised == "scim" else ValidationError
+    with pytest.raises(expected):
+        await crawl_sources.require_operator(source)

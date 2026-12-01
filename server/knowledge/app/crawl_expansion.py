@@ -185,7 +185,8 @@ class _Expansion:
                     person = await self.person(member.id)
                 except (google.PersonUnavailable, NotFound):
                     # A suspended, archived, deleted or external member reads as nobody: it
-                    # grants no reader and presents no file. A selected person still refuses.
+                    # grants no reader and presents no file. A selected address the Directory
+                    # does not know still refuses.
                     self.skipped += 1
                     continue
                 if person is not None:

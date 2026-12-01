@@ -162,11 +162,11 @@ and writes the source at its next version under the namespace's source lease. It
 row, and `add`'s, names the namespace, the name and the items added and removed, with a
 crawl's `subjects` and every field of a mirrored source's items as keyed hashes (below).
 Removing every item is refused (`BAD_CONFIG`); `remove` ends a source. Changing `access`
-is a new source. For a `crawl`, `update` also takes `subjects` (the new list, probed
-like added items) and `directory_subject`. Every `update` and `rotate` of a crawl needs
-the same roles as `add`, since its credential reads every listed person's drive: a
-namespace admin without an org-wide role cannot change whose drives it reads, what it
-reads of them (items, `include`) or the key it reads with.
+is a new source. For a `crawl`, `update` also takes `crawl_options` (its new `subjects`,
+probed like added items, and `directory_subject`). Every `update` and `rotate` of a
+crawl needs the same roles as `add`, since its credential reads every listed person's
+drive: a namespace admin without an org-wide role cannot change whose drives it reads,
+what it reads of them (items, `include`) or the key it reads with.
 
 ### One document, one owner
 
@@ -375,14 +375,13 @@ A `crawl` source's credential is a service-account key whose client id the org's
 workspace administrator granted domain-wide delegation for `drive.readonly`,
 `admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its
 `crawl_options` field holds `directory_subject` (a workspace administrator the directory
-reads impersonate)
-and `subjects`: people (emails) and groups (group emails), whose members the directory
-read lists at each turn, at most 2000 people (not a setting). For each person the sync
-exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`)
-and lists the source's items as them. A typical config is one `meet_recordings` item and
-a `filter` with `kinds: [docs]`, over a group: every member's meeting notes, without
-anyone connecting. Each turn's expansion leaves out every person SCIM has deactivated or
-deleted ([erasure](#erasure-and-audit)).
+reads impersonate) and `subjects`: people (emails) and groups (group emails), whose
+members the directory read lists at each turn, at most 2000 people (not a setting). For
+each person the sync exchanges the key for a token that impersonates them (the JWT
+bearer grant with `sub`) and lists the source's items as them. A typical config is one
+`meet_recordings` item and a `filter` with `kinds: [docs]`, over a group: every member's
+meeting notes, without anyone connecting. Each turn's expansion leaves out every person
+SCIM has deactivated or deleted ([erasure](#erasure-and-audit)).
 
 The probe checks that the delegation grants no write on what the crawl reads: it asks
 for each of the three scopes, which must be granted, and for
@@ -420,7 +419,11 @@ Workspace addresses (primary and aliases) are checked against `scim_users` in on
 since a SCIM id is the uuid5 of the email. The same read runs at every checkout of that
 person's Drive grant, so a deactivation during a turn stops that person's reads and the
 publication that would follow them. A reactivated person is expanded again on the next
-turn.
+turn. A selected person or group member the Workspace has suspended, archived or moved
+to another customer is left out the same way; a selection whose every person is out
+still registers, with no members. A selected address the Directory does not know
+refuses each turn until an admin updates the selection, so a typo is not read as a
+departure.
 
 ## Access follows the source
 
@@ -1024,13 +1027,13 @@ pass, and until it completes the source's listing row keeps its older start, so 
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (its connected owner sees fresh or stale). A stopped sync hides every
-mirrored document once the stale bound passes. The implementing pull request measures
-the writes of a crawl over 2000 people and puts the figures here.
+mirrored document once the stale bound passes. The writes of a crawl over 2000 people
+are not measured yet; that measurement comes with the first live qualification.
 
-How lists from several accounts of one source, a person a crawl stops reading, a stopped
-source's rows, and restores of either store are handled is the implementing pull
-request's to specify against these four parts; each must leave no list or row that
-admits someone the store no longer names.
+How lists from several accounts of one source, a stopped source's rows, and restores of
+either store are handled is the implementing pull request's to specify against these
+four parts (a person a crawl stops reading is covered above); each must leave no list or
+row that admits someone the store no longer names.
 
 ### Threat model
 

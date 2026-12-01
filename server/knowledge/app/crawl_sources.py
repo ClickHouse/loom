@@ -55,7 +55,7 @@ async def private() -> AsyncIterator[None]:
         try:
             yield
         except login.SignInUnavailable:
-            # The SCIM standing read failed: never admit, and say a retry may pass.
+            # The SCIM standing read failed: never admit; a later try may pass.
             raise BackendUnavailableError(
                 "crawl source standing unavailable", operation="crawl"
             ) from None
@@ -66,7 +66,15 @@ async def private() -> AsyncIterator[None]:
 async def require_operator(source: KnowledgeSource) -> source_registration.AdminPermit:
     if source.credential_mode != "crawl" or not request_work.mark_mirrored():
         raise unavailable()
-    return await source_registration.current_permit(crawl_authority.scope(source))
+    # Remove and sync_now call this outside `private()`: refuse here as it would.
+    try:
+        return await source_registration.current_permit(crawl_authority.scope(source))
+    except login.SignInUnavailable:
+        raise BackendUnavailableError(
+            "crawl source standing unavailable", operation="crawl"
+        ) from None
+    except (source_registration.Refused, ValueError):
+        raise unavailable() from None
 
 
 @dataclasses.dataclass

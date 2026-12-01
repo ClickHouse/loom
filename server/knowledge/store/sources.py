@@ -416,13 +416,14 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
     now = naive_utc_now_seconds()
-    options = json.dumps(
-        _crawl_options(
-            {"credential_mode": src.credential_mode, "options_json": json.dumps(src.crawl_options)}
-        ),
-        sort_keys=True,
-        separators=(",", ":"),
+    # Written strictly: a crawl source whose options do not parse is refused here, while
+    # the read mapper tolerates rows an older build wrote.
+    stored = (
+        json_object(Options.parse(src.crawl_options).stored())
+        if src.credential_mode == "crawl"
+        else {}
     )
+    options = json.dumps(stored, sort_keys=True, separators=(",", ":"))
     row = {
         "org": src.org,
         "namespace": src.namespace,
