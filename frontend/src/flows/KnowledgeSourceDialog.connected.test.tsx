@@ -416,6 +416,7 @@ describe("connected account to document source", () => {
     open();
     expect(await screen.findByText(/An operator must configure Google Drive/)).toBeVisible();
     expect(screen.queryByRole("link", { name: /Connect Google Drive/ })).toBeNull();
+    expect(screen.queryByText(/After connecting, return to this tab/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
     expect(document.querySelector('input[type="password"]')).toBeNull();
   });
@@ -424,6 +425,7 @@ describe("connected account to document source", () => {
     vi.mocked(listConnections).mockResolvedValue(connections(false));
     open();
     const link = await screen.findByRole("link", { name: /Connect Google Drive/ });
+    expect(screen.getByText("After connecting, return to this tab. Your source details stay here.")).toBeVisible();
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer");
     expect(link).toHaveAttribute("href", "/settings/connected-accounts?kind=gdrive");
