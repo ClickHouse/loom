@@ -1296,6 +1296,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #    noise only for globals between function bodies). Spans win when
     #    present: the fallback misattributes calls between nested defs.
     fn_defs: list[tuple[int, str, str]] = []  # (line, qname, sig)
+    all_def_lines: list[int] = []  # every definition, any kind — a barrier for the fallback
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
     refs: list[tuple[int, str]] = []
     type_refs: list[tuple[int, str]] = []  # TypeScript only
@@ -1325,6 +1326,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 if f_ln is not None:
                     factory_refs.append((f_ln + 1, qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
+            all_def_lines.append(line)
             if occ.symbol in seen_defs:
                 continue
             seen_defs.add(occ.symbol)
@@ -1387,12 +1389,18 @@ def _convert_document(doc, run: _Run) -> dict | None:
         if encl is None and not is_ts and not run.is_python:
             # the nearest-preceding fallback is scip-clang's regime
             # (no enclosing_range); scip-typescript has spans, and an
-            # import line between two functions must bind to neither
-            for d_line, dq, dsig in fn_defs:
-                if d_line <= line:
-                    encl = (dq, dsig)
-                else:
+            # import line between two functions must bind to neither.
+            # For JVM a callable's body span is not in the index either,
+            # but an intervening definition of ANY kind (a field with an
+            # initializer, a nested type) means the reference is not inside
+            # the preceding callable — decline the edge rather than guess.
+            for d_line, dq, dsig in reversed(fn_defs):
+                if d_line > line:
+                    continue
+                if run.is_jvm and any(d_line <= b <= line for b in all_def_lines if b != d_line):
                     break
+                encl = (dq, dsig)
+                break
         return encl
 
     edges = []

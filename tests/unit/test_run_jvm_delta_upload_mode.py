@@ -24,24 +24,25 @@ if [[ "$1" == "-" ]]; then
   echo "$FAKE_IDENT"
   exit 0
 fi
-echo "py $(basename "$1") $*" >>"$CALLS"
+echo "py $(basename "$1") $*" >>"$(dirname "$0")/../calls"
 while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "--changed-files" ]]; then sed 's/^/changed /' "$2" >>"$CALLS"; fi
+  if [[ "$1" == "--changed-files" ]]; then sed 's/^/changed /' "$2" >>"$(dirname "$0")/../calls"; fi
+  if [[ "$1" == "--deleted-files" ]]; then sed 's/^/deleted /' "$2" >>"$(dirname "$0")/../calls"; fi
   shift
 done
 """
 
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
-echo "scip-java $*" >>"$CALLS"
-[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK scip-java" >>"$CALLS"
+echo "scip-java $*" >>"$(dirname "$0")/../calls"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK scip-java" >>"$(dirname "$0")/../calls"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
 # The Scala route's build stub: a compile that leaves one .semanticdb payload
 # behind, as the semanticdb-scalac plugin would.
 _FAKE_MVN = """#!/usr/bin/env bash
-echo "mvn $*" >>"$CALLS"
-[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$CALLS"
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+[[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$(dirname "$0")/../calls"
 # a real root install emits payloads under each module's target/
 while IFS= read -r pom; do
   mod=$(dirname "$pom")
@@ -229,6 +230,7 @@ def _ident_snippet() -> str:
         ("typescript", (), "typescript"),
         ("python", (), "python"),
         ("python", ("jvm",), "manual"),
+        ("", ("python",), "none"),  # an inferred primary with python extras names no jvm tier
         ("clang", (), "clang"),
     ],
 )
@@ -421,8 +423,8 @@ def test_a_module_whose_producer_fails_fails_the_whole_pass(tmp_path: Path) -> N
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     failer = _FAKE_SCIP_JAVA.replace(
-        'echo "scip-java $*" >>"$CALLS"',
-        'if [[ "$PWD" == */m2 ]]; then echo "boom" >&2; exit 1; fi\necho "scip-java $*" >>"$CALLS"',
+        'echo "scip-java $*" >>"$(dirname "$0")/../calls"',
+        'if [[ "$PWD" == */m2 ]]; then echo "boom" >&2; exit 1; fi\necho "scip-java $*" >>"$(dirname "$0")/../calls"',
     )
     for fname, body in (("python", _FAKE_PYTHON), ("scip-java", failer), ("mvn", _FAKE_MVN)):
         (bin_dir / fname).write_text(body)
@@ -959,3 +961,100 @@ def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -
         if "semanticdb_to_scip.py" in line and "--prefix parent" in line:
             assert "--semanticdb-dir ./child/" not in line, line
     assert any("--prefix parent/child" in line for line in calls.splitlines())
+
+
+def test_a_deleted_pom_with_retained_sources_reindexes(tmp_path: Path) -> None:
+    """A module's pom is deleted while its sources remain: the window is a
+    deletion-only one, but the retained sources' compiler rows would be
+    stranded if the pass only tombstones. The window expands to those sources
+    and the build runs."""
+    work = tmp_path / "deletion-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "mod").mkdir()
+    (work / "mod" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "mod"))
+    (work / "mod" / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(work, "rev-parse", "HEAD")
+    _git(work, "rm", "-q", "mod/pom.xml")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pom gone")
+    head = _git(work, "rev-parse", "HEAD")
+    bare = tmp_path / "deletion.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    checkout = tmp_path / "deletion-checkout"
+    subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
+    _git(checkout, "fetch", "-q", "origin")
+    _git(checkout, "checkout", "-q", "--force", head)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(checkout), base, head],
+        env={
+            **os.environ,
+            "CALLS": str(calls),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "deleted mod/A.java" in text  # the source's compiler rows are retired
+    assert "scip-java index" not in text  # no pom, no build
+    assert "deletions only" in done.stdout
+
+
+def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) -> None:
+    """mvn and scip-java run repository-controlled build code. A deployment
+    credential in the uploader's environment (a synthetic ClickHouse password
+    here) must not reach them — the writer token was not the only secret."""
+    work = tmp_path / "env-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    leaky_mvn = _FAKE_MVN.replace(
+        'echo "mvn $*" >>"$(dirname "$0")/../calls"',
+        'echo "mvn $*" >>"$(dirname "$0")/../calls"\n[[ -n "${CLICKHOUSE_PASSWORD:-}" ]] && echo "CREDENTIAL LEAK mvn" >>"$(dirname "$0")/../calls"',
+    )
+    leaky_java = _FAKE_SCIP_JAVA.replace(
+        'echo "scip-java $*" >>"$(dirname "$0")/../calls"',
+        'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n[[ -n "${CLICKHOUSE_PASSWORD:-}" ]] && echo "CREDENTIAL LEAK scip-java" >>"$(dirname "$0")/../calls"',
+    )
+    for fname, body in (("python", _FAKE_PYTHON), ("scip-java", leaky_java), ("mvn", leaky_mvn)):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CLICKHOUSE_PASSWORD": "synthetic-deployment-secret",
+            "CALLS": str(calls),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "CREDENTIAL LEAK" not in calls.read_text()

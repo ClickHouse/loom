@@ -86,12 +86,12 @@ async def m():
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
-    if producer in ("go", "typescript", "python", "clang") and "jvm" not in extras:
+    if "jvm" in extras or producer == "jvm":
+        owner = "manual"  # an explicit jvm opt-in, whatever the primary tier is
+    elif producer in ("go", "typescript", "python", "clang"):
         owner = producer  # its in-process worker moves this checkout
-    elif cfg and not producer and not extras:
-        owner = "none"  # nothing names a jvm tier: no producer, no extra, no build-file inference
     else:
-        owner = "manual"
+        owner = "none"  # no jvm opt-in: a producer inferred from the tree claims nothing
     print(org, ns, wm or "-", head or "-", bare or "-", owner)
     await c.disconnect()
 asyncio.run(m())
@@ -134,6 +134,24 @@ command -v "$SCIP_JAVA" >/dev/null || {
   exit 2
 }
 
+# Maven and scip-java run the repository's own build code. Strip the
+# uploader's environment down to what a JVM build needs — deployment
+# credentials (the writer token was only one of them) stay with the uploader.
+BUILD_ENV=(
+  env -i
+  "PATH=$PATH"
+  "HOME=${HOME:-/tmp}"
+  "JAVA_HOME=${JAVA_HOME:-}"
+  "MAVEN_OPTS=${MAVEN_OPTS:-}"
+  "LANG=${LANG:-C}"
+  "TMPDIR=${TMPDIR:-/tmp}"
+)
+for proxy_var in HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy; do
+  if [[ -n "${!proxy_var:-}" ]]; then
+    BUILD_ENV+=("$proxy_var=${!proxy_var}")
+  fi
+done
+
 # A partial module selection cannot advance the repository-wide watermark:
 # modules outside MODULES keep their changed sources unindexed at head. It is
 # safe only for offline output, where the caller owns what it does with the
@@ -168,6 +186,8 @@ if [[ -n "$BASE" ]]; then
   # every JVM source under a changed pom so those modules' rows are
   # re-emitted; otherwise an empty delta would advance the watermark past
   # sources whose rows never land.
+  # A changed pom can invalidate rows for sources that remain — declaring
+  # the semanticdb plugin is the common case. Expand to those sources.
   if grep -qE '(^|/)pom\.xml$' "$WORK/changed.txt"; then
     while IFS= read -r pom; do
       dir=$(dirname -- "$pom")
@@ -180,6 +200,19 @@ if [[ -n "$BASE" ]]; then
       fi
     done < <(grep -E '(^|/)pom\.xml$' "$WORK/changed.txt") >>"$WORK/changed.txt"
     sort -u "$WORK/changed.txt" -o "$WORK/changed.txt"
+  fi
+  # A DELETED pom leaves its sources with no compiler configuration: retire
+  # their rows rather than advancing the watermark over stale edges.
+  if grep -qE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
+    while IFS= read -r pom; do
+      dir=$(dirname -- "$pom")
+      if [[ "$dir" == "." ]]; then
+        git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala'
+      else
+        git_paths -C "$CHECKOUT" ls-files -- "$dir/*.java" "$dir/*.scala"
+      fi
+    done < <(grep -E '(^|/)pom\.xml$' "$WORK/deleted.txt") >>"$WORK/deleted.txt"
+    sort -u "$WORK/deleted.txt" -o "$WORK/deleted.txt"
   fi
   CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
   # no changed file can yield a document (a docs file): a full rebuild's
@@ -204,6 +237,7 @@ else
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
   git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' >"$WORK/tracked.txt"
+  : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
   CHANGED_ARGS=(--changed-files "$WORK/tracked.txt")
 fi
 
@@ -216,7 +250,7 @@ fi
 jvm_files=$(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
-  if ! (cd "$CHECKOUT" && env -u LOOM_API_KEY "$MAVEN" -B -ntp install -DskipTests \
+  if ! (cd "$CHECKOUT" && "${BUILD_ENV[@]}" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1); then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
     ROOT_BUILD_OK=0
@@ -273,7 +307,7 @@ build_module() {
   # never sees the writer token. Exiting 0 without an index is a Scala-only
   # module's norm; a module with Java sources and no index is a failure.
   if ((n_java > 0)); then
-    if (cd "$CHECKOUT/$dir" && env -u LOOM_API_KEY "$SCIP_JAVA" index --build-tool=Maven \
+    if (cd "$CHECKOUT/$dir" && "${BUILD_ENV[@]}" "$SCIP_JAVA" index --build-tool=Maven \
       --output "$work/mod.scip" >"$work/scip-java.log" 2>&1) \
       && [[ -e "$work/mod.scip" ]]; then
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
@@ -383,7 +417,7 @@ if [[ -z "${MODULES:-}" ]] && ((jvm_files > 0)); then
     if ((under == 0)); then
       strays+=("$f")
     fi
-  done < <(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala')
+  done < <(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | grep -Fxv -f "$WORK/deleted.txt" || true)
   if ((${#strays[@]} > 0)); then
     echo "jvm harness: JVM sources outside every module (${strays[0]} …) — no pom claims them" >&2
     exit 1

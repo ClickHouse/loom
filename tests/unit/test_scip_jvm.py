@@ -385,3 +385,21 @@ def test_the_jvm_batch_carries_version_two():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"))
     delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=2, producer="scip-jvm")
     assert delta["delta_version"] == 2
+
+
+def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
+    """A reference in a field initializer has no enclosing callable. The
+    nearest-preceding-definition fallback must not attribute it to the method
+    defined above — a JVM call edge is compiler-exact only when the enclosing
+    callable is known."""
+    occs = [
+        _occ(_JAVA + "example/A#before().", 1, 6, 12, 1),
+        _occ(_JAVA + "example/A#prefix.", 4, 6, 12, 1),
+        _occ(_JAVA + "example/A#target().", 4, 20, 26, 0),
+        _occ(_JAVA + "example/A#target().", 8, 6, 12, 1),
+    ]
+    doc = _document("src/main/java/example/A.java", occs)
+    data = _index(doc)
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    out = c._convert_document(doc, run)
+    assert out["edges"] == []  # no enclosing callable for the initializer call
