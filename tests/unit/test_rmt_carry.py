@@ -579,28 +579,6 @@ def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
-@pytest.mark.parametrize("code", [60, 395])
-@pytest.mark.parametrize("guard", ["rmt carry fence", "rmt carry deadline"])
-async def test_an_echoed_guard_does_not_replace_another_native_error(
-    monkeypatch: pytest.MonkeyPatch, code: int, guard: str
-) -> None:
-    client, _ = _fenced_client(monkeypatch, lambda: None)
-    native = DatabaseError(
-        f"Code: {code}. DB::Exception: another failure. SQL: throwIf(1, '{guard}')",
-        code=code,
-    )
-
-    async def refused(*args: Any, **kwargs: Any) -> None:
-        raise native
-
-    monkeypatch.setattr(client, "_fenced_insert", refused)
-    before = TABLE_STATE.stored
-    with pytest.raises(DatabaseError) as caught:
-        await client.insert(TABLE, [_row("k1")])
-    assert caught.value is native
-    assert TABLE_STATE.stored is before
-
-
 @pytest.mark.parametrize("guard", [ch_mod.FENCE_MESSAGE, ch_mod.DEADLINE_MESSAGE])
 @pytest.mark.parametrize("detail", [True, "scrub"])
 @pytest.mark.parametrize("retried", [False, True])
@@ -657,6 +635,18 @@ def _refusal(guard: str) -> str:
             id="nested_code",
         ),
         pytest.param(lambda g: DatabaseError(_refusal(g), code=60), id="wrong_code"),
+        pytest.param(
+            lambda g: DatabaseError(
+                f"Code: 60. DB::Exception: another failure. SQL: throwIf(1, '{g}')", code=60
+            ),
+            id="echoed_60",
+        ),
+        pytest.param(
+            lambda g: DatabaseError(
+                f"Code: 395. DB::Exception: another failure. SQL: throwIf(1, '{g}')", code=395
+            ),
+            id="echoed_395",
+        ),
         pytest.param(
             lambda g: DatabaseError(f"Code: 60. DB::Exception: {g}", code=395),
             id="wrong_body_code",
