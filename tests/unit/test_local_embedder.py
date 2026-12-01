@@ -20,6 +20,7 @@ selection + normalization logic is testable offline.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import math
 import sys
@@ -285,6 +286,36 @@ async def test_local_embed_many_is_one_inference_call_over_the_raw_texts(
 
 
 @pytest.mark.asyncio
+async def test_one_request_runs_one_inference_for_a_query_several_legs_embed(
+    _stub_fastembed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sections of one context.pack and the legs of one search embed the same
+    query at the same moment. The second waits for the first's vector, and a later
+    one reads it from the process cache, as with a hosted embedder."""
+    from server.embedding import _cache as query_cache
+    from server.observability import genai
+
+    monkeypatch.setattr(settings, "embedding_cache_shared", False)
+    query_cache._cache._store.clear()
+    genai.set_identity(org="acme", namespace="ns", operation="context.pack")
+    try:
+        e = local_mod.LocalEmbedder(spec="local")
+        first, second = await asyncio.gather(
+            e.embed("where is the bound set"), e.embed("where is the  bound set")
+        )
+        # `local` is this alias: the same weights, so the same cache entries
+        third = await local_mod.LocalEmbedder(spec="local:bge-small").embed(
+            "where is the bound set"
+        )
+    finally:
+        genai._identity.set(None)
+        query_cache._cache._store.clear()
+    assert first == second == third
+    assert first[:2] == pytest.approx([0.6, 0.8])
+    assert _StubTextEmbedding.calls == [["where is the bound set"]]
+
+
+@pytest.mark.asyncio
 async def test_factory_returns_local_when_selected(
     monkeypatch: pytest.MonkeyPatch, _stub_fastembed
 ) -> None:
@@ -379,6 +410,58 @@ def test_onnx_threads_stay_within_the_cpu_quota(
     monkeypatch.setattr(web_workers, "cpu_limit", limit)
     monkeypatch.setattr(emb.settings, "web_workers", 1)
     assert local.onnx_threads() == 2
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_process_embeds_one_text_per_inference_on_its_share_of_the_cpus(
+    _stub_fastembed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`one_thread_streams`: a one-thread session, every text its own inference whatever
+    the batch size setting, as many side by side as the process's share of the CPUs."""
+    import array
+    import threading
+    import time
+
+    from server.core import web_workers
+
+    lock, running = threading.Lock(), {"now": 0, "peak": 0, "threads": 0}
+
+    class _Timed(_StubTextEmbedding):
+        def embed(self, texts, *, batch_size):
+            with lock:
+                running["now"] += 1
+                running["peak"] = max(running["peak"], running["now"])
+                running["threads"] = self.threads
+                type(self).calls.append(list(texts))
+                type(self).batch_sizes.append(batch_size)
+            time.sleep(0.02)
+            with lock:
+                running["now"] -= 1
+            return [array.array("f", [float(len(t)), 1.0]) for t in texts]
+
+    monkeypatch.setattr(_stub_fastembed, "TextEmbedding", _Timed)
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 8)
+    monkeypatch.setattr(settings, "local_embedding_batch_size", 16)
+    e = local_mod.LocalEmbedder(spec="local")
+    assert e.one_thread_streams(2) == 4
+    texts = ["x" * n for n in range(1, 13)]
+    out = await e.embed_many([*texts[:6], "  ", *texts[6:]])
+    assert sorted(_Timed.calls) == sorted([t] for t in texts), "one inference per text"
+    assert set(_Timed.batch_sizes) == {1}
+    assert running["peak"] == 4 and running["threads"] == 1
+    assert out.pop(6) == [0.0] * 384, "a blank text is a zero vector in its slot"
+    assert [round(v[0] / v[1]) for v in out] == list(range(1, 13)), "in input order"
+
+
+def test_a_process_s_streams_stay_within_its_cpus(
+    _stub_fastembed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import web_workers
+
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 2)
+    e = local_mod.LocalEmbedder(spec="local")
+    assert e.one_thread_streams(1) == 2
+    assert e.one_thread_streams(4) == 1, "more processes than CPUs: one stream each"
 
 
 @pytest.mark.parametrize(

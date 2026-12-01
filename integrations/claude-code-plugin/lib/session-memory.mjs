@@ -1,4 +1,5 @@
-// Pure helpers for the loom-session-memory hook (unit-tested; no I/O).
+// Helpers for the loom-session-memory hook (unit-tested; `changedFiles`,
+// `changeCommit` and `gitBeside` ask git and the file system, the rest do no I/O).
 //
 // A Claude Code session ends and nothing had asked loom to remember it: the
 // conversation hook appends turns to the conversation plane, which a
@@ -44,9 +45,203 @@ const ASK_FIELDS = new Set([
  *  user prompts (string content, or an array when an image was pasted — it
  *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
  *  returned an image, which leaves one `tool` placeholder turn; system-injected
- *  turns start with "<"), assistant text blocks joined. Sidechains skipped. */
-import { contentText, hookClient, redactHead, resolveToken, toolImageTurn } from "./loom-client.mjs";
+ *  turns start with "<"), assistant text blocks joined. Sidechains skipped, and
+ *  a hook's feedback (a row the client wrote itself, `isMeta`, that starts
+ *  "<event> hook feedback:"), which the user did not say. Another `isMeta` row
+ *  is kept: the body of a slash command or a skill the user invoked is one,
+ *  and can be the session's only prompt. */
+import { execFile } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+import {
+  DIFF_ARGS,
+  contentText,
+  git,
+  gitToplevel,
+  hookClient,
+  pathUnder,
+  redactHead,
+  resolveToken,
+  toolImageTurn,
+} from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
+
+const MAX_CHANGED_FILES = 50; // a session that changed more reports none
+// Per changed file, and of each name: what the server takes and a fix record states.
+const MAX_DEFINITIONS = 4;
+const MAX_DEFINITION_CHARS = 120;
+const HOOK_FEEDBACK_RE = /^[\w:]+ hook feedback:/;
+// A line that opens a definition, and its name: the keyword after any modifiers, a
+// Go receiver, the name, then what a definition goes on with: nothing, a bracket,
+// `:`, `=` or a word such as `extends` (`class Request:`, `export async function
+// load(`, `func (s *Server) Handle(`, `pub(crate) fn parse(`, `type Row struct {`).
+// A line without such a keyword names none (an import list, an assignment, a C
+// function), and neither does a sentence that starts with one ("class of 2020").
+// It is read only in a file of a language those keywords are of (DEFINITION_FILE_RE):
+// a line of a document or of configuration can have the same shape ("type error:
+// the value is null" in a README). The list errs short: a code file left out is
+// listed without its definitions.
+const DEFINITION_FILE_RE =
+  /\.(?:py|pyi|pyw|js|jsx|mjs|cjs|ts|tsx|mts|cts|go|rs|java|kt|kts|scala|swift|rb|php|cs|c|cc|cpp|cxx|h|hh|hpp|hxx)$/i;
+const DEFINITION_RE =
+  /^\s*(?:(?:export|default|public|private|protected|internal|static|final|abstract|async|unsafe|const|inline|virtual|override|open|sealed|partial|data|pub(?:\([^)]*\))?)\s+)*(?:class|def|function\*?|func|fun|fn|interface|struct|trait|impl|enum|module|object|type|namespace)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_$][\w$]*)\s*(?:$|[(:{<=[]|(?:extends|implements|where|for|struct|interface)\b)/;
+
+/** The definitions a unified diff shows changed, a Map by path as the diff names
+ *  it (`+++ b/<path>`; a Map, because a path can be `constructor`): for each hunk
+ *  the definition git prints after its second `@@`, and each definition line among
+ *  the hunk's added lines. Only a file DEFINITION_FILE_RE names has any. A removed
+ *  definition line names nothing: the definition is gone. A hunk whose first
+ *  changed line opens a definition is not inside the one above it, so that one
+ *  is left out. Git prints the nearest line above the change that starts in the
+ *  first column, so a change inside a method is named by its class, and a change
+ *  to module-level code below a function by that function. Names only, at most
+ *  MAX_DEFINITIONS per file. Exported for tests. */
+export function changedDefinitions(diff) {
+  const out = new Map();
+  let names = null;
+  let header = true; // between `diff --git` and the file's first hunk
+  let pending = "";
+  const add = (line) => {
+    const found = DEFINITION_RE.exec(line);
+    if (found && names && names.size < MAX_DEFINITIONS) names.add(found[1].slice(0, MAX_DEFINITION_CHARS));
+    return Boolean(found);
+  };
+  for (const line of String(diff || "").split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      header = true;
+      names = null;
+      continue;
+    }
+    if (header) {
+      // The file as it is now. A deleted one (`+++ /dev/null`), a path git quotes
+      // and a file that is not code name nothing.
+      if (line.startsWith("+++ b/") && DEFINITION_FILE_RE.test(line)) {
+        names = new Set();
+        out.set(line.slice(6), names);
+      }
+      if (!line.startsWith("@@ ")) continue;
+      header = false;
+    }
+    const hunk = /^@@ [^@]*@@ ?(.*)$/.exec(line);
+    if (hunk) {
+      pending = hunk[1];
+    } else if (/^[+-]/.test(line)) {
+      // The first changed line of the hunk settles whether the one above holds it.
+      const opens = line[0] === "+" ? add(line.slice(1)) : DEFINITION_RE.test(line.slice(1));
+      if (!opens && pending) add(pending);
+      pending = "";
+    }
+  }
+  return new Map([...out].map(([path, set]) => [path, [...set]]));
+}
+
+/** The files of the checkout at `cwd` that differ from their state when the
+ *  session began (`since`, epoch ms), each with the time it was last written:
+ *  what git names changed against the newest commit made before the session
+ *  (so what the session committed counts too) and the untracked files git
+ *  does not ignore, without the ones last written before the session (a tree
+ *  left dirty before it); a file a pull or a branch switch rewrote during
+ *  the session is among them. Paths and times, never content: the server reads
+ *  from them which files a session changed, whatever tool wrote them, and
+ *  whether its tests ran after the last write. null when that is not known:
+ *  no start time, no checkout, no commit older than the session, a git call
+ *  that failed or ran out of time, a changed file with no time (a deleted
+ *  one), more than MAX_CHANGED_FILES of them, a changed entry that is a
+ *  folder (another repository inside the checkout, which git names and does
+ *  not look into), or an edit-tool call of the session (`edited`) on a file
+ *  this list would leave out: one outside the checkout, one git ignores, one
+ *  of another repository inside it. The server then reads the session's
+ *  edit-tool calls instead. */
+export function changedFiles(cwd, since, edited = []) {
+  const root = since ? gitToplevel(cwd) : "";
+  const wrote = root ? edited.map((p) => pathUnder(root, resolve(String(cwd), String(p)))) : [null];
+  if (wrote.includes(null)) return null;
+  const ask = (args) => git(args, root, { timeoutMs: 1000, raw: true, fallback: null });
+  // The edit tool's files that are still there are each a file git lists here,
+  // tracked or untracked: an ignored one and one in a nested repository are not.
+  const kept = wrote.filter((rel) => existsSync(join(root, rel)));
+  const known = kept.length
+    ? ask(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...kept])
+    : "";
+  if (known === null || kept.some((rel) => !known.split("\0").includes(rel))) return null;
+  const base = (ask(["rev-list", "-1", `--before=${Math.floor(since / 1000)}`, "HEAD"]) || "").trim();
+  // The untracked files are asked for only once the changed ones are known.
+  const tracked = base ? ask(["diff", "--name-only", "-z", base]) : null;
+  const untracked = tracked === null ? null : ask(["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (untracked === null) return null;
+  // Where the change is, when git can say: a diff that fails or runs out of time
+  // leaves the files named without their definitions. The diff is against that
+  // commit, not the tree as the session found it, which nothing kept: a file left
+  // dirty before the session that the session wrote again names the definitions
+  // of both changes.
+  // DIFF_ARGS: the user's diff settings change neither the `+++ b/<path>` lines the
+  // names are read under nor the hunks, and no program of theirs is run.
+  const named = changedDefinitions(tracked ? ask(["diff", "-U0", ...DIFF_ARGS, base]) : "");
+  const token = resolveToken();
+  const out = [];
+  for (const rel of new Set(`${tracked}\0${untracked}`.split("\0").filter(Boolean))) {
+    let file;
+    try {
+      file = statSync(join(root, rel));
+    } catch {
+      return null;
+    }
+    if (file.mtimeMs < since) continue;
+    if (file.isDirectory() || out.length >= MAX_CHANGED_FILES) return null;
+    const definitions = (named.get(rel) ?? []).map((name) => redactHead(name, MAX_DEFINITION_CHARS, token));
+    out.push({
+      path: redactHead(rel, 1024, token),
+      modified_at: new Date(file.mtimeMs).toISOString(),
+      ...(definitions.length ? { definitions } : {}),
+    });
+  }
+  return out;
+}
+
+/** One git call's stdout, asked without holding the process: the event's
+ *  other scripts run in it, and one of them closes the run within a second.
+ *  null when git fails or does not answer within `timeoutMs`. */
+export const gitBeside = (args, cwd, timeoutMs = 1000) =>
+  new Promise((done) => {
+    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true };
+    execFile("git", args, opts, (failed, stdout) => done(failed ? null : stdout));
+  });
+
+/** The commit that holds what the session changed, when the checkout at `cwd`
+ *  shows that one does: HEAD, when its history holds a commit made since the
+ *  session began (`since`, epoch ms) that touches every file the session's
+ *  edit tool wrote (`edited`, as the tool was given them), and nothing in the
+ *  checkout is modified or untracked (untracked files are asked for whatever
+ *  `status.showUntrackedFiles` says). A clean checkout and a new HEAD alone
+ *  do not show it: a session that commits on one branch and then checks out
+ *  a newer one ends on a commit that lacks its change. "" otherwise: no
+ *  edit-tool call, one on a file outside the checkout, a change spread over
+ *  commits of which none touches every file, and when git does not answer in
+ *  time. The capture carries the commit as a `change:<commit>` tag, and a
+ *  later session in a checkout that holds it is not told, as a present fact,
+ *  what the code was before it. */
+export async function changeCommit(cwd, since, edited = []) {
+  const root = since ? gitToplevel(cwd) : "";
+  const wrote = root ? edited.map((p) => pathUnder(root, resolve(String(cwd), String(p)))) : [];
+  if (!wrote.length || wrote.includes(null)) return "";
+  const began = `--since=${Math.floor(since / 1000)}`;
+  const [status, head, log] = await Promise.all([
+    gitBeside(["status", "--porcelain", "-z", "--untracked-files=normal"], root),
+    gitBeside(["rev-parse", "--verify", "HEAD"], root),
+    // One \x01 for each commit, then the files of `wrote` it touches.
+    gitBeside(
+      ["--literal-pathspecs", "log", began, "--format=%x01", "--name-only", "-z", "HEAD", "--", ...wrote],
+      root,
+    ),
+  ]);
+  if (status !== "" || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?\n$/.test(head || "")) return "";
+  const holds = (log || "").split("\x01").some((commit) => {
+    const touched = new Set(commit.split("\0").map((name) => name.replace(/^\n+/, "")));
+    return wrote.every((rel) => touched.has(rel));
+  });
+  return holds ? head.trim() : "";
+}
 
 export function transcriptTurns(objs) {
   const out = [];
@@ -63,6 +258,7 @@ export function transcriptTurns(objs) {
       }
       const content = contentText(msg.content).trim();
       if (!content || content.startsWith("<")) continue;
+      if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
       out.push({ role: "user", content, timestamp: ts });
       continue;
     }

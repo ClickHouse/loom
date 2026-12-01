@@ -91,6 +91,15 @@ test.describe("1400 px", () => {
     await expect(took).toHaveAttribute("aria-sort", "descending");
     // Longest first: the fixture's durations grow with the run's index.
     await expect(table.locator("tbody tr").first()).toContainText("run-0119");
+    // A numeric header's label ends where its column's numbers end.
+    const textRight = (el: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().right;
+    };
+    const label = await took.getByRole("button", { name: "Took" }).evaluate(textRight);
+    const number = await table.locator("tbody tr").first().locator("td").nth(5).evaluate(textRight);
+    expect(Math.abs(label - number)).toBeLessThanOrEqual(2);
     expect(await violations(page)).toEqual([]);
   });
 

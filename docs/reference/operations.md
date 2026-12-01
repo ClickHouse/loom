@@ -191,7 +191,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.backport_gaps`](operations/code.md#codebackport_gaps) | The set-wide backport report: which merged fixes labelled for backport does a release branch still owe? | viewer | read | no |  |
 | [`code.bisect_candidates`](operations/code.md#codebisect_candidates) | Rank PRs that may have introduced a bug; Loom does not test or reproduce it. | viewer | read | no |  |
 | [`code.blame_range`](operations/code.md#codeblame_range) | Which merged PRs last touched these lines, between release A and B? | viewer | read | no |  |
-| [`code.calibrate`](operations/code.md#codecalibrate) | Derive code-specific abstention thresholds from the authored probe corpus (query/positive/hard-distractor triples over the indexed repo) and persist them as this namespace's calibration. | admin | write | no | yes |
+| [`code.calibrate`](operations/code.md#codecalibrate) | Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale. | admin | write | no | yes |
 | [`code.callees`](operations/code.md#codecallees) | What does this symbol call — forward call edges (depth<=3), tier-marked like code.callers. | viewer | read | no |  |
 | [`code.callers`](operations/code.md#codecallers) | Find callers before editing shared code. | viewer | read | yes |  |
 | [`code.context_pack`](operations/code.md#codecontext_pack) | Briefing at the START of a task, instead of exploring file by file. | viewer | read | yes |  |
@@ -220,9 +220,9 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.recent_commits`](operations/code.md#coderecent_commits) | List the most recently indexed commits of a repository, decorated with subject and time from the clone. | viewer | read | yes |  |
 | [`code.refresh`](operations/code.md#coderefresh) | CI calls this right after a merge lands: run one ingest pass now instead of waiting for the poll interval. | writer | write | no | yes |
 | [`code.reindex`](operations/code.md#codereindex) | Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to a specific sha). | admin | write | no | yes |
-| [`code.repo.add`](operations/code.md#coderepoadd) | Add a repository's branch as a new read-only index. | viewer | write | yes | yes |
-| [`code.repo.add_branch`](operations/code.md#coderepoadd_branch) | Index another branch of a repository the caller maintains. | admin | write | yes | yes |
-| [`code.repo.remote_branches`](operations/code.md#codereporemote_branches) | What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog… | viewer | read | yes |  |
+| [`code.repo.add`](operations/code.md#coderepoadd) | Add a repository's branch as a new read-only index. | writer | write | no | yes |
+| [`code.repo.add_branch`](operations/code.md#coderepoadd_branch) | Index another branch of a repository the caller maintains. | admin | write | no | yes |
+| [`code.repo.remote_branches`](operations/code.md#codereporemote_branches) | What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog… | viewer | read | no |  |
 | [`code.repo.remove`](operations/code.md#codereporemove) | Retire a repository index a person added. | admin | idempotent | yes | yes |
 | [`code.repo.set_access`](operations/code.md#codereposet_access) | A maintainer sets a repository's access — its classification (`standard` \| `restricted`) and join policy (`open` \| `approval` \| `closed`). | admin | idempotent | no | yes |
 | [`code.repo.set_source`](operations/code.md#codereposet_source) | A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order. | admin | idempotent | no | yes |
@@ -234,7 +234,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.setting_facts`](operations/code.md#codesetting_facts) | One ClickHouse setting, the four places that define it: its declaration and tier (production / important / beta / experimental / obsolete), every default change with the release it shipped in… | viewer | read | no |  |
 | [`code.symbol`](operations/code.md#codesymbol) | Find an exact definition by name or path:line. | viewer | read | yes |  |
 | [`code.symbol_history`](operations/code.md#codesymbol_history) | The regression history of one function: the merged PRs that touched it (with linked issues, reverts, inline review comments inside its span), and — through the tracker namespace bound to this code… | viewer | read | no |  |
-| [`code.test_gate`](operations/code.md#codetest_gate) | The pre-PR question in one call: for THIS change, which tests must run, and which touched code no test reaches. | viewer | read | no |  |
+| [`code.test_gate`](operations/code.md#codetest_gate) | The pre-PR question in one call: for THIS change, which tests must run, and which touched definitions no test is shown to run. | viewer | read | no |  |
 | [`code.test_home`](operations/code.md#codetest_home) | Where does a new test case belong? | viewer | read | no |  |
 | [`code.tests_for`](operations/code.md#codetests_for) | Which stateless tests carry EVERY named facet: the tests that `SET` a setting, call a function, create an `ENGINE`, read a `system.*` table, use a `FORMAT`, carry a `-- Tags:` tag, or expect an error… | viewer | read | no |  |
 | [`code.trace`](operations/code.md#codetrace) | Paste a stack trace / backtrace; get each frame resolved to its definition in one call — the incident-workflow entry point. | viewer | read | yes |  |
@@ -507,7 +507,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.extraction_retry_mine`](operations/memory.md#memoryextraction_retry_mine) | Replay your failed deferred memory.set_from_messages batches once more, by queue_id. | writer | idempotent | no |  |
 | [`memory.extraction_status`](operations/memory.md#memoryextraction_status) | State of deferred set_from_messages batches. | viewer | read | no |  |
 | [`memory.extraction_status_mine`](operations/memory.md#memoryextraction_status_mine) | Your deferred memory.set_from_messages batches, by the queue_id each call returned. | viewer | read | no |  |
-| [`memory.for_file`](operations/memory.md#memoryfor_file) | What Loom knows about ONE file, shaped for the moment before an edit: memories whose files[] facet names the path (repo-relative or bare filename both match). | viewer | read | yes |  |
+| [`memory.for_file`](operations/memory.md#memoryfor_file) | What Loom knows about ONE file, shaped for the moment before an edit: memories whose files[] facet names the path (the path itself, a tail of it such as a bare file name, or an absolute path ending… | viewer | read | yes |  |
 | [`memory.get`](operations/memory.md#memoryget) | WHAT: Fetch one memory by exact `memory_key`. | viewer | read | yes |  |
 | [`memory.get_by_id`](operations/memory.md#memoryget_by_id) | Fetch a memory by its UUID (not memory_key). | viewer | read | yes |  |
 | [`memory.health`](operations/memory.md#memoryhealth) | Knowledge-base health for (org, namespace): how much of what is stored is ever recalled, what is silent, what earns its keep. agent + user_id are sentinels — the report aggregates across them. | viewer | read | yes |  |

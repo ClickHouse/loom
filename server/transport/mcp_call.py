@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
@@ -60,7 +61,7 @@ from server.transport.arg_check import (
 )
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
-from server.transport.lean_results import lean_result
+from server.transport.lean_results import lean_result, search_reply_is_places
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
@@ -843,6 +844,10 @@ def _validated_input(
         and "example_context_lines" not in arguments
     ):
         input_obj.example_context_lines = 0
+    if isinstance(input_obj, CodeSearchInput) and search_reply_is_places(arguments):
+        # The call's budget bounds the places. The op's own would elide the bodies
+        # their matching lines come from.
+        input_obj.token_budget = 0
     return input_obj
 
 

@@ -3139,10 +3139,14 @@ async def test_an_undo_whose_restore_failed_does_not_hold_a_later_restatement(
     assert rows["office_location"]["superseded_by"] == rows["office_city"]["id"]
 
 
-async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(ch, wired, monkeypatch) -> None:
-    """Paris retired by Rome, Berlin written; a person attests the retired Paris row (a
-    copy, still retired), then undoes it. Paris was stated before Berlin, and Berlin's
-    update retires it."""
+@pytest.mark.parametrize(
+    "attest_successor", [True, False], ids=["equal-standing", "lower-standing"]
+)
+async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(
+    ch, wired, monkeypatch, attest_successor: bool
+) -> None:
+    """The restored Paris row predates Berlin even when attested later. Berlin retires
+    Paris at equal standing and flags it at lower standing."""
     from server.memory.api.models_crud import MemoryVerifyInput
     from server.memory.app import after_write, conflicts
     from server.memory.app.verify import handle_memory_verify
@@ -3162,6 +3166,18 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(ch, wired, m
         await _set(org, "s3", "office_site", "The office is in Berlin")
         await after_write.drain()
     await _place(ch, org, "s3", "office_site", _vec((2140, 0.9), (2142, 0.436)), owed=False)
+    if attest_successor:
+        await handle_memory_verify(
+            MemoryVerifyInput(
+                org=org,
+                namespace=NS,
+                agent="bot",
+                user_id=USER,
+                session_id="s3",
+                memory_key="office_site",
+                actor="human:alice",
+            )
+        )
     await _later()
     await handle_memory_verify(
         MemoryVerifyInput(
@@ -3177,11 +3193,19 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(ch, wired, m
     assert (await _rows(ch, org))["office_city"]["status"] == "superseded"
     winner = (await _rows(ch, org))["office_location"]["id"]
     assert (await _undo(org, "office_city", winner)).restored
+    await after_write.drain(timeout_s=60.0)
+    assert after_write.pending() == 0, "verification mirrors still pending"
     await _place(ch, org, "s3", "office_site", _vec((2140, 0.9), (2142, 0.436)), owed=True)
     monkeypatch.setitem(_SCRIPT, "office_site", ("update", 0.98))
     out = await run_pass()
     rows = await _rows(ch, org)
-    assert rows["office_city"]["superseded_by"] == rows["office_site"]["id"], out
+    paris, berlin = rows["office_city"], rows["office_site"]
+    if attest_successor:
+        assert paris["superseded_by"] == berlin["id"], out
+    else:
+        assert paris["status"] == berlin["status"] == "conflicted", out
+        assert paris["superseded_by"] == ""
+        assert berlin["id"] in {str(peer) for peer in paris["conflict_with"]}
 
 
 async def test_an_undo_whose_insert_answer_was_lost_finishes(ch, wired, monkeypatch) -> None:

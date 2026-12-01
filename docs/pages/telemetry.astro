@@ -23,21 +23,25 @@ import SiteFrame from "../components/SiteFrame.astro";
       <Title type="h2" size="lg">What Loom sends</Title>
       <Text color="muted">
         Every completed 12-hour window can produce one report with an installation identifier,
-        software versions, and counts of requests, feature usage, namespaces, agents, and sessions.
-        The second report of the day includes counts of active users and serving processes.
-        The adoption overview shows the latest daily serving process count as active instances.
+        software versions, database hosting labels, the authentication requirement, and counts of requests, feature usage, namespaces, agents, and sessions.
+        The second report of the day includes daily counts of active users and serving processes
+        and the number of signed-up users: people whose active account names a contact address.
+        The public adoption page counts an installation's signed-up users. Until an installation
+        reports them, it counts the distinct contact addresses at domains with requests on the
+        installation's latest complete day.
         An active user is an authenticated identity, including a service identity, that made
-        a successful request. Serving processes are the server processes that handled successful requests.
-        Reports contain no customer content, account identifiers, full email addresses, or credentials.
+        at least one retained eligible successful request in the window. Serving processes are the server processes that handled successful requests.
+        Loom also sends installation-wide totals and aggregate activity for eligible contact domains every five minutes.
+        Reports contain no customer content, account identifiers, full email addresses, database hostnames, or credentials.
       </Text>
     </section>
     <section>
       <Title type="h2" size="lg">Where it goes</Title>
       <Text color="muted">
         The server sends reports over HTTPS to <code>loom.clickhouse.com/api/v1/adoption</code>.
-        Reports are retained for 400 days.
+        Completed reports are retained for 400 days. Domain snapshots are retained for two days.
       </Text>
-      <Text color="muted">The <Link href="/adoption#reported-contact-domains">public adoption page</Link> lists eligible namespace contact domains and their aggregate activity, including successful requests, active users, active installations, and serving processes.</Text>
+      <Text color="muted">The <Link href="/adoption#reported-contact-domains">public adoption page</Link> groups installations under one reported domain, including personal email domains. Installations with no unambiguous domain, authentication off, or reports from before the domain-sharing notice in the window appear under —. It shows aggregate activity and the ClickHouse and Postgres hosting labels and versions reported on the latest active day.</Text>
     </section>
     <Link className="text-link" href="/docs/features/observability/telemetry#self-hosted-adoption">Read the telemetry field reference <Icon name="arrow-right" size="sm" className="link-arrow" aria-hidden="true" /></Link>
     </div>

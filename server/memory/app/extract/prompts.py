@@ -8,6 +8,7 @@ from __future__ import annotations
 from server.memory.app.extract.turns import _format_messages
 from server.memory.domain.extraction_prompts import (
     _AGENT_LEARNINGS_PROMPT_BLOCK,
+    _CODING_SESSION_FIX_PROMPT,
     _CODING_SESSION_RETRY_ADDENDUM,
     _CODING_SESSION_SYSTEM_PROMPT,
     _EXTRACTION_SYSTEM_PROMPT,
@@ -29,13 +30,19 @@ def _use_compact_prompt(messages: list[dict[str, object]]) -> bool:
 
 
 def _extraction_base_prompt(
-    compact: bool, *, agent_learnings: bool = False, coding_session: bool = False
+    compact: bool,
+    *,
+    agent_learnings: bool = False,
+    coding_session: bool = False,
+    fix_record: bool = False,
 ) -> str:
     """The extraction system prompt before the preamble: a coding session's own
-    prompt at every input size, else the full or the compact examples plus the
+    prompt at every input size, which takes no flag-gated block (`agent_learnings`
+    is not read for it) and asks for a `fix_record` only when the session made a
+    change its tests passed on, else the full or the compact examples plus the
     flag-gated blocks."""
     if coding_session:
-        return _CODING_SESSION_SYSTEM_PROMPT
+        return _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
     base_prompt = (
         compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
         if compact

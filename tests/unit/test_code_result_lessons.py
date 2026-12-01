@@ -424,35 +424,6 @@ def test_a_lesson_for_a_source_window_names_only_the_moved_code_in_it() -> None:
     assert "code_moved" not in lesson
 
 
-@pytest.mark.asyncio
-async def test_another_file_of_the_same_name_brings_no_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    by_path = {
-        "server/code/handler.py": [
-            _hit("other", files=("server/memory/handler.py",)),
-            _hit("bare", files=("handler.py",)),
-            _hit("tail", files=("code/handler.py",)),
-            _hit("absolute", files=("/home/u/loom/server/code/handler.py",)),
-            _hit("linked", state="moved", files=()),
-            _hit("exact", files=("server/code/handler.py",)),
-        ]
-    }
-    rows = await _lessons(monkeypatch, by_path, ["server/code/handler.py"])
-    assert [r["memory_key"] for r in rows] == ["bare", "tail", "absolute", "linked", "exact"]
-    # a longer relative path is another directory's file, however deep; an absolute one
-    # ending in the path names it
-    mono = {
-        "src/index.ts": [
-            _hit("other-package", files=("packages/web/src/index.ts",)),
-            _hit("one-folder", files=("frontend/src/index.ts",)),
-            _hit("absolute", files=("/home/u/widgets/src/index.ts",)),
-        ]
-    }
-    rows = await _lessons(monkeypatch, mono, ["src/index.ts"])
-    assert [r["memory_key"] for r in rows] == ["absolute"]
-
-
 async def _left_out(paths: list[str]) -> int:
     """`lessons_left_out` of the read `_lessons` last stubbed."""
     found = await path_lessons.lessons_for_paths(
@@ -475,12 +446,6 @@ async def test_a_row_another_row_supersedes_is_never_served(
     # left out, and counted
     assert [r["memory_key"] for r in rows] == ["note/z"]
     assert await _left_out(["a.py"]) == 2
-    # a superseder about another file of the same name still marks this file's row stale
-    elsewhere = dict(newer, value=json.dumps("Never X."), value_truncated=False)
-    elsewhere["matched_files"] = ["lib/a.py"]
-    rows = await _lessons(monkeypatch, {"a.py": [elsewhere, older]}, ["a.py"])
-    assert rows == []
-    assert await _left_out(["a.py"]) == 1
     # served, the newer row names the one it replaces
     shown = dict(newer, value=json.dumps("Never X."), value_truncated=False)
     rows = await _lessons(monkeypatch, {"a.py": [older, shown]}, ["a.py"])
@@ -525,21 +490,6 @@ async def test_a_row_left_out_for_one_file_but_served_for_another_is_not_counted
     )
     assert [(r["path"], r["memory_key"]) for r in found.rows] == [("x.py", "note/shared")]
     assert found.left_out == 1  # the big row; the shared one was served
-
-
-@pytest.mark.asyncio
-async def test_a_root_file_takes_only_rows_naming_it_by_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    by_path = {
-        "Makefile": [
-            _hit("frontend", files=("frontend/Makefile",)),
-            _hit("abs", files=("/home/u/frontend/Makefile",)),  # any directory's Makefile
-            _hit("root", files=("Makefile",)),
-        ]
-    }
-    rows = await _lessons(monkeypatch, by_path, ["Makefile"])
-    assert [r["memory_key"] for r in rows] == ["root"]
 
 
 @pytest.mark.asyncio

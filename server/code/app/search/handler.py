@@ -42,6 +42,7 @@ from server.core.ch import caller_shaped
 from server.core.llm_free import reads_llm_free
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
             return page
         return await _page_by_research(input, offset=offset, reason=fallback)
 
-    abstain_threshold, noise_floor = await resolve_code_thresholds(org, ns)
+    abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
 
     embedder, embedding_model = _search_embedder(input)
 
@@ -149,10 +150,11 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     # commit disclosed.
     from server.code.app import search_memo as memo
 
+    rerank = await _request_rerank(input, org, ns)
     memo_key = memo.key_for(
         input.model_copy(update={"bodies": bodies}),
         embedding_model=embedding_model,
-        rerank=input.rerank,
+        rerank=rerank,
         token_budget=token_budget,
         recent_dirs=recent_dirs,
     )
@@ -177,19 +179,21 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         org,
         ns,
         query=input.query,
+        report=input.report,
         extra_terms=extra_terms,
         top_k=input.top_k,
         token_budget=remaining_token_budget(token_budget, reserve),
         path_prefix=input.path_prefix,
         exclude_unit_ids=input.exclude_unit_ids or None,
         user_recent_dirs=recent_dirs or None,
-        rerank_endpoint=input.rerank,
+        rerank_endpoint=rerank,
         embedder=embedder,
         abstain_threshold=abstain_threshold,
         kind_prior=input.kind_prior,
         pr_leg_before=input.pr_leg_before,
         embedding_model=embedding_model,
         noise_floor=noise_floor,
+        confident_similarity=confident_similarity,
         bodies=bodies,
         min_fan_in=input.min_fan_in,
         sort_by=input.sort_by,
@@ -233,6 +237,24 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         memo_key=memo_key if memo_on else None,
         scope=scope,
     )
+
+
+async def _request_rerank(input: CodeSearchInput, org: str, ns: str) -> str:
+    """The request's `rerank`, or "none" for a listwise pick that would call its model in
+    a namespace over its LLM cap: the pick is a model call the request names, as `expand`
+    is, and the answer is the one a request for no reranker gets and shares its memo."""
+    from server.code.app.search.rerank import _pick_client
+    from server.code.app.search.shape import classify_query_shape
+
+    if (
+        input.rerank != BUILTIN_PICK
+        or _pick_client(issue=classify_query_shape(input.query) == "issue") is None
+    ):
+        return input.rerank
+    from server.observability.budget import namespace_over_cap
+
+    over = await namespace_over_cap(org, ns, user_id=input.user_id or "")
+    return "none" if over else input.rerank
 
 
 def _served_model_name(embedder: Any) -> str:
@@ -346,6 +368,7 @@ async def _finish_search(
         abstain_reason=res.abstain_reason,
         retrieval_risk=res.retrieval_risk,  # type: ignore[arg-type]
         retrieval_confidence=res.retrieval_confidence,
+        pick_confidence=res.pick_confidence,  # type: ignore[arg-type]
         route_agreement=res.route_agreement,
         calibration_explanation=res.calibration_explanation,
         tokens_returned=res.tokens_returned,
@@ -365,10 +388,12 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg and a deadline-cut answer are transient: never replay
+    # a failed history read, a failed leg, a failed pick and a deadline-cut answer are
+    # transient: never replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
+        and not res.retrieval_work.get("pick_failed")
         and not out.partial
         and not res.epistemic
     ):
@@ -726,6 +751,8 @@ async def _page_by_research(
         bodies=plan.bodies,
     )
     out.tokens_returned += history_tokens
+    if offset:
+        out.pick_confidence = ""  # the pick's word is of the first unit, on the first page
     out.route = f"{out.route}+page_fallback"
     out.as_of = paging.disclose(out.as_of, page_commit="", offset=offset, fallback=reason)
     if reason == "search_scope_unrecorded":

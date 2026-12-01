@@ -1,0 +1,63 @@
+"""`loom code backfill --embed` gives a local model each process's share of the CPUs to
+embed on, as one-thread streams; a hosted model's calls are left as they are."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+
+import pytest
+
+from server.cli import code_backfill
+from server.core import ch
+from server.embedding import embedder
+from tests.unit.test_cli_backfill_second_pass import _backfill, _harness
+
+
+class _Hosted:
+    model_name, dim = "text-embedding-3-small", 1536
+
+
+class _Local(_Hosted):
+    model_name, dim = "local:bge-small", 384
+
+    def __init__(self) -> None:
+        self.shares: list[int] = []
+
+    def one_thread_streams(self, processes: int) -> int:
+        self.shares.append(processes)
+        return 1
+
+
+def test_the_command_s_own_process_embeds_on_every_cpu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    _harness(monkeypatch, tmp_path, ["a.py"])
+    local = _Local()
+    monkeypatch.setattr(embedder, "get_embedder", lambda: local)
+    assert _backfill(embed=True, workers=4) == 0  # one batch: no worker starts
+    assert local.shares == [1]
+
+
+def test_a_worker_embeds_on_its_share_among_the_workers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    _harness(monkeypatch, tmp_path, ["a.py"])
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    local = _Local()
+    monkeypatch.setattr(embedder, "get_embedder", lambda: local)
+    args = argparse.Namespace(org="acme", namespace="code-x", embed=True, workers=4, concurrency=2)
+    run = asyncio.run(code_backfill.worker_run(args, "f" * 40))
+    assert run.embedder is local and local.shares == [4]
+
+
+def test_a_run_that_does_not_embed_or_embeds_with_a_hosted_model_shares_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    _harness(monkeypatch, tmp_path, ["a.py"])
+    local = _Local()
+    monkeypatch.setattr(embedder, "get_embedder", lambda: local)
+    assert _backfill(embed=False) == 0
+    assert local.shares == []
+    monkeypatch.setattr(embedder, "get_embedder", _Hosted)
+    assert _backfill(embed=True) == 0

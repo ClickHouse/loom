@@ -1,23 +1,178 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from asyncpg import InvalidPasswordError
+from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.auth.revocation import SCIM_PREFIX
+from server.core.errors import BackendTimeoutError
+from server.insights.store import adoption_telemetry as adoption_store
 from server.insights.workers import adoption_telemetry
 from server.settings import Settings, settings
 from server.workers import pass_context, status_store, supervisor
 from server.workers.registry import enabled_workers
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, LocalCH, ddl, run
 
 
-def test_adoption_has_one_setting_and_is_enabled_by_default() -> None:
-    assert {name for name in Settings.model_fields if name.startswith("adoption_telemetry_")} == {
-        "adoption_telemetry_enabled"
-    }
+def test_adoption_is_enabled_with_automatic_postgres_hosting_by_default() -> None:
     assert Settings.model_fields["adoption_telemetry_enabled"].default is True
+    assert Settings.model_fields["adoption_telemetry_postgres_hosting"].default == "auto"
+
+
+@pytest.mark.parametrize(
+    ("dsn", "hosting"),
+    [
+        ("postgresql://user:secret@db.pg.clickhouse.cloud:5432/loom", "cloud"),
+        ("postgresql:///loom?host=db.pg.clickhouse.cloud", "cloud"),
+        ("postgresql:///loom?host=local&host=db.pg.clickhouse.cloud", "cloud"),
+        ("postgresql://primary.neon.tech,secondary.neon.tech/loom", "cloud"),
+        ("postgresql://localhost/loom", "oss"),
+        ("postgresql://loom@/loom", None),
+        ("postgresql://db.pg.clickhouse.cloud.example/loom", "oss"),
+        ("postgresql://db.neon.tech,self-hosted.example/loom", "oss"),
+    ],
+)
+def test_postgres_hosting_checks_managed_endpoint_suffix(dsn: str, hosting: str | None) -> None:
+    assert adoption_telemetry._postgres_hosting(dsn) == hosting
+
+
+@pytest.mark.parametrize("error", [TimeoutError, InvalidPasswordError])
+async def test_postgres_version_failure_keeps_the_reportable_hosting_label(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "adoption_telemetry_postgres_hosting", "cloud")
+    monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(side_effect=error))
+    assert await adoption_telemetry._postgres_metadata() == {"postgres_hosting": "cloud"}
+
+
+async def test_postgres_version_is_reported_with_implicit_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "adoption_telemetry_postgres_hosting", "auto")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql:///loom")
+    monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(return_value="17.5"))
+    assert await adoption_telemetry._postgres_metadata() == {"postgres_version": "17.5"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BackendTimeoutError(),
+        DatabaseError("Code: 159. Timeout exceeded."),
+        DatabaseError("Code: 241. Memory limit exceeded."),
+    ],
+)
+async def test_registered_user_count_limit_preserves_daily_report(error: Exception) -> None:
+    ch = AsyncMock()
+    ch.query_all.side_effect = [[], error]
+    ch.query_one.return_value = {"daily_successful_requests": 3, "active_accounts": 2}
+    end = datetime(2026, 11, 27, tzinfo=UTC)
+
+    report = await adoption_store.window_report(
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
+    )
+
+    assert report["schema_version"] == 3
+    assert report["daily_successful_requests"] == 3
+    assert report["active_accounts"] == 2
+    assert "registered_users" not in report
+
+
+async def test_half_day_report_omits_registered_users() -> None:
+    ch = AsyncMock()
+    ch.query_all.return_value = []
+    ch.query_one.return_value = {name: 0 for name in adoption_store._DAILY_COUNTS}
+    start = datetime(2026, 11, 27, tzinfo=UTC)
+
+    report = await adoption_store.window_report(
+        start,
+        start + timedelta(hours=12),
+        uuid4(),
+        restricted=set(),
+        scim_prefix=SCIM_PREFIX,
+        ch=ch,
+    )
+
+    assert report["schema_version"] == 2
+    assert "registered_users" not in report
+    assert ch.query_all.await_count == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_completed_report_counts_signed_up_users() -> None:
+    """Each person with an active account naming a contact address counts once per org:
+    a second namespace they own does not add one. Agent, personal, released and
+    SCIM-deactivated accounts and private mirrors do not count; a SCIM revocation narrowed
+    by a reactivation leaves its owner counted."""
+    end = datetime(2026, 11, 27, tzinfo=UTC)
+    ch = LocalCH(
+        ddl("agent_events"),
+        ddl("namespaces"),
+        ddl("revoked_tokens"),
+        """
+        INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active, tags)
+        VALUES
+            ('a', 'alex', 'alex', 'alex@example.com', 1, []),
+            ('a', 'alex-team', 'alex', 'alex@example.com', 1, []),
+            ('a', 'robin', 'robin', 'robin@example.com', 1, ['sso']),
+            ('b', 'alex', 'alex', 'alex@example.com', 1, []),
+            ('a', 'casey', 'casey', 'casey@example.com', 1, ['sso']),
+            ('a', 'drew', 'drew', 'drew@example.com', 1, ['sso']),
+            ('a', 'helper', 'helper', '', 1, ['agent']),
+            ('a', 'personal-sam', 'sam', '', 1, []),
+            ('a', 'gone', 'gone', 'gone@example.com', 0, []),
+            ('a', 'acl-0123456789abcdef01234567', 'alex2', 'alex2@example.com', 1, [])
+        """,
+        """
+        INSERT INTO loom.revoked_tokens (jti, expires_at, issued_before)
+        VALUES
+            (concat(char(0), 'scim:casey'), '2100-01-01 00:00:00', NULL),
+            (concat(char(0), 'scim:drew'), '2100-01-01 00:00:00', '2026-11-01 00:00:00'),
+            ('robin', '2100-01-01 00:00:00', NULL)
+        """,
+    )
+    report = await adoption_store.window_report(
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
+    )
+    assert report["registered_users"] == 4
+    assert not [name for name in report if name.startswith("active_accounts_")]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_completed_report_names_only_contact_domains_with_requests_that_day() -> None:
+    """The complete day's contact counts cover domains with successful requests that day:
+    an idle domain's contacts are not in `user_domains`, so the warehouse's contact
+    fallback counts only the addresses at domains with requests."""
+    end = datetime(2026, 11, 27, tzinfo=UTC)
+    ch = LocalCH(
+        ddl("agent_events"),
+        ddl("namespaces"),
+        ddl("revoked_tokens"),
+        """
+        INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+        VALUES
+            ('a', 'busy-1', 'one', 'one@busy.example'),
+            ('a', 'busy-2', 'two', 'two@busy.example'),
+            ('a', 'idle', 'three', 'three@idle.example')
+        """,
+        """
+        INSERT INTO loom.agent_events (ts, org, namespace, subject, status_class, kind, slo_class)
+        VALUES ('2026-11-26 10:00:00', 'a', 'busy-1', 'one', 'ok', 'request', 'interactive')
+        """,
+    )
+    report = await adoption_store.window_report(
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
+    )
+    assert report["user_domains"] == [
+        {"domain": "busy.example", "user_count": 2, "successful_requests": 1}
+    ]
+    assert report["registered_users"] == 3
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -34,14 +189,15 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
         """
         INSERT INTO loom_product_analytics.adoption_reports
             (installation_id, window_start, window_end, day, schema_version, loom_version,
-             clickhouse_version, requests, successful_requests, memory_requests, user_domains)
+             clickhouse_version, auth_required, requests, successful_requests, memory_requests, user_domains)
         WITH
             toDate('2026-11-27') - days_ago AS report_day,
             toDateTime(report_day, 'UTC') + toIntervalHour(if(instance = 'unfinished', 12, 0)) AS report_start
         SELECT
             instance, report_start, report_start + INTERVAL 12 HOUR,
             report_day, version, if(instance = 'smoke', '0.0.0-smoke', '1.0.0'),
-            if(instance = 'smoke', '0.0.0-smoke', '26.0.0'), request_count, request_count, request_count,
+            if(instance = 'smoke', '0.0.0-smoke', '26.0.0'), if(version = 1, NULL, true),
+            request_count, request_count, request_count,
             [(domain, toUInt64(1), request_count)]
         FROM VALUES(
             'instance String, days_ago Int16, version UInt8, domain String, request_count UInt64',
@@ -83,28 +239,74 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
     assert totals["current"]["memory_requests"] == 18
     assert totals["current"]["last_reported"] == "2026-11-27"
     assert totals["current_complete"]["memory_requests"] == 13
+    assert totals["current_complete"]["operations"] == 13
+    assert totals["current_complete"]["attributed_operations"] == 12
+    assert totals["current"]["attributed_operations"] == 17
+    assert totals["previous_complete"]["attributed_operations"] == 12
     assert totals["current_complete"]["last_reported"] == "2026-11-26"
     assert totals["current"]["days_reported"] == totals["current_complete"]["days_reported"] == 4
     assert totals["previous_complete"]["memory_requests"] == 12
 
-    assert [json.loads(row) for row in report["domain_directories"]] == [
-        {
-            "range_days": 30,
-            "domains": ["zeta.example", "today.example", "active.example", "near-cutoff.example"],
-        },
+    directories = [json.loads(row) for row in report["domain_directories"]]
+    assert [
+        {"range_days": row["range_days"], "domains": row["domains"]} for row in directories
+    ] == [
+        {"range_days": 30, "domains": ["active.example", "-"]},
         {
             "range_days": 90,
             "domains": [
                 "boundary.example",
-                "zeta.example",
-                "today.example",
-                "active.example",
                 "previous.example",
-                "midrange.example",
-                "near-cutoff.example",
+                "active.example",
+                "-",
+            ],
+        },
+        {
+            "range_days": 365,
+            "domains": [
+                "boundary.example",
+                "previous.example",
+                "active.example",
+                "old.example",
+                "-",
             ],
         },
     ]
+    [current] = [row for row in directories if row["range_days"] == 30]
+    days = {
+        row["period"]: row
+        for row in map(json.loads, current["active_domain_trends"])
+        if row["grain"] == "day"
+    }
+    assert days["2026-11-25"] == {
+        "grain": "day",
+        "period": "2026-11-25",
+        "period_end": "2026-11-26",
+        "companies": 1,
+        "days_reported": 1,
+        "complete_days_reported": 0,
+    }
+    assert days["2026-11-24"]["companies"] == 0
+    assert "2026-11-27" not in days
+    directory_rows = list(map(json.loads, report["domain_accounts"]))
+    totals_by_range = {
+        row["range_days"]: row
+        for row in map(json.loads, report["totals"])
+        if row["comparison"] == "current_complete"
+    }
+    version_rows = list(map(json.loads, report["versions"]))
+    for range_days, total in totals_by_range.items():
+        rows = [row for row in directory_rows if row["range_days"] == range_days]
+        assert sum(row["successful_requests"] for row in rows) == total["operations"]
+        assert sum(row["active_installations"] for row in rows) == total["active"]
+        assert (
+            sum(
+                row["active_installations"]
+                for row in version_rows
+                if row["range_days"] == range_days
+            )
+            == total["active"]
+        )
     [rust] = [json.loads(row) for row in report["oss"]]
     assert (rust["source"], rust["artifact"], rust["metric"], rust["value"]) == (
         "crates.io",
@@ -122,12 +324,59 @@ def test_public_adoption_query_covers_current_and_complete_periods() -> None:
         assert bucketed[-1]["cumulative_active"] == 6
     assert max(row["period"] for row in growth if row["grain"] == "day") == "2026-11-26"
 
-    activity = [json.loads(row) for row in report["activity"]]
+    activity = [row for row in map(json.loads, report["activity"]) if row["range_days"] == 365]
     assert sum(row["memory_requests"] for row in activity if row["grain"] == "day") == 27
+    opening = {
+        row["range_days"]: (row["active"], row["operations"])
+        for row in map(json.loads, report["activity"])
+        if row["grain"] == "month" and row["period"] == "2026-10-01"
+    }
+    assert opening[30] == (1, 1)
+    assert opening[90] == (3, 13)
+    contacts = {
+        row["range_days"]: row["companies"]
+        for row in map(json.loads, report["company_trends"])
+        if row["grain"] == "month" and row["period"] == "2026-10-01"
+    }
+    assert contacts[30] == 1
+    assert contacts[90] == 4
     reported = {(row["grain"], row["period"]) for row in activity}
     observed = {(row["grain"], row["period"]) for row in growth}
     assert reported <= observed
     assert any(row["grain"] == "week" and row["first_active"] == 0 for row in growth)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_adoption_request_attribution_uses_one_complete_report_per_installation_day() -> None:
+    warehouse = (
+        (ROOT / "deploy" / "telemetry" / "warehouse.sql").read_text().strip().removesuffix(";")
+    )
+    clock = "toDateTime('2026-11-27 18:00:00', 'UTC')"
+    [total] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            """
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version, loom_version,
+                 clickhouse_version, requests, successful_requests, daily_successful_requests, user_domains)
+            VALUES
+                ('reported', '2026-11-26 00:00:00', '2026-11-26 12:00:00', '2026-11-26',
+                 2, '1.0.0', '26.0.0', 10, 10, NULL, [('old.example', 1, 10)]),
+                ('reported', '2026-11-26 12:00:00', '2026-11-27 00:00:00', '2026-11-26',
+                 3, '1.0.0', '26.0.0', 5, 5, 15, [('new.example', 1, 15)]),
+                ('other', '2026-11-26 00:00:00', '2026-11-26 12:00:00', '2026-11-26',
+                 2, '1.0.0', '26.0.0', 10, 10, NULL, [('old.example', 1, 10)]),
+                ('other', '2026-11-26 12:00:00', '2026-11-27 00:00:00', '2026-11-26',
+                 3, '1.0.0', '26.0.0', 0, 0, 10, [])
+            """,
+        ],
+        """
+        SELECT operations, attributed_operations
+        FROM loom_product_analytics.public_adoption_totals
+        WHERE range_days = 30 AND comparison = 'current_complete'
+        """,
+    )
+    assert total == {"operations": 25, "attributed_operations": 15}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -233,7 +482,7 @@ def test_domain_lifecycle_survives_installation_changes_and_reports_only_compara
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_public_adoption_query_publishes_only_measured_company_activity() -> None:
+def test_public_adoption_query_preserves_attribution_without_daily_measurements() -> None:
     telemetry = ROOT / "deploy" / "telemetry"
     clock = "toDateTime('2026-11-27 18:00:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
@@ -246,7 +495,8 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
         """
         INSERT INTO loom_product_analytics.adoption_reports
             (installation_id, window_start, window_end, day, schema_version, loom_version,
-             clickhouse_version, requests, successful_requests, user_domains,
+             clickhouse_version, clickhouse_hosting, postgres_hosting, postgres_version,
+             requests, successful_requests, user_domains, auth_required,
              active_accounts, serving_processes, daily_successful_requests, domain_activity)
         WITH
             toDate('2026-11-27') - days_ago AS report_day,
@@ -256,9 +506,13 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
                     request_count + 5, request_count) AS domain_requests
         SELECT
             instance, report_start, report_start + INTERVAL 12 HOUR, report_day, schema,
-            loom, clickhouse, request_count, request_count,
+            loom, clickhouse,
+            if(instance = 'names-only', 'cloud', ''),
+            if(instance = 'names-only', 'oss', ''),
+            if(instance = 'names-only', '17.5', ''),
+            request_count, request_count,
             if(instance = 'quiet' AND schema = 3, [], [(domain, toUInt64(87), domain_requests)]),
-            measured, processes, if(schema = 3, domain_requests, NULL),
+            if(schema = 1, NULL, true), measured, processes, if(schema = 3, domain_requests, NULL),
             if(isNull(published), [], [(domain, assumeNotNull(published), domain_requests, processes)])
         FROM VALUES(
             'instance String, days_ago Int16, schema UInt8, hours UInt8, loom String,
@@ -285,6 +539,7 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
             ('noon', 1, 3, 0, '1.2.0', '26.1.0', 'long-running.example', 0, 999, 999),
             ('internal', 1, 3, 12, '1.2.0', '26.1.0', 'long-running.example', 99, 99, 99),
             ('smoke-ch', 1, 3, 12, '1.2.0', '0.0.0-smoke', 'long-running.example', 99, 99, 99),
+            ('old-id', 0, 2, 0, '1.2.3', '26.3.0', 'long-running.example', 1, NULL, NULL),
             ('unfinished', 0, 3, 12, '1.2.0', '26.1.0', 'long-running.example', 99, 99, 99)
         )
         """,
@@ -302,18 +557,20 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
     [morning_activity] = [
         row
         for row in map(json.loads, report["activity"])
-        if row["grain"] == "day" and row["period"] == "2026-11-21"
+        if row["range_days"] == 30 and row["grain"] == "day" and row["period"] == "2026-11-21"
     ]
     assert (morning_activity["operations"], morning_activity["active"]) == (63, 1)
 
-    directories = {
-        row["range_days"]: row["domains"] for row in map(json.loads, report["domain_directories"])
+    directory_rows = {
+        row["range_days"]: row for row in map(json.loads, report["domain_directories"])
     }
+    directories = {days: row["domains"] for days, row in directory_rows.items()}
     assert directories[30] == [
         "gmail.com",
         "long-running.example",
         "names-only.example",
         "quiet.example",
+        "-",
     ]
     assert directories[90] == [
         "gmail.com",
@@ -321,7 +578,20 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
         "previous.example",
         "names-only.example",
         "quiet.example",
+        "-",
     ]
+    [week] = [
+        row
+        for row in map(json.loads, directory_rows[30]["active_domain_trends"])
+        if row["grain"] == "week" and row["period"] == "2026-11-23"
+    ]
+    assert week["companies"] == 2
+    [personal_domain_day] = [
+        row
+        for row in map(json.loads, directory_rows[30]["active_domain_trends"])
+        if row["grain"] == "day" and row["period"] == "2026-11-21"
+    ]
+    assert personal_domain_day["companies"] == 1
     company_metrics = {
         (row["range_days"], row["domain"]): (
             row["day"],
@@ -331,47 +601,42 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
             row["loom_version"],
             row["first_seen"],
             row["last_seen"],
-            row["serving_processes"],
         )
         for row in map(json.loads, report["domain_accounts"])
     }
-    assert company_metrics == {
-        (30, "long-running.example"): (
-            "2026-11-26",
-            11,
-            62,
-            2,
-            "1.1.0",
-            "2026-08-19",
-            "2026-11-26",
-            11,
-        ),
-        (90, "long-running.example"): (
-            "2026-11-26",
-            11,
-            62,
-            2,
-            "1.1.0",
-            "2026-08-19",
-            "2026-11-26",
-            11,
-        ),
-        (30, "gmail.com"): ("2026-11-21", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21", 1),
-        (90, "gmail.com"): ("2026-11-21", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21", 1),
-        (90, "previous.example"): (
-            "2026-10-07",
-            2,
-            50,
-            1,
-            "1.1.0",
-            "2026-10-07",
-            "2026-10-07",
-            None,
-        ),
+    # No report carries signed-up users, so an installation with a complete day in the window
+    # counts the 87 contacts it names there. quiet's complete day names no domain and
+    # names-only sends no complete day, so their users stay unknown.
+    long_running = ("2026-11-26", 174, 62, 2, "1.1.0", "2026-08-19", "2026-11-26")
+    names_only = (None, None, 20, 1, "1.1.0", "2026-11-24", "2026-11-26")
+    quiet = (None, None, 8, 1, "1.1.0", "2026-11-20", "2026-11-20")
+    personal = ("2026-11-26", 87, 63, 1, "1.1.0", "2026-11-21", "2026-11-21")
+    assert {key: value for key, value in company_metrics.items() if key[0] != 365} == {
+        (30, "long-running.example"): long_running,
+        (90, "long-running.example"): long_running,
+        (30, "names-only.example"): names_only,
+        (90, "names-only.example"): names_only,
+        (30, "quiet.example"): quiet,
+        (90, "quiet.example"): quiet,
+        (30, "gmail.com"): personal,
+        (90, "gmail.com"): personal,
+        (30, "-"): (None, None, 102, 2, "1.0.0", "2026-10-07", "2026-11-23"),
+        (90, "-"): (None, None, 102, 2, "1.0.0", "2026-11-18", "2026-11-23"),
+        (90, "previous.example"): ("2026-11-26", 87, 50, 1, "1.1.0", "2026-10-07", "2026-10-07"),
     }
+    version_only_rows = [
+        row
+        for row in map(json.loads, report["domain_accounts"])
+        if row["domain"] == "names-only.example"
+    ]
+    assert len(version_only_rows) == 3
+    for row in version_only_rows:
+        assert row["clickhouse_versions"] == [["cloud", "26.1.0"]]
+        assert row["postgres_versions"] == [["oss", "17.5"]]
     companies = {
         (row["grain"], row["period"]): (row["companies"], row["days_reported"])
         for row in map(json.loads, report["company_trends"])
+        if row["range_days"] == 30
     }
     assert companies["day", "2026-11-21"] == (1, 1)
     assert ("day", "2026-11-23") not in companies
@@ -386,6 +651,7 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
             row["account_reporting_installations"],
         )
         for row in map(json.loads, report["activity"])
+        if row["range_days"] == 365
     }
     assert accounts["day", "2026-11-23"] == (None, 0, 0)
     assert accounts["day", "2026-11-25"] == (0, 1, 1)
@@ -398,6 +664,7 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
             row["process_reporting_installations"],
         )
         for row in map(json.loads, report["activity"])
+        if row["range_days"] == 365
     }
     assert processes["day", "2026-10-07"] == (None, 0, 0)
     assert processes["day", "2026-11-25"] == (0, 1, 1)
@@ -406,25 +673,13 @@ def test_public_adoption_query_publishes_only_measured_company_activity() -> Non
     current_versions = [
         (row["loom_version"], row["clickhouse_version"], row["active_installations"])
         for row in map(json.loads, report["versions"])
+        if row["range_days"] == 30
     ]
     assert current_versions == [
         ("1.1.0", "26.1.0", 5),
         ("1.0.0", "25.12", 1),
         ("1.1.0", "26.0.0", 1),
     ]
-    versions = {
-        (row["grain"], row["period"], row["product"], row["version"]): row["active_installations"]
-        for row in map(json.loads, report["version_trends"])
-    }
-    assert all(
-        version not in {"0.0.0-smoke", "1.2.0", "1.0.2", "26.1.5"} for _, _, _, version in versions
-    )
-    assert all((grain, period) != ("day", "2026-11-25") for grain, period, _, _ in versions)
-    assert versions["day", "2026-11-24", "loom", "1.0.1"] == 1
-    assert ("week", "2026-11-23", "loom", "1.0.1") not in versions
-    assert versions["week", "2026-11-23", "loom", "1.1.0"] == 3
-    assert versions["day", "2026-11-26", "clickhouse", "26.1.0"] == 2
-    assert versions["month", "2026-11-01", "loom", "1.1.0"] == 6
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -456,10 +711,10 @@ def test_public_adoption_coverage_distinguishes_observed_days_from_complete_days
         """
         SELECT * FROM (
             SELECT 'activity' AS series, grain, period, days_reported, complete_days_reported
-            FROM loom_product_analytics.public_adoption_activity
+            FROM loom_product_analytics.public_adoption_activity WHERE range_days = 30
             UNION ALL
             SELECT 'domain' AS series, grain, period, days_reported, complete_days_reported
-            FROM loom_product_analytics.public_adoption_company_activity
+            FROM loom_product_analytics.public_adoption_company_activity WHERE range_days = 30
         )
         WHERE (grain = 'week' AND period < toDate('2026-11-23'))
            OR (grain = 'day' AND period = toDate('2026-11-23'))
@@ -502,7 +757,7 @@ def test_public_adoption_activity_keeps_sparse_closed_opening_periods() -> None:
         """
         SELECT grain, period, period_end, days_reported, forecast_eligible, operations
         FROM loom_product_analytics.public_adoption_activity
-        WHERE grain IN ('month', 'week')
+        WHERE range_days = 30 AND grain IN ('month', 'week')
         ORDER BY period
         """,
     )
@@ -538,10 +793,10 @@ async def test_explicit_opt_out_skips_adoption_collection(monkeypatch: pytest.Mo
     http.assert_not_called()
 
 
-def test_adoption_worker_checks_hourly(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_adoption_worker_checks_every_five_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
     worker = next(worker for worker in enabled_workers() if worker.name == "adoption_telemetry")
-    assert worker.interval_seconds == 3600
+    assert worker.interval_seconds == 300
 
 
 @pytest.mark.parametrize(
@@ -587,6 +842,56 @@ async def test_missing_deployment_id_surfaces_status_without_delivery(
     http.assert_not_called()
 
 
+async def test_snapshot_read_limit_skips_only_the_live_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
+    now = datetime(2026, 11, 24, 3, tzinfo=UTC)
+    monkeypatch.setattr(adoption_telemetry, "utc_now", lambda: now)
+    deployment_id = uuid4()
+    monkeypatch.setattr(
+        adoption_telemetry,
+        "recorded_authority",
+        AsyncMock(return_value={"deployment_id": str(deployment_id)}),
+    )
+    ch = AsyncMock()
+    ch.query_all.side_effect = DatabaseError("Code: 158. Limit for rows to read exceeded.")
+    monkeypatch.setattr(adoption_telemetry, "get_client", lambda: ch)
+    monkeypatch.setattr(adoption_telemetry, "window_report", AsyncMock(return_value={}))
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(adoption_telemetry, "_send_report", send)
+
+    with pass_context.ensure_pass("adoption_telemetry") as ctx:
+        await adoption_telemetry.run_pass()
+        assert ctx.cursor == "2026-11-23T12:00:00+00:00"
+        assert ctx.outcome["snapshot"] == "read_limit"
+    send.assert_awaited_once_with(
+        {"auth_required": settings.auth_actually_required()}, "window_start"
+    )
+    assert ch.query_all.await_args.kwargs["settings"] == adoption_store._SNAPSHOT_READ_LIMITS
+    assert ch.query_all.await_count == 1
+
+
+async def test_live_snapshot_carries_installation_activity_without_a_domain() -> None:
+    ch = AsyncMock()
+    totals = {
+        "clickhouse_version": "26.1.0",
+        "clickhouse_hosting": "oss",
+        "successful_requests": 38,
+        "active_accounts": 2,
+    }
+    ch.query_all.side_effect = [[], [totals]]
+    end = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    snapshot = await adoption_store.domain_snapshot(end, uuid4(), restricted=set(), ch=ch)
+    assert snapshot is not None
+    assert {name: snapshot[name] for name in totals} == totals
+    assert snapshot["domain_activity"] == []
+    assert all(
+        call.kwargs["settings"] == adoption_store._SNAPSHOT_READ_LIMITS
+        for call in ch.query_all.await_args_list
+    )
+
+
 @pytest.mark.parametrize(
     "rejection",
     [
@@ -601,6 +906,11 @@ async def test_delivery_retries_without_recounting_after_ack(
     rejection: httpx.Response | None,
 ) -> None:
     monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "adoption_telemetry_postgres_hosting", "auto")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql://user:secret@db.pg.clickhouse.cloud/loom")
+    version = AsyncMock(return_value="17.5 (Debian 17.5-1.pgdg120+1)")
+    monkeypatch.setattr(adoption_telemetry.pg, "fetchval", version)
     monkeypatch.setattr(
         adoption_telemetry, "utc_now", lambda: datetime(2026, 11, 24, 3, tzinfo=UTC)
     )
@@ -618,9 +928,11 @@ async def test_delivery_retries_without_recounting_after_ack(
         installation_id: UUID,
         *,
         restricted: set[tuple[str, str]],
+        scim_prefix: str,
         ch: object,
     ) -> dict[str, str]:
         assert installation_id != deployment_id
+        assert scim_prefix == SCIM_PREFIX
         assert start == datetime(2026, 11, 23, 12, tzinfo=UTC)
         assert end == datetime(2026, 11, 24, tzinfo=UTC)
         assert restricted == restricted_pairs
@@ -628,12 +940,35 @@ async def test_delivery_retries_without_recounting_after_ack(
 
     aggregate = AsyncMock(side_effect=report)
     monkeypatch.setattr(adoption_telemetry, "window_report", aggregate)
-    requests: list[httpx.Request] = []
+
+    async def snapshot(
+        end: datetime,
+        installation_id: UUID,
+        *,
+        restricted: set[tuple[str, str]],
+        ch: object,
+    ) -> dict[str, str]:
+        assert restricted == restricted_pairs
+        assert end == datetime(2026, 11, 24, 2, 55, tzinfo=UTC)
+        return {"installation_id": str(installation_id), "observed_at": end.isoformat()}
+
+    snapshots = AsyncMock(side_effect=snapshot)
+    monkeypatch.setattr(adoption_telemetry, "domain_snapshot", snapshots)
+    completed: list[httpx.Request] = []
 
     def collect(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        acknowledgement = {"stored": True, **json.loads(request.content)}
-        if len(requests) > 1:
+        assert request.method == "POST"
+        assert request.url.host == "loom.clickhouse.com"
+        assert request.url.path == "/api/v1/adoption"
+        payload = json.loads(request.content)
+        assert payload["postgres_hosting"] == "cloud"
+        assert payload["postgres_version"] == "17.5"
+        assert "db.pg.clickhouse.cloud" not in request.content.decode()
+        acknowledgement = {"stored": True, **payload}
+        if "observed_at" in payload:
+            return httpx.Response(200, json=acknowledgement)
+        completed.append(request)
+        if len(completed) > 1:
             return httpx.Response(200, json=acknowledgement)
         if rejection is not None:
             return rejection
@@ -651,11 +986,388 @@ async def test_delivery_retries_without_recounting_after_ack(
             ctx.resume_cursor = ctx.cursor
             await adoption_telemetry.run_pass()
 
-    assert len(requests) == 2 and aggregate.await_count == 2
-    assert all(request.method == "POST" for request in requests)
-    assert all(request.url.host == "loom.clickhouse.com" for request in requests)
-    assert all(request.url.path == "/api/v1/adoption" for request in requests)
-    assert requests[0].content == requests[1].content
-    payload = json.loads(requests[0].content)
+    assert len(completed) == 2 and aggregate.await_count == 2
+    assert snapshots.await_count == 3
+    assert version.await_count == 3
+    assert completed[0].content == completed[1].content
+    payload = json.loads(completed[0].content)
     assert UUID(payload["installation_id"]).version == 5
     assert payload["window_start"] == "2026-11-23T12:00:00+00:00"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_public_directory_assigns_each_installation_to_one_company_or_unassigned_row() -> None:
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    earlier = yesterday - timedelta(days=1)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    rows = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version, loom_version,
+                 clickhouse_version, auth_required, requests, successful_requests, user_domains,
+                 active_accounts, daily_successful_requests, registered_users)
+            VALUES
+                ('company', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
+                 3, '1.3.0', '26.1.0', true, 15, 15,
+                 [('company.example', 1, 20), ('gmail.com', 1, 2)], 2, 100, 3),
+                ('company', '{today} 00:00:00', '{today} 12:00:00', '{yesterday}',
+                 2, '1.3.0', '26.1.0', true, 20, 20, [('company.example', 1, 7)], NULL, NULL,
+                 NULL),
+                ('mixed', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
+                 2, '1.3.0', '26.1.0', NULL, 11, 11, [('mixed.example', 1, 1)], NULL, NULL,
+                 NULL),
+                ('mixed', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
+                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL)
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version, clickhouse_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES
+                (4, 'company', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 40, 4,
+                 [('company.example', 2, 24, NULL), ('hotmail.com', 2, 5, NULL)]),
+                (4, 'ambiguous', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 70, 5,
+                 [('company.example', 1, 4, NULL), ('other.example', 2, 56, NULL)]),
+                (4, 'local', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', false, 90, 1,
+                 [('local.example', 1, 12, NULL)]),
+                (4, 'personal', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 36, 2,
+                 [('gmail.com', 2, 36, NULL)]),
+                (4, 'hotmail-only', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 12, 1,
+                 [('hotmail.com', 1, 12, NULL)]),
+                (4, 'personal-mixed', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 18, 2,
+                 [('gmail.com', 1, 7, NULL), ('hotmail.com', 1, 10, NULL)]),
+                (4, 'mixed', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 15, 2,
+                 [('mixed.example', 2, 9, NULL)]),
+                (4, 'auth-changed', '{yesterday}', '{yesterday} 23:50:00', '1.3.0', '26.1.0', false, 100, 0, []),
+                (4, 'auth-changed', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', '26.1.0', true, 101, 1,
+                 [('auth-changed.example', 1, 1, NULL)])
+            """,
+        ],
+        """
+        SELECT domain, successful_requests, active_installations, active_accounts
+        FROM loom_product_analytics.public_adoption_domain_accounts
+        WHERE range_days = 30 ORDER BY domain
+        """,
+    )
+    assert rows == [
+        {
+            "domain": "-",
+            "successful_requests": 394,
+            "active_installations": 5,
+            "active_accounts": None,
+        },
+        {
+            "domain": "company.example",
+            "successful_requests": 100,
+            "active_installations": 1,
+            "active_accounts": 3,
+        },
+        {
+            "domain": "gmail.com",
+            "successful_requests": 36,
+            "active_installations": 1,
+            "active_accounts": None,
+        },
+        {
+            "domain": "hotmail.com",
+            "successful_requests": 12,
+            "active_installations": 1,
+            "active_accounts": None,
+        },
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_public_directory_counts_users_and_reports_coverage_and_versions() -> None:
+    telemetry = ROOT / "deploy" / "telemetry"
+    # The warehouse view uses the fixture clock, while the snapshot TTL uses real UTC.
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            """
+            INSERT INTO loom_product_analytics.adoption_enrollments (installation_id, is_internal)
+            VALUES ('internal', 1)
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 registered_users)
+            VALUES
+                ('measured', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
+                 3, '1.2.0', 'oss', '26.1.0', 'cloud', '17.5', 23, 23, 23, true, 3, [('live.example', 1, 23)],
+                 [('live.example', 3, 23, 2)], 9),
+                ('capped', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
+                 3, '1.2.0', 'oss', '26.1.1', 'oss', '16.8', 4, 4, 4, true, NULL, [('capped.example', 1, 4)], [], NULL),
+                ('stale', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
+                 3, '1.2.0', '', '26.1.0', '', '', 1, 1, 1, true, NULL, [('stale.example', 1, 1)], [], NULL),
+                ('v2-only', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
+                 2, '1.2.0', '', '26.1.0', '', '', 6, 6, NULL, true, NULL, [('live.example', 1, 6)], [], NULL),
+                ('v2-only', '{yesterday - timedelta(days=1)} 12:00:00', '{yesterday} 00:00:00',
+                 '{yesterday - timedelta(days=1)}', 3, '1.2.0', '', '26.1.0', '', '', 0, 0, 0, true, 0, [], [], 4)
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES
+                (4, 'measured', '{today}', '{today} 01:25:00', '1.3.0', 'cloud', '26.2.0', 'cloud', '18.1',
+                 true, 9, 4,
+                 [('live.example', 2, 7, 2), ('new.example', 1, 2, NULL)]),
+                (4, 'measured', '{today}', '{today} 01:20:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                 true, 5, 3,
+                 [('live.example', 3, 5, 1)]),
+                (4, 'a', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', 'cloud', '26.1.1', 'oss', '18.1',
+                 true, 3, 1,
+                 [('shared.example', 1, 3, 1)]),
+                (4, 'z', '{yesterday}', '{yesterday} 23:50:00', '1.2.0', '', '26.1.0', '', '16.8',
+                 true, 2, 1,
+                 [('shared.example', 1, 2, 1)]),
+                (4, 'measured', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                 true, 20, 3,
+                 [('live.example', 3, 20, 2)]),
+                (4, 'capped', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', 'cloud', '26.1.0', 'cloud', '17.5',
+                 true, 11, 3,
+                 [('capped.example', 1, 3, 1), ('removed.example', 2, 8, 1)]),
+                (4, 'internal', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', 'oss', '26.1.9', 'oss', '14.1',
+                 true, 30, 1,
+                 [('internal.example', 1, 30, 1)]),
+                (4, 'smoke', '{yesterday}', '{yesterday} 23:55:00', '1.3.0', 'oss', '0.0.0-smoke', 'oss', '14.1',
+                 true, 50, 1,
+                 [('smoke.example', 1, 50, 1)]),
+                (4, 'stale', '{yesterday}', '{yesterday} 23:25:00', '1.3.0', 'oss', '26.1.0', '', '',
+                 true, 30, 1,
+                 [('stale.example', 1, 30, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+
+    directories = [json.loads(row) for row in report["domain_directories"]]
+    assert [row["range_days"] for row in directories] == [30, 90, 365]
+    for directory in directories:
+        assert directory["domains"] == [
+            "live.example",
+            "shared.example",
+            "capped.example",
+            "stale.example",
+        ]
+    accounts = {
+        (row["range_days"], row["domain"]): row
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    # measured's signed-up users (9) plus v2-only's (4): its newest report is a half day
+    # without them, so its earlier complete day stands.
+    for range_days, count in [(30, 13), (90, 13), (365, 13)]:
+        assert accounts[range_days, "live.example"] == {
+            "range_days": range_days,
+            "domain": "live.example",
+            "active_installations": 2,
+            "successful_requests": 29,
+            "active_accounts": count,
+            "account_reporting_installations": 2,
+            "loom_version": "1.2.0",
+            "clickhouse_versions": [["", "26.1.0"], ["oss", "26.1.0"]],
+            "postgres_versions": [["cloud", "17.5"]],
+            "day": yesterday.isoformat(),
+            "first_seen": yesterday.isoformat(),
+            "last_seen": yesterday.isoformat(),
+        }
+    # Without signed-up users, capped and stale count the contact addresses they report.
+    capped = accounts[30, "capped.example"]
+    assert capped["successful_requests"] == 4
+    assert capped["active_accounts"] == 1
+    assert capped["account_reporting_installations"] == 1
+    assert capped["loom_version"] == "1.2.0"
+    assert capped["clickhouse_versions"] == [["oss", "26.1.1"]]
+    assert capped["postgres_versions"] == [["oss", "16.8"]]
+    stale = accounts[30, "stale.example"]
+    assert stale["successful_requests"] == 1
+    assert stale["active_installations"] == 1
+    assert stale["active_accounts"] == 1
+    assert stale["day"] == yesterday.isoformat()
+    assert stale["clickhouse_versions"] == [["", "26.1.0"]]
+    shared = accounts[30, "shared.example"]
+    assert shared["active_installations"] == 2
+    assert shared["loom_version"] == "1.3.0"
+    assert shared["clickhouse_versions"] == [["", "26.1.0"], ["cloud", "26.1.1"]]
+    assert shared["postgres_versions"] == [["", "16.8"], ["oss", "18.1"]]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_directory_users_are_signed_up_users_else_contact_addresses() -> None:
+    """Each installation's users are its signed-up users from its latest complete day in the
+    window that reports them, else the distinct contact addresses of its latest complete day
+    that names any, else unknown."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    old, earlier, yesterday = (today - timedelta(days=d) for d in (40, 2, 1))
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+
+    def complete(installation: str, day: object, domains: str, registered: str) -> str:
+        return (
+            f"('{installation}', '{day} 12:00:00', '{day} 12:00:00' + INTERVAL 12 HOUR, '{day}',"
+            f" 3, '1.3.0', 'oss', '26.1.0', 9, 9, 9, true, 2, {domains}, {registered})"
+        )
+
+    def half_day(installation: str, day: object) -> str:
+        return (
+            f"('{installation}', '{day} 00:00:00', '{day} 12:00:00', '{day}',"
+            f" 2, '1.3.0', 'oss', '26.1.0', 9, 9, NULL, true, NULL,"
+            f" [('{installation}.example', 6, 9)], NULL)"
+        )
+
+    rows = ", ".join(
+        [
+            complete("signed", earlier, "[('signed.example', 2, 9)]", "7"),
+            complete("signed", yesterday, "[('signed.example', 2, 9)]", "8"),
+            complete("late", earlier, "[('late.example', 2, 9)]", "6"),
+            complete("late", yesterday, "[('late.example', 2, 9)]", "NULL"),
+            complete("contacts", earlier, "[('contacts.example', 3, 9)]", "NULL"),
+            complete(
+                "contacts", yesterday, "[('contacts.example', 4, 8), ('gmail.com', 1, 1)]", "NULL"
+            ),
+            complete("quiet", earlier, "[('quiet.example', 3, 9)]", "NULL"),
+            complete("quiet", yesterday, "[]", "NULL"),
+            half_day("unknown", yesterday),
+            complete("expired", old, "[('expired.example', 5, 9)]", "50"),
+            half_day("expired", yesterday),
+        ]
+    )
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version,
+                 requests, successful_requests, daily_successful_requests, auth_required,
+                 active_accounts, user_domains, registered_users)
+            VALUES {rows}
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    users = {
+        (row["range_days"], row["domain"]): (
+            row["active_accounts"],
+            row["account_reporting_installations"],
+        )
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    for range_days in (30, 90, 365):
+        assert users[range_days, "signed.example"] == (8, 1)
+        assert users[range_days, "late.example"] == (6, 1)
+        assert users[range_days, "contacts.example"] == (5, 1)
+        # A complete day that names no domain reports no contacts, not zero.
+        assert users[range_days, "quiet.example"] == (3, 1)
+        assert users[range_days, "unknown.example"] == (None, 0)
+    # Signed-up users from a day outside the window do not count in it.
+    assert users[30, "expired.example"] == (None, 0)
+    assert users[90, "expired.example"] == (50, 1)
+
+
+def test_directory_attributes_reports_that_do_not_say_whether_auth_is_required() -> None:
+    """A build from before `auth_required` reports NULL; its reported domain still names it.
+    An installation that says auth is off stays in the unassigned row."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    day = today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+
+    def complete(installation: str, auth: str, domain: str) -> str:
+        return (
+            f"('{installation}', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+            f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, {auth}, 2,"
+            f" [('{domain}', 2, 9)], [('{domain}', 2, 9, 1)])"
+        )
+
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity)
+            VALUES {complete("legacy", "NULL", "legacy.example")},
+                   {complete("open", "false", "open.example")}
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES (4, 'legacy', '{day}', '{day} 23:50:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                    NULL, NULL, NULL, [('legacy.example', 2, 9, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    domains = {
+        (row["range_days"], row["domain"]): row["active_installations"]
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    for range_days in (30, 90, 365):
+        assert domains[range_days, "legacy.example"] == 1
+        assert domains[range_days, "-"] == 1
+        assert (range_days, "open.example") not in domains
+
+
+def test_reapplying_the_warehouse_replaces_the_unassigned_snapshot_rule() -> None:
+    """A warehouse built with the earlier rule (a NULL auth snapshot is unassigned) takes the
+    current one when `warehouse.sql` is applied again, so a legacy snapshot is attributed."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    day = today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    rule = "if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)"
+    assert warehouse.count(rule) == 2
+    earlier = warehouse.replace(
+        rule, "(NOT ifNull(auth_required, false) OR successful_requests IS NULL)"
+    )
+    [report] = run(
+        [
+            earlier.replace("now('UTC')", clock),
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity)
+            VALUES ('legacy', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',
+                    3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, NULL, 2,
+                    [('legacy.example', 2, 9)], [('legacy.example', 2, 9, 1)])
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES (4, 'legacy', '{day}', '{day} 23:50:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                    NULL, NULL, NULL, [('legacy.example', 2, 9, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    domains = {
+        (row["range_days"], row["domain"]) for row in map(json.loads, report["domain_accounts"])
+    }
+    assert (30, "legacy.example") in domains

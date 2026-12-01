@@ -7,11 +7,13 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
+import path from "node:path";
+
 import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
-import { toolsetParts, unknownUnion } from "./toolset.mjs";
-import { blockKeyFor } from "./working-memory.mjs";
+import { blockKeyFor, noteBranch } from "./working-memory.mjs";
 
 /** The recent-runs shortlist in the session-start primer, off unless
  *  LOOM_CONTEXT_RUNS=on: it changes every session (each one adds its own run), and the
@@ -26,9 +28,29 @@ export function runsLimit(env = process.env) {
   return n >= 1 ? Math.floor(n) : 8;
 }
 
+/** Whether the session opens a conversation of its own: the host names a new
+ *  one `startup` and a cleared one `clear`. A `resume`, a `compact` and a start
+ *  that names no source continue one. */
+export function opensConversation(payload) {
+  return payload.source === "startup" || payload.source === "clear";
+}
+
+/** The branch the project's bookmark names in a pack's answer; "" when the
+ *  answer holds no such note or the note names none (noteBranch). */
+export function bookmarkBranch(result, project) {
+  const rendered = result && typeof result.rendered === "string" ? result.rendered : "";
+  const open = `<working-memory block="${blockKeyFor(project)}">`;
+  const at = rendered.indexOf(open);
+  return at < 0 ? "" : noteBranch(rendered.slice(at + open.length).split("</working-memory>")[0]);
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
- *  session ("" when none). */
-export function startPackBody(scope, payload, { tokenBudget = 1200, runId = "", env = process.env } = {}) {
+ *  session ("" when none); `bookmark: false` asks for no project's bookmark. */
+export function startPackBody(
+  scope,
+  payload,
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true } = {},
+) {
   const sessionId = payload.session_id || "";
   const body = {
     org: scope.org,
@@ -41,9 +63,9 @@ export function startPackBody(scope, payload, { tokenBudget = 1200, runId = "", 
     mode: "startup",
     token_budget: tokenBudget,
     top_k: 5,
-    // Only this project's Stop-hook bookmark, not every
-    // repository's the agent has worked in.
-    session_block: blockKeyFor(scope.project),
+    // Only this project's Stop-hook bookmark, not every repository's the
+    // agent has worked in; "-" asks for none. Never empty, which serves all.
+    session_block: bookmark ? blockKeyFor(scope.project) : "-",
     // The session's own id and the run hook's run id (sessionRunId), so
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
@@ -77,8 +99,9 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
 }
 
 /**
- * The SessionStart output, "" when no part has text (the hook's code block
- * always has, so its session is silent only with LOOM_CODE_MAP off):
+ * The SessionStart output, "" when no part has text (as for the plugin's
+ * session in an indexed checkout whose connection carries the checkout,
+ * with no memory to prime):
  * first-session, server-version and duplicate-mount notices, the checkout's
  * line (its code namespace, then its memory tag), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
@@ -137,37 +160,90 @@ export function matchNoteLine(entry, remotes = []) {
   return `# Loom code index: matched ${remote} ${checkout} → ${entry.namespace}`;
 }
 
-/** The primer line when no candidate (nor a fork's upstream)
- *  is an indexed repository the caller reads. */
-export function notIndexedLine(remotes = []) {
+/** The primer line when no candidate (nor a fork's upstream) is in an index
+ *  the caller reads, as the server answered it: the index that holds a
+ *  candidate and why this caller may not read it (`entry.unreadable`, the
+ *  lookup's `refusedRow`), else that this server holds none. It states what
+ *  is, and asks the reader for nothing. */
+export function notIndexedLine(remotes = [], entry = null) {
+  const refused = entry?.unreadable;
+  if (refused?.repo && refused.namespace) {
+    return `# Loom code index: ${refused.repo} is indexed here as ${refused.namespace}, and ${refusalWords(refused)}.\n\n`;
+  }
   const names = (remotes || []).map((r) => r.name || r.slug).filter(Boolean);
   const first = names[0] || "this repository";
   const rest = names.length > 1 ? ` (nor ${names.slice(1).join(", ")})` : "";
-  return `# Loom code index: ${first}${rest} is not an indexed repository.\n\n`;
+  return `# Loom code index: ${first}${rest} is not in this Loom's code index.\n\n`;
+}
+
+/** Why the caller may not read an index (the lookup's `refusedRow`), as the
+ *  server answered it: the token does not name the namespace, the principal
+ *  is not a reader (with how the namespace is joined, or that a request is
+ *  pending), or the index is closed to it. */
+export function refusalWords(refused) {
+  if (refused.reason === "token_scope") return "this session's token does not name that namespace";
+  if (refused.reason !== "not_member") return "this session's principal may not read it";
+  const how =
+    refused.standing === "pending"
+      ? "a request to join is pending"
+      : refused.joinPolicy === "open"
+        ? "the namespace is open to join"
+        : "a maintainer approves readers";
+  return `this session's principal is not a reader of it (${how})`;
+}
+
+/** How far an index that is being built has come: its stage, and the share
+ *  of its chunks embedded while some are not. "" when the entry says neither. */
+export function stageWords(entry) {
+  const embedded = entry.coverage < 1 ? `${Math.floor(entry.coverage * 100)}% of its chunks embedded` : "";
+  return [entry.stage && `stage ${entry.stage}`, embedded].filter(Boolean).join(", ");
+}
+
+/** The primer line for an index the caller reads that is not ready
+ *  (`indexStanding`): still being built, or stopped on an error. "" for a
+ *  ready one. */
+export function buildingLine(entry) {
+  const standing = entry?.indexed ? indexStanding(entry) : "ready";
+  if (standing === "ready") return "";
+  const repo = entry.repo || entry.namespace;
+  if (standing === "error") {
+    return `# Loom code index: the first index of ${repo} stopped on an error, so searches of it are incomplete.`;
+  }
+  const where = stageWords(entry);
+  return `# Loom code index: ${repo} is still being indexed${where ? ` (${where})` : ""}, so searches of it are incomplete.`;
 }
 
 /** Whether the session's MCP entry is the Claude Code plugin's own, which
  *  Claude Code marks by running the plugin's hooks with CLAUDE_PLUGIN_ROOT.
  *  That entry's helper binds loom_code_* calls to the checkout's repository
- *  when the checkout resolved to an indexed one, its URL names
- *  the `plugin` profile and its toolset is the plugin's `toolset` option. Any
+ *  when the checkout resolved to an indexed one, its URL names the `coding`
+ *  toolset and the `plugin` profile, and the plugin's `mode` option picks
+ *  the planes it lists. Any
  *  other wiring (Codex, whose hooks name their client, or a hand-wired client)
  *  mounts an entry these hooks cannot read, so its primer says all of it. */
 export function ownsMcpEntry(env = process.env, client = hookClient(process.argv, env)) {
   return Boolean(env.CLAUDE_PLUGIN_ROOT) && client === "claude-code";
 }
 
-/** Whether the startup instructions of the plugin's own entry say how to route
- *  a code lookup: the server sends that paragraph to a toolset with a `coding`
- *  part, read as the server does (parts split on `+`, a space or a comma,
- *  lower-cased), and an unset option is its default, `coding`. Any other
- *  toolset (`all`, `core`, `tracker`) gets the general rules, which route no
- *  code lookup, so the primer keeps the arbitration there. So does a union the
- *  server does not serve (`unknownUnion`): it takes the deployment's default
- *  toolset, which this cannot know. */
-export function instructionsRouteCode(toolset) {
-  const parts = toolsetParts(toolset || "coding");
-  return parts.includes("coding") && !unknownUnion(parts);
+// The plugin's entry binds a connection to the checkout's repository with a
+// header its helper sends (bin/loom-mcp-headers.mjs): the server then applies
+// the namespace to every loom_code_* call that names none and adds the
+// repository's tag to a save. A session on such a connection is told neither.
+// The hook cannot see the connection: the helper notes what it sent
+// (`headerCarries` in lib/repo-scope.mjs), and without that note the session
+// is told both.
+
+/** Whether this event's connection may carry the checkout's header, so that
+ *  the helper's note is worth reading: the plugin's own entry, the header not
+ *  switched off, an event the client starts the helper at (a new or resumed
+ *  process; a cleared or compacted session keeps the connection it has,
+ *  whatever that carries), and a helper that reads the directory the hook
+ *  reads (the client's project directory). */
+export function headerMay(payload, env = process.env) {
+  if (!ownsMcpEntry(env) || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return false;
+  if (payload.source !== "startup" && payload.source !== "resume") return false;
+  const project = String(env.CLAUDE_PROJECT_DIR || "");
+  return Boolean(project) && path.resolve(project) === path.resolve(checkoutDir(payload));
 }
 
 /** One line for the primer naming the code namespace every loom_code_* call
@@ -243,8 +319,7 @@ function fetchedAt(status) {
 
 // The taught arbitration, for a session whose startup instructions do not
 // carry the routing: a wiring whose MCP entry this plugin does not mount
-// (Codex, a hand-wired client), and the plugin's own entry on a toolset
-// without a `coding` part (`instructionsRouteCode`). Injected only when the
+// (Codex, a hand-wired client). Injected only when the
 // repo is actually indexed so it never confuses sessions on other projects.
 const CODE_ARBITRATION =
   "# Loom code index: this repository is indexed (per-merge fresh).\n" +

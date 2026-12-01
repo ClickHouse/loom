@@ -77,6 +77,8 @@ const ROOT_EXPORTS = [
   "paginate",
   "parseLogLevel",
   "parseRetryAfter",
+  "pointerBlockFor",
+  "pointerRequest",
   "probe",
   "randomId",
   "readEnv",

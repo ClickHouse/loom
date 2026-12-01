@@ -10,6 +10,7 @@ import itertools
 import logging
 import os
 import pathlib
+import shlex
 import sys
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -78,6 +79,30 @@ def edge_counters() -> dict[str, int]:
 def add_counters(total: dict[str, int], part: dict[str, int]) -> None:
     for key, n in part.items():
         total[key] = total.get(key, 0) + n
+
+
+# Counter keys `unwritten:<table>`: rows a failed write left out of the index. They ride
+# a batch's counters, so a `--workers` process reports them as it reports its errors.
+UNWRITTEN = "unwritten:"
+
+
+def count_unwritten(counters: dict[str, int], by_table: dict[str, int]) -> None:
+    add_counters(counters, {UNWRITTEN + table: n for table, n in by_table.items()})
+
+
+def unwritten(counters: dict[str, int]) -> dict[str, int]:
+    """table -> rows a pass's failed writes left out, from its counters."""
+    return {
+        key.removeprefix(UNWRITTEN): n
+        for key, n in counters.items()
+        if key.startswith(UNWRITTEN) and n
+    }
+
+
+def write_failed(counters: dict[str, int]) -> str:
+    """The reason a batch stops its run when a failed write left rows out of it, else
+    ""."""
+    return "a write failed" if unwritten(counters) else ""
 
 
 @dataclass
@@ -188,8 +213,9 @@ class _Run:
             counters["embed_reused"] = counters.get("embed_reused", 0) + stats.embed_reused
 
     async def batch(self, paths: list[str]) -> str:
-        """One cursor batch of the index phase: "" once written, else why it was held."""
-        return await _held_batch(
+        """One cursor batch of the index phase: "" once written, else why it stops the
+        run: the org's switch held it, or a write of it failed."""
+        held = await _held_batch(
             self.repo,
             self.org,
             self.ns,
@@ -199,7 +225,12 @@ class _Run:
             denylist=self.denylist,
             git_dir=self.cfg.git_dir,
             head=self.head,
+            counters=self.counters,
+            embedding_model=self.model_name,
+            # Only an embedding run asks the reuse namespace for vectors.
+            reuse_from=self.cfg.embed_reuse_from if self.embedder is not None else "",
         )
+        return held or write_failed(self.counters)
 
     async def edge_one(self, reads: Any, path: str, src: bytes) -> None:
         from server.code.app.index.ingest import ingest_file
@@ -225,8 +256,8 @@ class _Run:
             self.edges["files"] += 1
             self.edges["edges"] += stats.edges_new
 
-    async def edge_batch(self, paths: list[str]) -> None:
-        """One batch of the edge pass."""
+    async def edge_batch(self, paths: list[str]) -> str:
+        """One batch of the edge pass: "" once written, else why it stops the run."""
         await _backfill_batch_rounds(
             self.repo,
             self.org,
@@ -237,7 +268,11 @@ class _Run:
             denylist=self.denylist,
             git_dir=self.cfg.git_dir,
             head=self.head,
+            counters=self.edges,
+            embedding_model=self.model_name,
+            edges_only=True,
         )
+        return write_failed(self.edges)
 
 
 async def worker_run(args: argparse.Namespace, head: str) -> _Run:
@@ -252,7 +287,17 @@ async def worker_run(args: argparse.Namespace, head: str) -> _Run:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
+    _share_cpus(embedder, args.workers)
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
+
+
+def _share_cpus(embedder: Any, processes: int) -> None:
+    """A local model embeds on this process's share of the CPUs when `processes` embed
+    side by side, as one-thread streams (`LocalEmbedder.one_thread_streams`); a hosted
+    model's calls are left as they are."""
+    streams = getattr(embedder, "one_thread_streams", None)
+    if streams is not None:
+        streams(processes)
 
 
 def _workers_for(
@@ -269,8 +314,8 @@ def _workers_for(
 async def _index_batches(
     run: _Run, batches: list[tuple[int, list[str]]], workers: code_backfill_workers.Workers | None
 ) -> AsyncGenerator[tuple[int, list[str], dict[str, int], str], None]:
-    """The index phase's cursor batches in order, each with its own counters and why the
-    org's switch held it ("" once written): in this process, or across `workers`."""
+    """The index phase's cursor batches in order, each with its own counters and why it
+    stops the run ("" once written): in this process, or across `workers`."""
     if workers is not None:
         async for done in workers.index_batches(batches):
             yield done
@@ -294,8 +339,9 @@ async def _index_phase(
     started: float,
 ) -> str:
     """Run the batches, moving the cursor past each one once every earlier one is
-    written; why the org's switch held one, "" once all are written. A batch written
-    beside the held one is counted and the cursor stays."""
+    written; why one stopped the run (the org's switch held it, or a write of it
+    failed), "" once all are written. A batch written beside that one is counted and
+    the cursor stays, so the next run resumes there."""
     held = ""
     paths_file = bool(getattr(run.args, "paths_file", ""))
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
@@ -375,6 +421,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
         print(f"embedding inline with {embedder.model_name}")
+        _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     else:
         model = get_embedder().model_name
         print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
@@ -415,15 +462,23 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         elif owed == "workers":
             print("--workers: batches were written side by side; the edge pass binds them")
         second = await _second_edge_pass(run, paths, workers)
-    if held:
-        # The batches written before the hold are compacted, republished and recorded.
-        await _close_index(repo, counters, org, ns, model_name, started, head, mode)
-        return 1
+    # By pass, read before the edge pass's rows join the run's counters below.
+    lost = {"index phase": unwritten(counters), "second edge pass": unwritten(second or {})}
     if second is not None:
         counters["edges_second_pass"] = second["edges"]
+        # The run's counters, printed and recorded, hold both passes' errors and rows
+        # left out; the lines on stderr split the rows by pass.
         counters["errors"] += second["errors"]
-        if not paths_file and not second["errors"]:
-            await repo.set_state(org, ns, owed_key, "")
+        count_unwritten(counters, lost["second edge pass"])
+    if held or lost["second edge pass"]:
+        # A hold or a failed write stopped the run: no watermark, and the cursor and the
+        # owed edge pass say where the next run starts. The batches written before the
+        # stop are compacted, republished and recorded.
+        await _close_index(repo, counters, org, ns, model_name, started, head, mode)
+        _say_unwritten(head, lost)
+        return 1
+    if second is not None and not paths_file and not second["errors"]:
+        await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
         counters["dialect_inherited"] = folder["inherited"]
@@ -432,9 +487,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # every commit it has not seen, from where the live backfill left it.
     if not paths_file and not suffix:
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
+        from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import record_backfill_stamps
 
         await record_backfill_stamps(repo, org, ns)
+        # Where the commit sits in the merged-PR ledger, so a backfill of an older
+        # commit is not ranked or linked by changes merged after it.
+        await history_bound.publish(cfg, repo)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not paths_file:
         # Cleared once the phase has published: an interrupted run resumes at the end.
@@ -597,12 +656,15 @@ async def _second_edge_pass(
     print(f"second edge pass: {len(paths)} files against the finished name table")
     if workers is None:
         for _b, chunk in batches:
-            await run.edge_batch(chunk)
+            if await run.edge_batch(chunk):
+                break
     else:
         for part in await workers.edge_batches(batches):
             add_counters(counters, part)
+    why = write_failed(counters)
+    ended = f"stopped: {why}" if why else "complete"
     print(
-        f"second edge pass complete: files={counters['files']} edges=+{counters['edges']} "
+        f"second edge pass {ended}: files={counters['files']} edges=+{counters['edges']} "
         f"errors={counters['errors']} in {time.monotonic() - started:.0f}s"
     )
     return counters
@@ -676,7 +738,9 @@ async def _close_index(
         started=started,
         done=counters["files"],
         rows_written=counters["chunks"] + counters["symbols"] + counters["edges"],
-        errors=counters["errors"],
+        # A row a failed write left out is a failure of the pass, as a file's error is:
+        # the number adds failed files and rows left out.
+        errors=counters["errors"] + sum(unwritten(counters).values()),
         counters=counters,
         phase="index",
         head=head[:12],
@@ -719,9 +783,13 @@ async def _held_batch(
     denylist: Any,
     git_dir: str,
     head: str,
+    counters: dict[str, int],
+    embedding_model: str,
+    reuse_from: str,
 ) -> str:
     """One cursor batch as the org's model calls, so its switch applies to them;
-    "" once written, else why the switch held it (the cursor stays)."""
+    "" once written, else why the switch held it (the cursor stays). The rows its
+    failed writes left out are added to `counters` either way."""
     try:
         with customer.for_org(org, namespace=ns):
             await _backfill_batch_rounds(
@@ -734,6 +802,9 @@ async def _held_batch(
                 denylist=denylist,
                 git_dir=git_dir,
                 head=head,
+                counters=counters,
+                embedding_model=embedding_model,
+                reuse_from=reuse_from,
             )
     except customer.HOLDS as e:
         return str(e)
@@ -751,6 +822,10 @@ async def _backfill_batch_rounds(
     denylist: Any,
     git_dir: str,
     head: str,
+    counters: dict[str, int],
+    embedding_model: str = "",
+    reuse_from: str = "",
+    edges_only: bool = False,
 ) -> None:
     """One cursor batch of the CLI backfill in rounds of
     `code_ingest_round_files`: the round's sources
@@ -760,7 +835,18 @@ async def _backfill_batch_rounds(
     the parse it already holds. A per-file `live_symbols_for_path` read is one
     whole-namespace-slice scan per file (~1 s, growing with the branch), which
     caps a 50k-file release branch at ~2 files/s whatever `--concurrency`.
-    Round size 0 keeps the per-file reads (the wrapper then only delegates)."""
+    With `embedding_model` the round also reads its chunk index, a refused path's
+    rows and, from `reuse_from`, the vectors its new files copy, once each; the
+    edge pass (`edges_only`) reads no chunk but a refused path's.
+    Round size 0 keeps the per-file reads (the wrapper then only delegates).
+
+    The rows a round's failed writes left out are added to `counters` as the round
+    ends, however it ends, and the batch ends with that round: the run stops there
+    and the next one resumes at this batch. A write is sent when a later read or write
+    of the round needs the buffer written, so its failure raises in that file's
+    ingest, where it is one file's error or a stage's logged failure; the rows it
+    dropped belong to any file of the round. The write as a round ends is sent here,
+    in no file's ingest: its failure is printed."""
     from server.code.app.index.pass_budget import git_text_source
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
@@ -769,10 +855,34 @@ async def _backfill_batch_rounds(
         for rnd in rounds(batch_paths, size):
             found = dict(await asyncio.gather(*(source(p) for p in rnd)))
             sources = {p: src for p, src in found.items() if src is not None}
-            async with RoundReads(repo, org, ns) as reads:
-                if size > 0:
-                    await reads.prefetch(sources, denylist)
-                await gather_or_cancel(*(one(reads, p, sources[p]) for p in rnd if p in sources))
+            reads = RoundReads(repo, org, ns)
+            try:
+                async with reads:
+                    if size > 0:
+                        await reads.prefetch(
+                            sources,
+                            denylist,
+                            embedding_model=embedding_model,
+                            edges_only=edges_only,
+                            reuse_from=reuse_from,
+                        )
+                    await gather_or_cancel(
+                        *(one(reads, p, sources[p]) for p in rnd if p in sources)
+                    )
+                    # Written here so a failure is printed and counted. `__aexit__` then
+                    # finds nothing buffered; after a hold or a cancellation it is the
+                    # only write, and its failure ends the command.
+                    try:
+                        await reads.flush()
+                    except Exception as e:  # noqa: BLE001 — counted below; the run reports it
+                        print(
+                            f"  ! write as the round of {rnd[0]} ended: {type(e).__name__}: {e}",
+                            file=sys.stderr,
+                        )
+            finally:
+                count_unwritten(counters, reads.unwritten)
+            if reads.unwritten:
+                return
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:
@@ -794,6 +904,26 @@ async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> st
     return await gitrepo.head_sha(git_dir, cfg.git_branch)
 
 
+def _say_unwritten(head: str, lost: dict[str, dict[str, int]]) -> None:
+    """Say on stderr what the run's failed writes left out of the index, by pass and
+    table, and the command that writes it; nothing when every write landed. The count
+    is an upper bound: a write the client gave up on can still have landed."""
+    rows = sum(n for by_table in lost.values() for n in by_table.values())
+    if not rows:
+        return
+    passes = "; ".join(
+        f"{name}: " + ", ".join(f"{table} {n}" for table, n in by_table.items())
+        for name, by_table in lost.items()
+        if by_table
+    )
+    print(
+        f"backfill at {head[:12]}: failed writes left up to {rows} rows out of the index "
+        f"({passes})\nre-run to write them (rows already in the index are kept): "
+        + shlex.join(["loom", *sys.argv[1:]]),
+        file=sys.stderr,
+    )
+
+
 def backfill_index_exit_code(files: int, errors: int) -> int:
     """Per-file parse errors are skipped and reported inline, and the
     watermark advances regardless — so the exit code must describe the
@@ -801,7 +931,10 @@ def backfill_index_exit_code(files: int, errors: int) -> int:
     `set -e` runbook AFTER the phase completed, before embeddings,
     over one pathological generated file in 10K. Tolerate up
     to 1% file errors on runs large enough for a rate to mean something;
-    small delta passes stay strict, where one error IS the signal."""
+    small delta passes stay strict, where one error IS the signal.
+
+    A failed write is not a file's error: it drops rows of every file whose rows
+    shared its buffer, so it stops the run before this allowance applies."""
     tolerated = files // 100 if files >= 100 else 0
     return 0 if errors <= tolerated else 1
 
@@ -867,7 +1000,13 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     declared = False
 
     async def _finish(code: int) -> int:
-        _note(phase="embed", embedded=total, failed=result.failed, poisoned=result.poisoned)
+        _note(
+            phase="embed",
+            embedded=total,
+            reused=result.reused,
+            failed=result.failed,
+            poisoned=result.poisoned,
+        )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
             await _republish_counts(repo, org, ns)
@@ -879,7 +1018,12 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             done=total,
             rows_written=total,
             errors=result.failed,
-            counters={"embedded": total, "failed": result.failed, "poisoned": result.poisoned},
+            counters={
+                "embedded": total,
+                "embed_reused": result.reused,
+                "failed": result.failed,
+                "poisoned": result.poisoned,
+            },
             phase="embed",
         )
         return code
@@ -918,7 +1062,10 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             result=result,
         )
         total += n
-        print(f"  embedded {total} (+{n}); failed={result.failed} poisoned={result.poisoned}")
+        print(
+            f"  embedded {total} (+{n}); reused={result.reused} "
+            f"failed={result.failed} poisoned={result.poisoned}"
+        )
         if result.switched_off:
             # Its rows stay as they are, so the next page would be the same one.
             print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)

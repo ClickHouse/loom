@@ -42,6 +42,7 @@ from server.memory.app.set_commit import (
     count_attribute_tags,
     count_write,
     finished,
+    set_peers,
     settled,
 )
 from server.memory.domain import lock as _lock
@@ -783,6 +784,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             _set_build_memory_row(w)  # the next verdict stamps a fresh row
     if conflict_result.verdict == "clear":
         peers_out = []  # a conflict the mark found no live peer for: none to resolve
+    elif conflict_result.verdict == "conflict":
+        # As it landed: a refused substitution answers with the peers left live.
+        peers_out = set_peers(conflict_result)
 
     return await finished(
         w,
