@@ -23,8 +23,8 @@ _FIELDS = ("daily_cost_cap_usd", "daily_user_cost_cap_usd", "budget_alert_inbox"
 
 def _patch(input: CollectionBudgetSetInput) -> dict[str, Any]:
     patch = {key: getattr(input, key) for key in _FIELDS if key in input.model_fields_set}
-    if not patch:
-        raise ValidationError("supply at least one budget field")
+    if not patch or any(value is None for value in patch.values()):
+        raise ValidationError("supply at least one budget field; null does not change a policy")
     return patch
 
 

@@ -171,26 +171,21 @@ async def test_account_and_personal_names_cannot_enter_collection_policy_writes(
     assert not store.writes
 
 
-async def test_an_empty_patch_does_not_silently_clear_policy(store: Store) -> None:
-    with pytest.raises(ValidationError, match="at least one budget field"):
-        await h.handle_collection_budget_set(request())
-    assert not store.writes
-
-
 @pytest.mark.parametrize(
-    ("field", "schema_type"),
+    "patch",
     [
-        ("daily_cost_cap_usd", "number"),
-        ("daily_user_cost_cap_usd", "number"),
-        ("budget_alert_inbox", "string"),
+        {},
+        {"daily_cost_cap_usd": None},
+        {"daily_user_cost_cap_usd": None},
+        {"budget_alert_inbox": None},
     ],
 )
-def test_patch_fields_are_omittable_but_not_nullable(field: str, schema_type: str) -> None:
-    schema = CollectionBudgetSetInput.model_json_schema()
-    assert field not in schema["required"]
-    assert schema["properties"][field]["type"] == schema_type
-    with pytest.raises(pydantic.ValidationError):
-        request(**{field: None})
+async def test_empty_and_null_patches_do_not_silently_clear_policy(
+    store: Store, patch: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError, match="at least one budget field"):
+        await h.handle_collection_budget_set(request(**patch))
+    assert not store.writes
 
 
 @pytest.mark.parametrize("field", ["daily_cost_cap_usd", "daily_user_cost_cap_usd"])

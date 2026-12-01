@@ -87,6 +87,7 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "rust",
     "shell",
     "sql",
+    "thrift",
     "tla",
     "ts",
     "vue",
@@ -102,6 +103,9 @@ _DIRECT_CHILDREN: tuple[tuple[str, str], ...] = (
 )
 _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/inventory/", "suite"),
+    ("tests/contracts/", "http-contract"),
+    ("tests/fuzz/", "identity-testing"),
+    ("tests/mutation/", "identity-testing"),
     ("tests/analyzer/cases/", "analyzer-cases"),
     ("tests/analyzer/", "analyzer"),
     ("tests/code_lanes/", "code-lanes"),

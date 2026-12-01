@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_knowledge import (
@@ -278,8 +279,23 @@ async def test_actual_checked_children_publish_only_their_cached_ordinary_rerend
         renderer.render.assert_awaited_once_with([], 7)
 
 
-@pytest.fixture
-def renewal_clock(monkeypatch):
+@pytest_asyncio.fixture(loop_scope="function")
+async def renewal_clock(monkeypatch):
+    before = set(asyncio.all_tasks())
+    loop = asyncio.get_running_loop()
+    idle_clock = ManualClock(t=loop.time())
+    selector = loop._selector
+    real_select = selector.select
+
+    def select(timeout=None):
+        if timeout is not None:
+            idle_clock.advance(max(0.0, timeout))
+            timeout = 0
+        return real_select(timeout)
+
+    # The watchdog measures idle time; CPU scheduling cannot spend its budget.
+    monkeypatch.setattr(loop, "time", idle_clock.monotonic)
+    monkeypatch.setattr(selector, "select", select)
     clock = ManualClock()
     active = []
 
@@ -292,7 +308,7 @@ def renewal_clock(monkeypatch):
             finally:
                 active.pop()
 
-    # Only the repository budget uses manual time; the outer watchdog stays real.
+    # Repository expiry remains explicit and separate from the loop watchdog.
     monkeypatch.setattr(
         repo_docs,
         "asyncio",
@@ -300,9 +316,15 @@ def renewal_clock(monkeypatch):
             get_running_loop=lambda: SimpleNamespace(time=clock.monotonic), timeout_at=timeout_at
         ),
     )
-    return clock, active
+    yield clock, active
+    leaked = asyncio.all_tasks() - before - {asyncio.current_task()}
+    for task in leaked:
+        task.cancel()
+    await asyncio.gather(*leaked, return_exceptions=True)
+    assert not leaked, "repository renewal leaves no task on its private loop"
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_additive_final_permission_renewal_is_bounded_without_failing_the_base(
     monkeypatch, renewal_clock
 ):
@@ -346,6 +368,7 @@ async def test_additive_final_permission_renewal_is_bounded_without_failing_the_
     assert not children["home"].lost and "check:home" in events
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_expiry_before_renewal_does_not_start_the_extra_proof(monkeypatch, renewal_clock):
     events, children = install(monkeypatch)
     clock, _ = renewal_clock
@@ -376,12 +399,17 @@ async def test_expiry_before_renewal_does_not_start_the_extra_proof(monkeypatch,
     assert not children["home"].lost and "check:home" in events
 
 
-async def test_timed_out_extra_fallback_keeps_loss_sticky_and_preserves_base_rebuild(monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_timed_out_extra_fallback_keeps_loss_sticky_and_preserves_base_rebuild(
+    monkeypatch, renewal_clock
+):
     from unittest.mock import AsyncMock
 
     events, children = install(monkeypatch)
+    clock, active = renewal_clock
     original = search.run_checked_search
     canceled = []
+    at_expiry = []
 
     async def run(request, plan):
         result = await original(request, plan)
@@ -389,6 +417,16 @@ async def test_timed_out_extra_fallback_keeps_loss_sticky_and_preserves_base_reb
 
             async def block(*_args):
                 try:
+                    deadline, scope = active[-1]
+                    at_expiry.append(
+                        (
+                            children["repo"].lost,
+                            children["repo"].proofs,
+                            deadline - clock.monotonic(),
+                        )
+                    )
+                    clock.advance(0.01)
+                    scope.reschedule(asyncio.get_running_loop().time())
                     await asyncio.Event().wait()
                 finally:
                     canceled.append("drained")
@@ -402,6 +440,7 @@ async def test_timed_out_extra_fallback_keeps_loss_sticky_and_preserves_base_reb
     request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
     result = await repo_docs.run_repo_search(request, source_access.ReadPlan("acme", marked=True))
     out = await asyncio.wait_for(result.current(), timeout=0.2)
+    assert at_expiry == [(True, None, 0.01)]
     assert [h.source_uri for h in out.results] == ["ordinary:home"]
     assert result.lost and result.extra is None and canceled == ["drained"]
     assert children["repo"]._failed

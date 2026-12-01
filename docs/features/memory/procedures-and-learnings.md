@@ -1,9 +1,35 @@
+---
+title: Procedures and learnings
+description: Use procedural memory to give AI agents reusable steps for recurring tasks. Find matching procedures, inspect prior runs, and review candidate lessons.
+seo:
+  title: Procedural memory for AI agents
+---
+
 # Procedures and learnings
 
-This page covers what an agent learns from doing, as opposed to facts it is told:
-procedures ("how to do X", a graph of steps learned from reported runs), reflections
-(lessons written at the end of a run) and learnings (a review queue of candidate facts an
-admin promotes). Typed records are in [writing memory](./writing.md#typed-records).
+Procedural memory gives AI agents reusable steps for recurring tasks and evidence from
+earlier runs. In Loom, a procedure stores the steps and allowed transitions. An agent
+finds a procedure for its situation, runs the steps, and reports the path and outcome.
+[Reflections](#reflections) keep lessons about specific runs. The
+[learnings review queue](#learnings-review-queue) holds candidate facts for a reviewer.
+Typed records are in [writing memory](./writing.md#typed-records).
+
+## Use procedural memory for a recurring task
+
+For a recurring release check, keep the approval rules and expected test results in the
+versioned runbook or skill. Use a procedure to capture the steps agents follow and the
+branches they take when a check fails or needs human review.
+
+- Before reusing a procedure, match it against the current task and check its author,
+  [trust status](#matching), and prior outcomes. Have the agent check the current runbook
+  revision before following the steps.
+- After the task, report the path and outcome with `procedure.record_run`. Include failed
+  attempts so a later agent can see where earlier runs got stuck. Use
+  [learning from runs](#learning-from-runs) to inspect which paths worked and which steps
+  regularly failed.
+
+Start with the [worked procedure example](#example) to register a procedure, find it by
+situation, and report one execution.
 
 ## Procedures
 
@@ -124,14 +150,23 @@ a run (with an empty path) for any procedure key in `memories_used`; an agent th
 ### Revisions are gated
 
 `procedure.revise` takes a full `graph` and a `reason`, keeps the statistics of surviving
-node ids, and holds the prior graph as `pending_revision`. Later runs carry the new
-revision, and `procedure.evolve` compares them with the prior revision's:
+node ids, serves the new graph at once, and holds the last accepted graph as
+`pending_revision`. Later runs carry the new revision, and `procedure.evolve` compares them
+with the accepted revision's. A revision proposed while another is still under test
+replaces it (`superseded` in the history) and is judged against the same accepted
+revision. Proposing the accepted graph again withdraws the revision under test, even if
+that graph was once rejected. The reply's `outcome` is `opened`, `superseded` or
+`withdrawn`. After a withdrawal or a revert the accepted graph serves under a new revision
+number, and the gate judges the next revision on the accepted graph's runs under every
+number it served under, success and cost alike.
 
-| Gate                         | Parameters (defaults)                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.  |
-| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                 |
-| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the prior's is reverted (`gate_cost_min_samples`). |
+The gate:
+
+| Gate                         | Parameters (defaults)                                                                                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.                                                      |
+| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                                                                     |
+| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the accepted graph's, pooled over every number it served under, is reverted (`gate_cost_min_samples`). |
 
 The sequential test decides as soon as the evidence is strong enough. A reverted revision
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless

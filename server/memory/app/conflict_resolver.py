@@ -537,6 +537,10 @@ async def _settle_locked_pair(
         head_at, row_at = found.when[str(head.memory_id)], found.when[str(row.memory_id)]
         if action == cr.RETIRE and not head_at < row_at:
             action = cr.FLAG  # the order does not show the judged row is newer: a person decides
+    # The judged row's source ranks below the peer's: nothing retires, a person decides.
+    outranked = action == cr.RETIRE and await _outranked(org, namespace, row, head)
+    if outranked:
+        action = cr.FLAG
     retired = None
     if action == cr.RETIRE:
         retired = await _retire(org, namespace, row, head, why=why)
@@ -554,11 +558,33 @@ async def _settle_locked_pair(
     else:
         counts.cleared += 1
     taken: dict[str, Any] = {"action": action}
+    if outranked:
+        taken["reason"] = await _record_outranked(org, namespace, row, head)
     if action == cr.RETIRE and str(head.memory_id) in row.conflict_with:
         # The pair is settled: the winner's flag against the row it retired goes too,
         # or it stays on the review queue, stamped and never re-checked.
         taken["flag_cleared"] = await _unlink(org, row, str(head.memory_id))
     return taken, retired
+
+
+async def _outranked(org: str, namespace: str, row: Any, peer: Any) -> bool:
+    """Whether `peer`'s standing is above the judged row's, which would retire it
+    (`server.memory.domain.standing`)."""
+    from server.memory.app import standing as row_standing
+    from server.memory.domain import standing
+
+    successor = await row_standing.as_successor(row, org=org, namespace=namespace)
+    return standing.outranks(standing.of_row(peer), successor)
+
+
+async def _record_outranked(org: str, namespace: str, row: Any, peer: Any) -> str:
+    """The record of a retirement refused for standing, once the pair is flagged; the
+    reason, for the judged row's audit pair."""
+    from server.memory.app import auto_resolution as ar
+
+    kept = ar.kept_entry(peer, successor=str(row.memory_id), successor_key=str(row.memory_key))
+    await ar.record_refusals(org=org, namespace=namespace, kept=[kept], path=ar.CONFLICT_RESOLVER)
+    return ar.LOWER_STANDING_SUCCESSOR
 
 
 def _dated_note(r: Any, when: Mapping[str, tuple[int, int]]) -> cr.Note:

@@ -13,6 +13,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
+import { removeSandbox } from "./hook-sandbox.mjs";
+import { RECORDERS, WAITED } from "../hooks/loom-record.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
@@ -45,7 +47,17 @@ function wiredGeneric() {
   });
 }
 
-const HOOKS = wired();
+/** [{event, script}] for every script the launcher runs, the recording ones
+ *  and those the host waits for: Codex and a hand-wired client start each of
+ *  them as a hook of its own. */
+function recorded() {
+  const waited = Object.entries(WAITED).map(([event, rows]) => [event, rows.map((row) => row.script)]);
+  return [...Object.entries(RECORDERS), ...waited].flatMap(([event, names]) =>
+    names.map((name) => ({ event, script: `${name}.mjs` })),
+  );
+}
+
+const HOOKS = [...wired(), ...recorded()];
 const GENERIC_HOOKS = wiredGeneric();
 /** Every wired (script, event), once per payload spelling it can receive. */
 const ALL_HOOKS = [...HOOKS, ...GENERIC_HOOKS];
@@ -208,6 +220,9 @@ function baseEnv(box, serverUrl, extra = {}) {
     LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000",
     // A hook's swallowed error then reaches stderr, which every case checks.
     LOOM_HOOK_DEBUG: "on",
+    // The prompt's code pointers on, so the hook looks the checkout up itself and
+    // their requests are held to the contract.
+    LOOM_PROMPT_PACK: "on",
     ...extra,
   });
   return env;
@@ -285,7 +300,7 @@ test("malformed, empty and non-object payloads: every hook exits 0 silently", as
     assertContract(await runAll(cases), 8000);
   } finally {
     await loom.close();
-    fs.rmSync(box.dir, { recursive: true, force: true });
+    await removeSandbox(box);
   }
 });
 
@@ -305,7 +320,7 @@ test("no token anywhere: every hook exits 0 silently and sends no request", asyn
     assert.deepEqual(loom.ops, [], "a hook without a token reached the server");
   } finally {
     await loom.close();
-    fs.rmSync(box.dir, { recursive: true, force: true });
+    await removeSandbox(box);
   }
 });
 
@@ -330,7 +345,7 @@ test("server unreachable, answering 401, or hanging: every hook stays within its
   } finally {
     await unauthorized.close();
     await hang.close();
-    fs.rmSync(box.dir, { recursive: true, force: true });
+    await removeSandbox(box);
   }
 });
 
@@ -348,7 +363,7 @@ test("a host that never closes stdin does not hold a hook open", async () => {
     assertContract(await runAll(cases), 8000);
   } finally {
     await loom.close();
-    fs.rmSync(box.dir, { recursive: true, force: true });
+    await removeSandbox(box);
   }
 });
 
@@ -366,7 +381,7 @@ test("a well-formed session against a healthy server: every hook exits 0 silentl
     assert.ok(loom.ops.length > 0, "no hook reached a healthy server");
   } finally {
     await loom.close();
-    fs.rmSync(box.dir, { recursive: true, force: true });
+    await removeSandbox(box);
   }
 });
 
@@ -385,6 +400,6 @@ test("a payload over the stdin cap is dropped, not parsed: every hook exits 0 si
     assertContract(await runAll(cases, 4), 15000);
   } finally {
     await loom.close();
-    fs.rmSync(box.dir, { recursive: true, force: true });
+    await removeSandbox(box);
   }
 });

@@ -65,6 +65,9 @@ class _Repo:
         }
         return {n: table[n] for n in names if n in table}
 
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""  # nothing indexed: a pull head the mirror has is read
+
 
 @pytest.fixture(autouse=True)
 def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -426,8 +429,8 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.2)
-    slow = b"package x\nvar s = " + b"`" * 60_000
-    sources = {PATH: POST.encode(), "src/slow.go": slow}
+    slow = b"a=(" * 30_000  # the Bash grammar parses it in tens of seconds
+    sources = {PATH: POST.encode(), "src/slow.sh": slow}
     ov = po.PrOverlay(
         pr_number=7, changed_paths=list(sources), hunks={p: [(1, 1)] for p in sources}
     )
@@ -498,8 +501,8 @@ def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
 
 def test_the_event_loop_runs_while_an_overlay_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.5)
-    slow = (b"package x\nvar s = " + b"`" * 60_000).decode()
-    img = po.PostImage(pr_number=7, files={"src/slow.go": slow}, diff="")
+    slow = "a=(" * 30_000  # the Bash grammar parses it in tens of seconds
+    img = po.PostImage(pr_number=7, files={"src/slow.sh": slow}, diff="")
     ticks = 0
 
     async def run() -> None:
@@ -732,6 +735,53 @@ def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
     later = load()
     assert later is not partial and later.symbols and later.unreached == 0
     assert load() is later  # a complete overlay is cached
+
+
+def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The branches of one repository share the mirror, and an overlay says `added` of a
+    function the asking namespace's index lacks. One built for a namespace that lacks
+    `loadDataParts` is not the answer for a namespace that holds it."""
+
+    class _OlderIndex(_Repo):
+        async def name_candidates(
+            self, org: str, ns: str, names: list[str]
+        ) -> dict[str, list[tuple[str, str, str]]]:
+            return {}
+
+    async def head(git_dir: str, pr: int) -> str:
+        return "cd" * 20
+
+    async def base(git_dir: str, head: str, ref: str) -> str:
+        return "ef" * 20
+
+    async def run(git_dir: str, *args: str) -> str:
+        return DIFF
+
+    async def names(git_dir: str, base: str, head: str) -> list[str]:
+        return [PATH]
+
+    async def show(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
+        return POST.encode()
+
+    for name, fake in (
+        ("pull_head_sha", head),
+        ("merge_base", base),
+        ("run", run),
+        ("diff_name_only", names),
+        ("show_file", show),
+    ):
+        monkeypatch.setattr(gitrepo, name, fake)
+
+    def added(repo: Any, ns: str) -> list[str]:
+        ov = asyncio.run(
+            po.load_pr_overlay(repo, "acme", ns, git_dir="/m", pr_number=7, branch="master")
+        )
+        return sorted(s.name for s in ov.added)
+
+    assert added(_OlderIndex(), "code-ch-old") == ["checkPartsLimit", "loadDataParts"]
+    assert added(_Repo(), "code-ch") == ["checkPartsLimit"]
 
 
 def test_a_queued_parse_started_too_late_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
