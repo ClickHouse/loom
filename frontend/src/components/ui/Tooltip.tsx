@@ -44,7 +44,7 @@ export function Tip({ content, children, side = "top", disabled = false }: TipPr
   if (disabled && open) setOpen(false); // an open state from before it was turned off
   const own = children.props as Record<string, unknown>;
   return (
-    <Tooltip open={open && !disabled} onOpenChange={(next) => flushSync(() => setOpen(next))}>
+    <Tooltip open={open} onOpenChange={(next) => flushSync(() => setOpen(next))}>
       <Tooltip.Trigger asChild>
         <Trigger
           quiet={"aria-describedby" in own || own["aria-label"] === content}
