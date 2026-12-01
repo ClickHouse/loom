@@ -2,9 +2,12 @@
 history of a path, churn, co-change, the history leg of code.search, the
 backfill pages, and the facts the convention rules read.
 
-A read that ranks or links by history stays inside the namespace's indexed head
-(`_head_bound`). A read by PR number, a read inside a window its caller names, and a
-read whose purpose is the whole ledger (code.pr_check's `within_head=False`) do not.
+A read stays inside the namespace's indexed head (`_head_bound`), whether it ranks or
+links by history or names a change by its number, its merge commit or a window: a
+change the head does not contain reads as one the ledger does not hold. Three kinds of
+read take the whole ledger: code.pr_check's (`within_head=False`, and its candidate
+pool `merged_prs_full`), the ingest's own (`merge_shas_page`, `newest_merge_among`,
+the author of the change it is indexing) and the backfill's.
 """
 
 from __future__ import annotations
@@ -14,7 +17,12 @@ from datetime import datetime
 from typing import Any, TypedDict, cast
 
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _branch_predicate, _head_bound, _hex
+from server.code.store.index.sql import (
+    _branch_predicate,
+    _head_bound,
+    _head_bound_having,
+    _hex,
+)
 
 
 class PrFacts(TypedDict):
@@ -41,11 +49,12 @@ class PrHistoryMixin(CodeRepoBase):
         if not nums:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, any(merge_commit_sha) AS sha FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND pr_number IN {prs:Array(UInt32)} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND pr_number IN {{prs:Array(UInt32)}} AND tombstoned_at IS NULL
               AND merge_commit_sha != ''
+              {_head_bound()}
             GROUP BY pr_number
             """,
             {"org": org, "ns": ns, "prs": nums},
@@ -55,10 +64,11 @@ class PrHistoryMixin(CodeRepoBase):
     async def merge_commit_of(self, org: str, ns: str, pr_number: int) -> str:
         """The merge commit the ledger records for a PR, or ''."""
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT merge_commit_sha FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND pr_number = {pr:UInt32} AND tombstoned_at IS NULL AND merge_commit_sha != ''
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND pr_number = {{pr:UInt32}} AND tombstoned_at IS NULL AND merge_commit_sha != ''
+              {_head_bound()}
             LIMIT 1
             """,
             {"org": org, "ns": ns, "pr": int(pr_number)},
@@ -104,7 +114,7 @@ class PrHistoryMixin(CodeRepoBase):
     async def merged_prs_full(self, org: str, ns: str, numbers: list[int]) -> list[dict[str, Any]]:
         """Merged PRs by number with their stored lexemes:
         the candidate pool of code.pr_check, hydrated once so every leg's
-        rows score through one function."""
+        rows score through one function. The whole ledger, as that op's legs read it."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:400]
         if not nums:
             return []
@@ -126,19 +136,21 @@ class PrHistoryMixin(CodeRepoBase):
         linked_issues) keyed by pr_number, for grounding a memory answer's PR
         claims against loom's own code plane and for the history section.
         Only merged PRs are recorded here, so a miss means the number is an
-        issue, an unmerged PR, or outside the indexed window."""
+        issue, an unmerged PR, outside the indexed window, or a change the indexed
+        head does not contain."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
         if not nums:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, any(title) AS title, any(author) AS author,
                    min(merged_at) AS merged_at, max(opened_at) AS opened_at,
                    any(files) AS files, any(linked_issues) AS linked_issues
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND pr_number IN {nums:Array(UInt32)}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND pr_number IN {{nums:Array(UInt32)}}
             GROUP BY pr_number
+            {_head_bound_having()}
             """,
             {"org": org, "ns": ns, "nums": nums},
         )
@@ -156,14 +168,15 @@ class PrHistoryMixin(CodeRepoBase):
         if not nums:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, any(title) AS title, any(body_excerpt) AS body_excerpt,
                    any(merge_commit_sha) AS merge_commit_sha, min(merged_at) AS merged_at,
                    any(linked_issues) AS linked_issues
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND pr_number IN {nums:Array(UInt32)}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND pr_number IN {{nums:Array(UInt32)}}
             GROUP BY pr_number
+            {_head_bound_having()}
             """,
             {"org": org, "ns": ns, "nums": nums},
         )
@@ -327,6 +340,7 @@ class PrHistoryMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND has(files, {{path:String}}) AND tombstoned_at IS NULL
               AND merged_at >= {{since:DateTime}} AND merged_at <= {{until:DateTime}}
+              {_head_bound()}
               {_branch_predicate(branch)}
             ORDER BY merged_at DESC
             LIMIT {{limit:UInt32}}
@@ -395,15 +409,16 @@ class PrHistoryMixin(CodeRepoBase):
         automation's own "Backport #N" and "Cherry pick" rows never. One
         statement over the namespace's window; newest first."""
         return await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, title, labels, merged_at, merge_commit_sha
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND merged_at >= {since:DateTime}
-              AND arrayExists(l -> startsWith(l, {prefix:String}), labels)
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND merged_at >= {{since:DateTime}}
+              AND arrayExists(l -> startsWith(l, {{prefix:String}}), labels)
               AND NOT startsWith(title, 'Backport #') AND NOT startsWith(title, 'Cherry pick')
+              {_head_bound()}
             ORDER BY merged_at DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
@@ -625,12 +640,13 @@ class PrHistoryMixin(CodeRepoBase):
         if int(pr_number) <= 0:
             return None
         row = await self._ch.query_one(
-            """
+            f"""
             SELECT pr_number, title, author, labels, body_excerpt, files,
                    merge_commit_sha, merged_at, target_branch
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND pr_number = {pr:UInt32} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND pr_number = {{pr:UInt32}} AND tombstoned_at IS NULL
+              {_head_bound()}
             LIMIT 1
             """,
             {"org": org, "ns": ns, "pr": int(pr_number)},
@@ -709,12 +725,19 @@ class PrHistoryMixin(CodeRepoBase):
         return {str(r["label"]): int(r["prs"]) for r in rows}
 
     async def pr_merge_facts(
-        self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
+        self,
+        org: str,
+        ns: str,
+        *,
+        pr_number: int = 0,
+        merge_sha: str = "",
+        within_head: bool = True,
     ) -> dict[str, Any] | None:
         """One merged PR's title, file list, author and merge commit from the
         ledger, by number or by merge commit — the inputs a review brief built
         on a miss needs (the author for the revert prior). None when the
-        ledger has no such PR."""
+        ledger has no such PR inside the indexed head; `within_head=False` is the
+        ingest's read of the change it is indexing, which the head does not hold yet."""
         if not pr_number and not merge_sha:
             return None
         clauses = ""
@@ -733,6 +756,7 @@ class PrHistoryMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL AND merge_commit_sha != ''{clauses}
             GROUP BY pr_number
+            {_head_bound_having(within_head)}
             ORDER BY merged_at DESC
             LIMIT 1
             """,
@@ -753,15 +777,16 @@ class PrHistoryMixin(CodeRepoBase):
         if n <= 0:
             return []
         return await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, any(title) AS pr_title, any(merge_commit_sha) AS merge_sha,
                    min(merged_at) AS merged
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND startsWith(title, {prefix:String})
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND startsWith(title, {{prefix:String}})
+              {_head_bound()}
             GROUP BY pr_number
             ORDER BY merged DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {"org": org, "ns": ns, "prefix": f"Backport #{n} ", "limit": max(1, int(limit))},
         )
@@ -857,16 +882,17 @@ class PrHistoryMixin(CodeRepoBase):
         """Merged PRs inside `after..before` that touched any of `paths` or a file under
         any of `dirs` (each ending in `/`), newest first."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, title, author, merged_at, files, additions, deletions
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-              AND merged_at < {before:DateTime} AND merged_at >= {after:DateTime}
-              AND (hasAny(files, {paths:Array(String)})
-                   OR arrayExists(f -> arrayExists(d -> startsWith(f, d), {dirs:Array(String)}),
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND merged_at < {{before:DateTime}} AND merged_at >= {{after:DateTime}}
+              AND (hasAny(files, {{paths:Array(String)}})
+                   OR arrayExists(f -> arrayExists(d -> startsWith(f, d), {{dirs:Array(String)}}),
                                   files))
+              {_head_bound()}
             ORDER BY merged_at DESC
-            LIMIT {lim:UInt32}
+            LIMIT {{lim:UInt32}}
             """,
             {
                 "org": org,

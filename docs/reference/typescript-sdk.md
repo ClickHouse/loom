@@ -230,6 +230,15 @@ still uses the Agent's namespace. Code results remain valid JSON under `maxResul
 with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
 model guidance and uncertainty.
 
+`bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
+to put above a coding agent's task prompt, or `""`: the block the coding-agent plugins
+add to the same prompt. `topK` (1 to 5, default 3) caps the pointers,
+`checkoutPrefix` is written before each path and `org` names the namespace's org when
+it is not the Agent's. It sends one `code.search` with no
+reranker and no model-backed leg, and of the prompt at most 2,000 characters of the
+request inside it, with credentials replaced; `pointerRequest(prompt)` returns that body.
+See [code pointers for a task prompt](../guides/issue-code-pointers.md).
+
 ```ts
 const session = bot.session("thread-42", { userId: "u1", flushEvery: 8 });
 const { system, messages } = await session.resume({ query: "resume the billing migration" });

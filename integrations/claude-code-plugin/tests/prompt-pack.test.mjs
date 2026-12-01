@@ -23,6 +23,7 @@ import {
   pickAsked,
   pickHolds,
   places,
+  pointerBlock,
   renderPack,
   searchBody,
   searchQuery,
@@ -33,6 +34,10 @@ import {
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
 const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
+// The pointer block's rule, which the Python and TypeScript SDKs follow too:
+// tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
+// run the same cases.
+const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -725,6 +730,32 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.top_k, 2);
   assert.equal(body.namespace, "code-x");
   assert.equal(body.include_lessons, false); // the hook renders pointers only
+});
+
+test("the hook sends the shared request and builds the shared block for every case", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  assert.ok(BLOCKS.cases.length > 50);
+  for (const c of BLOCKS.cases) {
+    const prompt = c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
+    const topK = c.top_k ?? BLOCKS.request.top_k;
+    const lookup = codeLookup(prompt, "");
+    if (c.query === null) {
+      // No pointer search: nothing at all, or one of the hook's named lookups.
+      assert.notEqual(lookup?.op, "code.search", c.name);
+      continue;
+    }
+    assert.equal(lookup?.op, "code.search", c.name);
+    const body = lookupBody(repo, lookup, { topK, token: "" });
+    // `rerank` and `llm_legs` are "none", as the SDKs send them: the search starts no model call.
+    const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
+    // The request with its lines is the hook's alone (the next test).
+    if ("report" in body) sent.report = body.report;
+    assert.deepEqual(body, sent, c.name);
+    assert.ok(body.query.length <= 2000, c.name);
+    const reply =
+      typeof c.reply?.results === "string" ? { ...c.reply, results: BLOCKS.results[c.reply.results] } : c.reply;
+    assert.equal(pointerBlock(body, reply, prompt, { topK }).text, c.block, c.name);
+  }
 });
 
 test("the request goes with its lines beside a query that is not all of it", () => {
