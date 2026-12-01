@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
-from server.code.app.index import gitrepo, history_bound
+from server.code.app.index import commit_coverage, gitrepo
 from server.code.app.index import pr_overlay as po
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.settings import settings
@@ -858,10 +858,10 @@ class _Mirror:
         ):
             monkeypatch.setattr(gitrepo, name, fake)
 
-        async def placed(*a: Any, **kw: Any) -> bool:
-            return True
+        async def covered(*a: Any, **kw: Any) -> bool:
+            return True  # the indexed head contains the pull head
 
-        monkeypatch.setattr(history_bound, "placed", placed)
+        monkeypatch.setattr(commit_coverage, "covered", covered)
 
     def move(self, branch: str, tip: str, base: str, diff: str) -> None:
         self.tips[branch] = tip

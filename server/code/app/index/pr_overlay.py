@@ -375,7 +375,7 @@ def parsable_paths(
 # and how much of the diff is read. A posted post-image keys on
 #   ("posted:<org>/<ns>", PR, content digest, head, base, indexed commit, path scope, diff cut)
 # A posted overlay whose indexed commit did not read is not kept; a mirror read whose
-# indexed commit does not read is not placed (`history_bound.placed`).
+# indexed commit does not read is not placed (`history_bound.pull_tips`).
 _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
     lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
 )
@@ -401,7 +401,7 @@ async def load_pr_overlay(
     diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
     """The overlay of one PR from the mirror. Never raises: a head the
-    mirror lacks, a PR merged after the indexed head (`history_bound.pull_head`: the
+    mirror lacks, a PR merged after the indexed head (`history_bound.pull_tips`: the
     same answer), or a range with no merge-base, returns an overlay whose
     `reason` says so and whose `ok` is False. Cached for
     `code_pr_overlay_cache_ttl_s` under everything the result depends on (`_CACHE`), so
