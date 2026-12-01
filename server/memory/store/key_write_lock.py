@@ -30,6 +30,16 @@ def lock_name(
     return "memory_key/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
 
 
+class KeyBusy(PreconditionFailedError):
+    """409 — another conditional write held the key's lock past the wait. Nothing was
+    read of the row, so the same write may be made again."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "another conditional write to this key is still running; re-read and retry"
+        )
+
+
 class KeyWriteLocks:
     def __init__(
         self,
@@ -90,7 +100,7 @@ class KeyWriteLocks:
         try:
             wait_s = until - time.monotonic()
             if wait_s <= 0:
-                raise _busy()
+                raise KeyBusy()
             lease = await leases.take(
                 name,
                 ttl_s=self._ttl_s,
@@ -108,7 +118,7 @@ class KeyWriteLocks:
                 operation="memory_key_lock",
             ) from e
         if lease is None:
-            raise _busy()
+            raise KeyBusy()
         provider_health.record_success("memory_key_lock")
         return lease
 
@@ -120,7 +130,7 @@ class KeyWriteLocks:
             try:
                 await asyncio.wait_for(lock.acquire(), timeout=until - time.monotonic())
             except TimeoutError:
-                raise _busy() from None
+                raise KeyBusy() from None
             try:
                 yield
             finally:
@@ -131,12 +141,6 @@ class KeyWriteLocks:
                 del self._local[name]
             else:
                 self._local[name] = (lock, users - 1)
-
-
-def _busy() -> PreconditionFailedError:
-    return PreconditionFailedError(
-        "another conditional write to this key is still running; re-read and retry"
-    )
 
 
 key_write_locks = KeyWriteLocks()
@@ -178,6 +182,7 @@ async def key_lock_for(
 
 
 __all__ = [
+    "KeyBusy",
     "KeyWriteLocks",
     "LeaseBusy",
     "LeaseLost",

@@ -287,7 +287,7 @@ describe("TaskPanel", () => {
   });
 
   it("footer per status: blocked unblocks, deferred resumes now (task.resume) and says when the sweeper would, closed short of done reopens, done only copies", async () => {
-    let onAction = mount("blocked", { blocked_on: "sender", reason: "need the exact server flags" });
+    mount("blocked", { blocked_on: "sender", reason: "need the exact server flags" });
     let f = await footerOf();
     expect(buttons(f)).toEqual(["More actions", "Won't do…", "Unblock"]);
     expect(screen.getByRole("heading", { name: "Blocked on sender" })).toBeInTheDocument();
@@ -302,7 +302,7 @@ describe("TaskPanel", () => {
     expect(screen.getByText("need the exact server flags")).toBeInTheDocument();
     cleanup();
 
-    onAction = mount("deferred", { reason: "binary for merge SHA not built yet", resume_at: iso(-120) });
+    const onAction = mount("deferred", { reason: "binary for merge SHA not built yet", resume_at: iso(-120) });
     f = await footerOf();
     expect(buttons(f)).toEqual(["More actions", "Won't do…", "Resume now"]);
     expect(screen.getByRole("complementary", { name: "Task detail" })).toHaveTextContent("resumes in 2h");

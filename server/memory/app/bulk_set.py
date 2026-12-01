@@ -32,6 +32,7 @@ from server.memory.api.models_bulk import (
     _BulkSetEntry,
 )
 from server.memory.app import after_write, blacklist_guard, pg_admission, webhooks
+from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
     BatchRetry,
@@ -67,10 +68,11 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import set_next
+from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.domain import standing
 from server.memory.domain.conflicts import APPEND_ONLY_POLICY, ConflictResult, kept_versions
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -482,6 +484,21 @@ async def _bulk_intra_batch_pairs(
                     )
                     if id(rows[i]) in kept and id(rows[j]) in kept
                 ]
+                # An earlier row whose standing is above the later one's is not retired:
+                # the pair goes to review once the rows are in.
+                later = {
+                    j: await row_standing.as_successor(
+                        rows[j], org=input.org, namespace=input.namespace, ch=ch
+                    )
+                    for j in sorted({j for _i, j in _ib})
+                }
+                state.outranked = [
+                    (rows[i], rows[j])
+                    for i, j in _ib
+                    if standing.outranks(standing.of_row(rows[i]), later[j])
+                ]
+                held = {(id(a), id(b)) for a, b in state.outranked}
+                _ib = [(i, j) for i, j in _ib if (id(rows[i]), id(rows[j])) not in held]
                 _intra_pairs = stamp_intra_batch_supersessions(
                     state.memory_rows, state.embedding_rows, _ib, naive_utc_now()
                 )
@@ -512,6 +529,23 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
         )
         if cleared:
             res.conflict_verdict = "clear"
+            res.next = set_next(res.conflict_verdict, res.peers)
+
+
+def _answer_conflict(
+    state: _BulkWriteState, plan: BulkVerdictPlan, held: dict[str, list[Any]]
+) -> None:
+    """The entries of `held` (key -> the peers left live) answer `conflict` with those
+    peers, not `refines`: each was left live and flagged beside the entry's row, as
+    `memory.set` answers."""
+    if not held:
+        return
+    plan.refined = [k for k in plan.refined if k not in held]
+    plan.conflicted += sorted(set(held) - set(plan.conflicted))
+    for res in state.results:
+        if res.conflict_verdict == "refines" and res.memory_key in held:
+            res.conflict_verdict = "conflict"
+            res.peers = set_peers(ConflictResult(verdict="conflict", peers=held[res.memory_key]))
             res.next = set_next(res.conflict_verdict, res.peers)
 
 
@@ -882,6 +916,30 @@ async def _record_intra_batch_retirements(
     )
 
 
+async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """After the insert: the batch's templated pairs whose earlier row outranks the
+    later one are flagged for review and recorded; neither row was retired."""
+    if not state.outranked:
+        return
+    from server.memory.app.auto_resolution import (
+        NEWEST_WINS_CONTRADICTION,
+        kept_entry,
+        refuse_outranked,
+    )
+
+    kept = [
+        kept_entry(
+            older,
+            successor=str(newer.get("memory_id") or ""),
+            successor_key=str(newer.get("memory_key") or ""),
+        )
+        for older, newer in state.outranked
+    ]
+    await refuse_outranked(
+        org=input.org, namespace=input.namespace, kept=kept, path=NEWEST_WINS_CONTRADICTION
+    )
+
+
 async def _bulk_settle_verdicts(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
 ) -> None:
@@ -916,7 +974,9 @@ async def _bulk_settle_verdicts(
 
         # One record per reason for the whole write, not one per verdict.
         refined_out: dict[str, list[dict[str, Any]]] = {}
+        held: dict[str, list[Any]] = {}  # key -> its peers left live for their standing
         for new_id, new_key, refined in plan.refines:
+            refused: list[str] = []
             try:
                 await apply_refines(
                     org=input.org,
@@ -926,9 +986,13 @@ async def _bulk_settle_verdicts(
                     refined_peers=refined,
                     ch=ch,
                     record_into=refined_out,
+                    refused=refused,
                 )
             except Exception as e:  # noqa: BLE001 — the write stands
                 log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
+            if refused:
+                held[new_key] = [p for p in refined if str(p.memory_id) in refused]
+        _answer_conflict(state, plan, held)
         for reason, retired in refined_out.items():
             await record_or_owe(
                 org=input.org,
@@ -1458,6 +1522,7 @@ async def _bulk_follow_ups(
         await _bulk_audit(input, state, plan)
         return
     await _record_intra_batch_retirements(input, state, intra_pairs)
+    await _refuse_intra_batch_outranked(input, state)
 
     # A bulk write's retirement intents are left to the repair, which resolves them.
     same_key_follows: list[Follow] = []

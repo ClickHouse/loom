@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_context import (
@@ -26,10 +27,20 @@ from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
+from server.core.ch import current_query_tag, set_query_tag
+from server.core.errors import OverloadedError
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
-_MAP_CACHE: TtlCache[tuple[str, str, str, int], str] = TtlCache(900.0, maxsize=200)
+
+@dataclass(frozen=True)
+class _MapArtifact:
+    text: str
+    commit_sha: str
+
+
+_MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(900.0, maxsize=200)
 
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
@@ -108,6 +119,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             "The PR may not be indexed yet. Inspect its diff with code.impact "
             "or retry after indexing."
         )
+        context, _ = fit_pack_budget(context, input.token_budget)
         tokens = estimate_tokens(context)
         return CodeContextPackOutput(
             context=context,
@@ -134,8 +146,9 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
 
     # Orientation mode: repo map + top module cards.
     with code_span("context_pack.orientation"):
-        map_text = await _render_map(repo, org, ns, "", input.token_budget)
-    map_text = await _with_repo_docs(org, ns, map_text, input.token_budget)
+        artifact = await _render_map(repo, org, ns, "", input.token_budget)
+    map_text = await _with_repo_docs(org, ns, artifact.text, input.token_budget)
+    map_text, _ = fit_pack_budget(map_text, input.token_budget)
     tokens = estimate_tokens(map_text)
     return CodeContextPackOutput(
         context=map_text,
@@ -179,13 +192,12 @@ async def _task_briefing(
 
 
 async def _with_repo_docs(org: str, ns: str, text: str, token_budget: int) -> str:
-    """The orientation pack names the repository's documents after the map, in what the budget
-    leaves (at most 300 tokens); the documents themselves stay in the knowledge plane."""
+    """Append repository document pointers within an optional total context cap."""
     from server.code.app.index.packs import estimate_tokens
-    from server.knowledge.app.repo_docs import DOCS_SECTION_MAX_TOKENS, docs_section, list_repo_docs
+    from server.knowledge.app.repo_docs import docs_section, list_repo_docs
 
-    room = min(DOCS_SECTION_MAX_TOKENS, int(token_budget) - estimate_tokens(text))
-    if room < 40:
+    room = max(1, token_budget - estimate_tokens(text)) if token_budget else 0
+    if room and room < 40:
         return text
     from server.knowledge.app import source_publication
 
@@ -204,8 +216,8 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
     with code_span("map.render"):
-        text = await _render_map(repo, org, ns, input.module_prefix, input.token_budget)
-    head = await repo.get_state(org, ns, "git_head")
+        artifact = await _render_map(repo, org, ns, input.module_prefix, input.token_budget)
+    text = artifact.text
     tokens = estimate_tokens(text)
     # the header line alone means no module cards matched the prefix
     entries = max(0, text.count("\n- **")) + text.count("\n- `")
@@ -240,23 +252,38 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
     return CodeMapOutput(
         map=text,
         tokens_used=tokens,
-        commit_sha=head,
+        commit_sha=artifact.commit_sha,
         trace_run_id=trace_run_id,
     )
 
 
 async def _render_map(
     repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
+) -> _MapArtifact:
+    set_query_tag(current_query_tag() or "code.map")
+    for _ in range(settings.code_map_render_attempts):
+        head = await repo.get_state(org, ns, "git_head")
+        key = (org, ns, module_prefix, token_budget, head)
+        cached = _MAP_CACHE.get(key)
+        if cached is not None:
+            return cached
+        text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
+        # Detect a completed index advance, not a snapshot of its progressive writes.
+        if await repo.get_state(org, ns, "git_head") != head:
+            continue
+        artifact = _MapArtifact(text=text, commit_sha=head)
+        _MAP_CACHE.put(key, artifact)
+        return artifact
+    raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
+
+
+async def _build_map_text(
+    repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
 ) -> str:
 
     from server.code.app import fan_in as code_fan_in
-    from server.code.app.index.packs import estimate_tokens
+    from server.code.app.index.packs import estimate_tokens, fit_pack_budget
     from server.embedding.embedder import get_embedder
-
-    key = (org, ns, module_prefix, token_budget)
-    cached = _MAP_CACHE.get(key)
-    if cached is not None:
-        return cached
 
     model = ""
     try:
@@ -269,7 +296,7 @@ async def _render_map(
     for entry in blend_map_entries(rows, callers, cards):
         lines.append(entry)
         text = "\n".join(lines)
-        if estimate_tokens(text) > token_budget:
+        if token_budget and estimate_tokens(text) > token_budget:
             lines.pop()
             break
     # Most-called symbols under the prefix: a symbol-level section from the weekly stats, tests
@@ -286,11 +313,10 @@ async def _render_map(
                 f"- `{h['qualified_name']}` — {int(h['fan_in_nontest'])} call sites in "
                 f"{int(h['caller_files'])} files ({h['path']})"
             )
-            if estimate_tokens("\n".join(lines)) > token_budget:
+            if token_budget and estimate_tokens("\n".join(lines)) > token_budget:
                 lines.pop()
                 break
-    text = "\n".join(lines)
-    _MAP_CACHE.put(key, text)
+    text, _ = fit_pack_budget("\n".join(lines), token_budget)
     return text
 
 
