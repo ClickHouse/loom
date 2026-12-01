@@ -626,6 +626,7 @@ describe("SourcesList", () => {
     await userEvent.click(action);
     const edit = await screen.findByRole("menuitem", { name: "Edit items" });
     expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Loading the current items.")).toBeInTheDocument();
     await userEvent.click(edit);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(sources.updateKnowledgeSource).toHaveBeenCalledTimes(1);
