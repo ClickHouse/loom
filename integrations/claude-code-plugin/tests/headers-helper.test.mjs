@@ -13,6 +13,7 @@ process.env.LOOM_HOOK_NO_MAIN = "1";
 import { checkoutScope, headersFor, hookToken, loadingHeader } from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
+import { sessionContextOn } from "../lib/plugin-options.mjs";
 import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -203,28 +204,21 @@ test("the helper uses private session context instead of the plugin checkout", (
   assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }, box).parsed, {});
 });
 
-test("with the scope off, or under another client, the helper does not wait for a session context", () => {
-  const box = sandbox();
-  const base = {
-    LOOM_API_KEY: "env.tok",
+test("the helper waits for a session context only where SessionStart publishes one", () => {
+  const entry = {
+    LOOM_CLIENT: "claude-code",
     CLAUDE_PLUGIN_ROOT: "/plugin",
-    CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding",
+    CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin",
   };
-  const timed = (env) => {
-    const started = Date.now();
-    assert.deepEqual(run(env, box).parsed, { Authorization: "Bearer env.tok" });
-    return Date.now() - started;
-  };
-  // The control waits out the 1.5 s context bound: no SessionStart published one.
-  const waited = timed(base);
-  assert.ok(waited >= 1400, `the control took ${waited} ms`);
-  for (const env of [
-    { ...base, LOOM_MCP_CODE_SCOPE: "off" },
-    { ...base, LOOM_CLIENT: "cursor" },
-  ]) {
-    const ms = timed(env);
-    assert.ok(ms < waited - 700, `took ${ms} ms against the control's ${waited} ms`);
-  }
+  assert.equal(sessionContextOn(entry), true);
+  assert.equal(sessionContextOn({ ...entry, LOOM_MCP_CODE_SCOPE: "off" }), false);
+  assert.equal(sessionContextOn({ ...entry, LOOM_CLIENT: "cursor" }), false);
+  assert.equal(
+    sessionContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: `${entry.CLAUDE_CODE_MCP_SERVER_URL}&mode=memory` }),
+    false,
+  );
+  // A hand-wired client: no plugin root and no plugin endpoint.
+  assert.equal(sessionContextOn({ LOOM_CLIENT: "claude-code" }), false);
 });
 
 test("loadingHeader defers tools for the code-enabled plugin endpoint without a checkout", () => {

@@ -885,8 +885,8 @@ outside any git checkout, or a checkout with no index, and gives it that reposit
 index and scope header. Name the indexed repository there: the server does not ask
 GitHub about a fork named as `<owner>/<name>`, which reads as not indexed, and resolves
 one named by its URL (`https://github.com/<owner>/<name>`) to its parent's index, as it
-does a remote. The repository lookup uses request timeouts, separately from the local
-context wait. A miss leaves the scope header absent.
+does a remote. The helper's repository lookup is bounded at 2.5 s, after its wait of up
+to 1.5 s for the session context. A miss leaves the scope header absent.
 
 See [code index overview](../code-index/overview.md) and the
 [MCP reference](../../reference/mcp.md) for how the server uses the scope.

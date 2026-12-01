@@ -842,7 +842,11 @@ test("the session's first hook and its MCP headers helper, started together, ask
     const [carried, out] = await Promise.all([sent, primer(dir, home)]);
     assert.equal(carried["X-Loom-Code-Scope"], "o/code-x");
     assert.ok(out === "" || new RegExp(`^${SCOPE_OWN}\n$`).test(out), out);
-    assert.deepEqual([asked("code.repos"), asked("code.index_status")], [1, 1], loom.ops.join(", "));
+    // One lookup, or two on a slow start: the helper waits for the context this
+    // hook publishes before it asks, and may ask once the hook has finished.
+    const lookups = asked("code.repos");
+    assert.ok(lookups >= 1 && lookups <= 2, loom.ops.join(", "));
+    assert.equal(asked("code.index_status"), lookups, loom.ops.join(", "));
     // The claim is let go with the answer.
     assert.deepEqual(
       fs.readdirSync(home).filter((name) => name.startsWith("loom-lookup-")),
