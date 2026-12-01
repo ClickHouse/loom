@@ -165,7 +165,7 @@ class IndexedView:
     of an older commit; a commit outside the view reads as one the mirror lacks. The
     other namespaces' heads are read once, and only when the own head does not hold
     the commit. A head the caller read already is taken when it is set; an empty one
-    is read again here, where a failed read raises."""
+    may be a read that failed, so it is read again here, where a failed read raises."""
 
     def __init__(
         self,
@@ -179,13 +179,17 @@ class IndexedView:
     ) -> None:
         self._repo, self._org, self._ns, self._git_dir = repo, org, ns, git_dir
         self._others = [c.namespace for c in siblings if c.namespace != ns]
-        self._head = head
+        self._head = head or None
         self._other_heads: list[str] | None = None
 
-    async def holds(self, sha: str) -> bool:
-        if not self._head:
+    async def head(self) -> str:
+        """The namespace's indexed head; '' when nothing is indexed."""
+        if self._head is None:
             self._head = await indexed_head(self._repo, self._org, self._ns)
-        if await history_bound.contains(self._git_dir, self._head, sha):
+        return self._head
+
+    async def holds(self, sha: str) -> bool:
+        if await history_bound.contains(self._git_dir, await self.head(), sha):
             return True
         if self._other_heads is None:
             readable, _skipped = await fanout.readable_subset(self._org, self._others)
@@ -274,17 +278,14 @@ async def _resolve_window(
         w.to_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.to_ref, view)
         w.sources["to"] = src
     else:
-        w.to_sha = head if head is not None else await _namespace_head(repo, org, ns)
+        w.to_sha = await view.head()
         w.sources["to"] = "namespace_head"
-        if not w.to_sha and cfg is not None:
-            # nothing indexed yet: the mirror's branch, which the view then holds
+        if not w.to_sha and cfg is not None:  # nothing indexed yet: the mirror's branch
             try:
-                tip = await gitrepo.head_sha(git_dir, cfg.git_branch)
-            except gitrepo.GitError:
-                tip = ""
-            if tip and await view.holds(tip):
-                w.to_sha = tip
+                w.to_sha = await gitrepo.head_sha(git_dir, cfg.git_branch)
                 w.sources["to"] = "mirror_ref"
+            except gitrepo.GitError:
+                w.to_sha = ""
     if not w.to_sha:
         w.error = f"to did not resolve: {w.to_ref or '(namespace head)'}"
         return w

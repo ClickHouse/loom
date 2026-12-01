@@ -739,6 +739,37 @@ async def test_a_window_end_outside_the_indexed_head_does_not_resolve(wired, mon
 
 
 @pytest.mark.asyncio
+async def test_the_default_window_end_is_the_indexed_head_or_no_answer(wired) -> None:
+    """A state read that fails is not a namespace with nothing indexed. The window's
+    default end is the head a second read returns, never the mirror's branch tip; a
+    head that stays unreadable fails the request."""
+    repo, git, _ = wired
+    all_state, failures = repo.all_state, [1]
+
+    async def _flaky(org: str, ns: str) -> dict[str, dict[str, Any]]:
+        if failures and failures.pop():
+            raise RuntimeError("state read failed")
+        return await all_state(org, ns)
+
+    repo.all_state = _flaky
+    args = {"stage": "last_touched", "org": ORG, "namespace": NS, "path": PATH}
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(from_sha=BASE, start_line=10, end_line=12, **args)
+    )
+    assert out.window["to_sha"] == TO and out.window["sources"]["to"] == "namespace_head"
+    assert not [c for c in git.calls if c[0] == "rev-parse" and "refs/heads/master" in c]
+
+    async def _down(org: str, ns: str) -> dict[str, dict[str, Any]]:
+        raise RuntimeError("state read failed")
+
+    repo.all_state = _down
+    with pytest.raises(RuntimeError, match="state read failed"):
+        await h.handle_code_blame_range(
+            CodeBlameRangeInput(from_sha=BASE, start_line=10, end_line=12, **args)
+        )
+
+
+@pytest.mark.asyncio
 async def test_wide_ranges_are_cut_at_400_lines(wired) -> None:
     _, git, _ = wired
     out = await h.handle_code_blame_range(
