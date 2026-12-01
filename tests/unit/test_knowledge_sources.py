@@ -1042,9 +1042,9 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
 
     monkeypatch.setattr(app, "_source_or_404", load)
     before = dict(fake.rows)
-    assert _code(app.handle_knowledge_source_update(_update(include=["pdf"]))) == (
-        "SOURCE_NOT_SERVED"
-    )
+    with pytest.raises(ValidationError, match="which this build does not manage") as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
     assert fake.rows == before
 
 
@@ -1058,7 +1058,9 @@ def test_rotate_refuses_a_worker_source_before_any_probe(fake, monkeypatch):
     body = KnowledgeSourceRotateInput(
         org=ORG, namespace=NS, name="design-decks", credential=SECRET.replace("a@b", "c@d")
     )
-    assert _code(app.handle_knowledge_source_rotate(body)) == "SOURCE_NOT_SERVED"
+    with pytest.raises(ValidationError, match="which this build does not manage") as refused:
+        asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
     assert fake.probes == probes and fake.rows == before
 
 

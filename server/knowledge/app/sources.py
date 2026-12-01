@@ -1055,8 +1055,9 @@ async def handle_knowledge_source_remove(
                     f"no document source {domain.shown(name)} in {input.namespace!r}",
                     code="SOURCE_NOT_FOUND",
                 )
-            worker_source = domain.is_worker_source(src)
-            if src.credential_mode == "connected" and not worker_source:
+            # Refused before authorization, as update, rotate and sync_now do.
+            _require_native(src)
+            if src.credential_mode == "connected":
                 from server.knowledge.app.connected_sources import require_operator
 
                 await require_operator(src)
@@ -1064,8 +1065,6 @@ async def handle_knowledge_source_remove(
                 raise AuthInsufficientError(
                     "a namespace administrator is required for a shared source"
                 )
-            if worker_source:
-                raise _worker_managed(src)
             pending = 0
             if input.delete_documents and src.access != domain.MIRRORED_ACCESS:
                 pending = await store.count_documents(

@@ -181,3 +181,19 @@ async def test_native_connected_inventory_excludes_any_worker_marker():
         "AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in query.sql
     )
     assert query.params["org"] == "tenant" and query.params["subject"] == "reader"
+
+
+async def test_connected_history_answers_string_source_ids_from_uuid_columns():
+    # ClickHouse returns a UUID column as uuid.UUID; restore requires strings.
+    row = {
+        "org": "tenant",
+        "namespace": "docs",
+        "name": "selected",
+        "source_id": SOURCE,
+        "source_kind": "notion",
+        "owner_subject": "reader",
+        "connection_id": "abc/0def",
+    }
+    ch = RecordingCH().on("SELECT DISTINCT org, namespace", [row])
+    [source] = await sources.connected_history(owner=("tenant", "reader", "notion"), ch=ch)
+    assert source.source_id == str(SOURCE) and isinstance(source.source_id, str)
