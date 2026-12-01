@@ -70,7 +70,8 @@ block=$(LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… \
   python -m loom pointers --namespace code-myrepo < issue.md) || block=
 ```
 
-With the server CLI built from the same checkout, you can run `loom pointers` directly.
+To run `loom pointers` directly, install both the server CLI and the Python SDK from
+the same checkout in the same Python environment.
 
 | Python            | TypeScript       | Command             | Meaning                                                                                                          |
 | ----------------- | ---------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------- |
