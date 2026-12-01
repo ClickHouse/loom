@@ -1041,26 +1041,27 @@ read-only scope, lists any tenancy row the directory does not place.
 - **An org the cell does not hold is placed there or refused.** For a verified principal
   scoped to the org (a token of that org, or an issuer's or bot's principal whose org it
   is), the cell calls the router's placement API (`POST /cells/v1/placements` at
-  `LOOM_CELL_ROUTER_URL`, answered with the winning cell and its deployment id) with its
-  own credential (`LOOM_CELL_ROUTER_TOKEN`), and the cell the call names must be the one
-  whose recorded hash the credential matches (a hash names one cell): the router places
-  one org at a time (a transaction-scoped lock on the org, which every path that places
-  takes), answers an org placed already with its cell, and otherwise judges the asking
-  cell on its locked row, inserts the placement and reads the winner back, which the
-  cell compares by its name and recorded deployment id. If the winner is this cell, the
-  cell writes the tenancy row and serves the request; this cell's name under another
-  deployment id than the process verified answers 503 and writes nothing; if another
-  cell's name, the request answers 409 `WRONG_CELL` and nothing is written. This is the
-  one path by which a request brings an org to a cell, whatever created it: a mint, a
-  gateway's or a federated issuer's token, an end-user issuer's `prefix*` org, a bot. A
-  `*`-org or platform principal acts only in orgs the cell already holds and never
-  places one (on a first cell before `serving`, see [the heartbeat's
-  keys](#the-heartbeats-keys)). For an org the directory does not place yet, the router
-  accepts a placement call only from a `serving` cell (or from the first cell while
-  `attaching` once the directory records `enforced`, which attach step 3 writes before it
-  sets the cell's mode), and only with the calling process's configuration fingerprint,
-  whose fields must match a value of the cell's directory row; a prepared cell's row holds
-  no issuers or org patterns until attach writes them. A failed call, one unanswered within
+  `LOOM_CELL_ROUTER_URL`, answered with the winning cell and its deployment id) with its own
+  credential (`LOOM_CELL_ROUTER_TOKEN`), and the cell the call names must be the one whose
+  recorded hash the credential matches (a hash names one cell): the router places one org at
+  a time (a transaction-scoped lock on the org, which every path that places takes), answers
+  an org placed already with its cell, and otherwise judges the asking cell on its locked
+  row, inserts the placement and reads the winner back, which the cell compares by its name
+  and recorded deployment id. If the winner is this cell, the cell writes the tenancy row
+  and serves the request; this cell's name under another deployment id than the process
+  verified answers 503 and writes nothing; if another cell's name, the request answers 409
+  `WRONG_CELL` and nothing is written. This is the one path by which a request brings an org
+  to a cell, whatever created it: a mint, a gateway's or a federated issuer's token, an
+  end-user issuer's `prefix*` org, a bot. A `*`-org or platform principal acts only in orgs
+  the cell already holds and never places one (on a first cell before `serving`, see
+  [the heartbeat's keys](#the-heartbeats-keys)). For an org the directory does not place
+  yet, the router accepts a placement call only from a `serving` cell (or from the first
+  cell while `attaching` once the directory records `enforced`, which attach step 3 writes
+  before it sets the cell's mode), and only with the calling process's configuration
+  fingerprint, whose fields must match a value of the cell's directory row; a prepared first
+  cell's row holds no issuers or org patterns until attach writes them, and a prepared later
+  cell's row holds its registered pair but the cell is not `serving`, so the call answers
+  503. A failed call, one unanswered within
   `LOOM_CELL_ROUTER_TIMEOUT_S`, a cell not yet attached or closed to new orgs, or a
   fingerprint that matches neither value answers 503 and writes nothing; a retry is
   safe, since the read-back makes it idempotent. For an org the directory already
