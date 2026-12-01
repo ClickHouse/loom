@@ -228,8 +228,9 @@ class _HttpCall:
 
 
 def _begin_request(op: Operation, request: Request, response: Response) -> str:
-    """The request id, the schema header and the per-request context vars —
-    before the body is read. Returns the request id."""
+    """The request id, the schema and trace headers and the per-request context
+    vars — before the body is read. Runs inside the call span, so `X-Trace-Id`
+    names the call's trace. Returns the request id."""
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Schema-Version"] = SCHEMA_VERSION
@@ -547,8 +548,8 @@ def _record_failure(
         pass
 
 
-def _start_telemetry(op: Operation, call: _HttpCall) -> None:
-    """Set the OTel span's Loom attributes for the authorized tenant."""
+def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
+    """Stamp the authorized tenant on the call span and the span it runs under."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
     # Tag the OTel span with Loom-specific attributes for tenant/op
     # filtering; no-op when OTel is disabled. Prefer the payload's
@@ -807,7 +808,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         payload = gates.with_target(op, payload, target)
         payload = await _bind_context_and_policy(op, request, call, target, payload)
         _rate_limit(op, response, call, target)
-        _start_telemetry(op, call)
+        _stamp_admitted_tenant(op, call)
         replay = await _idempotency_gate(op, request, response, call, target, payload)
         if replay.hit is not None:
             return replay.hit.body

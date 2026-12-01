@@ -81,7 +81,7 @@ def emit_token_refusal(
     `consumer`: the one the connection names, below a token's claim. The
     refused call's trace is named after the same op."""
     invocation.name_call(op_name)
-    org = org_or_sentinel(org or str(getattr(auth, "org", "") or ""))
+    org = org_or_sentinel(org or getattr(auth, "org", ""))
     status = row_status(False, error_code, None, server_fault=server_fault)
     if not batch_allows_row(op_name, error_code, org, status):
         return

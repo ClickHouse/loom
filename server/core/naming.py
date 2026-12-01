@@ -91,9 +91,7 @@ def named(value: str | None, *, wildcard: bool = False) -> str | None:
 
 
 def org_or_sentinel(org: str) -> str:
-    """The org a span or ledger row names: SENTINEL for "*" or "", as
-    `genai.stamp_identity` names an identity with no org, so no org's erasure
-    matches it."""
+    """SENTINEL for an org that names none ("", "-" or "*"), so no org's erasure matches it."""
     return named(org, wildcard=True) or SENTINEL
 
 
