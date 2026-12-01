@@ -48,7 +48,6 @@ _REFUSAL_CODES = {
     "automation_key_changed",
     "automation_revoked",
     "invalid_arguments",
-    "action_unavailable",
 }
 
 

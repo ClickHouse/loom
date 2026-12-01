@@ -5,12 +5,13 @@ failure after the business started never does (unsettled)."""
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from server.cli import cell_each_http
 from server.core.hashing import sha256_value
@@ -39,9 +40,12 @@ def _sent(action: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[
     return {"context": cell_each_http._context(_TARGET, state), **arguments}, state
 
 
-async def _post(app: FastAPI, action: str, body: dict[str, Any]) -> httpx.Response:
+async def _post(app: FastAPI, action: str, body: dict[str, Any] | str) -> httpx.Response:
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="https://cell.example") as client:
+        if isinstance(body, str):
+            headers = {"content-type": "application/json"}
+            return await client.post("/v1/admin/cell." + action, content=body, headers=headers)
         return await client.post("/v1/admin/cell." + action, json=body)
 
 
@@ -49,6 +53,19 @@ def _app() -> FastAPI:
     app = FastAPI()
     app.include_router(routes.cell_admin_router)
     return app
+
+
+def _verified(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    auth = principal(
+        "platform_admin", namespaces=(), subject="sa:automation-alpha", token_id="token"
+    )
+    verified = VerifiedCellAdmin(
+        auth, AutomationBinding("alpha", "deploy-alpha", "automation-alpha", "A" * 43)
+    )
+    monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
+    emit = AsyncMock(return_value="f" * 64)
+    monkeypatch.setattr(routes.audit, "emit_strict", emit)
+    return emit
 
 
 def _authenticated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,14 +114,7 @@ async def test_a_deadline_inside_finish_after_record_is_not_a_refusal(
     from server.auth import subject_revocation
 
     _authenticated(monkeypatch)
-    auth = principal(
-        "platform_admin", namespaces=(), subject="sa:automation-alpha", token_id="token"
-    )
-    verified = VerifiedCellAdmin(
-        auth, AutomationBinding("alpha", "deploy-alpha", "automation-alpha", "A" * 43)
-    )
-    monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
-    monkeypatch.setattr(routes.audit, "emit_strict", AsyncMock(return_value="f" * 64))
+    _verified(monkeypatch)
     monkeypatch.setattr(routes, "ACTION_TIMEOUT_S", 0.2)
     monkeypatch.setattr(subject_revocation, "refusal", lambda subject: "")
     record = AsyncMock(return_value=({"jti": "sa:retired"}, False))
@@ -119,4 +129,59 @@ async def test_a_deadline_inside_finish_after_record_is_not_a_refusal(
     record.assert_awaited_once()
     assert response.status_code == 500
     answer = response.json() if "json" in response.headers.get("content-type", "") else {}
+    assert cell_each_http._no_action(answer, _TARGET, state) is None
+
+
+async def test_unavailable_verification_is_a_retryable_known_no_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unavailable(request: Any) -> Any:
+        raise HTTPException(503, detail={"code": "AUTH_UNAVAILABLE"}, headers={"Retry-After": "5"})
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(cell_admin_auth, "require_admin", unavailable)
+    business = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.actions, "settings_list", business)
+    body, state = _sent("settings_list", {})
+    response = await _post(_app(), "settings_list", body)
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
+    answer = response.json()
+    assert answer["phase"] == "before_business"
+    assert cell_each_http._no_action(answer, _TARGET, state) == "SECURITY_UNAVAILABLE"
+    business.assert_not_awaited()
+
+
+async def test_a_body_that_is_not_strict_json_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _authenticated(monkeypatch)
+    business = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.actions, "settings_list", business)
+    body, state = _sent("settings_list", {})
+    context = json.dumps(body["context"])
+    raw = '{"context": ' + context + ', "context": ' + context + "}"
+    response = await _post(_app(), "settings_list", raw)
+    assert response.status_code == 400
+    answer = response.json()
+    assert answer["phase"] == "before_business"
+    assert cell_each_http._no_action(answer, _TARGET, state) == "INVALID_ARGUMENTS"
+    business.assert_not_awaited()
+
+
+async def test_an_owner_refusal_after_the_started_audit_is_unsettled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    owner = AsyncMock(side_effect=HTTPException(409, detail={"code": "invalid_arguments"}))
+    monkeypatch.setattr(routes.actions, "settings_list", owner)
+    body, state = _sent("settings_list", {})
+    response = await _post(_app(), "settings_list", body)
+    owner.assert_awaited_once()
+    assert [call.args[0] for call in emit.await_args_list] == ["cell.each_started"]
+    assert response.status_code == 409
+    answer = response.json()
+    assert "phase" not in answer
+    assert "before_business" not in response.text
     assert cell_each_http._no_action(answer, _TARGET, state) is None

@@ -69,7 +69,6 @@ _REFUSALS = frozenset(
         "automation_key_changed",
         "automation_revoked",
         "invalid_arguments",
-        "action_unavailable",
     }
 )
 

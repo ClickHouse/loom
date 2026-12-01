@@ -95,9 +95,9 @@ async def require_cell_admin(request: Request) -> AuthInfo:
     try:
         principal = _principal(await require_admin(request))
     except HTTPException as error:
-        raise CellRefusal(
-            error.status_code, detail={"code": "automation_required"}, headers=error.headers
-        ) from None
+        # A 503 (verification unavailable) may pass on retry; any other is not a bot.
+        code = "security_unavailable" if error.status_code == 503 else "automation_required"
+        raise CellRefusal(error.status_code, detail={"code": code}, headers=error.headers) from None
     # The front-door middleware caps bytes; retain raw fields for duplicate detection.
     try:
         decode_json((await request.body()).decode("utf-8"))
