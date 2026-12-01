@@ -136,10 +136,11 @@ class _ListResourcesResult(types.ListResourcesResult):
         if isinstance(rows, list):
             kept = []
             for row in rows:
-                try:
-                    _check_resource_uris([row])
-                except (MCPSourceError, ValueError):
-                    continue
+                if isinstance(row, dict) and isinstance(row.get("uri"), str):
+                    try:
+                        _resource_uri(row["uri"])
+                    except (MCPSourceError, ValueError):
+                        continue
                 kept.append(row)
             data["resources"], data["skipped_resources"] = kept, len(rows) - len(kept)
         return data
@@ -253,16 +254,16 @@ def _canonical_json(value: Any) -> bytes:
         raise MCPSourceError("schema") from None
 
 
-def _json(value: Any, maximum: int) -> bytes:
-    encoded = _canonical_json(value)
-    # Limits count UTF-8 bytes; the escaped canonical form is only for hashing.
+def _json(value: Any, maximum: int) -> None:
+    """Refuse a value that is not JSON or whose UTF-8 encoding exceeds `maximum` bytes."""
     try:
-        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+        size = len(
+            json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        )
     except (ValueError, TypeError, RecursionError):
         raise MCPSourceError("schema") from None
     if size > maximum:
         raise MCPSourceError("limit")
-    return encoded
 
 
 def _string(value: Any, maximum: int = 2048, *, empty: bool = False) -> str:
@@ -684,24 +685,6 @@ class MCPSourceClient:
                 raise MCPSourceError("config")
             for mapping in mappings:
                 _validate_tool_mapping(mapping)
-            self._privacy: ExitStack | None = None
-            self._owner_task: asyncio.Task[None] | None = None
-            self._ready: asyncio.Future[None] | None = None
-            self._closing = False
-            self._draining = False
-            self._owner_failure: ErrorCode | None = None
-            self._session: ClientSession | None = None
-            self._transport: _PinnedTransport | None = None
-            self._operation_failure: ErrorCode | None = None
-            self._deadline = 0.0
-            self._discovery: MCPDiscovery | None = None
-            self._tools_supported = False
-            self._tool_catalog_generation = 0
-            self._tool_dispatch_lock = asyncio.Lock()
-            self._tool_dispatch_generation: int | None = None
-            self._pages, self._results = 0, 0
-            self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
-            self._used_cursors: set[tuple[tuple[str, str], str]] = set()
             if len(config.approved_resource_ids) > config.limits.max_results:
                 raise MCPSourceError("config")
             self._selected_ids = frozenset(
@@ -714,11 +697,30 @@ class MCPSourceClient:
                         _resource_uri(identity)
                     except (MCPSourceError, ValueError):
                         raise MCPSourceError("config") from None
-            self._resource_titles: dict[str, str] = {}
-            self._config_sha256 = hashlib.sha256(_json(asdict(self._config), 4_194_304)).hexdigest()
-
         except MCPSourceError:
             raise MCPSourceError("config") from None
+        self._privacy: ExitStack | None = None
+        self._owner_task: asyncio.Task[None] | None = None
+        self._ready: asyncio.Future[None] | None = None
+        self._closing = False
+        self._draining = False
+        self._owner_failure: ErrorCode | None = None
+        self._session: ClientSession | None = None
+        self._transport: _PinnedTransport | None = None
+        self._operation_failure: ErrorCode | None = None
+        self._deadline = 0.0
+        self._discovery: MCPDiscovery | None = None
+        self._tools_supported = False
+        self._tool_catalog_generation = 0
+        self._tool_dispatch_lock = asyncio.Lock()
+        self._tool_dispatch_generation: int | None = None
+        self._pages, self._results = 0, 0
+        self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
+        self._used_cursors: set[tuple[tuple[str, str], str]] = set()
+        self._resource_titles: dict[str, str] = {}
+        self._listing_skipped = False
+        # Every part of the configuration is bounded above, so its hash needs no cap.
+        self._config_sha256 = hashlib.sha256(_canonical_json(asdict(self._config))).hexdigest()
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
@@ -1042,7 +1044,7 @@ class MCPSourceClient:
         cursor: str | None,
         scope: tuple[str, str],
         *,
-        complete: bool = True,
+        complete: bool,
     ) -> MCPPage:
         self._results += len(items)
         if self._results > self._config.limits.max_results:
@@ -1060,6 +1062,8 @@ class MCPSourceClient:
             if self._discovery is None or not self._discovery.resources:
                 raise MCPSourceError("unsupported")
             self._page_start(cursor, ("resources", ""))
+            if cursor is None:
+                self._listing_skipped = False
             result = await session.send_request(
                 types.ClientRequest(
                     types.ListResourcesRequest(params=types.PaginatedRequestParams(cursor=cursor))
@@ -1072,11 +1076,10 @@ class MCPSourceClient:
                 title = _string(resource.title or resource.name)
                 items.append(MCPEvidence(identity, identity, title))
                 self._resource_titles[identity] = title
+            # A row left out of any page of this listing leaves the whole listing partial.
+            self._listing_skipped = self._listing_skipped or result.skipped_resources > 0
             return self._page(
-                items,
-                result.nextCursor,
-                ("resources", ""),
-                complete=result.skipped_resources == 0,
+                items, result.nextCursor, ("resources", ""), complete=not self._listing_skipped
             )
 
         return await self._run(action)
@@ -1111,8 +1114,12 @@ class MCPSourceClient:
             raise MCPSourceError("schema")
         if result.isError or result.structuredContent is None:
             raise MCPSourceError("protocol")
-        _validate(
-            mapping.output_schema, result.structuredContent, self._config.limits.max_content_bytes
+        # Validating megabytes of output takes seconds, so it runs off the event loop.
+        await asyncio.to_thread(
+            _validate,
+            mapping.output_schema,
+            result.structuredContent,
+            self._config.limits.max_content_bytes,
         )
         return result.structuredContent
 

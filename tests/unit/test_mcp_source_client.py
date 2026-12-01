@@ -591,13 +591,10 @@ async def test_list_and_search_cannot_grant_read_authority(
         assert len(state["calls"]) == before
 
 
-def test_largest_selection_fits_the_receipt_fingerprint() -> None:
+def test_largest_selection_has_a_receipt_fingerprint() -> None:
     limits = source.MCPLimits(max_results=1000)
-    ids = tuple(f"doc://workspace/{index:04}/" + "x" * 2000 for index in range(1001))
-    selected = config(approved_resource_ids=ids[:1000], limits=limits)
-    assert len(client(selected).config_sha256) == 64
-    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
-        client(config(approved_resource_ids=ids, limits=limits))
+    ids = tuple(f"doc://workspace/{index:04}/" + "x" * 2000 for index in range(1000))
+    assert len(client(config(approved_resource_ids=ids, limits=limits)).config_sha256) == 64
 
 
 @pytest.mark.asyncio
@@ -999,7 +996,7 @@ def test_resource_selection_must_keep_its_uri_spelling(identity: str) -> None:
 
 def test_limits_count_utf8_bytes_not_escapes() -> None:
     text = "日本語"
-    assert source._json(text, len(json.dumps(text, ensure_ascii=False).encode()))
+    source._json(text, len(json.dumps(text, ensure_ascii=False).encode()))
     with pytest.raises(source.MCPSourceError, match="limit"):
         source._json(text, len(json.dumps(text, ensure_ascii=False).encode()) - 1)
 

@@ -61,8 +61,8 @@ Schema drift refuses the configured operation. A catalog change before the final
 check completes also refuses tool discovery and mapped results.
 Returned resource links are evidence, never instructions to fetch an arbitrary URL.
 Listing and search do not expand the explicitly approved resource identities. An empty
-selection grants no read authority. A listing leaves out a resource whose URI the SDK would
-respell, and that page is then not complete. A search page is complete only when its
+selection grants no read authority. A listing leaves out a resource whose URI the SDK
+would respell, and no later page of that listing is then complete. A search page is complete only when its
 mapping names a cursor path and the response omits the cursor. The caller's access check
 runs before each request and on every received chunk, so it must be cheap.
 
@@ -80,8 +80,8 @@ with `config` when the client is constructed.
 
 Each read produces normalized evidence: resource identity, citation URI, title, media
 type, content and any supplied revision. A read receipt binds the requested identity,
-configured operation, returned text and the configuration fingerprint; listing metadata and search snippets have no
-successful resource-read receipt. Identity is scoped by the source connection;
+configured operation, returned text and the configuration fingerprint; listing metadata
+and search snippets have no successful resource-read receipt. Identity is scoped by the source connection;
 the same upstream identifier on another connection denotes separate evidence. A caller
 that persists a document must retain the connection and resource identity with its
 provenance. A citation address alone does not establish tenant or reader authority.
@@ -107,8 +107,8 @@ does not prove that remote processing has stopped. Errors expose bounded codes r
 than upstream content, endpoints or credentials.
 
 Only an omitted optional mapped cursor ends that listing. Every present mapped cursor
-must be a nonempty bounded string; an explicit null is refused. Issued cursors are bound to their
-operation and query, so a cursor from one query cannot authorize another. Reusing a
+must be a nonempty bounded string; an explicit null is refused. Issued cursors are bound
+to their operation and query, so a cursor from one query cannot authorize another. Reusing a
 cursor in the same listing is refused even when another listing uses the same text.
 A successful final page closes that listing operation. It does not establish a deletion
 history, complete reader permissions, revision support or a subscription contract.

@@ -1385,12 +1385,14 @@ async def test_status_cursor_background_failure_poison_precedes_drain(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["resources", "tools"])
+# A server that already ended the session answers its DELETE with 404.
+@pytest.mark.parametrize("delete_status", [405, 404])
 async def test_status_cursor_optional_get_and_delete_405_are_allowed(
-    monkeypatch: pytest.MonkeyPatch, kind: str
+    monkeypatch: pytest.MonkeyPatch, kind: str, delete_status: int
 ) -> None:
     monkeypatch.setattr(source, "pinned_target", pin)
     fixture = StateRaceFixture(
-        kind, block=False, phase="sse", background_status=405, delete_status=405
+        kind, block=False, phase="sse", background_status=405, delete_status=delete_status
     )
     async with source.MCPSourceClient(
         fixture.config(),
@@ -1651,6 +1653,41 @@ async def test_close_drains_outstanding_dispatch_before_session_delete(
         await asyncio.wait_for(started.wait(), 1)
     assert stopped.is_set() and fixture.pool_closed.is_set()
     assert drained_at_delete == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_row_left_out_of_an_early_page_leaves_the_listing_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(source, "pinned_target", pin)
+    pages = {
+        None: ([IDENTITY, "https://docs.example:443/a"], "page-2"),
+        "page-2": (["doc://workspace/two"], None),
+    }
+
+    class TwoPages(HTTPFixture):
+        async def reply(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                payload = json.loads(await request.aread())
+                if payload["method"] == "resources/list":
+                    uris, cursor = pages[(payload.get("params") or {}).get("cursor")]
+                    result: dict[str, Any] = {"resources": [{"uri": u, "name": u} for u in uris]}
+                    if cursor:
+                        result["nextCursor"] = cursor
+                    return httpx.Response(
+                        200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result}
+                    )
+            return await super().reply(request)
+
+    fixture = TwoPages("resources", block=False)
+    async with source.MCPSourceClient(
+        fixture.config(), None, validate_access=access, _transport=FixtureTransport(fixture)
+    ) as remote:
+        first = await remote.list_resources()
+        assert [item.resource_id for item in first.items] == [IDENTITY]
+        last = await remote.list_resources(first.next_cursor)
+        assert [item.resource_id for item in last.items] == ["doc://workspace/two"]
+        assert last.next_cursor is None and not last.complete
 
 
 @pytest.mark.asyncio
