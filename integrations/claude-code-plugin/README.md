@@ -375,6 +375,8 @@ loom mint-token --subject you --org <your-org> --namespaces coding --roles write
 
 Two lookups can answer a prompt before the model reads it. Each sends the first
 2,000 characters of the prompt to Loom and adds what comes back to the request.
+The code search also sends a longer or multi-line prompt with its lines, up to
+20,000 characters, so the index can read a pasted traceback.
 
 | Option           | Variable              | Default | What it does                                                                                                                       |
 | ---------------- | --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |

@@ -10,6 +10,7 @@ import {
   LONG_QUERY_LEXEMES,
   LONG_RANGE_LINES,
   PICK,
+  REPORT_MAX_CHARS,
   TEST_WORDS,
   accept,
   asksForDocs,
@@ -723,6 +724,35 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.top_k, 2);
   assert.equal(body.namespace, "code-x");
   assert.equal(body.include_lessons, false); // the hook renders pointers only
+});
+
+test("the request goes with its lines beside a query that is not all of it", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const { prompt, query, max_chars: maxChars } = INTENT.report;
+  // the search reads one line; the index reads the traceback's frames by their lines
+  const body = searchBody(repo, prompt, { token: "" });
+  assert.equal(body.query, query);
+  assert.equal(body.report, prompt);
+  // a request of one line the query holds whole sends nothing more
+  assert.equal("report" in searchBody(repo, "why does login fail on an empty bucket name", { token: "" }), false);
+  // the query stops at 2,000 characters and the report at the server's own bound
+  assert.equal(REPORT_MAX_CHARS, maxChars);
+  const frame = '  File "/venv/lib/python3.12/site-packages/pkg/query.py", line 88, in combine\n';
+  const long = searchBody(repo, `combine() drops the alias\n${frame.repeat(400)}`, { token: "" });
+  assert.equal(long.query.length, 2000);
+  assert.equal(long.report.length, maxChars);
+  assert.equal(
+    searchBody(repo, `combine() drops the alias ${"word ".repeat(600)}`, { token: "" }).report.length > 2000,
+    true,
+  );
+  // the request of a wrapper, without the sentences that tell the agent how to work, and redacted
+  const wrapped = searchBody(
+    repo,
+    "Do not edit any file.\n<question>\nwhy does login fail\nwith password=hunter2 here? Do not run tests.\n</question>",
+    { token: "" },
+  );
+  assert.equal(wrapped.query, "why does login fail with password=[redacted] here?");
+  assert.equal(wrapped.report, "why does login fail\nwith password=[redacted] here?");
 });
 
 test("the hook reads a bug report as the search does", () => {
