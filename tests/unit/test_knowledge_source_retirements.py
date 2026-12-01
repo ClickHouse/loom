@@ -79,11 +79,7 @@ def test_namespace_retirement_queues_mirrors_before_inactivation(
     assert fake.rows[key].pending_delete
 
 
-@pytest.mark.parametrize("namespace_cleanup", [False, True])
-@pytest.mark.parametrize("legacy_only", [False, True])
-def test_worker_registration_is_never_cleaned_as_a_native_source(
-    fake: Any, monkeypatch: pytest.MonkeyPatch, namespace_cleanup: bool, legacy_only: bool
-) -> None:
+def _seed_worker_row(fake: Any, legacy_only: bool) -> tuple[Any, Any]:
     asyncio.run(sources.handle_knowledge_source_add(_add()))
     native_key = (ORG, NS, "design-decks")
     worker_key = (ORG, NS, "worker-source")
@@ -98,22 +94,36 @@ def test_worker_registration_is_never_cleaned_as_a_native_source(
             "mcp" if legacy_only else "", "notion" if legacy_only else "mcp", "{}", "[]"
         ),
     )
+    return native_key, worker_key
+
+
+@pytest.mark.parametrize("legacy_only", [False, True])
+def test_namespace_retirement_retires_a_worker_row_in_place(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
+) -> None:
+    native_key, worker_key = _seed_worker_row(fake, legacy_only)
     before = fake.rows.copy()
 
     async def forbidden(*args: Any, **kwargs: Any) -> bool:
         raise AssertionError("native retirement cannot queue worker cleanup")
 
     monkeypatch.setattr(sources, "_queue_retirement", forbidden)
-    if namespace_cleanup:
-        # A namespace that goes away retires its worker row in place, so erasure proceeds.
-        retired = asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
-        assert retired == sorted([native_key[2], worker_key[2]])
-        worker = fake.rows[worker_key]
-        assert not worker.active and not fake.rows[native_key].active
-        assert not worker.credential_enc and not worker.secret_enc
-        assert before[worker_key].credential_enc
-        assert worker.worker_history == before[worker_key].worker_history
-        return
+    # A namespace that goes away retires its worker row in place, so erasure proceeds.
+    retired = asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
+    assert retired == sorted([native_key[2], worker_key[2]])
+    worker = fake.rows[worker_key]
+    assert not worker.active and not fake.rows[native_key].active
+    assert not worker.credential_enc and not worker.secret_enc
+    assert before[worker_key].credential_enc
+    assert worker.worker_history == before[worker_key].worker_history
+
+
+@pytest.mark.parametrize("legacy_only", [False, True])
+def test_remove_refuses_a_worker_row_before_authorization(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
+) -> None:
+    _, worker_key = _seed_worker_row(fake, legacy_only)
+    before = fake.rows.copy()
 
     async def not_admin(*args: Any) -> bool:
         return False

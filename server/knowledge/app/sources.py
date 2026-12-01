@@ -387,14 +387,10 @@ def _require_served(src: KnowledgeSource) -> None:
 
 def _require_native(src: KnowledgeSource) -> None:
     if domain.is_worker_source(src):
-        raise _worker_managed(src)
-
-
-def _worker_managed(src: KnowledgeSource) -> ValidationError:
-    return ValidationError(
-        f"source {src.name!r} is a worker source, which this build does not manage",
-        code="SOURCE_NOT_SERVED",
-    )
+        raise ValidationError(
+            f"source {src.name!r} is a worker source, which this build does not manage",
+            code="SOURCE_NOT_SERVED",
+        )
 
 
 @contextlib.contextmanager
@@ -453,9 +449,7 @@ async def handle_knowledge_source_list(
 ) -> KnowledgeSourceListOutput:
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
-    states = await store.read_states(
-        input.org, input.namespace, [s.name for s in found if not domain.is_worker_source(s)]
-    )
+    states = await store.read_states(input.org, input.namespace, [s.name for s in found])
     entries = []
     for s in found:
         details = await _details_allowed(s)

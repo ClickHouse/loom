@@ -552,7 +552,7 @@ __all__ = [
 
 
 async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
-    """Refuse native restore if it would miss worker-owned source history."""
+    """Whether any raw registry row, in any version, carries a worker marker."""
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
