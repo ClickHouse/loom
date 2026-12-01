@@ -12,8 +12,9 @@ import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
 import { checkoutScope, headersFor, hookToken, loadingHeader } from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
-import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
+import { processIdentity, projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
 import { sessionContextOn } from "../lib/plugin-options.mjs";
+import { resolveServerUrl } from "../lib/loom-client.mjs";
 import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -170,31 +171,30 @@ test("the helper reads the shunt's cache for its session checkout", () => {
   });
 });
 
-test("the helper uses private session context instead of the plugin checkout", () => {
+test("the helper scopes the session context's checkout, not the plugin checkout it runs in", async () => {
+  // In process, with the client's identity given: a real process query can
+  // time out on a slow runner, which leaves no scope (the e2e covers real clients).
   const project = gitRepo();
   const pluginCheckout = gitRepo();
-  const box = { ...sandbox(), cwd: pluginCheckout };
-  fs.writeFileSync(path.join(pluginCheckout, "CLAUDE.md"), `${instructionBlock()}\n`);
+  const { tmp } = sandbox();
+  const client = { pid: 10, parent: 1, born: "client", name: "claude" };
   const entry = (namespace) => JSON.stringify({ ts: Date.now(), indexed: true, org: "clickhouse", namespace });
-  const asked = { serverUrl: "http://127.0.0.1:9/proxy", token: "env.tok" };
-  fs.writeFileSync(cachePathFor(project, box.tmp, asked), entry("code-project"));
-  fs.writeFileSync(cachePathFor(pluginCheckout, box.tmp, asked), entry("code-plugin"));
-  publishSession(box, project, "project");
+  const asked = { serverUrl: resolveServerUrl(), token: "env.tok" };
+  fs.writeFileSync(cachePathFor(project, tmp, asked), entry("code-project"));
+  fs.writeFileSync(cachePathFor(pluginCheckout, tmp, asked), entry("code-plugin"));
+  publishProject({ cwd: project, session_id: "project" }, { pid: client.pid, identity: () => client, tmp });
+  const context = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
+  assert.equal(context.cwd, project);
+  const scope = await withTmpdir(tmp, () => checkoutScope(context.cwd, { token: "env.tok" }));
+  assert.deepEqual(scopeHeader(scope), { "X-Loom-Code-Scope": "clickhouse/code-project" });
+});
+
+test("the spawned helper sends the bearer and loading header without a scope where none applies", () => {
+  const box = { ...sandbox(), cwd: gitRepo() };
   const endpoint = "http://127.0.0.1:9/proxy/mcp?toolset=coding&schema_profile=plugin";
   const env = { LOOM_API_KEY: "env.tok", LOOM_MODE: "memory" };
-  assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: `${endpoint}&mode=code` }, box).parsed, {
-    Authorization: "Bearer env.tok",
-    "X-Loom-Code-Scope": "clickhouse/code-project",
-    "X-Loom-Tool-Loading": "on-demand",
-  });
   assert.deepEqual(run({ ...env, LOOM_MCP_CODE_SCOPE: "off", CLAUDE_CODE_MCP_SERVER_URL: endpoint }, box).parsed, {
     Authorization: "Bearer env.tok",
-    "X-Loom-Tool-Loading": "on-demand",
-  });
-  fs.writeFileSync(path.join(project, "CLAUDE.md"), `${instructionBlock()}\n`);
-  assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: endpoint }, box).parsed, {
-    Authorization: "Bearer env.tok",
-    "X-Loom-Code-Scope": "clickhouse/code-project",
     "X-Loom-Tool-Loading": "on-demand",
   });
   assert.deepEqual(

@@ -3,13 +3,14 @@
 // no CLAUDE.md, and AGENTS.md for Codex. An agent follows what
 // its project's instruction file says and rarely acts on a tool listing or a
 // server's instructions alone. The block is one text, kept between two
-// markers so setup can replace or remove it and nothing else. It names a code
-// tool only: the hooks already put Loom's memory in a session.
+// markers so setup can replace or remove it and nothing else. It names code
+// tools only: the hooks already put Loom's memory in a session.
 //
 // Every request of every session re-reads the block: each line states one
 // fact the agent acts on (when a search of the index is worth a request,
-// where the index's answer to a prompt is when the prompt hook brings one,
-// that results need checking).
+// which tools answer for a definition's callers and tests, where the index's
+// answer to a prompt is when the prompt hook brings one, that results need
+// checking).
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";

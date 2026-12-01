@@ -192,7 +192,7 @@ try {
     }
   }
 
-  // The old dashboard's exact origin-only option is a visible migration error.
+  // An origin-only option, or one naming the toolset twice, is invalid and says so.
   for (const value of [fake.url, fake.url + "/mcp?toolset=coding&toolset=readonly"]) {
     await invoke(["plugin", "install", "loom@loom", "--config", `server_url=${value}`]);
     const before = fake.seen.length;

@@ -261,7 +261,7 @@ test("an invalid installed endpoint hands nothing off and leaves no file", async
   const box = sandbox();
   const loom = await heldLoom();
   try {
-    // An origin-only server_url, the state of an install made before the full endpoint.
+    // An origin-only `server_url`, which is invalid.
     const invalid = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_OPTION_SERVER_URL: loom.url };
     for (const event of ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
       // The user's default: no hook debug output.

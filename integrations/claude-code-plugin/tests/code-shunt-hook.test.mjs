@@ -178,7 +178,7 @@ test("under an invalid installed endpoint the shunt and the file-context hook ex
           TMPDIR: tmp,
           LOOM_API_KEY: "t",
           CLAUDE_PLUGIN_ROOT: path.join(path.dirname(HOOK), ".."),
-          // An origin alone, as an install made before the complete endpoint.
+          // An origin-only `server_url`, which is invalid.
           CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9",
         }),
       });
