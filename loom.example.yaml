@@ -989,7 +989,8 @@ settings:
   # assistant_answer_ttl_s: 600
 
   # The share of a namespace's daily model cost cap the assistant may spend, so
-  # questions cannot spend what extraction and the conflict resolver need. [restart]
+  # questions cannot spend what the guarded workers and the conflict resolver need.
+  # [restart]
   # assistant_budget_share: 0.5
 
   # Answers one web process runs at once per namespace (a replica runs its web workers'

@@ -132,7 +132,8 @@ callers skip their paid step. Examples include:
 | workers      | entity extractor, code summarizer, code ingest                                                                             |
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg of `code.search` |
 
-Embeddings in direct `memory.set` and search requests do not check these caps.
+Embeddings in direct `memory.set` and search requests, and inline and queued transcript
+extraction, do not check these caps.
 The guard defaults to **fail-open**: a failed spend read counts as under the cap.
 Background spenders that pass `fail_open=False`, such as conflict judgments, knowledge
 gap embeddings, query history, document source sync and definition drafts, instead
@@ -171,9 +172,6 @@ not grant access to marked work, models or outcomes.
 Updates and watch streams show only warnings inside the caller's user and session
 scope. A scope without the required identity receives no warnings. Other task events
 retain their shared inbox visibility.
-
-Inline and queued transcript extraction do not check this cap and can continue after it
-is reached.
 
 ## The coding agent's own spend
 

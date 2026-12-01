@@ -27,7 +27,7 @@ Choose an interface for the application you deliver:
 
 For a factory, place retrieval before planning or implementation when its result is
 required. Let investigation tools answer additional questions during the run. Record
-the outcome after the task's own checks. The existing
+the outcome after the task's own checks. The
 [invocation paths](agent-integration.md#who-invokes-loom) distinguish application calls,
 plugin hooks and model choices; no particular factory controller is required.
 
@@ -83,7 +83,7 @@ scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace). 
 response. Use `call_with_meta` when recording the request ID and timings ([request
 correlation](../features/integrations/index.md#joining-a-request-across-systems)).
 
-For code investigation, use the existing Python and TypeScript
+For code investigation, use the Python and TypeScript
 [`loom_code_lookup` examples](code-tools.md). The application fixes the code namespace;
 the model chooses `symbol`, `search`, `callers` or `impact`. The model's ordinary tool
 loop must still dispatch the selected call. An application can instead call the
