@@ -261,3 +261,26 @@ def test_a_relation_read_back_between_the_same_names_is_not_lost() -> None:
     back = lre.Relation(E(20, 25, "datastore"), "owned_by", team)
     assert lre.lost_in_graph(text, [written], [back]) == []
     assert lre.lost_in_graph(text, [written], []) == [written]
+
+
+def test_each_step_of_a_source_s_life_passes_only_when_the_graph_holds_what_it_states() -> None:
+    owned, depends = lre.Relation(CART, "owned_by", TEAM), lre.Relation(CART, "depends_on", LEDGER)
+    both = [
+        _fact("payments team", "own", "cart-service"),
+        _fact("cart-service", "depend_on", "ledger-db"),
+    ]
+    reads = {
+        "set": (both, ["ledger-db", "payments team"]),
+        "revise_at_once": (both, ["ledger-db", "payments team"]),
+        "revise": (both[1:], ["ledger-db"]),
+        "delete": (both[1:], ["ledger-db"]),
+        "erase": ([], []),
+    }
+    verdict = lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)
+    assert verdict == {
+        "set": True,
+        "revise_at_once": False,
+        "revise": True,
+        "delete": False,
+        "erase": True,
+    }

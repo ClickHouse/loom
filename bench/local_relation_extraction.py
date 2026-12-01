@@ -893,6 +893,118 @@ class LoomStatedArm(LoomExtractArm):
         return back
 
 
+# A revision's close is a mutation the next read may not see yet: the graph is read at
+# once and again after `--settle-s`.
+RETIRE_STEPS = ("set", "revise_at_once", "revise", "delete", "erase")
+
+
+def judge_retire(
+    text: str,
+    written: list[Relation],
+    dropped: list[Relation],
+    reads: dict[str, tuple[list[dict[str, Any]], list[str]]],
+) -> dict[str, bool]:
+    """Whether the graph holds what the source states after each step. `reads` maps a step
+    to the `facts.list` rows and the `facts.traverse` entities read after it: after the write
+    every relation is there; after the revision the kept ones are and the dropped ones are
+    not; after the delete and the erasure nothing is."""
+    stated = [e for r in written for e in (r.head, r.tail)]
+    kept = [r for r in written if r not in dropped]
+
+    def holds(step: str) -> bool:
+        rows, nodes = reads[step]
+        back = parse_loom_facts(text, stated, rows).relations
+        if step == "set":
+            return not lost_in_graph(text, written, back)
+        if step.startswith("revise"):
+            gone = lost_in_graph(text, dropped, back)
+            return not lost_in_graph(text, kept, back) and len(gone) == len(dropped)
+        return not rows and not nodes
+
+    return {step: holds(step) for step in reads}
+
+
+def _read_graph(loom: Any, namespace: str, seed: str) -> tuple[list[dict[str, Any]], list[str]]:
+    rows = loom._post("facts.list", {"namespace": namespace, "limit": 100})["rows"]
+    walk = loom._post("facts.traverse", {"namespace": namespace, "seed_entity": seed})
+    return rows, [str(n["entity"]) for n in walk["nodes"]]
+
+
+def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, Any]]:
+    """Writes each note with two or more relations through `memory.set` in a namespace of its
+    own, revises it to a value that states all but its first relation
+    (`memory.update_by_id`), deletes it
+    (`memory.delete`) and erases the namespace (`erasure.request`), reading the graph after
+    each step. One verdict per note and step."""
+    loom = LoomExtractArm(notes, args.loom_url, args.loom_run)
+    loom.load()
+    results = []
+    for note in (n for n in notes if len(n.relations) >= 2):
+        namespace, key = f"{args.loom_run}-{note.id}", f"note-{note.id}"
+        written, dropped = list(note.relations), [note.relations[0]]
+        seed = note.text[note.relations[0].head.start : note.relations[0].head.end]
+        reads: dict[str, tuple[list[dict[str, Any]], list[str]]] = {}
+
+        entities = sorted({note.text[e.start : e.end] for e in note.entities})
+        set_body = {"namespace": namespace, "memory_key": key, "value": note.text}
+        wrote = loom._post(
+            "memory.set",
+            {**set_body, "entities": entities, "relations": stated_facts(note.text, written)},
+        )
+        reads["set"] = _read_graph(loom, namespace, seed)
+        kept = [r for r in written if r not in dropped]
+        revised = stated_facts(note.text, kept)
+        loom._post(
+            "memory.update_by_id",
+            {
+                "memory_id": wrote["memory_id"],
+                # A fact stays open while the value repeats its words: the revision rewords.
+                "value": " ".join(f"{h} {t.replace('_', ' ')} {o}." for h, t, o in revised),
+                "relations": revised,
+            },
+        )
+        reads["revise_at_once"] = _read_graph(loom, namespace, seed)
+        time.sleep(args.settle_s)
+        reads["revise"] = _read_graph(loom, namespace, seed)
+        loom._post("memory.delete", {"namespace": namespace, "memory_key": key})
+        time.sleep(args.settle_s)
+        reads["delete"] = _read_graph(loom, namespace, seed)
+        erased = loom._post(
+            "erasure.request",
+            {
+                "scope_type": "namespace",
+                "scope_value": namespace,
+                "requester": "bench@example.com",
+            },
+        )
+        reads["erase"] = _read_graph(loom, namespace, seed)
+        verdict = judge_retire(note.text, written, dropped, reads)
+        results.append(
+            {
+                "note": note.id,
+                "erasure": erased.get("status"),
+                **verdict,
+                "reads": {
+                    step: {"triples": [[r["subject"], r["relation"], r["object"]] for r in rows]}
+                    | {"traverse": nodes}
+                    for step, (rows, nodes) in reads.items()
+                },
+            }
+        )
+    return results
+
+
+def render_retire(results: list[dict[str, Any]]) -> str:
+    lines = [
+        "| note | " + " | ".join(RETIRE_STEPS) + " |",
+        "|" + " --- |" * (len(RETIRE_STEPS) + 1),
+    ]
+    for r in results:
+        cells = ["pass" if r[step] else "FAIL" for step in RETIRE_STEPS]
+        lines.append(f"| {r['note']} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
 ARMS = ("writer", "rules", "spans", "chat", "loom-extract", "loom-stated")
 
 
@@ -1090,10 +1202,23 @@ def main() -> int:
     )
     parser.add_argument("--out", type=Path, help="write the results as JSON")
     parser.add_argument("--write-fixture", action="store_true", help="regenerate --dataset")
+    parser.add_argument(
+        "--check-retire",
+        action="store_true",
+        help="write, revise, delete and erase each note with 2+ relations on --loom-url",
+    )
+    parser.add_argument("--settle-s", type=float, default=5.0, help="wait before a settled read")
     parser.add_argument("--arm", help=argparse.SUPPRESS)
     parser.add_argument("--result-json", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
+    if args.check_retire:
+        results = check_retire(load_notes(args.dataset), args)
+        print(render_retire(results))
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps({"check_retire": results}, indent=2) + "\n")
+        return 0
     if args.write_fixture:
         print(f"wrote {write_fixture(args.dataset)} notes -> {args.dataset}")
         return 0
