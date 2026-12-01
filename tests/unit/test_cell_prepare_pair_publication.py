@@ -60,9 +60,6 @@ class RegistrationConnection(_CountingConnection):
     async def fetchrow(self, sql, *args):
         if "WHERE is_first" in sql:
             return await super().fetchrow(sql, *args)
-        if sql.startswith("SELECT org, cell FROM loom_router.placements "):
-            self.statements += 1
-            return None
         assert sql.startswith((directory._CELL, directory._CELL_REGISTERED)), sql
         self.statements += 1
         if self.row is None:

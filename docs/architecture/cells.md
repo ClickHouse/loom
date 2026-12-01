@@ -509,12 +509,8 @@ one registration recorded: the cell runs with another root secret, and prepare a
 `loom cell update` refuse it until it runs with the original one again. A cell with no
 placements can instead be cleared, removed and prepared again, as below.
 
-A later registration refuses a pair whose configured orgs name an org placed in another
-cell, as `loom cell update` does. The check holds when registration runs: placement does
-not read later cells' pairs, so an org one of them names can still be placed in another
-cell afterwards, and `loom cell update` on that later cell then refuses. A later cell
-holds no placements, so its recovery is the cleanup, removal and fresh prepare below,
-with the org left out of its configured orgs.
+A later registration refuses a pair that names configured orgs: no attach places a later
+cell's orgs, so `loom cell update` could never update that pair.
 
 A later cell whose directory row holds a blank origin and `keys_fp` and no pair cannot
 go forward: a rerun and attach refuse it, `loom cell update` changes only its local

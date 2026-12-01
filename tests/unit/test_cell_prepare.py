@@ -220,6 +220,16 @@ def test_before_attach_a_present_own_row_stands() -> None:
         cell_prepare._own_rows(own, OK, [FIELDS, {**FIELDS, "oidc_client_id": "x"}])
 
 
+def test_a_later_registration_pair_naming_configured_orgs_is_refused_before_sending() -> None:
+    """No attach places a later cell's orgs, so `loom cell update` could never update a
+    pair that names one."""
+    with_orgs = {**FIELDS, "configured_orgs": ["acme"]}
+    plain, named = cell.as_value(FIELDS), cell.as_value(with_orgs)
+    for current, nxt, every in ((named, None, [with_orgs]), (plain, named, [FIELDS, with_orgs])):
+        with pytest.raises(cell_prepare.Refused, match="registers no configured_orgs"):
+            cell_prepare._add_registration_pair({}, _rows(current=current, next=nxt), every, "eu-2")
+
+
 def test_after_attach_its_own_row_is_the_directorys() -> None:
     current = cell.as_value(FIELDS)
     on_next = {**FIELDS, "scim": True}

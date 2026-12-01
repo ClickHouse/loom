@@ -20,16 +20,8 @@ class _ReservationConnection(_DirectoryConnection):
         self.reg = reg
         self.reservations = reservations
         self.reservation_reads = 0
-        self.placed = None
-        self.placement_reads = []
 
     async def fetchrow(self, sql, *args):
-        if sql == (
-            "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
-            "ORDER BY org LIMIT 1"
-        ):
-            self.placement_reads.append(args)
-            return self.placed
         if sql == "SELECT cell, state FROM loom_router.cells WHERE is_first":
             assert args == ()
             return {"cell": "first", "state": "serving"}
@@ -171,24 +163,3 @@ async def test_later_registration_records_its_pair_and_root_secret_fingerprint(m
     [(sql, args)] = [w for w in conn.writes if w[0].startswith("INSERT INTO loom_router.cells ")]
     assert "upstream_url, current_fp, next_fp, keys_fp)" in sql
     assert args[-3:] == (reg.current_fp, reg.next_fp, "keys-eu-2")
-
-
-@pytest.mark.asyncio
-async def test_later_registration_refuses_a_configured_org_placed_in_another_cell(monkeypatch):
-    """`loom cell update` refuses such an org, so the pair that names it never registers."""
-    reg, rows, _ = _scenario("disjoint")
-    reg.current_fp["fields"]["configured_orgs"] = ["acme", "globex"]
-    conn = _ReservationConnection(reg, rows)
-    conn.placed = {"org": "globex", "cell": "first"}
-
-    @contextlib.asynccontextmanager
-    async def connection(**_kwargs):
-        yield conn
-
-    monkeypatch.setattr(directory, "_connection", connection)
-    refusal = await directory.refusal_before_probe(reg)
-    assert refusal == "org 'globex' is placed in cell 'first'"
-    with pytest.raises(directory.OperatorRefused, match="is placed in cell 'first'"):
-        await directory.register(reg)
-    assert conn.placement_reads == [(["acme", "globex"],)] * 2
-    assert conn.writes == []

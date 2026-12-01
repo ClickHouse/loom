@@ -96,6 +96,24 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
     assert written == []
 
 
+@pytest.mark.parametrize("name", ["current_fp", "next_fp"])
+def test_http_registration_refuses_a_later_pair_naming_configured_orgs(pair_router, name):
+    """No attach places a later cell's orgs, so `loom cell update` could never update it."""
+    client, listener, written = pair_router
+    body = _later_body()
+    value = copy.deepcopy(body["current_fp"])
+    value["fields"]["configured_orgs"] = ["acme"]
+    body[name] = value
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 400
+    assert answer.json()["error"] == (
+        "a later cell registers no configured_orgs: add them with `loom cell update` once it "
+        "is serving"
+    )
+    assert listener.asked == []
+    assert written == []
+
+
 def test_http_registration_bounds_the_pair_as_it_is_stored(pair_router):
     """The body fits its cap as UTF-8, but the pair re-encodes with escaped non-ASCII
     characters past the bound."""

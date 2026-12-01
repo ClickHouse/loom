@@ -1096,32 +1096,3 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
         )
     finally:
         await conn.close()
-
-
-@pytest.mark.asyncio
-async def test_later_registration_refuses_a_configured_org_placed_in_another_cell(
-    own_dsn: str,
-) -> None:
-    """`loom cell update` refuses a configured org placed in another cell, so a pair that
-    names one is refused before the probe and under the lock, and no row is written."""
-    import asyncpg
-
-    first, dep = await _attaching_first(own_dsn)
-    await directory.attach_place(first, dep, ["held"], expected=await _observed(first))
-    later = f"lt-{uuid.uuid4().hex[:8]}"
-    conn = await asyncpg.connect(own_dsn)
-    try:
-        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
-        reg = _later(later, current_fp=_fp(later, configured_orgs=["free", "held"]))
-        why = f"org 'held' is placed in cell {first!r}"
-        assert await directory.refusal_before_probe(reg) == why
-        with pytest.raises(directory.OperatorRefused, match="is placed in cell"):
-            await directory.register(reg)
-        assert await conn.fetchval("SELECT count(*) FROM loom_router.cells") == 1
-        # The same pair without the placed org registers.
-        row, written = await directory.register(
-            _later(later, current_fp=_fp(later, configured_orgs=["free"]))
-        )
-        assert written and row.cell == later
-    finally:
-        await conn.close()
