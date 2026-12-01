@@ -261,8 +261,8 @@ async def test_a_failed_write_stops_either_pass_with_its_rows_counted(
     )
 
     repo.timed_out = False
-    monkeypatch.setattr(code_backfill, "_cursor_batches", lambda p: [(0, p[:2]), (2, p[2:])])
-    second = await code_backfill._second_edge_pass(run, PATHS, None)
+    monkeypatch.setattr(code_backfill, "_cursor_batches", lambda p, size: [(0, p[:2]), (2, p[2:])])
+    second = await code_backfill._second_edge_pass(run, PATHS, None, size=2)
     assert second == {"files": 2, "edges": 0, "errors": 0, "unwritten:code_edges": 4}
     assert repo.written == []
     said = capsys.readouterr()

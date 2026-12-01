@@ -583,7 +583,7 @@ async def test_add_refusals_name_what_to_fix(_cfg, monkeypatch) -> None:
             await handle_tracker_source_add(_add_input())
     finally:
         current_auth_var.reset(token)
-    assert tracker_source_add.required_role == Role.VIEWER and tracker_source_add.audit
+    assert tracker_source_add.required_role == Role.WRITER and tracker_source_add.audit
     assert tracker_source_add.skip_namespace_authz and not tracker_source_add.idempotent
 
 

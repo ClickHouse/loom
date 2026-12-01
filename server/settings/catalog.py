@@ -1267,6 +1267,9 @@ class CodeSettings(BaseModel):
     # contract); a lane waits on ClickHouse round trips, not on its capacity,
     # so lanes add throughput. 1 = one commit at a time across all entries.
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
+    # Worker processes of a `loom code backfill` index phase that passes no
+    # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
+    code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by
     # compacting the prefix/twin vector tables past code_compact_min_ratio.
@@ -2498,7 +2501,7 @@ class KnowledgeSettings(BaseModel):
     # Bytes read from one live-search provider response, at most 256 KiB.
     # The document-source download limit may shorten this bound further.
     knowledge_live_search_response_max_bytes: int = Field(default=256 * 1024, ge=1, le=256 * 1024)
-    # Registered Drive items searched per source, from one to four; no pagination.
+    # Registered Drive items or Linear projects searched per source, from one to four.
     knowledge_live_search_max_items: int = Field(default=4, ge=1, le=4)
     # Native parent lookups per Notion membership check, from zero to three.
     # Zero accepts directly registered pages and database membership without parent fetches.
@@ -4200,6 +4203,7 @@ class ModelSettings(BaseModel):
     local_embedding_model_dir: str = "var/models"
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
+    # `loom code backfill --embed` embeds one text per inference whatever this says.
     local_embedding_batch_size: int = Field(default=16, ge=1)
 
     # --- memory -----------------------------------------------------------------
@@ -6390,6 +6394,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (batched), items by number, one name lookup per qualified name
     # (<=8 gathered); the optional mirror leg is capped at 20 calls / 5 s
     "code.verify_citations": 1500,
+    "collection.budget_set": 80,
     "collection.create": 80,
     # It runs the purging erasure inline, as `erasure.request` does.
     "collection.delete": 2000,
