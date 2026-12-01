@@ -2,7 +2,7 @@
 name = "clickhouse-loom"
 version = "0.1.1"
 edition = "2021"
-rust-version = "1.84"
+rust-version = "1.85"
 description = "Rust SDK for ClickHouse Loom, a self-hosted service for shared long-term AI agent memory, document search and code indexing."
 license = "Apache-2.0"
 repository = "https://github.com/ClickHouse/loom"
