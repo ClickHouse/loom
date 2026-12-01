@@ -478,7 +478,8 @@ def _add_shell_client_parsers(sub: Any) -> None:
     p_msearch.add_argument(
         "--user-id",
         default="-",
-        help="User whose memories to search (default '-': rows with no user).",
+        help="User to filter the search by (default '-' leaves the user filter unset, "
+        "so rows written for any user can match).",
     )
     p_msearch.add_argument("--query", required=True, help="Text to search for.")
     p_msearch.add_argument(

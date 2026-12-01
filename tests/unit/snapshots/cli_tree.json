@@ -16357,7 +16357,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "User whose memories to search (default '-': rows with no user).",
+       "help": "User to filter the search by (default '-' leaves the user filter unset, so rows written for any user can match).",
        "metavar": null
       },
       {
