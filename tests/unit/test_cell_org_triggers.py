@@ -751,6 +751,55 @@ def test_the_guards_function_is_read_from_its_migration() -> None:
     assert config == ["search_path=pg_catalog, loom, pg_temp"]
 
 
+def test_the_first_guards_function_is_read_from_its_migration() -> None:
+    (body, config), *rest = cell_triggers.expected_functions("loom.cell_first_immutable")
+    assert not rest
+    assert "RAISE EXCEPTION 'loom.cell_first is written once and never changed'" in body
+    assert "$$" not in body and not body.lstrip().startswith("AS")
+    assert config == []  # migration 008 sets no search_path on it
+
+
+def test_first_missing_names_a_first_guard_probe_it_cannot_run() -> None:
+    class _NoTemp:
+        def transaction(self) -> Any:
+            class _Tx:
+                async def start(self) -> None:
+                    return None
+
+                async def rollback(self) -> None:
+                    return None
+
+            return _Tx()
+
+        async def execute(self, sql: str, *_a: Any) -> None:
+            if "TEMP TABLE" in sql:
+                raise PermissionError("permission denied to create temporary tables")
+
+        async def fetchval(self, sql: str, *_a: Any) -> bool:
+            assert "prorettype" in sql
+            return True
+
+        async def fetch(self, _sql: str, names: list[str]) -> list[dict[str, Any]]:
+            # The truncate guard calls another function, named without a compared definition.
+            return [
+                {"relname": "cell_first", "tgname": name, "function_oid": oid, "definition": ""}
+                for name, oid in zip(names, (7, 8), strict=True)
+            ]
+
+        async def fetchrow(self, _sql: str, function: str) -> dict[str, Any]:
+            body, config = cell_triggers.expected_functions(function.removesuffix("()"))[-1]
+            return {"oid": 7, "volatile": "v", "definer": False, "body": body, "config": config}
+
+    defects = [(d.kind, d.text) for d in asyncio.run(cell_triggers.first_missing(_NoTemp()))]
+    assert defects == [
+        ("cell_first", "first guard definitions not compared: PermissionError"),
+        (
+            "cell_first",
+            "loom.cell_first: cell_first_no_truncate has another definition or function",
+        ),
+    ]
+
+
 def test_first_guard_shapes_ignore_the_table_postgres_prints():
     # pg_get_triggerdef(oid) prints the session's temporary probe as pg_temp.
     stored = {
@@ -761,7 +810,7 @@ def test_first_guard_shapes_ignore_the_table_postgres_prints():
     }
     shape = cell_triggers.definition_shape
     for definition in stored.values():
-        probe = definition.replace(" ON loom.cell_first ", " ON pg_temp.loom_first_probe ")
+        probe = definition.replace(" ON loom.cell_first ", " ON pg_temp.loom_trigger_probe ")
         assert probe != definition and shape(definition) == shape(probe)
     update_only = stored["cell_first_immutable"].replace("UPDATE OR DELETE", "UPDATE")
     assert shape(update_only) != shape(stored["cell_first_immutable"])

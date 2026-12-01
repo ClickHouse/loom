@@ -21,6 +21,7 @@ import asyncio
 import dataclasses
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 from server.core import cell, pg, readiness
@@ -134,20 +135,22 @@ def definition_shape(definition: str) -> str:
     return _ON_TABLE.sub(" ON - FOR EACH ", definition, count=1)
 
 
-async def expected_definitions(conn: Any, names: tuple[str, ...]) -> dict[str, str]:
-    """Each named trigger's definition, as this server prints the one `_create` writes, its
+async def expected_definitions(
+    conn: Any, names: tuple[str, ...], create: Callable[[str, str], str]
+) -> dict[str, str]:
+    """Each named trigger's definition, as this server prints the one `create` writes, its
     table left out: read from triggers created on a temporary table in a transaction rolled
     back."""
     tx = conn.transaction()
     await tx.start()
     try:
-        await conn.execute("CREATE TEMP TABLE loom_when_probe (org text)")
+        await conn.execute("CREATE TEMP TABLE loom_trigger_probe (org text)")
         out = {}
         for name in names:
-            await conn.execute(_create("loom_when_probe", name))
+            await conn.execute(create("loom_trigger_probe", name))
             definition = await conn.fetchval(
                 "SELECT pg_get_triggerdef(oid) FROM pg_trigger "
-                "WHERE tgrelid = 'loom_when_probe'::regclass AND tgname = $1",
+                "WHERE tgrelid = 'loom_trigger_probe'::regclass AND tgname = $1",
                 name,
             )
             out[name] = definition_shape(definition)
@@ -156,28 +159,17 @@ async def expected_definitions(conn: Any, names: tuple[str, ...]) -> dict[str, s
         await tx.rollback()
 
 
-async def _expected_first(conn: Any) -> dict[str, str]:
-    tx = conn.transaction()
-    await tx.start()
-    try:
-        await conn.execute("CREATE TEMP TABLE loom_first_probe (org text)")
-        out = {}
-        for name in CELL_FIRST_TRIGGERS:
-            event = "UPDATE OR DELETE" if name == "cell_first_immutable" else "TRUNCATE"
-            level = "ROW" if name == "cell_first_immutable" else "STATEMENT"
-            await conn.execute(
-                f"CREATE TRIGGER {name} BEFORE {event} ON loom_first_probe "
-                f"FOR EACH {level} EXECUTE FUNCTION loom.cell_first_immutable()"
-            )
-            definition = await conn.fetchval(
-                "SELECT pg_get_triggerdef(oid) FROM pg_trigger "
-                "WHERE tgrelid='loom_first_probe'::regclass AND tgname=$1",
-                name,
-            )
-            out[name] = definition_shape(definition)
-        return out
-    finally:
-        await tx.rollback()
+# The first guards as migration 008 creates them: when each fires and at what level.
+_FIRST_FIRES = {
+    "cell_first_immutable": "UPDATE OR DELETE ON {table} FOR EACH ROW",
+    "cell_first_no_truncate": "TRUNCATE ON {table} FOR EACH STATEMENT",
+}
+
+
+def _create_first(qualified: str, name: str) -> str:
+    """The CREATE TRIGGER for the first guard `name` on the table `qualified` names."""
+    fires = _FIRST_FIRES[name].format(table=qualified)
+    return f"CREATE TRIGGER {name} BEFORE {fires} EXECUTE FUNCTION loom.cell_first_immutable()"
 
 
 def expected_functions(function: str) -> list[tuple[str, list[str]]]:
@@ -485,7 +477,7 @@ async def missing(conn: Any) -> list[Defect]:
     expected = None
     if comparable:
         try:
-            expected = await expected_definitions(conn, comparable)
+            expected = await expected_definitions(conn, comparable, _create)
         except Exception as e:  # noqa: BLE001 — the other checks stand without the compare
             found.append(
                 Defect("definition", f"trigger definitions not compared: {type(e).__name__}")
@@ -553,12 +545,20 @@ async def first_missing(conn: Any) -> list[Defect]:
     if found:  # the probe creates triggers on the function, which needs it sound
         return found
     first = await _triggers(conn, CELL_FIRST_TRIGGERS)
-    expected = await _expected_first(conn)
+    # As in missing(): a role that may not create a temporary table cannot compare, and the
+    # guards then count as unverified.
+    expected = None
+    try:
+        expected = await expected_definitions(conn, CELL_FIRST_TRIGGERS, _create_first)
+    except Exception as e:  # noqa: BLE001 — an unverified guard is a defect, not a crash
+        found.append(
+            Defect("cell_first", f"first guard definitions not compared: {type(e).__name__}")
+        )
     for name in CELL_FIRST_TRIGGERS:
         row = first.get(("cell_first", name))
         if row is not None and (
             row["function_oid"] != fn["oid"]
-            or definition_shape(row["definition"]) != expected[name]
+            or (expected is not None and definition_shape(row["definition"]) != expected[name])
         ):
             found.append(
                 Defect("cell_first", f"loom.cell_first: {name} has another definition or function")
