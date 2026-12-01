@@ -32,6 +32,7 @@ import json
 import secrets
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -223,6 +224,9 @@ def _new_nonces() -> dict[str, str | None]:
     }
 
 
+Execute = Callable[..., Awaitable[Any]]
+
+
 def _nonce_location() -> Any:
     from server.core import cell_probe, object_store
 
@@ -231,7 +235,9 @@ def _nonce_location() -> Any:
     )
 
 
-async def _write_nonces(ch: Any, nonces: dict[str, str | None], *, execute: Any = None) -> None:
+async def _write_nonces(
+    ch: Any, nonces: dict[str, str | None], *, execute: Execute | None = None
+) -> None:
     """Write each probe nonce; `execute` runs the Postgres write on a caller's session
     instead of the pool."""
     from server.core import cell_probe, leases, object_store, pg
@@ -242,8 +248,8 @@ async def _write_nonces(ch: Any, nonces: dict[str, str | None], *, execute: Any 
         cell_probe.NONCE_NAME,
         nonces["postgres"],
     )
-    # A key left by a stopped run is replaced (a KeeperMap insert replaces the key): the
-    # probe key is prepare's alone.
+    # A key left by a stopped run is replaced (a KeeperMap insert replaces the key):
+    # prepare and restore write it only under the cell's operator lock.
     await ch.execute(
         f"INSERT INTO {leases.LOCK_TABLE} (name, holder, acquired_at, renewed_at, ttl_s, "
         "build_commit) SETTINGS keeper_map_strict_mode = 0, async_insert = 0 "
@@ -256,7 +262,9 @@ async def _write_nonces(ch: Any, nonces: dict[str, str | None], *, execute: Any 
             await object_store.put(_nonce_location(), data, hashlib.sha256(data).hexdigest(), lease)
 
 
-async def _delete_nonces(ch: Any, nonces: dict[str, str | None], *, execute: Any = None) -> None:
+async def _delete_nonces(
+    ch: Any, nonces: dict[str, str | None], *, execute: Execute | None = None
+) -> None:
     """Delete each nonce only while it holds this run's value; one that stays is named.
     The bucket object is read, then deleted, so a run that replaced it in between loses
     its object and is rerun."""
