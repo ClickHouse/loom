@@ -390,10 +390,10 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
             )
         )
     )
-    # The accepted revision serves again under its own number, so its runs stay the
-    # baseline for the next revision, which skips the withdrawn number 2.
-    assert (out.prior_revision, out.revision) == (1, 1)
-    assert "pending_revision" not in row and row["revision"] == 1
+    # The accepted graph serves under a fresh number, and the next revision is judged
+    # against revision 1's runs rather than revision 3's, which has none.
+    assert (out.prior_revision, out.revision) == (1, 3)
+    assert "pending_revision" not in row and row["revision"] == 3
     assert [n["id"] for n in row["graph"]["nodes"]] == ["n1", "n2"]
     assert out.steps == row["steps"] == ["a", "b"]
     assert row["revisions"][-1]["outcome"] == "withdrawn"
@@ -407,7 +407,8 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
             )
         )
     )
-    assert (nxt.prior_revision, nxt.revision) == (1, 3)
+    assert (nxt.prior_revision, nxt.revision) == (1, 4)
+    assert row["pending_revision"]["prior_revision"] == 1 and "baseline_revision" not in row
 
     # An accepted graph that carries a rejected digest (a forced retry the gate kept)
     # is still withdrawn to, not refused as rejected.
@@ -425,6 +426,29 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
     )
     assert "pending_revision" not in row2
     assert row2["revisions"][-1]["outcome"] == "withdrawn"
+
+
+def test_revise_ignores_a_withdrawal_baseline_whose_number_no_longer_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_procedure import ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_revise
+
+    # Revision 3 served after a withdrawal; another build then opened and settled
+    # revision 4 without clearing the marker.
+    row = _value("ship", graph=_graph_ab())
+    row["revision"] = 4
+    row["baseline_revision"] = {"serving": 3, "revision": 1}
+    _ledger_fixture(monkeypatch, row)
+    out = asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(
+                org="o", namespace="ns", memory_key="p:ship", graph=_graph_ab(extra=True)
+            )
+        )
+    )
+    assert (out.prior_revision, out.revision) == (4, 5)
+    assert "baseline_revision" not in row
 
 
 def test_evolve_judges_a_superseding_revision_against_the_accepted_one(

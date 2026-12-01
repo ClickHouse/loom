@@ -570,9 +570,6 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         if graph_digest(current) == digest:
             raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = int(value.get("revision", 1) or 1)
-        # A withdrawal moves `revision` back to the accepted one; numbers it already
-        # handed out stay used, so a withdrawn revision's runs never count for a new one.
-        issued = max(cur_rev, int(value.get("revision_issued", 0) or 0))
         new_graph = carry_stats(current, proposed)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
         if pend:
@@ -590,20 +587,18 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
                         }
             if withdrawn:
                 # Testing the accepted graph against itself could only reject it. The
-                # accepted revision serves again under its own number, so its runs keep
-                # counting as the next revision's baseline.
+                # accepted graph serves under a fresh number, as after a revert, and the
+                # next revision is judged against the accepted revision's runs, not the
+                # fresh number's, which has none.
                 accepted = int(baseline["prior_revision"])
-                _restore_accepted(value, pend, revisions, accepted)
-                value["revision_issued"] = issued
-                out["revision"] = out["prior_revision"] = accepted
+                _restore_accepted(value, pend, revisions, cur_rev + 1)
+                value["baseline_revision"] = {"serving": cur_rev + 1, "revision": accepted}
+                out["revision"] = cur_rev + 1
+                out["prior_revision"] = accepted
                 out["steps"] = list(value["steps"])
                 return value
         else:
-            baseline = {
-                "prior_revision": cur_rev,
-                "graph": current.model_dump(),
-                "steps": list(value.get("steps", [])),
-            }
+            baseline = _fresh_baseline(value, current.model_dump(), cur_rev)
         value["pending_revision"] = {
             **baseline,
             "reason": input.reason,
@@ -612,7 +607,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         }
         revisions.append(
             {
-                "revision": issued + 1,
+                "revision": cur_rev + 1,
                 "digest": digest,
                 "reason": input.reason,
                 "by": input.agent,
@@ -624,8 +619,8 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         value["graph"] = new_graph.model_dump()
         value["steps"] = live_steps(new_graph) or list(value.get("steps", []))
         value["template"] = False  # must re-prove itself
-        value["revision"] = value["revision_issued"] = issued + 1
-        out["revision"] = issued + 1
+        value["revision"] = cur_rev + 1
+        out["revision"] = cur_rev + 1
         out["prior_revision"] = int(baseline["prior_revision"])
         out["steps"] = list(value["steps"])
         return value
@@ -647,6 +642,17 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         digest=digest,
         steps=list(out["steps"]),
     )
+
+
+def _fresh_baseline(value: dict[str, Any], graph: dict[str, Any], cur_rev: int) -> dict[str, Any]:
+    """The accepted side of a revision opened with none under test: the serving graph,
+    judged as `cur_rev` unless it serves after a withdrawal, whose number has no runs,
+    in which case the withdrawal names the accepted revision."""
+    after_withdrawal = value.pop("baseline_revision", None)
+    prior_rev = cur_rev
+    if isinstance(after_withdrawal, dict) and after_withdrawal.get("serving") == cur_rev:
+        prior_rev = int(after_withdrawal.get("revision") or cur_rev)
+    return {"prior_revision": prior_rev, "graph": graph, "steps": list(value.get("steps", []))}
 
 
 def _now_iso() -> str:

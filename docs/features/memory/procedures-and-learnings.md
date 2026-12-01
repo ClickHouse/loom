@@ -155,7 +155,8 @@ node ids, serves the new graph at once, and holds the last accepted graph as
 with the accepted revision's. A revision proposed while another is still under test
 replaces it (`superseded` in the history) and is judged against the same accepted
 revision. Proposing the accepted graph again withdraws the revision under test, even if
-that graph was once rejected, and the accepted revision serves again under its own number.
+that graph was once rejected; the next revision is judged against the accepted revision's
+runs.
 
 The gate:
 
