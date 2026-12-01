@@ -1125,14 +1125,15 @@ def test_add_refuses_an_invalid_graph_as_a_validation_error() -> None:
         )
 
 
-def test_an_empty_pending_revision_counts_as_none_for_revise_and_evolve(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("record", [{}, {"reason": "written by hand"}])
+def test_a_pending_revision_without_its_baseline_counts_as_none(
+    monkeypatch: pytest.MonkeyPatch, record: dict[str, Any]
 ) -> None:
     from server.memory.api.models_procedure import ProcedureEvolveInput, ProcedureReviseInput
     from server.memory.app.procedure_evolve import handle_procedure_evolve, handle_procedure_revise
 
     row = _value("ship", graph=_graph_ab())
-    row["pending_revision"] = {}
+    row["pending_revision"] = record
     _ledger_fixture(monkeypatch, row)
     out = asyncio.run(
         handle_procedure_evolve(ProcedureEvolveInput(org="o", namespace="ns", memory_key="p:ship"))

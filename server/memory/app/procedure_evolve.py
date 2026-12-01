@@ -158,9 +158,10 @@ def _apply_gate(
 
 
 def _pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
-    """The revision under test the row holds, or None (an empty record counts as none)."""
+    """The revision under test the row holds, or None. A record without the accepted
+    revision it is judged against (empty, or written by hand) counts as none."""
     pend = value.get("pending_revision")
-    return pend if isinstance(pend, dict) and pend else None
+    return pend if isinstance(pend, dict) and "prior_revision" in pend else None
 
 
 def _baseline_revisions(pend: dict[str, Any]) -> list[int]:
