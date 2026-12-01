@@ -235,9 +235,9 @@ async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, 
 
     async def prove(**kwargs):
         events.append("proof")
-        assert kwargs["origin"] == "https://loom.example"
         inputs = kwargs["inputs"]
         assert isinstance(inputs, cell_bot_proof.Inputs)
+        assert inputs.origin == "https://loom.example"
         assert inputs.pems == (
             keys["automation_key"].read_bytes(),
             keys["recovery_key"].read_bytes(),
@@ -303,6 +303,7 @@ async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkey
         ("long_name", ValueError, "Bot provisioning proof refused"),
         ("short_thumbprint", ValueError, "Bot provisioning proof refused"),
         ("same_name", ValueError, "Bot provisioning proof refused"),
+        ("bad_host", ValueError, "Cell administration refused"),
         ("missing_key_file", FileNotFoundError, ""),
         ("other_key", ValueError, "Cell administration refused"),
         ("open_key_permissions", ValueError, "Invalid private cell administration state"),
@@ -317,6 +318,7 @@ async def test_bad_bot_arguments_refuse_before_the_claim(monkeypatch, keys, faul
         "long_name": {"automation_bot": "a" * (IDENTITY_BYTES + 1)},
         "short_thumbprint": {"recovery_thumbprint": "B" * 42},
         "same_name": {"recovery_bot": "automation"},
+        "bad_host": {},
         "missing_key_file": {"recovery_key": directory / "missing"},
         # A real key whose public thumbprint is not the one given.
         "other_key": {"recovery_key": keys["automation_key"]},
@@ -330,6 +332,9 @@ async def test_bad_bot_arguments_refuse_before_the_claim(monkeypatch, keys, faul
         (directory / "ca.pem").chmod(0o600)
     row = _cell_row(state="serving", mode="enforced")
     row["mutation_generation"] = str(row["mutation_generation"])
+    if fault == "bad_host":
+        # The coordinator's origin check refuses an underscore in a host label.
+        row["host"] = "loom_eu.example"
     request = AsyncMock(return_value=row)
     claim = AsyncMock(side_effect=AssertionError("claimed before the local checks"))
     monkeypatch.setattr(cell_control, "request", request)

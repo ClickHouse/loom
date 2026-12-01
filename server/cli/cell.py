@@ -33,8 +33,8 @@ from typing import Any
 import httpx
 
 from server.auth.public_url import is_loopback_host
+from server.core import cell_identity
 from server.core.cell import PLACEMENTS_MAX, SHA256, TROUBLESHOOTING
-from server.core.cell_identity import NAME
 from server.router.directory import (
     CONTROL_MAX_S,
     OPERATOR_CHANGE_MAX_S,
@@ -67,7 +67,7 @@ def new_credential(prefix: str = "lcr_") -> tuple[str, str]:
 
 
 def _cmd_scim_token(args: argparse.Namespace) -> int:
-    if not NAME.fullmatch(args.cell):
+    if not cell_identity.is_cell_name(args.cell):
         print("loom cell scim-token: cell must match [a-z0-9-]{1,32}", file=sys.stderr)
         return 2
     print(f"lsc_{args.cell}_{secrets.token_hex(32)}")
@@ -121,7 +121,7 @@ def operator_router(args: argparse.Namespace) -> httpx.URL | str:
 def cell_router(args: argparse.Namespace) -> httpx.URL | int:
     """The router an operator command on `--cell` calls, or its exit code (2) once the
     refusal is printed."""
-    if not NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         print(f"loom cell: {args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)", file=sys.stderr)
         return 2
     router = operator_router(args)

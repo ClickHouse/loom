@@ -58,7 +58,7 @@ _HEALTH_TIMEOUT = httpx.Timeout(10.0, connect=5.0)  # not a setting: one health 
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell_identity.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         return f"{args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)"
     if args.cell != settings.cell:
         return f"LOOM_CELL is {settings.cell!r}: attach runs with LOOM_CELL={args.cell}"

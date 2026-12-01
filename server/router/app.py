@@ -1227,6 +1227,11 @@ def _nonces_shaped(nonces: Any) -> bool:
     )
 
 
+# Cell administration reads the deployment id back under the same bound.
+_DEPLOYMENT_ID_REFUSAL = (
+    f"deployment_id is required: text of at most {IDENTITY_BYTES} UTF-8 bytes, "
+    "with no control character"
+)
 _NONCES_REFUSAL = (
     "nonces names postgres, clickhouse and bucket (null with no bucket), each ASCII text of 1 "
     f"to {_NONCE_MAX} characters"
@@ -1278,12 +1283,12 @@ def _begin(body: dict[str, Any]) -> tuple[directory.Begin, dict[str, str | None]
     known = {"deployment_id", "current_fp", "next_fp", "keys_fp", "nonces", *_ALLOW_LISTS}
     if set(body) != known:
         return _refused(400, "attach/begin is a JSON object of " + ", ".join(sorted(known)))
-    deployment_id = _text(body, "deployment_id", needed=True)
+    deployment_id = body["deployment_id"]
+    if not is_text(deployment_id, IDENTITY_BYTES):
+        return _refused(400, _DEPLOYMENT_ID_REFUSAL)
     keys_fp = _text(body, "keys_fp", needed=True)
-    if deployment_id is None or keys_fp is None:
-        return _refused(
-            400, f"deployment_id and keys_fp are text of 1 to {_TEXT_MAX} characters, no NUL"
-        )
+    if keys_fp is None:
+        return _refused(400, f"keys_fp is text of 1 to {_TEXT_MAX} characters, no NUL")
     current, nxt = body["current_fp"], body["next_fp"]
     if not _fingerprint_shaped(current) or not (nxt is None or _fingerprint_shaped(nxt)):
         return _refused(400, "current_fp is a fingerprint, and next_fp one or null")
@@ -1345,14 +1350,9 @@ def _registration(
             "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
             "nonces, with a later cell's probe_url",
         )
-    # Cell administration reads the deployment id back under the same bound.
     deployment_id = body.get("deployment_id")
     if not is_text(deployment_id, IDENTITY_BYTES):
-        return _refused(
-            400,
-            f"deployment_id is required: text of at most {IDENTITY_BYTES} UTF-8 bytes, "
-            "with no control character",
-        )
+        return _refused(400, _DEPLOYMENT_ID_REFUSAL)
     host_text = _text(body, "host", needed=True)
     sha = _text(body, "credential_sha256", needed=True)
     bucket, prefix = _text(body, "bucket"), _text(body, "bucket_prefix")

@@ -18,7 +18,7 @@ from server.settings import settings
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell_identity.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         return "--cell names 1 to 32 of a-z, 0-9, -"
     if settings.cell != args.cell:
         return f"update runs with this cell's configuration: set LOOM_CELL={args.cell}"

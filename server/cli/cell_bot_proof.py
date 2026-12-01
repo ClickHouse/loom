@@ -32,8 +32,10 @@ def _refuse() -> ValueError:
 
 @dataclass(frozen=True)
 class Inputs:
-    """Both bots, their private keys and the TLS trust, read and checked locally."""
+    """The cell's origin, both bots, their private keys and the TLS trust, read and checked
+    locally."""
 
+    origin: str
     automation: BotKey
     recovery: BotKey
     pems: tuple[bytes, bytes] = field(repr=False)  # private keys stay out of any repr
@@ -43,6 +45,7 @@ class Inputs:
 def read_inputs(
     cell: str,
     deployment_id: str,
+    host: str,
     automation: BotKey,
     recovery: BotKey,
     ca_file: Path | None,
@@ -51,6 +54,7 @@ def read_inputs(
     does not derive its given thumbprint; no network access."""
     if not cell_identity.is_cell_name(cell) or not cell_identity.is_identity(deployment_id):
         raise _refuse()
+    origin = transport.checked_origin("https://" + host)
     for bot in (automation, recovery):
         if (
             not cell_identity.is_identity(bot.name)
@@ -66,7 +70,7 @@ def read_inputs(
         transport.bot_signing_key(pem, bot.thumbprint)
         pems.append(pem)
     tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
-    return Inputs(automation, recovery, (pems[0], pems[1]), tls)
+    return Inputs(origin, automation, recovery, (pems[0], pems[1]), tls)
 
 
 # A newer server may add whoami fields; only these are proved.
@@ -178,13 +182,11 @@ async def _one(
     _registration(answer, cell, deployment_id, bot, org)
 
 
-async def prove_pair(
-    *, cell: str, deployment_id: str, origin: str, inputs: Inputs
-) -> list[dict[str, str]]:
+async def prove_pair(*, cell: str, deployment_id: str, inputs: Inputs) -> list[dict[str, str]]:
     """Return public records after two live proofs; perform no metadata write or action."""
     import httpx
 
-    origin = transport.checked_origin(origin)
+    origin = inputs.origin
     deadline = time.monotonic() + 30.0
     async with asyncio.timeout_at(deadline):
         async with httpx.AsyncClient(
