@@ -32,13 +32,14 @@ from server.code.domain.index.epistemic import CAUSE_NO_COVERAGE, CAUSE_UNMAPPED
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.settings import settings
 
 
 async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     """Pre-PR obligations for a diff: tests to run (evidence-ordered, with a run command
     when derivable), the touched definitions a coverage run measured unexecuted and the
     ones the index links no test to. See code/domain/index/test_gate.py for the rules."""
-    from server.code.domain.index.test_gate import NEIGHBOR_ROWS, is_test_path
+    from server.code.domain.index.test_gate import is_test_path
 
     require_code_intel()
     if not (input.files or input.diff):
@@ -82,7 +83,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
                 symbol_rows,
                 depth=input.depth,
                 read_limit=READ_LIMIT,
-                neighbors=NEIGHBOR_ROWS,
+                neighbors=settings.code_test_neighbor_rows,
             ),
             _declined_safe(repo, org, ns, touched),
             _scip_coverage(repo, org, ns, known_paths, symbol_rows),

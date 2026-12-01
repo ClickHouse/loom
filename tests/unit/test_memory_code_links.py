@@ -3704,12 +3704,62 @@ def test_the_definitions_a_fix_record_changed_wait_whatever_trunk_defines() -> N
         [cause, ("http/parse.py", "")],
         ["parse_header", "test_empty_header"],
     )
-    # A record rewritten after its change landed is linked like any memory.
+    # A record rewritten after its change landed is linked like any memory: the change
+    # is one event for the record, so a name of it that trunk still lacks does not wait.
     fixed = ("http/parse.py", "http.parse::parse_header")
     linked = [_full({"path": fixed[0], "qualified_name": fixed[1]})]
-    assert plan(memory, linked) == ([cause, fixed], ["test_empty_header"])
+    assert plan(memory, linked) == ([cause, fixed], [])
     # The same text without the record's tag links what trunk defines.
     assert plan({**memory, "tags": ["code", "repo:r1"]}, []) == ([cause, fixed], [])
+    # So does the record at a head that holds the commit it names.
+    links, waiting, _ = code_links._plan(
+        mentions(text),
+        by_name,
+        files,
+        dict(zip(files, files, strict=True)),
+        waits=code_links._waits(memory, [], landed=True),
+    )
+    assert ([(d.path, d.qualified_name) for d in links], waiting) == ([cause, fixed], [])
+
+
+@pytest.mark.asyncio
+async def test_a_head_holds_a_fix_records_change_when_it_has_the_commit_the_record_names(
+    monkeypatch,
+) -> None:
+    asked: list[tuple[str, str]] = []
+
+    async def descends(org: str, namespace: str, ancestor: str, descendant: str) -> bool:
+        asked.append((ancestor, descendant))
+        return ancestor == "a" * 40
+
+    monkeypatch.setattr(code_links.code, "descends", descends)
+
+    async def holds(tags: list[str], head: str = "h1") -> bool:
+        return await code_links.holds_change("o", "code-a", head, {"tags": tags})
+
+    record = ["fix-record", "code", "session-change"]
+    assert await holds([*record, f"change:{'a' * 40}"])
+    # a commit the head lacks, or the mirror does not have
+    assert not await holds([*record, f"change:{'b' * 40}"])
+    assert asked == [("a" * 40, "h1"), ("b" * 40, "h1")]
+    # no commit named, no head indexed, a tag that is no commit id: git is not asked
+    assert not await holds(record)
+    assert not await holds([*record, f"change:{'a' * 40}"], head="")
+    assert not await holds([*record, "change:main"])
+    # the cause of a record that was not written names the commit too: nothing of it waits
+    assert not await holds(["code", "session-change", f"change:{'a' * 40}"])
+    assert len(asked) == 2
+
+
+def test_a_fix_records_change_is_shown_once_one_of_its_names_is_linked() -> None:
+    names = frozenset({"parse_header", "test_empty_header"})
+    cause = _full({"path": "http/request.py", "qualified_name": "http.request::Request::__init__"})
+    file = _full({"path": "http/parse.py", "qualified_name": ""})
+    waiting = _full({"path": "", "qualified_name": "parse_header", "state": "pending"})
+    assert not code_links.change_shown(names, [cause, file, waiting])
+    fixed = _full({"path": "http/parse.py", "qualified_name": "http.parse::parse_header"})
+    assert code_links.change_shown(names, [cause, fixed])
+    assert not code_links.change_shown(frozenset(), [fixed])
 
 
 _JSON_TESTS = (

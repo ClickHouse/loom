@@ -883,6 +883,10 @@ class CodeSettings(BaseModel):
     # {parent}. A path no recipe matches is reported run_unknown, never guessed.
     code_test_gate_run_templates: Annotated[str, JsonArray] = ""
 
+    # Maximum neighboring test files examined for links to changed definitions.
+    # Between 1 and 4294967295; larger values consider more files before ranking.
+    code_test_neighbor_rows: int = Field(default=200, ge=1, le=2**32 - 1)
+
     # Retrieval context (tokens) code.ask hands to synthesis when the caller
     # passes no token_budget; 0 means unlimited.
     code_ask_token_budget: int = Field(default=0, ge=0)
@@ -3714,6 +3718,8 @@ class MemorySearchSettings(BaseModel):
     # the addressed namespace only; "all_mine" also reads the caller's own
     # namespaces (the MCP loom_search asks for it by name), see
     # docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+    # memory.for_file follows it for a request that names its repository: under
+    # "all_mine" it also serves the rows the caller wrote in their other namespaces.
     memory_search_default_namespace_scope: Annotated[Literal["this", "all_mine"], LIVE] = "this"
     # Namespace kinds an all_mine fan-out spans (memory.search,
     # conversation.search, MCP loom_search; knowledge.search reads
@@ -6856,6 +6862,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.save_message": {"rewrite": 350},
     "memory.bulk_get": {"audited": 130},
+    # "own_namespaces": the caller's other namespaces were read too, beside the base scan
+    # and within their own 500 ms bound (a deployment whose default scope is all_mine).
+    "memory.for_file": {"own_namespaces": 550},
     "memory.append_batch": {"webhook": 350},
     "memory.bulk_set": {"webhook": 350},
     "memory.delete": {"webhook": 80},

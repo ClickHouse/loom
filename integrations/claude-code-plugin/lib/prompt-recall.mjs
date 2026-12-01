@@ -362,8 +362,12 @@ function promptRecord(item, change, holds) {
 }
 
 // The labels the pack explains in the sentences a block opens with, each as a
-// line carries it.
-const EXPLAINED = { unlinked: "code_state=unlinked", code_state: "code_state=", changed_in: "changed_in=" };
+// line carries it: `code_state` is the state of a link, which `unlinked` is not.
+const EXPLAINED = {
+  unlinked: /code_state=unlinked\b/,
+  code_state: /code_state=(?!unlinked\b)/,
+  changed_in: /changed_in=/,
+};
 const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state)\b/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
@@ -371,14 +375,24 @@ const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state)\b/g;
 // cannot write one.
 const LABELS = /^- \[[^\]]*\](?: \d{4}-\d\d-\d\d)?(?: \(code_state=[^)]*\))?/;
 
-/** The opening sentences of a block that still apply to the `lines` kept: one
- *  that explains a label stays only while a kept line carries that label among
- *  its labels. The word in a record's text (an unlinked node) is no label. */
+/** The opening sentences of a block that still apply to the `lines` kept: what
+ *  explains a label stays only while a kept line carries that label among its
+ *  labels. The pack joins what it says of two labels into one sentence with
+ *  "; ", and each part is kept by its own label. The word in a record's text
+ *  (an unlinked node) is no label. */
 function leadFor(lead, lines) {
   const labels = lines.map((line) => (line.match(LABELS) || [""])[0]);
-  return lead.filter((sentence) => {
-    const words = sentence.match(EXPLAINED_WORDS);
-    return !words || words.some((w) => labels.some((label) => label.includes(EXPLAINED[w])));
+  const applies = (part) => {
+    const words = part.match(EXPLAINED_WORDS);
+    return !words || words.some((w) => labels.some((label) => EXPLAINED[w].test(label)));
+  };
+  return lead.flatMap((sentence) => {
+    const end = sentence.endsWith(".") ? "." : "";
+    const kept = sentence
+      .slice(0, sentence.length - end.length)
+      .split("; ")
+      .filter(applies);
+    return kept.length ? [`${kept.join("; ")}${end}`] : [];
   });
 }
 

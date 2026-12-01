@@ -1,5 +1,5 @@
-// Helpers for the loom-session-memory hook (unit-tested; `changedFiles` asks
-// git and the file system, the rest do no I/O).
+// Helpers for the loom-session-memory hook (unit-tested; `changedFiles`,
+// `changeCommit` and `gitBeside` ask git and the file system, the rest do no I/O).
 //
 // A Claude Code session ends and nothing had asked loom to remember it: the
 // conversation hook appends turns to the conversation plane, which a
@@ -55,6 +55,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
+  DIFF_ARGS,
   contentText,
   git,
   gitToplevel,
@@ -174,10 +175,9 @@ export function changedFiles(cwd, since, edited = []) {
   // commit, not the tree as the session found it, which nothing kept: a file left
   // dirty before the session that the session wrote again names the definitions
   // of both changes.
-  // The prefixes are named so that a user's `diff.noprefix` or `diff.mnemonicPrefix`
-  // does not change the `+++ b/<path>` lines the names are read under.
-  const diff = ["diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base];
-  const named = changedDefinitions(tracked ? ask(diff) : "");
+  // DIFF_ARGS: the user's diff settings change neither the `+++ b/<path>` lines the
+  // names are read under nor the hunks, and no program of theirs is run.
+  const named = changedDefinitions(tracked ? ask(["diff", "-U0", ...DIFF_ARGS, base]) : "");
   const token = resolveToken();
   const out = [];
   for (const rel of new Set(`${tracked}\0${untracked}`.split("\0").filter(Boolean))) {

@@ -42,7 +42,7 @@ from server.memory.app.code_link_reads import (
     inputs_now,
     memory_inputs,
 )
-from server.memory.domain import fix_record
+from server.memory.domain import fix_record, session_change
 from server.memory.domain.code_link_keys import IDENTITY, QueuePosition
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
@@ -283,8 +283,11 @@ async def _link(
         by_name[d.name].append(d)
     refs = sorted({str(f) for r in memories for f in r.get("files") or []})
     paths = await code.live_paths(org, cns, refs) if refs else {}
+    landed = frozenset([r["mid"] for r in memories if await holds_change(org, cns, head, r)])
     # Name matching also runs here when a pending pre-index marker is relinked.
-    plans = await asyncio.to_thread(_memory_plans, memories, named, by_name, paths, existing)
+    plans = await asyncio.to_thread(
+        _memory_plans, memories, named, by_name, paths, existing, landed
+    )
     rows: list[LinkRow] = []
     gone: list[LinkRow] = []
     for r, (links, waiting, complete) in zip(memories, plans, strict=True):
@@ -464,6 +467,7 @@ def _memory_plans(
     by_name: dict[str, list[Definition]],
     paths: dict[str, str],
     existing: dict[str, list[LinkRow]],
+    landed: frozenset[str] = frozenset(),
 ) -> list[tuple[list[Definition], list[str], bool]]:
     return [
         _plan(
@@ -471,21 +475,40 @@ def _memory_plans(
             by_name,
             [str(f) for f in r.get("files") or []],
             paths,
-            waits=_waits(r, existing.get(r["mid"], [])),
+            waits=_waits(r, existing.get(r["mid"], []), landed=r["mid"] in landed),
         )
         for r in memories
     ]
 
 
-def _waits(memory: dict[str, Any], links: list[LinkRow]) -> frozenset[str]:
+def _waits(memory: dict[str, Any], links: list[LinkRow], *, landed: bool = False) -> frozenset[str]:
     """The names of a fix record that wait for trunk to hold the record's change
-    (`fix_record.waiting_names`), but for those `links` link already: a record rewritten
-    after its change landed is linked like any rewritten memory."""
+    (`fix_record.waiting_names`). None once trunk has shown it (`landed`: the head
+    holds the record's commit; or `change_shown`): a record rewritten after its change
+    landed is linked like any rewritten memory."""
     names = fix_record.waiting_names(memory.get("tags") or [], link_pass.text_of(memory["value"]))
+    return frozenset() if landed or change_shown(names, links) else names
+
+
+def change_shown(names: frozenset[str], links: Sequence[LinkRow]) -> bool:
+    """Whether trunk has shown the change of the fix record that held `names` back: one
+    of them is linked to a definition among `links`. The change is one event for the
+    record, so from then on none of its names waits."""
     linked = [a for a in links if a["path"] and a["qualified_name"]]
-    return frozenset(
-        n for n in names if not any(names_symbol(n, a["qualified_name"], a["path"]) for a in linked)
-    )
+    return any(names_symbol(n, a["qualified_name"], a["path"]) for n in names for a in linked)
+
+
+async def holds_change(org: str, cns: str, head: str, memory: Mapping[str, Any]) -> bool:
+    """Whether `head` has in its history the commit that `memory`, a fix record, names
+    as the one that holds its session's change (`session_change.commit_of`): what the
+    record names is then, at `head`, the code it is about. False for a record that names
+    no commit, and when git cannot tell (a commit the mirror does not have: the change
+    reached trunk as another commit, or not yet)."""
+    tags = memory.get("tags") or []
+    if not head or not fix_record.is_fix_record({"tags": tags}):
+        return False
+    commit = session_change.commit_of(tags)
+    return bool(commit) and await code.descends(org, cns, commit, head)
 
 
 def _plan(

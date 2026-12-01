@@ -8,7 +8,8 @@ by code_summary survives a rank refresh.
 
 test_map methods: `path_convention` (src/**/tests/ name-stem match) and
 `pr_cooccurrence` (source+test changed together in >= 2 merged PRs the indexed
-head contains; a live row those PRs no longer yield is tombstoned).
+head contains; a live row those PRs no longer yield is tombstoned, unless they
+yield more pairs than one pass reads).
 
 Symbol fan-in: one aggregation
 over live `calls` edges per namespace becomes loom.code_symbol_stats —
@@ -48,7 +49,9 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from server.code.app.index import erasing
+from server.code.store.index import build_row
 from server.code.store.index.graph_stats import GraphStatsState
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.datetimes import utc_now as _utcnow
 from server.workers import pass_context
@@ -240,8 +243,6 @@ def _path_convention_rows(org: str, ns: str, known: set[str]) -> list[dict[str, 
     stem is a substring of its stem, for stems that name at most three files.
     Looks up each substring of the test stem up to the longest source stem,
     rather than scanning every stem for every test."""
-    from server.code.store.index import build_row
-
     src_by_stem: dict[str, list[str]] = {}
     for p in known:
         if p.startswith("src/") and "/tests/" not in p:
@@ -296,7 +297,7 @@ def compute_symbol_stats(
     fan_in_nontest among the rows sharing a qualified name (tiers, overloads, template
     instantiations); a chunk carries one id, the field shows the name's number."""
     from server.code.domain.external_symbols import is_external_symbol
-    from server.code.store.index import build_row, version_now
+    from server.code.store.index import version_now
 
     ver = version or version_now()
     stamp = computed_at or naive_utc_now()
@@ -548,14 +549,23 @@ def _rank_unchanged(live: dict[str, Any], rank: float, in_degree: int, out_degre
     )
 
 
+# Co-change pairs one pass reads, the most co-changed first.
+_CO_CHANGE_PAIRS = 20000
+
+
 async def _co_change_rows(
     repo: Any, org: str, ns: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The test map's `pr_cooccurrence` rows the ledger yields inside the indexed head,
     and a tombstone for each live one it no longer yields: a row mined before the
-    bound applied, or from a change past a head that has moved back."""
-    from server.code.store.index import build_row
-
+    bound applied, or from a change past a head that has moved back. A ledger that
+    fills the read is read in part, and a pair past the cut is not a pair it dropped:
+    nothing is retired. The reads are sequential: `history_bound.publish` may have
+    written the bound a moment ago, on another replica."""
+    with sequential_reads():
+        pairs = await repo.pr_file_pairs(org, ns, limit=_CO_CHANGE_PAIRS)
+        whole = len(pairs) < _CO_CHANGE_PAIRS
+        live = await repo.live_test_pairs(org, ns, "pr_cooccurrence") if whole else set()
     mined = [
         build_row(
             "code_test_map",
@@ -567,11 +577,9 @@ async def _co_change_rows(
             confidence=min(0.9, 0.3 + 0.1 * int(pr["n"])),
             evidence=f"co-changed in {pr['n']} PRs",
         )
-        for pr in await repo.pr_file_pairs(org, ns)
+        for pr in pairs
     ]
-    gone = await repo.live_test_pairs(org, ns, "pr_cooccurrence") - {
-        (r["src_path"], r["test_path"]) for r in mined
-    }
+    gone = live - {(r["src_path"], r["test_path"]) for r in mined}
     now = naive_utc_now()
     retired = [
         build_row(
@@ -591,7 +599,7 @@ async def _co_change_rows(
 async def _run_repo(cfg: Any, result: CodeGraphStatsResult) -> None:
     from server.code.app.index import history_bound
     from server.code.domain.index.pagerank import degrees, pagerank
-    from server.code.store.index import CodeRepo, build_row
+    from server.code.store.index import CodeRepo
     from server.embedding.embedder import get_embedder
 
     org, ns = cfg.org, cfg.namespace

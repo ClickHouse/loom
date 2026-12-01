@@ -71,9 +71,6 @@ _NAMED_ORDER = _ORDER[COVERAGE] + 0.5
 # say nothing about the touched definitions, so they are a lead when little else is known
 # and never take a row's place. A change with nothing but leads names at most this many.
 SHORT_LIST = 4
-# Neighbour files read. `tests_unnamed` counts no file past them, and no neighbour beside
-# `SHORT_LIST` or more chains, so it is a lower bound.
-NEIGHBOR_ROWS = 200
 # Definitions a row names in `links_to`.
 _LINKS_SHOWN = 10
 
@@ -194,7 +191,7 @@ class GateInputs:
     # code_test_map rows for the change's source paths
     test_map: list[dict[str, Any]]
     # {path, callees}: test files calling other definitions of the edited files, most
-    # first, at most `NEIGHBOR_ROWS`
+    # first, capped by the caller's neighbor read limit
     neighbors: list[dict[str, Any]] = field(default_factory=list)
     # test file -> the edited Python module it is named after
     # (`test_conventions.named_test_path`)
@@ -214,7 +211,8 @@ class Gate:
     untested: list[dict[str, Any]] = field(default_factory=list)
     unlinked: list[dict[str, Any]] = field(default_factory=list)
     tests_total: int = 0
-    # leads left out of `tests` by the cut at `SHORT_LIST`, a lower bound (`NEIGHBOR_ROWS`)
+    # leads left out of `tests` by the cut at `SHORT_LIST`, a lower bound limited to
+    # the candidate rows read
     tests_unnamed: int = 0
     untested_total: int = 0
     unlinked_total: int = 0

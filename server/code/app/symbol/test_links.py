@@ -17,7 +17,6 @@ from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import (
-    NEIGHBOR_ROWS,
     Gate,
     GateInputs,
     build_gate,
@@ -382,7 +381,7 @@ async def definition_links(
         symbol_rows or found,
         depth=depth,
         read_limit=READ_LIMIT,
-        neighbors=NEIGHBOR_ROWS,
+        neighbors=settings.code_test_neighbor_rows,
         walk_only=walk_only,
     )
     return found, paths, links

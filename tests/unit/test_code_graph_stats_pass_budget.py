@@ -169,7 +169,7 @@ class _Repo:
     ) -> list[dict[str, Any]]:
         return []
 
-    async def pr_file_pairs(self, org: str, ns: str) -> list[dict[str, Any]]:
+    async def pr_file_pairs(self, org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         self._note("pr_pairs", ns)
         return []
 

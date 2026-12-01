@@ -673,7 +673,7 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     Memory mode lists the plugin's listing without its code tools, code mode its code
     tools alone, bound to a repository or not, each tool exactly as the full listing
     describes it. Any other mode, and a mode on another profile, changes nothing."""
-    from server.transport.mcp import _listing_params
+    from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
     def selectors(**query: str) -> dict:
@@ -698,6 +698,16 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     assert set(listed["code"]) == code_names
     assert set(listed["memory"]) == set(both) - code_names
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])
+    # Code mode lists no prompt and no resource, so it declares neither.
+    assert _capabilities({}, "coding", "plugin-code") == {"tools": {}}
+    for profile in ("plugin", "plugin-memory", "compact", None):
+        assert set(_capabilities({}, "coding", profile)) == {"tools", "prompts", "resources"}
+    scope = set_code_scope("acme/code-repo")
+    try:
+        # this listing follows a request header, so its capabilities stay whole
+        assert set(_capabilities({}, "coding", "compact")) == {"tools", "prompts", "resources"}
+    finally:
+        reset_code_scope(scope)
     upfront = {
         mode: {n for n, t in tools.items() if t.get("_meta", {}).get("anthropic/alwaysLoad")}
         for mode, tools in listed.items()

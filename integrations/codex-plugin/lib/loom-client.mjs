@@ -185,8 +185,8 @@ export function unknownRecallValue(env = process.env) {
 
 /** What the test gate does (hooks/loom-test-gate.mjs), from LOOM_TEST_GATE,
  *  else the `stop_test_gate` option. `advise`, when nothing is set: an edited
- *  file's tests are named on the tool call that edited it, and no stop is
- *  held. `stop` (the option on): they are named, and the stop of a session
+ *  file's own test is named on the tool call that edited it, and no stop is
+ *  held. `stop` (the option on): it is named, and the stop of a session
  *  that ran no test since its last code change is held once. `block`: nothing
  *  is named at edit time, and a stop is held until the named tests ran.
  *  `off`: neither. An on-word, or any other word, reads as nothing set. */
@@ -199,7 +199,7 @@ export function gateMode(env = process.env) {
   return envSwitch("CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE", false, env) ? "stop" : "advise";
 }
 
-/** Whether the gate names an edited file's tests at edit time. */
+/** Whether the gate names a file's own test, at edit time and with a prompt. */
 export function gateAdvises(env = process.env) {
   return ["advise", "stop"].includes(gateMode(env));
 }

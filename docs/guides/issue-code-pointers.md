@@ -154,9 +154,10 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   repository that committed the pointers block, the SessionStart line and the status
   check call the block outdated, as they do with the prompt context on: set
   `LOOM_PROMPT_PACK=on` for the pipeline, which adds no lookup while the prompt context
-  is off. The default block names `loom_code_search` for a task that does not say
-  where its code is; the block of an install with `prompt_pack` on names it for a task
-  whose pointers are missing or do not fit. Neither tells the agent to edit the listed
+  is off. The default block names `loom_code_search` for code the agent's own search
+  misses and for a task that names no file or symbol; the block of an install with
+  `prompt_pack` on names it for a task whose pointers are missing or do not fit. Neither
+  asks for a call before the agent's own lookup or tells the agent to edit the listed
   code.
 - **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
   and an entry wired by hand, get the server's general instructions. For a token with a

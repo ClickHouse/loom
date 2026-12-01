@@ -2433,6 +2433,13 @@
           "type": "string",
           "description": "code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {\"pattern\": <regex over the repo-relative test path>, \"run\": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed."
         },
+        "code_test_neighbor_rows": {
+          "default": 200,
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
+        },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
           "minimum": 1,
@@ -5123,7 +5130,7 @@
             "all_mine"
           ],
           "type": "string",
-          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces."
+          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it for a request that names its repository: under \"all_mine\" it also serves the rows the caller wrote in their other namespaces."
         },
         "memory_search_digest_descent_k": {
           "default": 5,

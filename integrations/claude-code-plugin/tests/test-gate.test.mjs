@@ -13,10 +13,11 @@ import {
   decideBlock,
   gatePayload,
   gateSignature,
-  printedTests,
   provenRuns,
-  renderAdvice,
+  quietRun,
+  renderCheck,
   renderGate,
+  sameStemTest,
   sessionScope,
   sessionStart,
   venvPython,
@@ -85,10 +86,6 @@ test("a pytest command is named only where the checkout configures pytest for th
       provenRuns(tests, root).map((t) => t.run),
       ["", "", "go test ./src/", ""],
     );
-    assert.equal(
-      renderAdvice("src/a.py", provenRuns(tests.slice(0, 1), root)),
-      "Loom tests for src/a.py: no known runner: tests/test_a.py",
-    );
     // A folder's own settings prove the runner for the tests under it, as pytest reads them.
     put("pkg/pyproject.toml", "[tool.pytest.ini_options]\ntestpaths = ['tests']\n");
     assert.deepEqual(
@@ -125,69 +122,114 @@ test("a pytest command is named only where the checkout configures pytest for th
   }
 });
 
-test("the edit-time line names the commands of the tests the index links to the file", () => {
-  const text = renderAdvice("src/a.py", adviceTests("src/a.py", GATE), { python: ".venv/bin/python" });
-  assert.equal(
-    text,
-    "Loom tests for src/a.py: .venv/bin/python -m pytest tests/unit/test_a.py · no known runner: src/x/tests/gtest_parts.cpp",
-  );
-  // Beside tests to run no function is named: the graph is a floor, and the line asks for no reply.
-  assert.doesNotMatch(text, /renameTempPartAndAdd|no test reaches|links no test/);
-  assert.equal(
-    renderAdvice("src/a.py", adviceTests("src/a.py", GATE), { python: ".venv/bin/python", unlinked: "Foo::bar" }),
-    text,
-  );
-  assert.deepEqual(advicePayload(text), {
-    hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text },
-  });
+const QUIET_READS =
+  "With -q -rf the last lines are one `FAILED <file>::<test>` line per failing test, then the totals.";
+
+test("a source file's test is the one tracked file named after it", () => {
+  const tracked = ["src/solver.py", "tests/test_solver.py", "docs/solver.md", "tests/test_solver_extra.py"];
+  // No such file, one, and two: two files named after one module do not say which holds its tests.
+  assert.equal(sameStemTest("src/solver.py", ["src/solver.py", "docs/solver.md"]), "");
+  assert.equal(sameStemTest("src/solver.py", tracked), "tests/test_solver.py");
+  assert.equal(sameStemTest("src/solver.py", [...tracked, "pkg/tests/test_solver.py"]), "");
+  assert.equal(sameStemTest("src/solver.py", [...tracked, "src/solver_test.py"]), "");
+  assert.equal(sameStemTest("src/solver.py", ["src/solver_test.py"]), "src/solver_test.py");
+  // A package's __init__ and a stem under three characters name no test.
+  assert.equal(sameStemTest("pkg/__init__.py", ["tests/test___init__.py"]), "");
+  assert.equal(sameStemTest("src/io.py", ["tests/test_io.py"]), "");
+  assert.equal(sameStemTest("src/abc.py", ["tests/test_abc.py"]), "tests/test_abc.py");
+  // A file is not its own test, and a stem a pathspec would read as a pattern names none.
+  assert.equal(sameStemTest("tests/test_test_a.py", ["tests/test_test_a.py"]), "");
+  assert.equal(sameStemTest("src/[id].py", ["tests/test_[id].py"]), "");
+  // The other languages the index gives a command for, each by its own convention.
+  assert.equal(sameStemTest("pkg/store.go", ["pkg/store_test.go", "pkg/test_store.py"]), "pkg/store_test.go");
+  assert.equal(sameStemTest("src/store.rs", ["tests/store_test.rs"]), "tests/store_test.rs");
+  assert.equal(sameStemTest("web/panel.tsx", ["web/panel.test.tsx"]), "web/panel.test.tsx");
+  assert.equal(sameStemTest("web/panel.ts", ["web/panel.spec.ts", "web/panel.test.ts"]), "");
+  assert.equal(sameStemTest("src/parts.cpp", ["src/tests/gtest_parts.cpp"]), "");
+  assert.equal(sameStemTest("src/solver.py", null), "");
 });
 
-test("a changed test names its own command; a file no runner takes, a test the checkout lacks and an empty answer name nothing", () => {
-  const line = (rel, gate, testExists) => renderAdvice(rel, adviceTests(rel, gate, testExists));
-  const own = { tests: [{ test_path: "tests/test_a.py", why: "changed_test", run: "pytest tests/test_a.py" }] };
-  assert.equal(line("tests/test_a.py", own), "Loom tests for tests/test_a.py: pytest tests/test_a.py");
-  // A fixture or a conftest under tests/ is the gate's row for itself, with no runner.
-  const fixture = { tests: [{ test_path: "tests/conftest.py", why: "changed_test", run: "", run_unknown: true }] };
-  assert.equal(line("tests/conftest.py", fixture), "");
-  const gone = { tests: [{ test_path: "tests/gone.py", why: "test_map", run: "pytest tests/gone.py" }] };
-  assert.equal(
-    line("src/a.py", gone, () => false),
-    "",
-  );
-  assert.equal(
-    line("src/a.py", gone, () => true),
-    "Loom tests for src/a.py: pytest tests/gone.py",
-  );
+test("a line may name the file's own test, a test a coverage run measured and the edited test itself", () => {
+  const row = (test_path, why, run = `pytest ${test_path}`) => ({ test_path, why, run });
+  const gate = {
+    tests: [
+      row("tests/test_cov.py", "coverage"),
+      row("tests/test_chain.py", "static_call"),
+      row("tests/test_partner_a.py", "stem_partner"),
+      row("tests/test_map.py", "test_map"),
+      row("tests/test_near.py", "file_neighbor"),
+      row("tests/test_a.py", "static_call"),
+      row("src/x/tests/gtest_parts.cpp", "coverage", ""),
+    ],
+    unlinked: [{ qualified_name: "m::g" }],
+  };
+  const paths = (tests) => tests.map((t) => `${t.why} ${t.test_path}`);
+  // With no test named after the file only the measured one is left; a row without a command never is.
+  assert.deepEqual(paths(adviceTests("src/a.py", gate)), ["coverage tests/test_cov.py"]);
+  // The file's own test is named as such whatever kind the index gave its row, in the answer's order.
+  assert.deepEqual(paths(adviceTests("src/a.py", gate, { own: "tests/test_a.py" })), [
+    "coverage tests/test_cov.py",
+    "named tests/test_a.py",
+  ]);
+  // The edited test file is its own test; a fixture under tests/ has no command.
+  const own = { tests: [row("tests/test_a.py", "changed_test")] };
+  assert.deepEqual(paths(adviceTests("tests/test_a.py", own)), ["changed_test tests/test_a.py"]);
+  assert.deepEqual(adviceTests("tests/conftest.py", { tests: [row("tests/conftest.py", "changed_test", "")] }), []);
+  // A test the checkout lacks is not named.
+  assert.deepEqual(adviceTests("tests/test_a.py", own, { testExists: () => false }), []);
+  assert.deepEqual(paths(adviceTests("tests/test_a.py", own, { testExists: () => true })), [
+    "changed_test tests/test_a.py",
+  ]);
   for (const none of [null, {}, { tests: [] }, { unlinked: [{ qualified_name: "m::f" }] }]) {
-    assert.equal(line("src/a.py", none), "");
+    assert.deepEqual(adviceTests("src/a.py", none, { own: "tests/test_a.py" }), []);
   }
   assert.equal(advicePayload(""), null);
 });
 
-test("a file with no test to name gets the functions the index links no test to, as the index's view", () => {
+test("the line is one command and what the index knows of its test", () => {
+  assert.equal(quietRun("pytest tests/test_a.py"), "pytest -q -rf tests/test_a.py");
+  // A command with its own options, a folded one and another runner's are left as they are.
+  for (const run of ["pytest -x tests/test_a.py", "pytest tests/test_a.py tests/test_b.py", "go test ./src/", ""]) {
+    assert.equal(quietRun(run), run);
+  }
+  const named = { test_path: "tests/test_a.py", why: "named", run: "pytest tests/test_a.py" };
+  const text = renderCheck("src/a.py", named, { python: ".venv/bin/python" });
   assert.equal(
-    renderAdvice("src/a.py", [], { unlinked: "MergeTreeData::renameTempPartAndAdd, Foo::bar" }),
-    "Loom tests for src/a.py: the index links no test to MergeTreeData::renameTempPartAndAdd, Foo::bar",
+    text,
+    "Loom test for src/a.py: .venv/bin/python -m pytest -q -rf tests/test_a.py\n" +
+      `It is the one test file named for that file. ${QUIET_READS}`,
   );
-  assert.equal(renderAdvice("src/a.py", [], { unlinked: "" }), "");
-});
-
-test("the edit-time line folds pytest files into one command and counts the commands it leaves out", () => {
-  const many = ["a", "b", "c", "d", "e", "f"].map((n) => ({
-    test_path: `tests/test_${n}.py`,
-    why: "static_call",
-    run: `pytest tests/test_${n}.py`,
-  }));
+  assert.deepEqual(advicePayload(text), {
+    hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text },
+  });
+  // The same file, test and interpreter give the same bytes.
+  assert.equal(renderCheck("src/a.py", { ...named }, { python: ".venv/bin/python" }), text);
   assert.equal(
-    renderAdvice("src/a.py", many),
-    "Loom tests for src/a.py: pytest tests/test_a.py tests/test_b.py tests/test_c.py tests/test_d.py (+2 more)",
+    renderCheck("src/a.py", { ...named, why: "coverage" }, { python: "python3" }),
+    "Loom test for src/a.py: python3 -m pytest -q -rf tests/test_a.py\n" +
+      `A coverage run measured it executing code this change touches. ${QUIET_READS}`,
   );
-  // The two it leaves out were not shown, so they are not marked as named.
-  const unknown = ["g", "h", "i", "j", "k"].map((n) => ({ test_path: `spec/${n}.cpp`, run: "" }));
-  assert.deepEqual(
-    printedTests([...many, ...unknown]).map((t) => t.test_path),
-    [...many.slice(0, 4), ...unknown.slice(0, 4)].map((t) => t.test_path),
+  assert.equal(
+    renderCheck("tests/test_a.py", { ...named, why: "changed_test" }, { python: "python3" }),
+    `Loom test for tests/test_a.py: python3 -m pytest -q -rf tests/test_a.py\nIt is the test file the change edits. ${QUIET_READS}`,
   );
+  // Another runner's command says nothing about pytest's output.
+  assert.equal(
+    renderCheck("pkg/store.go", { test_path: "pkg/store_test.go", why: "named", run: "go test ./pkg/" }),
+    "Loom test for pkg/store.go: go test ./pkg/\nIt is the one test file named for that file.",
+  );
+  // A command over 200 characters, no command and a row of another kind give no line.
+  const deep = `tests/${"d".repeat(200)}/test_a.py`;
+  assert.equal(renderCheck("src/a.py", { test_path: deep, why: "named", run: `pytest ${deep}` }), "");
+  assert.equal(renderCheck("src/a.py", { ...named, run: "" }), "");
+  assert.equal(renderCheck("src/a.py", { ...named, why: "static_call" }), "");
+  // What the line no longer says, in any of its forms.
+  for (const why of ["named", "coverage", "changed_test"]) {
+    assert.doesNotMatch(
+      renderCheck("src/a.py", { ...named, why }, { python: "python3" }),
+      /no known runner|links no test|more\)/,
+    );
+  }
 });
 
 test("signature is order-independent over paths and bound to the diff", () => {
@@ -1461,10 +1503,10 @@ test("a checkout the cache says is not indexed is known without git; no other en
   }
 });
 
-test("in a checkout that configures no pytest the tests are named without a command", async () => {
+test("in a checkout that configures no pytest no test line is sent, and a held stop names the tests without a command", async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-own-runner-")));
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-own-runner-tmp-")));
-  for (const f of ["src/a.py", "tests/test_a.py", "tests/test_b.py", "tests/runtests.py"]) {
+  for (const f of ["src/app.py", "tests/test_app.py", "tests/test_b.py", "tests/runtests.py"]) {
     fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
     fs.writeFileSync(path.join(dir, f), "def f():\n    return 1\n");
   }
@@ -1483,7 +1525,7 @@ test("in a checkout that configures no pytest the tests are named without a comm
   );
   const transcript = path.join(tmp, "t.jsonl");
   const started = new Date(Date.now() - 60_000).toISOString();
-  const edit = "sed -i s/1/2/ src/a.py tests/test_b.py";
+  const edit = "sed -i s/1/2/ src/app.py tests/test_b.py";
   fs.writeFileSync(
     transcript,
     [
@@ -1503,12 +1545,16 @@ test("in a checkout that configures no pytest the tests are named without a comm
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const files = JSON.parse(raw || "{}").files || [];
-      const linked = files.includes("src/a.py") ? ["tests/test_a.py"] : [];
+      const linked = files.includes("src/app.py") ? ["tests/test_app.py"] : [];
       const tests = [...linked, ...files.filter((f) => f.startsWith("tests/"))];
       res.end(
         JSON.stringify({
           obligations: true,
-          tests: tests.map((t) => ({ test_path: t, why: "static_call", run: `pytest ${t}` })),
+          tests: tests.map((t) => ({
+            test_path: t,
+            why: files.includes(t) ? "changed_test" : "static_call",
+            run: `pytest ${t}`,
+          })),
           untested: [],
         }),
       );
@@ -1538,24 +1584,38 @@ test("in a checkout that configures no pytest the tests are named without a comm
       child.stdin.end(JSON.stringify({ cwd: dir, session_id: "own", transcript_path: transcript, ...payload }));
     });
   try {
-    for (const f of ["src/a.py", "tests/test_b.py"]) fs.appendFileSync(path.join(dir, f), "def g():\n    return 2\n");
-    // The source file's line names its test by path; the changed test file has only itself to
-    // name, and with no command to give that is no line.
-    const advised = await run("PostToolUse", { tool_name: "Bash", tool_input: { command: edit } });
-    assert.equal(
-      advised.hookSpecificOutput.additionalContext,
-      "Loom tests for src/a.py: no known runner: tests/test_a.py",
-    );
+    for (const f of ["src/app.py", "tests/test_b.py"]) fs.appendFileSync(path.join(dir, f), "def g():\n    return 2\n");
+    // The source file has one test named after it and the changed test file has itself, and
+    // the checkout configures no runner for either command: nothing is said about tests.
+    assert.equal(await run("PostToolUse", { tool_name: "Bash", tool_input: { command: edit } }), null);
     // An install that holds stops names them the same way.
     const held = await run("Stop", {}, { LOOM_TEST_GATE: "stop" });
     assert.equal(held.decision, "block");
-    assert.match(held.reason, /also reached \(no known runner\): tests\/test_a\.py, tests\/test_b\.py/);
+    assert.match(held.reason, /also reached \(no known runner\): tests\/test_app\.py, tests\/test_b\.py/);
     assert.doesNotMatch(held.reason, /pytest/);
     // LOOM_TEST_GATE=block passes a stop only on a run of the command the index gives, so its
     // reason names that command, behind the checkout's interpreter where one is found.
     const blocked = await run("Stop", { session_id: "own-block" }, { LOOM_TEST_GATE: "block" });
     assert.equal(blocked.decision, "block");
-    assert.match(blocked.reason, /run: (?:\S+ -m )?pytest tests\/test_a\.py tests\/test_b\.py/);
+    assert.match(blocked.reason, /run: (?:\S+ -m )?pytest tests\/test_app\.py tests\/test_b\.py/);
+    // The same change in a session of a checkout that configures pytest, with an interpreter
+    // of its own: the source file's line names its one test, and the changed test names itself.
+    fs.writeFileSync(path.join(dir, "tests", "conftest.py"), "");
+    const python = venvPython(path.join(dir, ".venv"));
+    fs.mkdirSync(path.dirname(python), { recursive: true });
+    fs.writeFileSync(python, "");
+    const proven = await run("PostToolUse", {
+      session_id: "own-pytest",
+      tool_name: "Bash",
+      tool_input: { command: edit },
+    });
+    assert.deepEqual(
+      proven.hookSpecificOutput.additionalContext.split("\n").filter((l) => l.startsWith("Loom test for ")),
+      [
+        `Loom test for src/app.py: ${path.relative(dir, python).split(path.sep).join("/")} -m pytest -q -rf tests/test_app.py`,
+        `Loom test for tests/test_b.py: ${path.relative(dir, python).split(path.sep).join("/")} -m pytest -q -rf tests/test_b.py`,
+      ],
+    );
   } finally {
     server.closeAllConnections();
     server.close();
@@ -1564,16 +1624,16 @@ test("in a checkout that configures no pytest the tests are named without a comm
   }
 });
 
-test("a changed file's tests ride the tool call that changed it, once", async () => {
+test("a changed file's own test rides the tool call that changed it, once", async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-")));
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-tmp-")));
-  const sources = ["src/a.py", "src/b.py", "src/d.py", "src/f.py", "src/j.py", "src/k.py", "src/old.py"];
-  const tests = ["a", "b", "c", "e", "g", "h", "i"].map((n) => `tests/test_${n}.py`);
+  const sources = [..."abdfjkm"].map((n) => `src/mod_${n}.py`).concat("src/old.py");
+  const tests = [..."abceghimqr"].map((n) => `tests/test_mod_${n}.py`);
   for (const f of [...sources, ...tests]) {
     fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
     fs.writeFileSync(path.join(dir, f), "def f():\n    return 1\n");
   }
-  // The checkout runs its tests with pytest, so the lines name the command.
+  // The checkout runs its tests with pytest, so a line can name the command.
   fs.writeFileSync(path.join(dir, "pyproject.toml"), "[tool.pytest.ini_options]\ntestpaths = ['tests']\n");
   for (const args of [
     ["init", "-q"],
@@ -1586,11 +1646,19 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
     cachePathFor(dir, tmp),
     JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
   );
+  // The checkout's own interpreter, untracked: the lines name it whatever the host has on PATH.
+  const python = venvPython(path.join(dir, ".venv"));
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.writeFileSync(python, "");
   // The session began a minute ago; src/old.py was left dirty an hour before it.
   const transcript = path.join(tmp, "t.jsonl");
+  const began = new Date(Date.now() - 60_000).toISOString();
+  fs.writeFileSync(transcript, JSON.stringify({ type: "user", timestamp: began }) + "\n");
+  // Another session's person ended the prompt by ruling a test run out.
+  const declined = path.join(tmp, "declined.jsonl");
   fs.writeFileSync(
-    transcript,
-    JSON.stringify({ type: "user", timestamp: new Date(Date.now() - 60_000).toISOString() }) + "\n",
+    declined,
+    JSON.stringify({ type: "user", timestamp: began, message: { content: "Fix mod_m. Do not run the tests." } }) + "\n",
   );
   const write = (file, text, when = new Date()) => {
     fs.appendFileSync(path.join(dir, file), text);
@@ -1629,7 +1697,7 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
         "/v1/code.impact": {
           touched_symbols: [{ qualified_name: "m::g" }],
           impacted_symbols: [{ qualified_name: "m::caller", path: "src/c.py" }],
-          impacted_tests: [{ test_path: "tests/test_b.py" }],
+          impacted_tests: [{ test_path: "tests/test_mod_b.py" }],
         },
       }[req.url];
       res.end(JSON.stringify(answer || {}));
@@ -1661,102 +1729,146 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
   const shell = (command, env) =>
     run("loom-test-gate", "PostToolUse", { tool_name: "Bash", tool_input: { command } }, env);
   const context = (out) => out?.hookSpecificOutput?.additionalContext ?? "";
+  const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  // The line for `rel`: the command of `test` behind the checkout's interpreter, then what the index knows.
+  const line = (rel, test, known, lead = "^") =>
+    new RegExp(
+      `${lead}Loom test for ${escaped(rel)}: \\S+python\\S* -m pytest -q -rf ${escaped(test)}\\n${escaped(known)} With -q -rf [^\\n]+$`,
+    );
+  const NAMED = "It is the one test file named for that file.";
+  const EDITED = "It is the test file the change edits.";
   try {
     // A command that changes nothing, or only reads a file left dirty before the session, asks nothing.
     assert.equal(await shell("ls src; cat src/old.py"), null);
     assert.equal(await shell("python -c 'print(open(\"src/old.py\").read())'"), null);
     assert.deepEqual(asked, []);
     // One command edits a source file and its test: one line, since the test is named once.
-    write("src/a.py", "def g():\n    return 2\n");
-    write("tests/test_a.py", "def test_g():\n    assert True\n");
-    const edit = "python - <<'EOF'\nopen('src/a.py','a').write('x')\nopen('tests/test_a.py','a').write('y')\nEOF";
+    write("src/mod_a.py", "def g():\n    return 2\n");
+    write("tests/test_mod_a.py", "def test_g():\n    assert True\n");
+    const edit =
+      "python - <<'EOF'\nopen('src/mod_a.py','a').write('x')\nopen('tests/test_mod_a.py','a').write('y')\nEOF";
     const first = await shell(edit);
     assert.equal(first.hookSpecificOutput.hookEventName, "PostToolUse");
-    assert.match(context(first), /^Loom tests for src\/a\.py: (?:\S+ -m )?pytest tests\/test_a\.py$/);
+    assert.match(context(first), line("src/mod_a.py", "tests/test_mod_a.py", NAMED));
+    assert.equal(context(first).split("\n").length, 2);
     assert.equal(first.decision, undefined);
-    assert.deepEqual(asked.sort(), ["/v1/code.test_gate src/a.py", "/v1/code.test_gate tests/test_a.py"]);
+    assert.deepEqual(asked.sort(), ["/v1/code.test_gate src/mod_a.py", "/v1/code.test_gate tests/test_mod_a.py"]);
     // Later commands that name the file, a test run among them, add nothing and ask nothing.
     assert.equal(await shell(edit), null);
-    assert.equal(await shell("python -m pytest tests/test_a.py -q; git diff src/a.py"), null);
+    assert.equal(await shell("python -m pytest tests/test_mod_a.py -q; git diff src/mod_a.py"), null);
     assert.equal(asked.length, 2);
     // An edit tool's call carries the line beside the blast radius, which then counts no tests.
-    write("src/b.py", "def g():\n    return 2\n");
+    write("src/mod_b.py", "def g():\n    return 2\n");
     const edited = await run("loom-blast-radius", "PostToolUse", {
       tool_name: "Edit",
-      tool_input: { file_path: path.join(dir, "src/b.py") },
+      tool_input: { file_path: path.join(dir, "src/mod_b.py") },
     });
     assert.match(
       context(edited),
-      /^Loom blast radius for src\/b\.py \(edited m::g\): 1 caller in 1 file: m::caller \(c\.py\)\. /,
+      /^Loom blast radius for src\/mod_b\.py \(edited m::g\): 1 caller in 1 file: m::caller \(c\.py\)\. /,
     );
-    assert.match(context(edited), / Loom tests for src\/b\.py: (?:\S+ -m )?pytest tests\/test_b\.py$/);
+    assert.match(context(edited), line("src/mod_b.py", "tests/test_mod_b.py", NAMED, " "));
     assert.doesNotMatch(context(edited), /tests reaching it/);
     // The shell hook leaves an edit tool's call to that hook, and the file is asked about once.
     assert.equal(
       await run("loom-test-gate", "PostToolUse", {
         tool_name: "Edit",
-        tool_input: { file_path: path.join(dir, "src/b.py") },
+        tool_input: { file_path: path.join(dir, "src/mod_b.py") },
       }),
       null,
     );
-    assert.equal(await shell("sed -i s/2/3/ src/b.py"), null);
+    assert.equal(await shell("sed -i s/2/3/ src/mod_b.py"), null);
     // The test of a file already named adds no second line when it changes; another test names itself.
-    write("tests/test_b.py", "def test_g():\n    assert True\n");
-    assert.equal(await shell("sed -i s/1/2/ tests/test_b.py"), null);
-    write("tests/test_c.py", "def test_g():\n    assert True\n");
+    write("tests/test_mod_b.py", "def test_g():\n    assert True\n");
+    assert.equal(await shell("sed -i s/1/2/ tests/test_mod_b.py"), null);
+    write("tests/test_mod_c.py", "def test_g():\n    assert True\n");
     assert.match(
-      context(await shell("sed -i s/1/2/ tests/test_c.py")),
-      /^Loom tests for tests\/test_c\.py: (?:\S+ -m )?pytest tests\/test_c\.py$/,
+      context(await shell("sed -i s/1/2/ tests/test_mod_c.py")),
+      line("tests/test_mod_c.py", "tests/test_mod_c.py", EDITED),
     );
-    // A file with no test in the checkout gets the functions the index links no test to, once.
-    write("src/d.py", "def g():\n    return 2\n");
-    assert.equal(
-      context(await shell("sed -i s/1/2/ src/d.py")),
-      "Loom tests for src/d.py: the index links no test to m::g",
-    );
-    assert.equal(await shell("sed -i s/2/3/ src/d.py"), null);
-    // After an edit tool that line names no test, so the radius keeps its own count.
-    write("src/f.py", "def g():\n    return 2\n");
+    // A file with no test of its own in the checkout is asked about once and gets no line:
+    // nothing is said of the functions the index links no test to.
+    write("src/mod_d.py", "def g():\n    return 2\n");
+    assert.equal(await shell("sed -i s/1/2/ src/mod_d.py"), null);
+    assert.equal(await shell("sed -i s/2/3/ src/mod_d.py"), null);
+    assert.equal(asked.filter((a) => a.endsWith("src/mod_d.py")).length, 1, asked.join(", "));
+    // After an edit tool such a file has no test line, so the radius keeps its own count.
+    write("src/mod_f.py", "def g():\n    return 2\n");
     const unlinked = await run("loom-blast-radius", "PostToolUse", {
       tool_name: "Edit",
-      tool_input: { file_path: path.join(dir, "src/f.py") },
+      tool_input: { file_path: path.join(dir, "src/mod_f.py") },
     });
+    assert.match(context(unlinked), /tests reaching it: 1 \(test_mod_b\.py\)/);
+    assert.doesNotMatch(context(unlinked), /Loom test for|links no test/);
+    // A session whose person ruled a test run out gets no line; the session that did not gets it.
+    write("src/mod_m.py", "def g():\n    return 2\n");
+    assert.equal(
+      await run("loom-test-gate", "PostToolUse", {
+        session_id: "declined",
+        transcript_path: declined,
+        tool_name: "Bash",
+        tool_input: { command: "sed -i s/1/2/ src/mod_m.py" },
+      }),
+      null,
+    );
     assert.match(
-      context(unlinked),
-      /tests reaching it: 1 \(test_b\.py\).* Loom tests for src\/f\.py: the index links no test to m::g$/,
+      context(await shell("sed -i s/1/2/ src/mod_m.py")),
+      line("src/mod_m.py", "tests/test_mod_m.py", NAMED),
+    );
+    // The declined session's file stayed unasked: after a prompt that takes the ruling back,
+    // its next change gets the line.
+    const allowed = { type: "user", timestamp: new Date().toISOString(), message: { content: "Now run them." } };
+    fs.appendFileSync(declined, JSON.stringify(allowed) + "\n");
+    assert.match(
+      context(
+        await run("loom-test-gate", "PostToolUse", {
+          session_id: "declined",
+          transcript_path: declined,
+          tool_name: "Bash",
+          tool_input: { command: "sed -i s/2/3/ src/mod_m.py" },
+        }),
+      ),
+      line("src/mod_m.py", "tests/test_mod_m.py", NAMED),
     );
     // A test the command itself runs is not named on the result of that run, nor later.
-    write("tests/test_e.py", "def test_g():\n    assert True\n");
-    assert.equal(await shell("python -m pytest tests/test_e.py -q"), null);
-    assert.ok(asked.includes("/v1/code.test_gate tests/test_e.py"), asked.join(", "));
-    assert.equal(await shell("sed -i s/1/2/ tests/test_e.py"), null);
+    write("tests/test_mod_e.py", "def test_g():\n    assert True\n");
+    assert.equal(await shell("python -m pytest tests/test_mod_e.py -q"), null);
+    assert.ok(asked.includes("/v1/code.test_gate tests/test_mod_e.py"), asked.join(", "));
+    assert.equal(await shell("sed -i s/1/2/ tests/test_mod_e.py"), null);
+    // So is the command as the line itself gives it, with its options before the path.
+    write("tests/test_mod_q.py", "def test_g():\n    assert True\n");
+    assert.equal(await shell("sed -i s/1/2/ tests/test_mod_q.py && python -m pytest -q -rf tests/test_mod_q.py"), null);
+    assert.ok(asked.includes("/v1/code.test_gate tests/test_mod_q.py"), asked.join(", "));
     // A command that runs one test of the file, runs it elsewhere or only prints its command did not run it here.
     for (const [n, command] of [
-      ["g", "sed -i s/1/2/ tests/test_g.py && pytest tests/test_g.py::test_g"],
-      ["h", "docker exec app pytest tests/test_h.py"],
-      ["i", 'sed -i s/1/2/ tests/test_i.py; echo "pytest tests/test_i.py"'],
+      ["g", "sed -i s/1/2/ tests/test_mod_g.py && pytest tests/test_mod_g.py::test_g"],
+      ["h", "docker exec app pytest tests/test_mod_h.py"],
+      ["i", 'sed -i s/1/2/ tests/test_mod_i.py; echo "pytest tests/test_mod_i.py"'],
+      ["r", "sed -i s/1/2/ tests/test_mod_r.py && pytest -k test_g tests/test_mod_r.py"],
     ]) {
-      write(`tests/test_${n}.py`, "def test_g():\n    assert True\n");
+      write(`tests/test_mod_${n}.py`, "def test_g():\n    assert True\n");
       assert.match(
         context(await shell(command)),
-        new RegExp(`^Loom tests for tests/test_${n}\\.py: (?:\\S+ -m )?pytest tests/test_${n}\\.py$`),
+        line(`tests/test_mod_${n}.py`, `tests/test_mod_${n}.py`, EDITED),
         command,
       );
     }
     // A file the server gave no answer for is asked about at the next call that names it, once.
     failing = 1;
-    write("src/j.py", "def g():\n    return 2\n");
-    assert.equal(await shell("sed -i s/1/2/ src/j.py"), null);
-    assert.equal(
-      context(await shell("sed -i s/2/3/ src/j.py")),
-      "Loom tests for src/j.py: the index links no test to m::g",
+    write("src/mod_j.py", "def g():\n    return 2\n");
+    fs.writeFileSync(path.join(dir, "tests/test_mod_j.py"), "def test_g():\n    assert True\n");
+    execFileSync("git", ["add", "tests/test_mod_j.py"], { cwd: dir });
+    assert.equal(await shell("sed -i s/1/2/ src/mod_j.py"), null);
+    assert.match(
+      context(await shell("sed -i s/2/3/ src/mod_j.py")),
+      line("src/mod_j.py", "tests/test_mod_j.py", NAMED),
     );
     failing = 2;
-    write("src/k.py", "def g():\n    return 2\n");
-    assert.equal(await shell("sed -i s/1/2/ src/k.py"), null);
-    assert.equal(await shell("sed -i s/2/3/ src/k.py"), null);
-    assert.equal(await shell("sed -i s/3/4/ src/k.py"), null);
-    assert.equal(asked.filter((a) => a.endsWith("src/k.py")).length, 2, asked.join(", "));
+    write("src/mod_k.py", "def g():\n    return 2\n");
+    assert.equal(await shell("sed -i s/1/2/ src/mod_k.py"), null);
+    assert.equal(await shell("sed -i s/2/3/ src/mod_k.py"), null);
+    assert.equal(await shell("sed -i s/3/4/ src/mod_k.py"), null);
+    assert.equal(asked.filter((a) => a.endsWith("src/mod_k.py")).length, 2, asked.join(", "));
     failing = 0;
     // A comment-only change owes no test and stays unasked until it changes code.
     write("src/old.py", "# a note\n");
@@ -1771,7 +1883,7 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
     assert.equal(await run("loom-test-gate", "Stop", {}, holding), null);
     // LOOM_TEST_GATE=block: nothing at edit time, the radius counts its tests, the stop is held.
     const blocking = { LOOM_TEST_GATE: "block" };
-    write("src/a.py", "def h():\n    return 3\n");
+    write("src/mod_a.py", "def h():\n    return 3\n");
     assert.equal(
       await run(
         "loom-test-gate",
@@ -1784,11 +1896,11 @@ test("a changed file's tests ride the tool call that changed it, once", async ()
     const radius = await run(
       "loom-blast-radius",
       "PostToolUse",
-      { session_id: "b", tool_name: "Edit", tool_input: { file_path: path.join(dir, "src/a.py") } },
+      { session_id: "b", tool_name: "Edit", tool_input: { file_path: path.join(dir, "src/mod_a.py") } },
       blocking,
     );
-    assert.match(context(radius), /tests reaching it: 1 \(test_b\.py\)/);
-    assert.doesNotMatch(context(radius), /Loom tests for/);
+    assert.match(context(radius), /tests reaching it: 1 \(test_mod_b\.py\)/);
+    assert.doesNotMatch(context(radius), /Loom test for/);
     const stopped = await run("loom-test-gate", "Stop", { session_id: "b", transcript_path: "" }, blocking);
     assert.equal(stopped.decision, "block");
     // With no transcript nothing shows that the session ran no test: `stop` holds none.

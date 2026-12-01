@@ -779,12 +779,13 @@ async def test_the_gate_names_the_test_file_named_after_the_edited_module(intel)
     assert [t["test_path"] for t in out.tests] == ["tests/test_views.py"]
 
 
-async def test_the_gate_counts_the_neighbours_it_does_not_name(intel) -> None:
+async def test_the_gate_counts_the_neighbours_it_does_not_name(intel, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_test_neighbor_rows", 13)
     repo = _widget_repo()
     repo.callers = {}
     repo.neighbors = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
     out = await _gate(intel, repo, diff=_one_line("pkg/widget.py", 30))
-    assert repo.neighbor_limit == tg.NEIGHBOR_ROWS
+    assert repo.neighbor_limit == 13
     assert (out.tests, out.tests_total, out.tests_unnamed) == ([], 0, 7)
     assert out.obligations is False and out.tests_capped is False
     assert [u["qualified_name"] for u in out.unlinked] == ["pkg.w::Widget::render"]

@@ -3,13 +3,15 @@
 //
 // PostToolUse, unless LOOM_TEST_GATE says block or off: after a shell command
 // that changed files in a loom-indexed repo, ask `code.test_gate` about each
-// one and attach ONE line per file naming the command of the tests the
-// index links to it, or of the file itself when it is a test, or the changed
-// functions the index links no test to when there is no test to name; once
-// per file and once per test per session. The line rides the tool result, so it
-// costs no model request, and it arrives while the file is still being
-// edited. A command is named only for a runner the checkout configures
-// (`provenRuns` in lib/test-gate.mjs); other tests are named by their path.
+// one and attach a line for a file that has a test of its own: the one
+// tracked test file named after it, a test a coverage run measured executing
+// the change, or the file itself when it is a test. The line gives that
+// test's command and what the index knows of it; once per file and once per
+// test per session. It rides the tool result, so it costs no model request.
+// It is sent only for a runner the checkout configures (`provenRuns` in
+// lib/test-gate.mjs), with an interpreter found for pytest, and not after a
+// prompt that ends by ruling a test run out; a file with no such test gets
+// no line.
 // A command that only reads (`readsOnly` in lib/shell-command.mjs) wrote no
 // file, so it starts no git process and asks nothing: a file changed out of
 // the hooks' sight (a formatter run that names no file) gets its line on the
