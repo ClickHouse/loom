@@ -259,8 +259,8 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment. For a cell step 3 closed, reopen it with
-   `loom cell limit --cell <cell> --open` with the router operator credential; when restore reported `resume_attach`, reopen it once attach reaches
-   `serving`.
+   `loom cell limit --cell <cell> --open` with the router operator credential; when restore
+   reported `resume_attach`, reopen it once attach reaches `serving`.
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
    and a dataset's rows live in ClickHouse alone.
