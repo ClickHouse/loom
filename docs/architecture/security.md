@@ -1682,10 +1682,11 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
 - **TypeScript SDK credentials.** `Transport.providerBearer` (`sdk/typescript/src/transport.ts`)
   refuses a provider token for a request whose origin differs from the provider's, before reading
-  the token. The constructor drops caller `Authorization` headers of any case, so a request carries
-  only the API key or the provider's token. `redactHeaders` (`sdk/typescript/src/logging.ts`)
-  prepares every logged header value, and `toJSON` shows only `apiKeyHint`. The
-  [transport property tests](../development/testing.md#sdk-transport-properties) check these.
+  the token. The constructor drops `Authorization`, in any case, from `TransportOptions.headers`.
+  `redactHeaders` (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON`
+  shows the credential only as `apiKeyHint`, and the key lives in a private field that `inspect`
+  does not show. The [transport property tests](../development/testing.md#sdk-transport-properties)
+  check these for `post`.
 
 ## Invariants
 
