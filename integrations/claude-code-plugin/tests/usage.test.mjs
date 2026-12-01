@@ -80,6 +80,7 @@ for (const usage of [
   { output_tokens: 2 },
   { input_tokens: -1, output_tokens: 2 },
   { input_tokens: 1.5, output_tokens: 2 },
+  { input_tokens: "9", output_tokens: 2 },
 ]) {
   test(`input or output tokens missing or not a count is not a usage row: ${JSON.stringify(usage)}`, () => {
     const { turns, next } = extractTurns([{ type: "assistant", message: { id: "unknown", model: "model", usage } }]);

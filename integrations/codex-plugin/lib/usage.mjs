@@ -6,8 +6,8 @@
 // and the SERVER prices them. Rules: dedupe by message.id (several JSONL lines
 // repeat one usage block while a message streams), skip sidechains (subagent
 // transcripts have their own sessions), and never estimate — a turn without a
-// usage block is not a row, nor is one whose input or output count is missing
-// or not a count; a later line may carry it.
+// usage block is not a row, nor is one whose input or output count is missing,
+// negative or not a whole number; a later line may carry it.
 
 import { hookClient } from "./loom-client.mjs";
 
