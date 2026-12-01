@@ -887,7 +887,8 @@ async def _read_own(
                 "links": held,
             }
         )
-    return _supersede_order(sorted(rows, key=_order_key))
+    # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
+    return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -1048,10 +1049,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     )
     if others is not None:
         note_budget_shape("own_namespaces")
-        # Postgres owns what is current: a mirror row whose head is redacted never reaches
-        # guidance, and the places `top_k` leaves go to rows that pass.
-        current = await current_file_rows(input.org, others)
-        rows = rows + current[: max(int(input.top_k) - len(rows), 0)]
+        rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
     await guided_file_rows(input.org, rows)
 
     hits: list[_MemoryForFileHit] = []
