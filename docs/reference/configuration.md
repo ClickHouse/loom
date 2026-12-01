@@ -668,8 +668,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_UNIT_RISK_MAX_AGE_S` | `int` | `864000` |  | Age (seconds) past which a risk row is stale and annotated live; must exceed the weekly pass interval. |
 | `LOOM_CODE_SEARCH_BODIES_DEFAULT` | `'auto' \| 'none'` | `'auto'` |  | code.search `bodies` when the request omits it: "auto" fills bodies into the budget; "none" serves handles only. |
 | `LOOM_CODE_SEARCH_TOKEN_BUDGET` | `int` | `0` |  | code.search response budget in tokens when the request omits token_budget; 0 = unlimited. An explicit request budget overrides this default. |
-| `LOOM_CODE_SEARCH_PLACES_TOKEN_BUDGET` | `int` | `600` |  | Token budget for MCP search places when the request omits token_budget. 0 = unlimited. |
-| `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` | `int` | `30` |  | Maximum lines of source shown for a leading search place. 0 = omit source. |
+| `LOOM_CODE_SEARCH_PLACES_TOKEN_BUDGET` | `int` | `600` |  | Token target for MCP search places when the request omits token_budget. A lone place or cursor page can exceed it. 0 = unlimited. |
+| `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` | `int` | `30` |  | Maximum lines in the full body of the leading search place. 0 = omit the full body. |
 | `LOOM_CODE_SEARCH_PLACES_QUERY_MAX_WORDS` | `int` | `32` |  | Maximum distinct query words used to select matching lines in search places. |
 | `LOOM_CODE_SEARCH_MEMO_ENABLED` | `bool` | `True` |  | Memoise served code.search responses per (org, namespace, request shape) in loom.code_search_memo and replay within the TTL (route "+memo"); `fresh=true` bypasses it. |
 | `LOOM_CODE_SEARCH_MEMO_TTL_S` | `int` | `1800` |  | Seconds a memoised response, and a cursor's stored pool, stay replayable. |
