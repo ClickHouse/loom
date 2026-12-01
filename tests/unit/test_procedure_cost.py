@@ -246,3 +246,33 @@ def test_success_gate_still_reverts_on_a_drop_with_reason_success(
         )
     )
     assert out.gate == "revert" and out.gate_reason == "success"
+
+
+def test_cost_gate_reads_the_baseline_number_with_the_most_costed_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a restore the accepted graph served under 1 and then 3; the revision under
+    test, 4, is judged on the runs of both and on the cost of the better-sampled one."""
+    from server.memory.api.models_procedure import ProcedureEvolveInput
+    from server.memory.app.procedure_evolve import handle_procedure_evolve
+
+    row = _pending_row(prior_rev=3, cur_rev=4)
+    row["pending_revision"]["same_graph_revisions"] = [1]
+    _evolve_fixture(
+        monkeypatch,
+        row,
+        {1: (10, 10), 3: (10, 10), 4: (10, 10)},
+        {
+            1: {"samples": 2, "p50_steps": 20},
+            3: {"samples": 10, "p50_steps": 5},
+            4: {"samples": 10, "p50_steps": 9},
+        },
+    )
+    out = asyncio.run(
+        handle_procedure_evolve(
+            ProcedureEvolveInput(org="o", namespace="ns", memory_key="p:ship", strike_limit=0)
+        )
+    )
+    assert out.gate_before == {"total": 20, "ok": 20}
+    assert out.gate == "revert" and out.gate_reason == "cost"
+    assert out.gate_cost_before["p50_steps"] == 5

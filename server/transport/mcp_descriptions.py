@@ -809,7 +809,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "RESTORES the accepted graph and remembers the rejection. A revision "
         "proposed while another is still under test replaces it and is judged "
         "against the same accepted graph; proposing the accepted graph again "
-        "withdraws the revision under test."
+        "withdraws the revision under test. `outcome` says which happened: "
+        "opened, superseded or withdrawn."
     ),
     "procedure.fork": (
         "Adopt a procedure from another namespace you can read into this "

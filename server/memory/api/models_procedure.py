@@ -339,13 +339,16 @@ class ProcedureReviseOutput(BaseModel):
     version: int
     # The new revision number; runs recorded from now on count against it.
     revision: int
-    # The last accepted revision, which the gate judges `revision` against and restores on
-    # a revert, or whose graph serves again under `revision` after a withdrawal.
+    # The revision serving the accepted graph, which the gate judges `revision` against and
+    # restores on a revert, or whose graph serves again under `revision` after a withdrawal.
     prior_revision: int
     # Hash of the proposed topology; the gate uses it to recognise a rejected one.
     digest: str
     # The linear step list derived from the new graph.
     steps: list[str] = Field(default_factory=list)
+    # `opened` (a revision under test), `superseded` (it replaced one under test) or
+    # `withdrawn` (the accepted graph was proposed again: nothing is under test).
+    outcome: Literal["opened", "superseded", "withdrawn"] = "opened"
 
 
 class ProcedureForkInput(BaseModel):

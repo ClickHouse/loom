@@ -67,7 +67,9 @@ def _apply_gate(
         return "undecided"  # ledger unavailable: no evidence, no verdict
     cur_rev = int(value.get("revision", 1) or 1)
     prior_rev = int(pend.get("prior_revision", cur_rev - 1))
-    b_total, b_ok = by_revision.get(prior_rev, (0, 0))
+    baseline_revs = _baseline_revisions(pend, prior_rev)
+    b_total = sum(by_revision.get(r, (0, 0))[0] for r in baseline_revs)
+    b_ok = sum(by_revision.get(r, (0, 0))[1] for r in baseline_revs)
     a_total, a_ok = by_revision.get(cur_rev, (0, 0))
     before, after = RunStats(total=b_total, ok=b_ok), RunStats(total=a_total, ok=a_ok)
     out["gate_before"] = before.model_dump()
@@ -92,7 +94,12 @@ def _apply_gate(
 
     out["gate_reason"] = "success" if verdict == "revert" else ""
     if verdict == "accept" and cost_by_revision is not None and cost_tolerance > 0:
-        c_before = RevisionCost.model_validate(cost_by_revision.get(prior_rev, {}))
+        # Medians do not add up across numbers: take the baseline number with the most
+        # costed successes.
+        cost_rev = max(
+            baseline_revs, key=lambda r: float(cost_by_revision.get(r, {}).get("samples", 0))
+        )
+        c_before = RevisionCost.model_validate(cost_by_revision.get(cost_rev, {}))
         c_after = RevisionCost.model_validate(cost_by_revision.get(cur_rev, {}))
         out["gate_cost_before"] = c_before.model_dump()
         out["gate_cost_after"] = c_after.model_dump()
@@ -147,14 +154,21 @@ def _apply_gate(
     return verdict
 
 
+def _baseline_revisions(pend: dict[str, Any], prior_rev: int) -> list[int]:
+    """Every revision number the accepted graph served under: `prior_revision` and,
+    when it served again after a revert or a withdrawal, the numbers before."""
+    earlier = [int(r) for r in pend.get("same_graph_revisions") or [] if int(r) != prior_rev]
+    return [prior_rev, *earlier]
+
+
 def _restore_accepted(
     value: dict[str, Any], pend: dict[str, Any], revisions: list[dict[str, Any]], revision: int
 ) -> None:
     """Serve the accepted graph `pend` holds again under `revision`, carrying over
     the statistics the graph under test accumulated on shared ids, and close the
-    revision under test. `baseline_revision` keeps the accepted revision as the next
-    revision's baseline while `revision` serves, since the ledger holds the accepted
-    graph's evidence under that number."""
+    revision under test. `baseline_revision` lists the numbers the accepted graph
+    served under before, so while `revision` serves the next revision is judged on
+    the runs of all of them."""
     from server.memory.domain.procedure_graph import ProcedureGraph, carry_stats, live_steps
 
     current = ProcedureGraph.model_validate(value.get("graph") or {})
@@ -164,7 +178,8 @@ def _restore_accepted(
     value["steps"] = live_steps(restored) or list(pend.get("steps") or value.get("steps", []))
     value["template"] = False
     value["revision"] = revision
-    value["baseline_revision"] = {"serving": revision, "revision": int(pend["prior_revision"])}
+    served = _baseline_revisions(pend, int(pend["prior_revision"]))
+    value["baseline_revision"] = {"serving": revision, "revisions": served[:MAX_REVISIONS_KEPT]}
     value.pop("pending_revision", None)
 
 
@@ -573,15 +588,21 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         if graph_digest(current) == digest:
             raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = int(value.get("revision", 1) or 1)
-        new_graph = carry_stats(current, proposed)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
         if pend and withdrawn:
             accepted = _withdraw(value, pend, revisions, cur_rev, input)
-            out.update(revision=cur_rev + 1, prior_revision=accepted, steps=list(value["steps"]))
+            out.update(
+                revision=cur_rev + 1,
+                prior_revision=accepted,
+                steps=list(value["steps"]),
+                outcome="withdrawn",
+            )
             return value
+        new_graph = carry_stats(current, proposed)
+        out["outcome"] = "superseded" if pend else "opened"
         if pend:
             baseline: dict[str, Any] = {
-                k: pend.get(k) for k in ("prior_revision", "graph", "steps")
+                k: pend.get(k) for k in ("prior_revision", "same_graph_revisions", "graph", "steps")
             }
             for r in revisions:
                 if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
@@ -630,6 +651,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         prior_revision=int(out["prior_revision"]),
         digest=digest,
         steps=list(out["steps"]),
+        outcome=out["outcome"],
     )
 
 
@@ -652,15 +674,18 @@ def _withdraw(
 
 
 def _fresh_baseline(value: dict[str, Any], graph: dict[str, Any], cur_rev: int) -> dict[str, Any]:
-    """The accepted side of a revision opened with none under test: the serving graph,
-    judged as `cur_rev`, or, when it serves again after a revert or a withdrawal, as
-    the accepted revision `baseline_revision` names, whose runs are the graph's
-    evidence. Runs recorded under the serving number since then are not counted."""
-    after_withdrawal = value.pop("baseline_revision", None)
-    prior_rev = cur_rev
-    if isinstance(after_withdrawal, dict) and after_withdrawal.get("serving") == cur_rev:
-        prior_rev = int(after_withdrawal.get("revision") or cur_rev)
-    return {"prior_revision": prior_rev, "graph": graph, "steps": list(value.get("steps", []))}
+    """The accepted side of a revision opened with none under test: the serving graph
+    as `cur_rev`, plus, when it serves again after a revert or a withdrawal, the
+    numbers it served under before, so the gate counts all of its runs."""
+    restored = value.pop("baseline_revision", None)
+    baseline: dict[str, Any] = {
+        "prior_revision": cur_rev,
+        "graph": graph,
+        "steps": list(value.get("steps", [])),
+    }
+    if isinstance(restored, dict) and restored.get("serving") == cur_rev:
+        baseline["same_graph_revisions"] = [int(r) for r in restored.get("revisions") or []]
+    return baseline
 
 
 def _now_iso() -> str:

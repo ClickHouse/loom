@@ -7992,6 +7992,11 @@ fn procedure_revise() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "procedure.revise:steps"
     );
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("\"opened\"").unwrap(),
+        "procedure.revise:outcome"
+    );
 }
 #[test]
 fn procedure_fork() {
