@@ -31,6 +31,7 @@ import json
 from typing import Any
 
 from server.core.errors import classified
+from server.insights.api.models_cell_admin import MAX_BODY_BYTES
 
 CODE = "PAYLOAD_TOO_LARGE"
 
@@ -40,7 +41,7 @@ def _cell_limit(path: Any) -> int | None:
     if path == "/v1/admin/cell.capabilities":
         return 1024
     if isinstance(path, str) and path.startswith("/v1/admin/cell."):
-        return 65536
+        return MAX_BODY_BYTES
     return None
 
 

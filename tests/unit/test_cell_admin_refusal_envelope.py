@@ -151,9 +151,11 @@ async def test_unavailable_verification_is_a_retryable_known_no_action(
     business.assert_not_awaited()
 
 
-async def test_a_body_that_is_not_strict_json_is_a_known_no_action(
+async def test_a_body_that_is_not_strict_json_carries_no_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The gate refuses it, but a document two parsers could read two ways names
+    no context to certify: the refusal carries no before-business envelope."""
     _authenticated(monkeypatch)
     business = AsyncMock(side_effect=AssertionError("business reached"))
     monkeypatch.setattr(routes.actions, "settings_list", business)
@@ -163,8 +165,8 @@ async def test_a_body_that_is_not_strict_json_is_a_known_no_action(
     response = await _post(_app(), "settings_list", raw)
     assert response.status_code == 400
     answer = response.json()
-    assert answer["phase"] == "before_business"
-    assert cell_each_http._no_action(answer, _TARGET, state) == "INVALID_ARGUMENTS"
+    assert "before_business" not in response.text
+    assert cell_each_http._no_action(answer, _TARGET, state) is None
     business.assert_not_awaited()
 
 
@@ -228,3 +230,19 @@ async def test_a_key_retired_elsewhere_after_the_check_is_unsettled(
     assert response.status_code == 500
     answer = response.json() if "json" in response.headers.get("content-type", "") else {}
     assert cell_each_http._no_action(answer, _TARGET, state) is None
+
+
+async def test_an_answer_too_large_with_its_envelope_is_never_audited_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(routes, "MAX_RESPONSE_BYTES", 1000)
+    # The result alone fits the allowance; with the response metadata it does not.
+    owner = AsyncMock(return_value={"rows": "r" * 900})
+    monkeypatch.setattr(routes.actions, "settings_list", owner)
+    body, _state = _sent("settings_list", {})
+    response = await _post(_app(), "settings_list", body)
+    owner.assert_awaited_once()
+    assert [call.args[0] for call in emit.await_args_list] == ["cell.each_started"]
+    assert response.status_code == 500

@@ -11,6 +11,10 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# The largest request body a cell action takes (server/transport/body_limit.py), as
+# cell.capabilities reports it.
+MAX_BODY_BYTES = 65536
+
 
 def _text(value: str, maximum: int, *, empty: bool = False, controls: bool = False) -> str:
     try:

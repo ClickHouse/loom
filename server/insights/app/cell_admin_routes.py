@@ -17,7 +17,9 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag, statement_ceilings, statement_timeout
 from server.core.hashing import sha256_value
+from server.core.strict_json import decode_json
 from server.insights.api.models_cell_admin import (
+    MAX_BODY_BYTES,
     CellActionContext,
     CellActionInput,
     CellBlacklistGlobalAddInput,
@@ -94,7 +96,7 @@ class CellActionError(ValueError):
 
 def _sent_context(raw: bytes) -> CellActionContext | None:
     try:
-        return CellActionContext.model_validate(json.loads(raw)["context"])
+        return CellActionContext.model_validate(decode_json(raw.decode())["context"])
     except (ValueError, TypeError, KeyError, RecursionError):
         return None
 
@@ -221,22 +223,23 @@ async def _perform(
                 return _refusal(body.context, action, error)
             # Every failure from this invocation onward remains unsettled to the client.
             result = await handler(body)
-            _encode(result, MAX_RESPONSE_BYTES)
-            digest = sha256_value(result)
-            completed = await _audit(
-                "cell.each_completed",
-                verified.auth.subject,
-                {**subject, "started_audit": started, "result_digest": digest},
-            )
             metadata = {
                 "version": 1,
                 "status": "completed",
                 "context": body.context.model_dump(),
                 "action": action,
                 "started_audit": started,
-                "completed_audit": completed,
+                "completed_audit": "0" * 64,
             }
+            # The completed audit's hash is as long as the placeholder: the answer is
+            # known to fit before that audit is written.
             _encode(metadata, 2048)
+            _encode({**metadata, "result": result}, MAX_RESPONSE_BYTES)
+            metadata["completed_audit"] = await _audit(
+                "cell.each_completed",
+                verified.auth.subject,
+                {**subject, "started_audit": started, "result_digest": sha256_value(result)},
+            )
             return Response(
                 _encode({**metadata, "result": result}, MAX_RESPONSE_BYTES),
                 media_type="application/json",
@@ -260,7 +263,7 @@ async def cell_capabilities(
             "actions": list(AVAILABLE_ACTIONS),
             "limits": {
                 "action_timeout_s": int(ACTION_TIMEOUT_S),
-                "max_body_bytes": 65536,
+                "max_body_bytes": MAX_BODY_BYTES,
                 "max_response_bytes": MAX_RESPONSE_BYTES,
             },
         }
