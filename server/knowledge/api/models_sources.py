@@ -1,5 +1,6 @@
-"""Wire models of `knowledge.source.*`: the document sources a namespace's admins
-register for Loom to pull from. No output carries a credential."""
+"""Wire models of `knowledge.source.*`: the document sources a namespace's admins, or
+its writers from their own connected accounts, register for Loom to pull from. No
+output carries a credential."""
 
 from __future__ import annotations
 
@@ -175,7 +176,8 @@ _LINKS_DESCRIPTION = (
 
 class KnowledgeSourceAddInput(BaseModel):
     """Register a document source on a namespace: a kind, what it reads (items
-    and links, or a config) and a read-only credential. A namespace admin may. The
+    and links, or a config) and a read-only credential. A namespace admin may with a
+    shared credential, and a writer with their own connected account. The
     credential is probed (a check of every item, or of the 20 given last, and a
     listing) before anything is stored; a probe that fails stores nothing. A name is
     refused while documents the sync worker wrote for an earlier source of that name
@@ -255,7 +257,8 @@ class KnowledgeSourceAddOutput(BaseModel):
 
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, or change a gdrive
-    source's file kinds. A namespace admin may. The added items are probed with the
+    source's file kinds. A namespace admin may for a shared source, and its owner, with
+    writer, for a connected one. The added items are probed with the
     stored credential (every one, or the 20 given last) before anything is stored, and
     a changed `include` probes the file items the source keeps; a probe that fails
     stores nothing. Removing every item is refused: remove the source instead."""
@@ -469,7 +472,8 @@ class KnowledgeSourceRemoveInput(BaseModel):
     over its next passes. With `delete_documents` true it also takes a source already
     retired (removed keeping its documents, or retired with its namespace), so those
     documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may; `confirm` must equal the name. A mirrored source always
+    namespace admin may, and a connected source's owner with writer; `confirm` must
+    equal the name. A mirrored source always
     queues retirement of its own copies, regardless of `delete_documents`, and
     answers no document count."""
 
@@ -496,7 +500,7 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 class KnowledgeSourceSyncNowInput(BaseModel):
     """Record a request to sync one document source in its sync state: the sync
     worker starts its next pass with it. Nothing is fetched on the request. A
-    namespace admin may."""
+    namespace admin may, and a connected source's owner with writer."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

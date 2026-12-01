@@ -293,8 +293,8 @@ describe("retiredMessage", () => {
 describe("kind words", () => {
   it("names each served kind and its credential, and an unknown one by its wire name", () => {
     expect(kindLabel("gdrive")).toBe("Google Drive");
-    expect(kindLabel("linear")).toBe("project documents");
-    expect(kindLabel("notion")).toBe("pages");
+    expect(kindLabel("linear")).toBe("Linear");
+    expect(kindLabel("notion")).toBe("Notion");
     expect(kindLabel("recording")).toBe("meeting transcripts");
     expect(kindLabel("other")).toBe("other");
     expect(credentialLabel("linear")).toMatch(/^Read-only API key/);

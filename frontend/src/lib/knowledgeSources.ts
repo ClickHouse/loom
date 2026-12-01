@@ -115,13 +115,9 @@ export interface KnowledgeSourceSyncNowResult {
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
 
-/** What each kind reads, in the words the card uses. */
-const KIND_LABEL: Record<string, string> = {
-  gdrive: "Google Drive",
-  linear: "project documents",
-  notion: "pages",
-  recording: "meeting transcripts",
-};
+/** Each kind by the store it reads, as the add form names it; a recording keeps its generic
+ *  label, since stored ones may predate the Zoom-only provider. */
+const KIND_LABEL: Record<string, string> = { ...PROVIDER_LABELS, recording: "meeting transcripts" };
 
 export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ?? kind;

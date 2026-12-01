@@ -273,7 +273,6 @@ function ScopedSourcesList({
   if (section && (closedAndEmpty || nothingForReader || loading || failedForReader)) return null;
   const list = (
     <section ref={listFocus} aria-label={`Document sources · ${place.label}`} tabIndex={-1} className="space-y-1.5">
-      {reloadingItems && <p role="status">Refreshing source items…</p>}
       {state.kind === "loading" && (
         <LoadingSkeleton label={`Loading the ${place.noun}'s document sources`}>
           <Skeleton className="h-4 w-1/2" />
@@ -307,7 +306,7 @@ function ScopedSourcesList({
         </p>
       )}
       {state.kind === "ready" && state.sources.length > 0 && (
-        <ul className="space-y-1.5" aria-label="Document sources" aria-busy={reading || undefined}>
+        <ul className="space-y-1.5" aria-label="Document sources" aria-busy={reading || reloadingItems || undefined}>
           {state.sources.map((s) => (
             <SourceRow key={s.name} s={s} items={menu(s)} onOpen={() => setDetails(s.name)} />
           ))}

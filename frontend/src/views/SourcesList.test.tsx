@@ -536,7 +536,18 @@ describe("SourcesList", () => {
     expect(sources.updateKnowledgeSource).toHaveBeenCalledTimes(1);
     await userEvent.keyboard("{Escape}");
     await act(async () => {
-      finish({ enabled: true, sources: [{ ...initial, items: [{ type: "file", id: "remaining-file" }] }] });
+      finish({
+        enabled: true,
+        sources: [
+          {
+            ...initial,
+            items: [
+              { type: "file", id: "remaining-file" },
+              { type: "file", id: "kept-file" },
+            ],
+          },
+        ],
+      });
     });
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Edit items" }));

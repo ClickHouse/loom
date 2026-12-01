@@ -1,10 +1,11 @@
-"""knowledge.source.* — the document sources a namespace's admins register for
-Loom to pull from.
+"""knowledge.source.* — the document sources a namespace's admins, or its writers
+from their own connected accounts, register for Loom to pull from.
 
 Every op is addressed by the namespace the source's documents live in, so the
 transport's namespace gate decides who may call:
-readers list and inspect and parse links, the namespace's admins add, update,
-check, rotate, remove and ask for a sync. The credential is sealed at rest under
+readers list and inspect and parse links; writers add, update, check, remove and ask
+for a sync, which a shared source also needs the namespace's admin for and a connected
+one its owner; only an admin rotates. The credential is sealed at rest under
 its own purpose (one for a source a build without items can read, another for the
 rest, see `store`), held in memory only for a probe, and never returned or
 audited.

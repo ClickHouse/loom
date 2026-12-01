@@ -76,6 +76,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const selected = items.filter((_, index) => removed.includes(index));
   const changed = links.length > 0 || selected.length > 0;
   const problems = sourceLinkProblems(source.kind, links);
+  // The server refuses removing every item: a source with none is retired instead.
+  if (items.length > 0 && selected.length === items.length && links.length === 0)
+    problems.push("A source keeps at least one item: retire the source to remove them all.");
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
@@ -145,6 +148,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setRemoved([]);
       setReview(null);
       setNeedsReload(false);
+      // The reload button goes with its note; focus moves to the field that comes next.
+      requestAnimationFrame(() => document.getElementById("source-added-links")?.focus());
     } catch (e) {
       if (current()) setError(humanizeError(e, { read: true }));
     } finally {

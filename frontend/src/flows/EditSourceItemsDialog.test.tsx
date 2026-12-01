@@ -94,6 +94,14 @@ describe("EditSourceItemsDialog", () => {
     expect(screen.getByLabelText(/^Content links to add/)).toBeEnabled();
   });
 
+  it("refuses removing every item and points to retiring the source", async () => {
+    open();
+    await userEvent.click(screen.getByRole("checkbox", { name: /existing-folder/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "File keep-file" }));
+    expect(screen.getByText(/retire the source to remove them all/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+  });
+
   it("summarises a removal-only edit without a link count", async () => {
     open();
     await userEvent.click(screen.getByRole("checkbox", { name: "File keep-file" }));
