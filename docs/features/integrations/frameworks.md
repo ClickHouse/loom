@@ -383,7 +383,7 @@ async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) ->
     return await Runner.run(assistant, "What type of seat do I usually prefer?")
 ```
 
-The tools are Loom's `AgentTools`
+The stock `loom_tools` adapter exposes Loom's `AgentTools`
 ([sessions and tools](../../reference/python-sdk.md#sessions-and-tools)): `loom_remember`
 (`memory.set`), `loom_recall` (`memory.search`), `loom_ask` (`memory.ask`), `loom_offload`
 and `loom_fetch` (`context.offload`, `context.fetch`) and `loom_note`
