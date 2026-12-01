@@ -441,10 +441,19 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
+    -- An installation that reports no window count (a build from before the count)
+    -- gives its peak daily users in the window: distinct users are at least that many.
     measured AS (
-        SELECT installation_id, active_accounts_30d, active_accounts_90d, active_accounts_365d
+        SELECT installation_id, range_days,
+               coalesce(
+                   maxOrNullIf(multiIf(range_days = 30, active_accounts_30d,
+                                       range_days = 90, active_accounts_90d,
+                                       active_accounts_365d), day = today_utc - 1),
+                   maxOrNull(active_accounts)) AS period_accounts
         FROM loom_product_analytics.loom_external_adoption_daily
-        WHERE day = today_utc - 1
+        ARRAY JOIN [30, 90, 365] AS range_days
+        WHERE day >= today_utc - range_days AND day < today_utc
+        GROUP BY installation_id, range_days
     )
 SELECT
     domain,
@@ -462,9 +471,7 @@ SELECT
 FROM (
     WITH
         scoped_activity.in_window AND scoped_activity.day = last_active_day AS count_installation,
-        multiIf(range_days = 30, measured.active_accounts_30d,
-                range_days = 90, measured.active_accounts_90d,
-                measured.active_accounts_365d) AS period_accounts
+        measured.period_accounts AS period_accounts
     SELECT
         domain, range_days, scoped_activity.day AS day, in_window,
         sumOrNullIf(period_accounts, count_installation) AS active_accounts,
@@ -476,7 +483,7 @@ FROM (
         arraySort(groupUniqArrayIf((postgres_hosting, postgres_version),
             postgres_hosting != '' OR postgres_version != '')) AS postgres_versions
     FROM scoped_activity
-    LEFT JOIN measured USING (installation_id)
+    LEFT JOIN measured USING (installation_id, range_days)
     GROUP BY domain, range_days, scoped_activity.day, in_window
 ) AS daily
 GROUP BY domain, range_days
