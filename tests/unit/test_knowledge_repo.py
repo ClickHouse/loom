@@ -267,7 +267,9 @@ async def test_a_retirement_sent_under_a_lease_starts_by_its_end(
 
     class _Late(StubCH):
         async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
-            raise RuntimeError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}")
+            from clickhouse_connect.driver.exceptions import DatabaseError
+
+            raise DatabaseError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}", code=395)
 
     with (
         rmt_carry.under_lease(time.monotonic() + 30),

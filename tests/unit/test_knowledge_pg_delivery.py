@@ -48,7 +48,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         if rows[0]["source_uri"] == "retire-refused":
             raise documents_repo.OlderNotRetired(RuntimeError("refused"))
         if rows[0]["source_uri"] == "outlasts":  # a send the lease's end cut off
-            late = late_send(RuntimeError(f"DB::Exception: {DEADLINE_MESSAGE}"), "a write")
+            from clickhouse_connect.driver.exceptions import DatabaseError
+
+            late = late_send(
+                DatabaseError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}", code=395),
+                "a write",
+            )
             assert late is not None
             raise late
         seen["published"].append((rows[0]["source_uri"], set(retire_older)))

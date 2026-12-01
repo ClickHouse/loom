@@ -27,6 +27,7 @@ from typing import Any, cast
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
+from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import diagnostics
@@ -750,12 +751,27 @@ def start_guard(deadline_ms_sql: str) -> str:
     )
 
 
+def _is_guard_error(e: BaseException, message: str) -> bool:
+    """Identify the native throwIf message, without reading echoed SQL as an error."""
+    if not isinstance(e, DatabaseError) or e.code not in (None, 395):
+        return False
+    native = re.match(
+        r"(?:(?:Received ClickHouse exception, code: 395"
+        r"|HTTP driver received HTTP status [0-9]+), server response: )?"
+        r"Code: 395\. DB::Exception: ",
+        str(e),
+    )
+    if native is None:
+        return False
+    return re.match(re.escape(message) + r"(?=$|[.:](?:\s|$))", str(e)[native.end() :]) is not None
+
+
 def late_send(e: BaseException, what: str) -> Exception | None:
     """The answer to `what` refused for starting after its deadline (`start_guard`), or
     None for any other error."""
     from server.core.errors import BackendUnavailableError
 
-    if DEADLINE_MESSAGE not in str(e):
+    if not _is_guard_error(e, DEADLINE_MESSAGE):
         return None
     return BackendUnavailableError(f"{what} reached the server too late; retry")
 
@@ -1662,7 +1678,7 @@ class CHClient:
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline
-                    if FENCE_MESSAGE not in str(e):
+                    if not _is_guard_error(e, FENCE_MESSAGE):
                         raise
                     rmt_carry.invalidate(table)
 

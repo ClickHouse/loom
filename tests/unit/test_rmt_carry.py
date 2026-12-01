@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver._backend.httpcommon import build_http_error
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.memory.store.rows
 import server.memory.store.shared  # noqa: F401
@@ -452,10 +454,11 @@ class _Driver:
         self.statements.append(first.prefix.decode())
         self.sent.append((ctx.table, dict(ctx.settings or {})))
         if getattr(self, "late", False):
-            raise RuntimeError("Code: 395. DB::Exception: rmt carry deadline.")
+            raise DatabaseError("Code: 395. DB::Exception: rmt carry deadline.", code=395)
         if self.stray:
-            raise RuntimeError(
-                "Code: 395. DB::Exception: rmt carry fence. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"
+            raise DatabaseError(
+                "Code: 395. DB::Exception: rmt carry fence. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)",
+                code=395,
             )
         return SimpleNamespace(written_rows=self.lands)
 
@@ -574,6 +577,133 @@ def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     assert rmt_carry._TABLES[TABLE].stored is None
     # The server answered that query (its own refusal): nothing is held back.
     assert not rmt_carry._pinned and not rmt_carry._inflight
+
+
+@pytest.mark.parametrize("code", [60, 395])
+@pytest.mark.parametrize("guard", ["rmt carry fence", "rmt carry deadline"])
+async def test_an_echoed_guard_does_not_replace_another_native_error(
+    monkeypatch: pytest.MonkeyPatch, code: int, guard: str
+) -> None:
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    client, _ = _fenced_client(monkeypatch, lambda: None)
+    native = DatabaseError(
+        f"Code: {code}. DB::Exception: another failure. SQL: throwIf(1, '{guard}')",
+        code=code,
+    )
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise native
+
+    monkeypatch.setattr(client, "_fenced_insert", refused)
+    before = TABLE_STATE.stored
+    with pytest.raises(DatabaseError) as caught:
+        await client.insert(TABLE, [_row("k1")])
+    assert caught.value is native
+    assert TABLE_STATE.stored is before
+
+
+@pytest.mark.parametrize("guard", [ch_mod.FENCE_MESSAGE, ch_mod.DEADLINE_MESSAGE])
+@pytest.mark.parametrize("detail", [True, "scrub"])
+@pytest.mark.parametrize("retried", [False, True])
+@pytest.mark.parametrize("header", ["395", None])
+@pytest.mark.parametrize("delimiter", [".", ": while executing throwIf"])
+async def test_a_native_guard_response_retains_its_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    guard: str,
+    detail: Any,
+    retried: bool,
+    header: str | None,
+    delimiter: str,
+) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    client, _ = _fenced_client(monkeypatch, lambda: None)
+    native = build_http_error(
+        500,
+        header,
+        f"Code: 395. DB::Exception: {guard}{delimiter} "
+        "(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.2.1)",
+        detail,
+        "http://db.invalid:8123",
+        retried,
+    )
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise native
+
+    monkeypatch.setattr(client, "_fenced_insert", refused)
+    before = TABLE_STATE.stored
+    with pytest.raises(BackendUnavailableError, match="changed|too late"):
+        await client.insert(TABLE, [_row("k1")])
+    assert TABLE_STATE.stored is (None if guard == ch_mod.FENCE_MESSAGE else before)
+    assert not rmt_carry._inflight and not rmt_carry._pinned
+
+
+@pytest.mark.parametrize("guard", [ch_mod.FENCE_MESSAGE, ch_mod.DEADLINE_MESSAGE])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other_throw",
+        "nested_code",
+        "wrong_code",
+        "wrong_body_code",
+        "suffix",
+        "extra_word",
+        "untyped",
+        "generic",
+        "missing_generic",
+        "empty",
+        "truncated",
+        "other_prefix",
+        "wrong_envelope",
+        "missing_header_other",
+    ],
+)
+async def test_an_unidentified_guard_preserves_the_native_error_and_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    guard: str,
+    case: str,
+) -> None:
+    client, _ = _fenced_client(monkeypatch, lambda: None)
+    message = f"Code: 395. DB::Exception: {guard}"
+    cases: dict[str, BaseException] = {
+        "other_throw": DatabaseError(f"Code: 395. DB::Exception: other SQL: {guard}", code=395),
+        "nested_code": DatabaseError(f"Code: 395. DB::Exception: other SQL: {message}", code=395),
+        "wrong_code": DatabaseError(message, code=60),
+        "wrong_body_code": DatabaseError(f"Code: 60. DB::Exception: {guard}", code=395),
+        "suffix": DatabaseError(message + "post", code=395),
+        "extra_word": DatabaseError(message + " extra", code=395),
+        "untyped": RuntimeError(message),
+        "generic": build_http_error(500, "395", message, False, "http://db.invalid", False),
+        "missing_generic": build_http_error(500, None, message, False, "http://db.invalid", False),
+        "empty": DatabaseError("", code=395),
+        "truncated": DatabaseError("Code: 395. DB::Exception: rmt carry", code=395),
+        "other_prefix": DatabaseError("SQL: " + message, code=395),
+        "wrong_envelope": DatabaseError(
+            "Received ClickHouse exception, code: 60, server response: " + message,
+            code=395,
+        ),
+        "missing_header_other": build_http_error(
+            500,
+            None,
+            "Code: 395. DB::Exception: other SQL: " + message,
+            True,
+            "http://db.invalid",
+            False,
+        ),
+    }
+    native = cases[case]
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise native
+
+    monkeypatch.setattr(client, "_fenced_insert", refused)
+    before = TABLE_STATE.stored
+    with pytest.raises(type(native)) as caught:
+        await client.insert(TABLE, [_row("k1")])
+    assert caught.value is native
+    assert TABLE_STATE.stored is before
 
 
 @pytest.mark.parametrize(("request_s", "response_s"), [(28.0, 0.0), (0.0, 28.0), (14.0, 14.0)])
