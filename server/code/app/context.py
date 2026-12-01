@@ -29,6 +29,7 @@ from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
 from server.core.ch import current_query_tag, set_query_tag
 from server.core.errors import OverloadedError
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,6 @@ class _MapArtifact:
 
 
 _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(900.0, maxsize=200)
-_MAP_RENDER_ATTEMPTS = 3
 
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
@@ -261,7 +261,7 @@ async def _render_map(
     repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
 ) -> _MapArtifact:
     set_query_tag(current_query_tag() or "code.map")
-    for _ in range(_MAP_RENDER_ATTEMPTS):
+    for _ in range(settings.code_map_render_attempts):
         head = await repo.get_state(org, ns, "git_head")
         key = (org, ns, module_prefix, token_budget, head)
         cached = _MAP_CACHE.get(key)

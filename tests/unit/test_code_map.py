@@ -9,11 +9,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.code.api.models_context import CodeContextPackInput, CodeMapInput
 from server.code.app import context as hc
 from server.core.errors import OverloadedError
-from server.settings import settings
+from server.settings import Settings, settings
+from server.settings.catalog import CodeSettings
 
 
 def _summary(path: str, in_degree: int = 3) -> dict[str, Any]:
@@ -243,9 +245,12 @@ def test_a_head_change_during_render_discards_the_map_and_retries(
     assert len(repo.summary_reads) == advances + 1
 
 
+@pytest.mark.parametrize("attempts", [1, 3, 5])
 def test_continuous_index_advances_fail_without_caching_an_unstable_map(
     monkeypatch: pytest.MonkeyPatch,
+    attempts: int,
 ) -> None:
+    monkeypatch.setattr(settings, "code_map_render_attempts", attempts)
     repo = _Repo([_summary("src/a")])
     top_summaries = repo.top_summaries
 
@@ -259,13 +264,28 @@ def test_continuous_index_advances_fail_without_caching_an_unstable_map(
     with pytest.raises(OverloadedError, match="index changed") as caught:
         _handle(monkeypatch, repo)
     assert caught.value.status_code == 503
-    assert len(repo.summary_reads) == 3
+    assert len(repo.summary_reads) == attempts
     assert len(hc._MAP_CACHE) == 0
 
     monkeypatch.setattr(repo, "top_summaries", top_summaries)
     recovered, _ = _handle(monkeypatch, repo)
     assert recovered.commit_sha == repo.head and repo.head in recovered.map
     assert len(hc._MAP_CACHE) == 1
+
+
+def test_map_render_attempts_defaults_to_three() -> None:
+    assert CodeSettings().code_map_render_attempts == 3
+
+
+def test_map_render_attempts_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOOM_CODE_MAP_RENDER_ATTEMPTS", "5")
+    assert Settings(_env_file=None).code_map_render_attempts == 5  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("attempts", [0, -1])
+def test_map_render_attempts_rejects_a_nonpositive_bound(attempts: int) -> None:
+    with pytest.raises(ValidationError, match="code_map_render_attempts"):
+        CodeSettings(code_map_render_attempts=attempts)
 
 
 def test_orientation_uses_the_map_cache_and_rebuilds_after_an_index_advance(
