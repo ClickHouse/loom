@@ -265,13 +265,13 @@ async def check_bounded_storage(*, ch: Any, deadline: float) -> None:
     columns = await read_rows(
         "SELECT name, type FROM system.columns "
         "WHERE database = {database:String} AND table = 'blacklist' "
-        "ORDER BY position LIMIT 13 FORMAT JSONEachRow",
+        "ORDER BY position LIMIT 257 FORMAT JSONEachRow",
         {"database": ch_names.database()},
         ch=ch,
         deadline=deadline,
         row_bytes=1024,
-        total_bytes=16384,
-        max_rows=12,
+        total_bytes=262144,
+        max_rows=256,
         tag="cell.each.blacklist_columns",
     )
     found: dict[str, str] = {}
@@ -284,7 +284,8 @@ async def check_bounded_storage(*, ch: Any, deadline: float) -> None:
         ):
             raise BoundedReadError("Unsupported blacklist columns")
         found[column["name"]] = column["type"].replace(" ", "")
-    if found != _COLUMN_TYPES:
+    # A later migration may add columns; reads name theirs, so only the known ones must match.
+    if any(found.get(name) != kind for name, kind in _COLUMN_TYPES.items()):
         raise BoundedReadError("Unsupported blacklist columns")
 
 

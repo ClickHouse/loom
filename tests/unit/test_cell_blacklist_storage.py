@@ -63,3 +63,32 @@ async def test_storage_admission_reads_the_configured_database(monkeypatch):
         blacklist, "read_rows", catalog("ReplacingMergeTree(created_at)", "private_cell")
     )
     await blacklist.check_bounded_storage(ch=object(), deadline=time.monotonic() + 30)
+
+
+@pytest.mark.asyncio
+async def test_an_added_column_still_admits_global_actions(monkeypatch):
+    read = catalog("ReplacingMergeTree(created_at)")
+
+    async def with_extra_column(sql, params, **kwargs):
+        rows = await read(sql, params, **kwargs)
+        if "system.columns" in sql:
+            rows = [*rows, {"name": "added_later", "type": "String"}]
+        return rows
+
+    monkeypatch.setattr(blacklist, "read_rows", with_extra_column)
+    await blacklist.check_bounded_storage(ch=object(), deadline=time.monotonic() + 30)
+
+
+@pytest.mark.asyncio
+async def test_a_changed_known_column_never_admits_global_actions(monkeypatch):
+    read = catalog("ReplacingMergeTree(created_at)")
+
+    async def changed(sql, params, **kwargs):
+        rows = await read(sql, params, **kwargs)
+        if "system.columns" in sql:
+            rows = [{**row, "type": "Int64"} if row["name"] == "hit_count" else row for row in rows]
+        return rows
+
+    monkeypatch.setattr(blacklist, "read_rows", changed)
+    with pytest.raises(BoundedReadError, match="Unsupported blacklist columns"):
+        await blacklist.check_bounded_storage(ch=object(), deadline=time.monotonic() + 30)
