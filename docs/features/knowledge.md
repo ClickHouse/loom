@@ -32,6 +32,9 @@ For a claim your agent writes, `memory.set` accepts `source_resource_id` and
 returns that pointer. The writer supplies it; storing it does not verify that the
 document supports the claim.
 
+The [knowledge factory walkthrough](../use-cases/knowledge-factory.md#run-a-knowledge-factory-walkthrough)
+shows how to compare that pointer with the current runbook revision.
+
 The [read-only Python walkthrough](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/README.md#fact_document_evidencepy)
 retrieves an existing fact and a caller-selected document section, preserving the
 returned provenance and passage fields for operator review. It makes no model call
@@ -136,8 +139,15 @@ and databases are shared with, whose credential is the integration's token; and
 ([recordings](#a-recording-source)). The `knowledge_source_sync` worker pulls each
 source's files into the namespace's documents ([syncing](#syncing-a-source)); `list`
 says whether this deployment runs it (`enabled`, `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`,
-off by default). The design of connected accounts and access that follows the store's
-permissions is in [document sources](../architecture/document-sources.md).
+off by default). `LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED=false` turns off the two
+operations that take a member's source credential: `add` and `rotate` then answer
+`SELF_SERVICE_OFF` before any probe or write, the other source operations still answer,
+`list` says so (`self_service`), and the dashboard offers neither. Connected accounts are
+governed separately: while a provider's OAuth client is set (`LOOM_CONNECT_GDRIVE_CLIENT_ID`,
+`LOOM_CONNECT_NOTION_CLIENT_ID`, `LOOM_CONNECT_LINEAR_CLIENT_ID`), a member can still connect
+an account, and its callback stores the account's refresh token. Leave a provider's client id
+empty to keep its connections off. The design of connected accounts and access that follows
+the store's permissions is in [document sources](../architecture/document-sources.md).
 
 Open **Settings → Connected accounts** to connect your Google Drive, Notion or Linear
 account. Choose **Connect**, complete the provider's consent screen, and return to the

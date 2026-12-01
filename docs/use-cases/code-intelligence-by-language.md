@@ -1,8 +1,14 @@
+---
+description: Check which languages Loom indexes and where compiler data resolves definitions and callers.
+seo:
+  title: Code intelligence by language
+---
+
 # Code intelligence for C++, Python, TypeScript, Go, Rust, Java and infrastructure code
 
 Loom's code index answers a coding agent's structure questions in the languages a
 repository holds: where a symbol is defined, who calls it, and what a change touches.
-Needs a repository added and `LOOM_CODE_INGEST_ENABLED=true`. Every language gets the fast
+Needs a repository added. Every language gets the fast
 tier, parsed with tree-sitter grammars or hand-written scanners; C/C++, Python, TypeScript
 and Go can add a compiler tier that resolves names the way the compiler does. The full
 list of extensions and edges is the
@@ -64,7 +70,7 @@ files ([switches](../features/code-index/overview.md#language-support)).
 ## Infrastructure as code
 
 Terraform and HCL, Kubernetes manifests, Helm charts and Go templates, Jsonnet, CMake,
-Protocol Buffers and shell scripts are indexed with their references, includes and calls,
+Protocol Buffers, Thrift IDL and shell scripts are indexed with their references, includes and calls,
 so an agent follows a Helm `include` to its `define`, or a Terraform reference to what it
 names. Dockerfile, Makefile, Jenkinsfile and CI YAML jobs become symbols with
 `LOOM_CODE_HOST_ISLANDS` on, after a backfill of those files when the namespace is already
