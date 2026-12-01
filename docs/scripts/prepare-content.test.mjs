@@ -6,7 +6,7 @@ import { withContentMetadata } from "./content-metadata.mjs";
 import {
   normalizeTranslatedTitle,
   prepareLocalizedLandingDemo,
-  rewritePublishedDocLinks,
+  prepareTranslatedMarkup,
   rewriteSourceLinks,
 } from "./prepare-content.mjs";
 
@@ -62,11 +62,19 @@ test("keeps editorial descriptions and adds a fallback beside an editorial searc
   const body = "A user can inspect the source and history of a memory through its dashboard.";
   for (const description of ["description: Editorial summary", "seo: {description: Editorial summary}"]) {
     const source = `---\n${description}\n---\n\n${body}`;
-    assert.equal(withContentMetadata(source), source);
+    assert.equal(withContentMetadata(source, { description: "Site summary" }), source);
   }
   const source = `---\nseo:\n  title: A specific title\n---\n\n${body}`;
   const yaml = withContentMetadata(source).split(/^---\n/m)[1];
   assert.deepEqual(load(yaml), { seo: { title: "A specific title" }, description: body });
+});
+
+test("uses a supplied site summary without changing the page body", () => {
+  const source = "# Instructions\n\nRead the full release instructions before proceeding.\n";
+  const description = "Give the agent its release instructions.";
+  const [, yaml, body] = withContentMetadata(source, { description }).split(/^---\n/m);
+  assert.deepEqual(load(yaml), { description });
+  assert.equal(body, `\n${source}`);
 });
 
 test("keeps a complete lead sentence when the rest of a paragraph does not fit", () => {
@@ -172,7 +180,7 @@ test("routes translated GitHub docs fallbacks to the published English pages", (
     `<${docs}/getting-started/quickstart#configuration>\n\n` +
     "[Japanese setup](../getting-started/index.md#setup)\n";
   const sources = new Set(["index.md", "getting-started/index.md", "getting-started/quickstart.md"]);
-  assert.equal(rewritePublishedDocLinks(original, sources), expected);
+  assert.equal(prepareTranslatedMarkup(original, sources), expected);
 });
 
 test("preserves repository source links, images and examples", () => {
@@ -187,5 +195,11 @@ test("preserves repository source links, images and examples", () => {
     `\`[Doc](${github}docs/index.md)\``,
     `~~~md\n[Doc](${github}docs/index.md)\n~~~`,
   ].join("\n\n");
-  assert.equal(rewritePublishedDocLinks(original, new Set(["index.md"])), original);
+  assert.equal(prepareTranslatedMarkup(original, new Set(["index.md"])), original);
+});
+
+test("keeps a translated multiline code span on one line for link validation", () => {
+  const source = 'Some HTML syntax `<p\nalign="center"\nclass="intro">` and `# <img src="logo.svg">`.\n\nParagraph.';
+  const expected = 'Some HTML syntax `<p align="center" class="intro">` and `# <img src="logo.svg">`.\n\nParagraph.';
+  assert.equal(prepareTranslatedMarkup(source, new Set()), expected);
 });

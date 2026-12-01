@@ -1,12 +1,39 @@
 # LLM and embedding architecture
 
-Loom has two pluggable providers: an embedder (`server/embedding/`) that turns text into
-vectors, and an LLM client (`server/llm/`) that completes prompts. Their active
-configuration comes from server settings. API-key providers can fall back to a
-deterministic fake when their key is missing; native Bedrock uses deployment AWS
-credentials and propagates credential failures. Operator setup is in
-[deployment](../operations/deployment.md); every setting is in the
+Loom uses pluggable embedders and model clients configured through server settings.
+The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
+client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
+configured workload-token credentials still apply. Native Bedrock uses deployment AWS
+credentials and Vertex AI uses Google Application Default Credentials. Both propagate
+credential failures. The native assistant uses a separate
+streaming tool contract and refuses missing provider credentials. Operator setup is in
+[deployment](../operations/deployment.md); settings are in the
 [configuration reference](../reference/configuration.md).
+
+## Native assistant models
+
+`server/llm/agent.py` defines model turns, tool requests and results, usage and terminal
+validation. The native [assistant runtime](assistant.md) owns the bounded loop and
+initial context. It never treats the one-shot synthesis protocol as an agent.
+OpenAI-compatible and Anthropic streams use the guarded shared HTTP pool. The Bedrock
+route signs Converse requests and decodes bounded event-stream frames through the
+same pool, using the existing AWS dependency. The fake route is explicit, never a
+missing-key fallback. No model fallback or implicit streaming replay is used.
+
+A logical turn has one physical request attempt. Usage is captured once in the turn's
+cleanup path, including failures. Cache reads and writes remain separate from uncached
+input; reasoning remains unknown unless reported. An interrupted stream with missing
+usage retains its cost reservation as an estimate and records that uncertainty in the
+ledger and generation span. A real unpriced route refuses before sending. A configured
+price reference for a model alias is an operator-verified rate, not an invoice.
+
+The model receives only bounded data and read-only schemas for the current context.
+Tool execution returns through Loom's authenticated assistant MCP endpoint under the
+asker's delegated token. Private marking, authorization and cost delivery remain
+server-owned. Model and tool producers are closed before final accounting. EOF without
+the provider's terminal frame, a refusal or malformed usage cannot complete an answer.
+See [assistant setup](../operations/assistant.md) for verification and retained-state
+cutover limits.
 
 ## Goals and non-goals
 
@@ -81,7 +108,12 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider.
+  other. A cache failure falls through to the provider. The local embedder reads it too:
+  an inference holds every ONNX thread the process has, so the sections of one
+  `context.pack` and the legs of one search, which embed the same query at the same
+  moment, run one. Its entries are keyed by the model's alias and pinned revision. With
+  `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
+  `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
   value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
@@ -283,6 +315,34 @@ and `aws.bedrock.request.model_id`, including inference-profile IDs as requested
 
 The wire contracts follow [Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)
 and [Cohere Embed v4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v4.html).
+
+### Vertex AI
+
+The one-shot client uses Google's [generateContent API](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference)
+for Gemini publisher models. Set `LOOM_LLM_PROVIDER=vertex` with an explicit model,
+project, and location, or use a `vertex:<model>` per-job override. The location
+selects a global, regional, or multi-region Google endpoint. The deployment sets
+these values.
+
+The Google Auth library discovers and refreshes Application Default Credentials
+off the event loop. Workload Identity Federation supplies short-lived credentials
+on GKE. Loom sends the inference request through its shared HTTP client, without
+redirects. A missing credential fails the model call. A deployment that requires
+an inference gateway refuses the native Vertex route before credential lookup.
+
+The client records prompt, cache, and output usage from the provider response,
+including reasoning tokens when reported. The cost table uses standard regional
+text rates for its listed Vertex models. A model outside that table has unknown cost.
+See [Vertex setup](../getting-started/models-and-keys.md#vertex-ai) for deployment and
+rollout.
+
+The [native assistant](../operations/assistant.md) selects its own Vertex model
+with `LOOM_ASSISTANT_PROVIDER=vertex` and uses `streamGenerateContent` with the
+same project, location and credential source. It replays model-generated parts
+with their thought signatures when returning tool results within an answer.
+Stream usage comes from the provider's token counts, including cached input
+and reasoning. The assistant uses the canonical `vertex:<model>` price key
+to reserve budget and account for each turn.
 
 ### Protocol
 
@@ -649,7 +709,8 @@ alongside the fast posture and `context.pack`; the other listed guards use
 - Reranking: a reranker is a model call, and an LLM-free read makes only the ones it names. A
   namespace's `rerank_endpoint` and the code and knowledge search defaults
   (`LOOM_CODE_SEARCH_RERANK_DEFAULT`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) do not run; a
-  reranker the request names runs, except `builtin:openai`, which keeps the fused order.
+  reranker the request names runs, except `builtin:openai` and code.search's
+  `builtin:pick`, which keep the fused order.
 - `tracker.duplicate_check` and `tracker.answer`: no rerank or uncertainty judge; `code.bisect_candidates`:
   no rerank. Each keeps the deterministic answer it already falls back to.
 - `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the request

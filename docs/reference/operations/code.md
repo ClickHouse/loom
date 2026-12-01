@@ -42,7 +42,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `cache_saved_usd` | `float` | Upstream LLM cost in USD the served cache entry recorded; 0.0 when nothing was served. |
 | `abstain` | `bool` | true when no grounded answer is returned; `abstain_reason` says why. |
 | `abstain_reason` | `str` | Why it abstained (no strong match, off-repository question, ...); "" otherwise. |
-| `retrieval_confidence` | `float` | The underlying code.search's calibrated confidence (0-1); 0.0 when it did not run. |
+| `retrieval_confidence` | `float` | The underlying code.search's `retrieval_confidence` (0-1): whether the index holds an answer, not whether this one is right; 0.0 when the search did not run. |
 | `tokens_returned` | `int` | Estimated tokens of the answer text (characters / 4); 0 when there is no answer. |
 | `context_tokens` | `int` | Retrieval context (tokens) the synthesis was grounded on; 0 for cached hits and abstains. |
 | `trace_run_id` | `str` | Id of the loom.code_search_trace row the server writes for this call. |
@@ -145,7 +145,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `bad_version` | `str` | `''` | The first release on which the caller or an upstream test observed the bug (`26.3`, or a full version cut to its minor); Loom does not test it, and the value wins over the issue's `reproduces_on`. "" = from the issue. |
 | `before` | `str` | `''` | The inclusive upper bound of an approximate merge-time investigation window when release observations are unavailable; it narrows candidate history and does not mean Loom reproduced the bug. |
 | `after` | `str` | `''` | Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`. |
-| `bad_sha` | `str` | `''` | A commit (hex) whose commit time on the code mirror becomes `before` when `before` is unset; a sha the mirror lacks is refused with `BAD_SHA`. |
+| `bad_sha` | `str` | `''` | A commit (hex) whose commit time on the code mirror becomes `before` when `before` is unset; a sha the mirror lacks, or holds past the namespace's indexed head, is refused with `BAD_SHA`. |
 | `good_version` | `str` | `''` | The newest release that the caller or an upstream test observed as clean; Loom does not test it, and the value wins over the issue's `clean_on`. "" = from the issue, or a lookback from `bad_version`. |
 | `widen_to_directories` | `bool` | `True` | widen the candidate set from the frames' files to their directories when frames or patterns can rank within it |
 | `wideners` | `list[str]` | *(computed)* | What may bound the scan when no frame resolves to a file — `patterns` (the window's diffs carrying the issue's rarest identifiers), `component` (the directories the issue's component touches), `fix_candidate` (the fix's own files: the… |
@@ -240,7 +240,7 @@ Which merged PRs last touched these lines, between release A and B?
 
 ## `code.calibrate`
 
-Derive code-specific abstention thresholds from the authored probe corpus (query/positive/hard-distractor triples over the indexed repo) and persist them as this namespace's calibration.
+Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale.
 
 `POST /v1/code.calibrate` · MCP `loom_code_calibrate` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
@@ -256,6 +256,7 @@ Derive code-specific abstention thresholds from the authored probe corpus (query
 | --- | --- | --- |
 | `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02. |
 | `abstain_threshold` | `float` | Cosine below which the search abstains: `noise_floor` plus 0.05. |
+| `rerank_skip_above` | `float` | Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine: where `code.search`'s `retrieval_confidence` reads 1.0. |
 | `embedder_model` | `str` | The embedding model the probes ran against; the calibration applies to it. |
 | `positives` | `int` | Query/positive pairs read from the probe corpus. |
 | `distractors` | `int` | Query/distractor pairs read from the probe corpus. |
@@ -291,7 +292,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
@@ -345,7 +346,7 @@ Find callers before editing shared code.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
@@ -390,7 +391,7 @@ Briefing at the START of a task, instead of exploring file by file.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet. |
 | `tokens_used` | `int` | Estimated tokens of `context`. |
@@ -435,7 +436,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `pr_number` | `int` | `0` | A merged PR in the ledger: its title, labels and merge commit's diff are checked; 0 = none. |
-| `head_sha` | `str` | `''` | A commit the mirror holds: the diff from its merge-base with the branch tip is checked; falls back to the ledger's merge commit when the mirror lacks it. |
+| `head_sha` | `str` | `''` | A commit the mirror holds: the diff from its merge-base with the branch tip is checked; falls back to the ledger's merge commit when the mirror lacks it, or when it is of a change merged after the indexed head. |
 | `files` | `list[str]` | *(computed)* | An open PR's changed paths; with `diff` they replace any ledger file list. |
 | `diff` | `str` | `''` | An open PR's unified diff; its hunks are what the rules check (with `files`). |
 | `rules` | `list[str]` | *(computed)* | The rules to run (names from the conventions rule table); empty = every rule. |
@@ -504,7 +505,7 @@ Cancel a coverage watch on a commit.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `commit` | `str` | required | The watched commit: a full 40-hex SHA, or a 7..39-hex abbreviation the mirror resolves. |
+| `commit` | `str` | required | The watched commit: a full 40-hex SHA, or a 7..39-hex abbreviation of a commit the index has reached. |
 | `inbox` | `str` | required | The inbox the watch posts to; the caller must be a writer on its owner namespace. |
 
 | Output field | Type | Meaning |
@@ -577,7 +578,7 @@ Is this already tested?
 
 ## `code.edit_context`
 
-Read source, tests, and notes.
+Before editing, read source, tests and notes.
 
 `POST /v1/code.edit_context` · MCP `loom_code_edit_context` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -590,9 +591,10 @@ Read source, tests, and notes.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `name` | `str` | `''` | Definition name, path:symbol, or path:line. |
-| `clues` | `list[str]` | *(computed)* | Fragments for one target, or exact declaration fragments across files. |
-| `names` | `list[str]` | *(computed)* | Batch name, path:symbol or path:line. |
+| `name` | `str` | `''` | Name, path:symbol, path:line, or file with clues. |
+| `clues` | `list[str]` | *(computed)* | Text fragments or exact declarations. |
+| `names` | `list[str]` | *(computed)* | Exact names or locations. |
+| `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -603,8 +605,9 @@ Read source, tests, and notes.
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
-| `uses` | `list[dict[str, Any]] \| dict[str, Any]` | uses=true: {path, line, text, scope, scope_start_line, scope_end_line, kind} per line mentioning the symbol's bare name, path/line ordered, the definition span(s) excluded. |
+| `uses` | `list[dict[str, Any]] \| dict[str, Any] \| None` | The lines mentioning the symbol's bare name for `uses: true`, or the compact block of `uses_brief`; off the wire when no uses read answered, so an empty list says the read found no line. |
 | `uses_truncated` | `bool` | True when `uses_limit` shortened the list or the token cap withheld `uses_brief`. |
+| `uses_skipped` | `str` | Why a requested `uses` is off the wire beside a resolved definition: `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed` or `unsearchable_name` (a one-character or lambda name). |
 | `uses_tokens` | `int` | Estimated tokens the compact `uses` block cost out of `token_budget`. |
 | `picked_by` | `str` | Which context key ranked the definitions when `near_paths` / `pr_number` was given — same_file \| same_dir \| co_change \| path_distance \| none. "" and off the wire when no context was given. |
 | `resolved_by` | `str` | Edit context reports `file_clues` or `repository_clues` for literal matches, and `file_argument` or `repository_argument` for recovery from a missing call expression. |
@@ -615,7 +618,7 @@ Read source, tests, and notes.
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
-| `read_sources` | `list[CodeEditReadSource] \| None` | Batched edit context only. |
+| `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.enclosing`
 
@@ -640,7 +643,7 @@ Batched `path:line` -> enclosing function.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `results` | `list[dict[str, Any]]` | one entry per input location, input order preserved: {path, line, symbol, symbol_id, qualified_name, signature, tier, kind, start_line, end_line} kind is "function" / "method" / "fixture" for a line inside a function body; "class"… |
 | `resolved` | `int` | Locations that landed inside a function, type, or document section. |
@@ -788,7 +791,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `matches` | `list[dict[str, Any]]` | {path, line, text, scope, scope_start_line, scope_end_line} per matching LINE, path/line ordered except when prioritize_patterns gives different literals first-page slots. scope_* is the span of the enclosing unit named by `scope` (0/0… |
 | `related` | `RelatedGrepEvidence \| None` | Related source for a qualified argument or member, separate from literal matches. |
@@ -871,8 +874,8 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `name` | `str` | `''` | Symbol shape: the seed's bare, qualified or partly qualified name, or `path:line`. |
 | `symbol_id` | `str` | `''` | Symbol shape: an index symbol id for the seed; wins over `name`. |
 | `depth` | `int` | `2` | How many caller hops the radius walks from the seeds (1–2). |
-| `files` | `list[str]` | *(computed)* | Diff shape: repo-relative changed paths, and/or a unified diff whose hunk line ranges narrow the touched set from whole files to the symbols actually edited. |
-| `diff` | `str` | `''` | A unified diff (at most 200,000 chars); its hunk ranges pick the edited functions as seeds. |
+| `files` | `list[str]` | *(computed)* | Diff shape: repo-relative changed paths, and/or a unified diff whose changed lines narrow the touched set from whole files to the symbols actually edited. |
+| `diff` | `str` | `''` | A unified diff (at most 200,000 chars) against the revision the index holds; each changed line seeds the innermost function it sits in. |
 | `exclude_authors` | `list[str]` | *(computed)* | Left out of `owners`: the change's own author(s) are not its reviewers. |
 | `summary_only` | `bool` | `False` | Hub-safe ergonomics. |
 | `per_hop_limit` | `int` | `200` | At most this many `impacted_symbols` rows from each hop (1–500). |
@@ -881,13 +884,13 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `impacted_symbols` | `list[dict[str, Any]]` | Each row {qualified_name, path, hop, tier}; a row whose function is a registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`) carries `via: "registration"` — the seed is reached through a registry; the key is absent otherwise. |
-| `impacted_tests` | `list[dict[str, Any]]` | Tests the test map ties to the seed and impacted paths: {test_path, src_path, confidence}. |
+| `impacted_tests` | `list[dict[str, Any]]` | The test files code.test_gate lists for the same change at its default depth (2, whatever `depth` the radius is walked at), at most 30, strongest evidence first: each row as a code.test_gate `tests` row ({test_path, why, evidence, run… |
 | `co_change_files` | `list[dict[str, Any]]` | Files changed in the same merged PRs as the seed paths, most often first ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape. |
-| `blast_radius_score` | `float` | impacted/50 + tests/40, capped at 1. |
-| `touched_symbols` | `list[dict[str, Any]]` | Diff shape only: the symbols the change touches (hunk-overlap when a diff was given, else every function in the files), and the files that historically co-change with the touched set but are absent from it — the "did you forget to update… |
+| `blast_radius_score` | `float` | impacted/50 + test-map rows/40, capped at 1. |
+| `touched_symbols` | `list[dict[str, Any]]` | Diff shape only: the symbols the change touches (the functions its changed lines sit in when a diff was given, else every function in the files), and the files that historically co-change with the touched set but are absent from it — the… |
 | `co_change_missing` | `list[dict[str, Any]]` | Diff shape: co-change files absent from the change ({path, prs, of}, at most 5, support at least 4 PRs and 15%); empty for the symbol shape. |
 | `owners` | `list[dict[str, Any]]` | Who to ask: {author, share, prs, reviews, last_merged_at} from merged PRs over the seed paths — the PRs a person AUTHORED (`prs`) and the ones they REVIEWED (`reviews`, inline comments), recency-decayed (120-day half-life), share floor, at… |
 | `reverts` | `list[dict[str, Any]]` | Merged PRs over the seed paths that were REVERTS ({pr_number, title, merged_at}, newest first, <=5): the one kind of history that says what not to do, invisible to symbol lookups (the code is back) and to co-change (same files as the… |
@@ -963,8 +966,8 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `pr_cursor` | `str` | The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it fetched; '' before its first pass. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |
 | `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (<= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
-| `clone_fetched_at` | `str` | When the ingest pass last fetched this entry's mirror (the `clone_head` row's updated_at, ISO-8601 UTC; '' unknown) and whether that is older than `code_fetch_stale_after_seconds`. |
-| `fetch_overdue` | `bool` | True when `clone_fetched_at` is older than `code_fetch_stale_after_seconds`. |
+| `clone_fetched_at` | `str` | When the ingest pass last fetched this entry's mirror (the `clone_head` row's updated_at, ISO-8601 UTC; '' with no fetch on record). |
+| `fetch_overdue` | `bool` | True when the last fetch, or with none on record the `git_head` write, is older than `code_fetch_stale_after_seconds`. |
 | `fast_tier_lag` | `int` | First-parent commits between `git_head` and `clone_head`; -1 when either is unknown. |
 | `scip_lag` | `int` | First-parent commits between `scip_commit` and `clone_head`; -1 when either is unknown. |
 | `scip_py_lag` | `int` | First-parent commits between `scip_commit_py` and `clone_head`; -1 when either is unknown. |
@@ -985,7 +988,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `symbol_stats_at` | `str` | The newest fan-in pass stamp (ISO-8601 UTC); '' when the pass has not written the table. |
 | `unit_risk_rows` | `int` | The precomputed risk table for this namespace — live rows and the newest stamp (ISO 8601, UTC), so an operator sees the weekly leg's progress and a resumed pass's remainder. 0 / "" = no row written (every served unit is read live). |
 | `unit_risk_at` | `str` | The newest risk-table stamp (ISO-8601 UTC); '' when no row is written. |
-| `chunks_total` | `int` | Live chunks, those carrying a vector, and their ratio (0..1; reference fixtures unembedded by design are outside the denominator). |
+| `chunks_total` | `int` | Live chunks, those carrying a vector, and their ratio (0..1; rows unembedded by design, reference fixtures and `embed_exclude` paths, are outside the denominator). |
 | `chunks_embedded` | `int` | Live chunks that carry an embedding vector. |
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 
@@ -1058,7 +1061,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `path` | `str` | The repo-relative path read, normalised from the request. |
 | `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier} |
@@ -1138,7 +1141,7 @@ A PR draft asks whether a PR like it already exists.
 
 ## `code.read`
 
-Read inclusive, one-based indexed lines.
+Read indexed lines.
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -1151,14 +1154,14 @@ Read inclusive, one-based indexed lines.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `ranges` | `list[str] \| list[CodeReadRangeInput \| str]` | *(computed)* | Batch of inclusive one-based ranges as path:start-end strings or objects with path, start_line, and optional end_line. |
-| `path` | `str \| None` | `None` | Repository-relative file for a single range. |
+| `ranges` | `list[str] \| list[CodeReadRangeInput \| str] \| list[list[int]]` | *(computed)* | Inclusive one-based ranges as path:start-end strings, objects with path and line bounds, or [start, end] pairs sharing the top-level path. |
+| `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `results` | `list[CodeReadRange]` |  |
 | `as_of` | `dict[str, Any]` |  |
@@ -1197,8 +1200,8 @@ CI calls this right after a merge lands: run one ingest pass now instead of wait
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `expected_head` | `str` | `''` | The commit CI just merged; advisory, recorded in `last_refresh_detail` and never checked. |
-| `wait` | `bool` | `False` | wait=True blocks until the pass completes (CI wants a sync signal); default fire-and-forget returns immediately. |
-| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900); the call fails when the pass outlasts it. |
+| `wait` | `bool` | `False` | wait=True blocks until the pass completes (CI wants a sync signal), then rechecks the memories linked to the namespace's code unless another pass is checking them or the recheck fails; default fire-and-forget returns immediately. |
+| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900); the call fails when the pass outlasts it, and a link recheck that outlasts it is left to the link worker. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1231,7 +1234,7 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 
 Add a repository's branch as a new read-only index.
 
-`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited
+`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1268,7 +1271,7 @@ Add a repository's branch as a new read-only index.
 
 Index another branch of a repository the caller maintains.
 
-`POST /v1/code.repo.add_branch` · MCP `loom_code_repo_add_branch` · role `admin` · write · audited
+`POST /v1/code.repo.add_branch` · MCP `loom_code_repo_add_branch` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1296,7 +1299,7 @@ Index another branch of a repository the caller maintains.
 
 What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog…
 
-`POST /v1/code.repo.remote_branches` · MCP `loom_code_repo_remote_branches` · role `viewer` · read
+`POST /v1/code.repo.remote_branches` · MCP `loom_code_repo_remote_branches` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1535,16 +1538,17 @@ Find implementations by question, behavior or identifier using `query`.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `query` | `str` | required | Issue, task, behavior question or identifier to locate in indexed code. |
+| `report` | `str` | `''` | The whole text, with its line breaks, when `query` is only its opening (a bug report the caller cut to search with). |
 | `top_k` | `int` | `5` | At most this many results per page (1-25). |
 | `token_budget` | `int \| None` | `None` | Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET (default 0). |
 | `path_prefix` | `str` | `''` | Keep only units whose path starts with this prefix; "" = the whole namespace. |
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
-| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint in… |
+| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise pick for an… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
-| `bodies` | `Literal['auto', 'none'] \| None` | `None` | Source response mode: auto includes source, none returns pointers. |
-| `kind_prior` | `Literal['off', 'default', 'flat', 'structural'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "off" disables. |
+| `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |
+| `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
 | `fresh` | `bool` | `False` | true = bypass the served-response memo and compute. |
@@ -1566,7 +1570,7 @@ Find implementations by question, behavior or identifier using `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `changed_since` and `supersedes_key` when they apply. |
+| `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `results` | `list[CodeUnit]` | The ranked units served on this page, cut to top_k and the token budget; empty on an abstain with no pool or a not-covered path. |
 | `route` | `str` | symbol_exact \| hybrid \| symbol_miss_hybrid |
@@ -1576,10 +1580,11 @@ Find implementations by question, behavior or identifier using `query`.
 | `abstain` | `bool` | true = the server does not stand behind these results (they may still be listed); `abstain_code` says why. |
 | `abstain_code` | `Literal['', 'no_match', 'below_threshold', 'low_calibrated_confidence', 'not_covered', 'pattern_too_broad', 'identifier_absent', 'off_domain']` | Why it abstained: no_match (nothing survived) \| below_threshold (top cosine under the abstain threshold) \| low_calibrated_confidence \| not_covered (path outside the index) \| pattern_too_broad \| identifier_absent (no file names it) \|… |
 | `abstain_reason` | `str` | Human-readable reason for the abstain, with what to do instead; "" when not abstaining. |
-| `retrieval_risk` | `Literal['low', 'medium', 'high', 'abstain']` | Calibrated risk band from `retrieval_confidence`: low (>= 0.75), medium (>= 0.55), high, or abstain (below the abstain cut-off or the top cosine under its threshold). |
-| `retrieval_confidence` | `float` | Calibrated confidence 0-1 from the top similarity, its margin over the second hit, `route_agreement` and the pool size; 0.0 on an abstain with no results. |
+| `retrieval_risk` | `Literal['low', 'medium', 'high', 'abstain']` | Risk band of `retrieval_confidence` at the deployment's cut-offs: low, medium or high; abstain when the search abstains, which is decided apart from the confidence. |
+| `retrieval_confidence` | `float` | Confidence 0-1 that the index holds an answer, not that the first result is the right one: the vector leg's best cosine on the embedder's calibrated scale, or a fixed 0.95 on an exact symbol match and 0.5 on the history route. |
+| `pick_confidence` | `Literal['', 'high', 'medium', 'low']` | What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first: high = it is confident the first one is a definition the fix changes, medium = one of its picks probably is, low = probably none is. |
 | `route_agreement` | `float` | Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit. |
-| `calibration_explanation` | `str` | The calibration inputs as text (top_similarity, margin, route_agreement, ...), plus the legs the answer ranked without past the deadline. |
+| `calibration_explanation` | `str` | The inputs of `retrieval_confidence` as text (best_cosine and the two calibrated cosines it is read between), plus the legs the answer ranked without past the deadline. |
 | `tokens_returned` | `int` | Estimated tokens of the served page (results, history section and annotations). |
 | `constrained` | `bool` | Constrained search: true when a pattern / path filter narrowed the pool; `matched_files` is the pre-count of files the constraint admits (0 when unconstrained or not counted). |
 | `matched_files` | `int` | How many files the pattern / path constraint admits; 0 when unconstrained or not counted. |
@@ -1669,8 +1674,9 @@ Find an exact definition by name or path:line.
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
-| `uses` | `list[dict[str, Any]] \| dict[str, Any]` | uses=true: {path, line, text, scope, scope_start_line, scope_end_line, kind} per line mentioning the symbol's bare name, path/line ordered, the definition span(s) excluded. |
+| `uses` | `list[dict[str, Any]] \| dict[str, Any] \| None` | The lines mentioning the symbol's bare name for `uses: true`, or the compact block of `uses_brief`; off the wire when no uses read answered, so an empty list says the read found no line. |
 | `uses_truncated` | `bool` | True when `uses_limit` shortened the list or the token cap withheld `uses_brief`. |
+| `uses_skipped` | `str` | Why a requested `uses` is off the wire beside a resolved definition: `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed` or `unsearchable_name` (a one-character or lambda name). |
 | `uses_tokens` | `int` | Estimated tokens the compact `uses` block cost out of `token_budget`. |
 | `picked_by` | `str` | Which context key ranked the definitions when `near_paths` / `pr_number` was given — same_file \| same_dir \| co_change \| path_distance \| none. "" and off the wire when no context was given. |
 | `resolved_by` | `str` | Edit context reports `file_clues` or `repository_clues` for literal matches, and `file_argument` or `repository_argument` for recovery from a missing call expression. |
@@ -1681,7 +1687,7 @@ Find an exact definition by name or path:line.
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
-| `read_sources` | `list[CodeEditReadSource] \| None` | Batched edit context only. |
+| `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.symbol_history`
 
@@ -1718,7 +1724,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 
 ## `code.test_gate`
 
-The pre-PR question in one call: for THIS change, which tests must run, and which touched code no test reaches.
+The pre-PR question in one call: for THIS change, which tests must run, and which touched definitions no test is shown to run.
 
 `POST /v1/code.test_gate` · MCP `loom_code_test_gate` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -1730,24 +1736,28 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `files` | `list[str]` | *(computed)* | Changed file paths; a test file here is itself a test to run. |
-| `diff` | `str` | `''` | A unified diff; its hunks (line spans, hunk-header names) pick the touched functions. |
+| `diff` | `str` | `''` | A unified diff against the revision the index holds (the working tree against HEAD, a pull request against its merge base). |
 | `depth` | `int` | `2` | Reverse-edge hops to look for tests through. |
-| `limit` | `int` | `30` | At most this many rows in each of `tests` and `untested` (at most 200). |
+| `limit` | `int` | `30` | At most this many rows in each of `tests`, `untested` and `unlinked` (at most 200). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `tests` | `list[dict[str, Any]]` | {test_path, why, evidence, run, run_unknown, [src_path], [confidence], [hop]} why in {changed_test, stem_partner, test_map, graph_hop}, strongest first. |
-| `untested` | `list[dict[str, Any]]` | Touched source symbols no test reaches by any evidence class: {qualified_name, path, start_line}. |
+| `tests` | `list[dict[str, Any]]` | {test_path, why, evidence, run, run_unknown} per test file, strongest evidence first. |
+| `untested` | `list[dict[str, Any]]` | Touched source definitions a coverage run measured unexecuted, at a commit the index verified: {qualified_name, path, start_line, commit}. |
+| `unlinked` | `list[dict[str, Any]]` | Touched source definitions no coverage run measured and no call chain links a test to: {qualified_name, path, start_line}. |
 | `changed_files` | `list[str]` | The change as the gate saw it. |
-| `touched_symbols` | `list[dict[str, Any]]` | The source symbols the change touches, {qualified_name, path, start_line, tier}, by path and line (first 200). |
-| `obligations` | `bool` | True while either list is non-empty: run the tests, then rely on green; write a test for (or explain) the untested rows. |
+| `touched_symbols` | `list[dict[str, Any]]` | The source definitions the change touches, {qualified_name, path, start_line, tier}, by path and line (first 200). |
+| `obligations` | `bool` | True while `tests` or `untested` is non-empty: run the tests, whose green says as much as each row's `why` (a `coverage` test was measured executing a touched definition; a `static_call` test is linked to one by a call chain and usually… |
 | `tests_total` | `int` | Rows of `tests` before `limit`. |
+| `tests_unnamed` | `int` | At least this many test files are left out of `tests` when every row is a lead: a `static_call` row at two or more hops or a `file_neighbor` row, as for a base class every test reaches through its subclasses. |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
+| `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
 | `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`. |
 | `untested_capped` | `bool` | True when `limit` cut `untested` short of `untested_total`. |
-| `counts_floor` | `bool` | Same epistemic contract as code.callers: the graph is a floor, so "no test reaches this" means none the index can see. |
-| `epistemic` | `str` | Epistemic envelope, as on code.callers: "exact" when the compiler tier covers every seed file, no call site named like a seed was declined, and no override seed lacks its base; otherwise "lower_bound" with `causes` from {unresolved_calls… |
-| `causes` | `list[str]` | Why `epistemic` is lower_bound (values above); [] when it is exact. |
+| `unlinked_capped` | `bool` | True when `limit` cut `unlinked` short of `unlinked_total`. |
+| `counts_floor` | `bool` | Same epistemic contract as code.callers: the graph is a floor, so a test missing from `tests` is one the index cannot see. |
+| `epistemic` | `str` | `measured` when a verified coverage run settled every touched definition, every changed line sat in one and every changed source file touched one; otherwise `lower_bound`. |
+| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit), which limit `tests` under either… |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |
 
@@ -1825,13 +1835,13 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `trace` | `str` | required | The stack trace or backtrace text; qualified `a::b` names and C/C++ `dir/file.cpp:N` locations are read as frames (`std::`, `boost::`, `absl::`, `__*` frames skipped). |
-| `max_frames` | `int` | `15` | Resolve at most this many distinct frames, in trace order (1..40). |
+| `trace` | `str` | required | The stack trace or backtrace text; qualified `a::b` names, C/C++ `dir/file.cpp:N` locations and Python `File "dir/file.py", line N, in name` frames are read as frames (`std::`, `boost::`, `absl::`, `__*` frames skipped). |
+| `max_frames` | `int` | `15` | Resolve at most this many distinct frames, in trace order (1..40): the first of a native backtrace, the last of a Python traceback, which prints its innermost frame last. |
 | `token_budget` | `int` | `0` | Estimated-token cap on definitions; 0 (default) is unlimited. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `frames` | `list[dict[str, Any]]` | One entry per recognized frame, trace order: {frame, qualified_name, path, line, symbol_id, resolved}. |
+| `frames` | `list[dict[str, Any]]` | One entry per recognized frame, trace order: {frame, qualified_name, path, line, symbol_id, resolved}; `frame` is the frame as read (a Python frame as `dir/file.py:N in name`), the other fields its definition's. |
 | `definitions` | `list[CodeUnit]` | The resolved definitions, whole units within `token_budget`. |
 | `tokens_returned` | `int` | Estimated tokens of `definitions`. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

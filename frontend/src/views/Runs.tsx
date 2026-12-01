@@ -319,22 +319,15 @@ const NUMERIC = "block w-full text-right tabular-nums";
 
 /**
  * The columns. Relied on, Took and Started sort on the server, one at a time: Click UI
- * draws the arrow and calls `onSort` from its header; the label is a button so the sort
- * is reachable by keyboard (Click UI's header is a clickable `div`), and `aria-sort` on
- * the header says which column orders the rows. A header kept only for a screen reader
- * (grouped tables after the first) keeps `aria-sort` but no button, so nothing focusable
- * hides in it.
+ * draws the arrow, renders a sortable header's label as a button and calls `onSort` from
+ * it, and `aria-sort` on the header says which column orders the rows. A header kept only
+ * for a screen reader (grouped tables after the first) keeps `aria-sort` but is not
+ * sortable, so no button hides in it.
  */
 function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[] {
   const [key, dir] = splitOrder(order);
   const column = (label: string, k: SortKey, width: string, numeric: boolean): TableColumnConfigProps => ({
-    label: sortable ? (
-      <button type="button" className="rounded">
-        {label}
-      </button>
-    ) : (
-      label
-    ),
+    label,
     width,
     isSortable: sortable,
     sortDir: key === k ? dir : undefined,
@@ -364,14 +357,13 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
   const [el, setEl] = useState<HTMLButtonElement | null>(null);
   const clamped = useClamped(el, goal);
   return (
-    <Tip content={goal} disabled={!clamped}>
+    <Tip content={goal} disabled={!clamped} describes={false}>
       <button
         ref={setEl}
         type="button"
         data-row-open=""
         onClick={onClick}
         className={`min-w-0 max-w-full truncate text-left rounded ${dim ? "text-text-muted" : ""}`}
-        aria-describedby={undefined}
       >
         {goal || <span className="text-text-muted">(no goal)</span>}
       </button>
@@ -782,7 +774,7 @@ export function Runs() {
         >
           {RUN_FILTERS.map((f) => (
             <Select.Item key={f || ALL_STATUSES} value={f || ALL_STATUSES}>
-              {f ? STATUS_META[f].label : "Every status"}
+              {f ? STATUS_META[f].label : "Status"}
             </Select.Item>
           ))}
         </Select>
@@ -801,7 +793,7 @@ export function Runs() {
           triggerProps={{ "aria-label": "Agent" }}
           className={phone ? "min-w-0 flex-1" : "w-44 shrink-0"}
         >
-          <Select.Item value={ALL_AGENTS}>Every agent</Select.Item>
+          <Select.Item value={ALL_AGENTS}>{phone ? "Agent" : "Every agent"}</Select.Item>
           {agents.map((a) => (
             <Select.Item key={a} value={a}>
               {displayAgent(a)}
@@ -817,7 +809,7 @@ export function Runs() {
   const viewMenu = (
     <Dropdown modal={false}>
       <MenuTrigger>
-        {/* An icon: with a word beside them the two selects cut their values ("Every s…"). */}
+        {/* The compact menu leaves space for the status and agent filters. */}
         <IconButton
           icon="eye"
           label="View"
@@ -849,24 +841,20 @@ export function Runs() {
     <PageContainer>
       <PageHeader
         title="Runs"
+        description={ABOUT}
         actions={
-          // On a phone the description waits behind the info button, so the runs start
-          // higher; the top bar already names the namespace.
-          phone && <IconButton icon="info-in-circle" size="sm" label="About runs" tooltip={`${ABOUT} ${ABOUT_MORE}`} />
+          <IconButton
+            icon="info-in-circle"
+            size="sm"
+            label="About runs"
+            tooltip={phone ? `${ABOUT} ${ABOUT_MORE}` : ABOUT_MORE}
+          />
         }
       >
         <span className="hidden sm:contents">
           <ScopeBadge kind="namespace" value={identity.namespace} />
         </span>
       </PageHeader>
-      {/* The icon sits beside the sentence's box, so a wrapped sentence never strands it. */}
-      {!phone && (
-        <div className="mb-4 flex items-start gap-1">
-          <p className="max-w-[72ch] text-sm text-text-muted">{ABOUT}</p>
-          <IconButton icon="info-in-circle" size="sm" label="About runs" tooltip={ABOUT_MORE} />
-        </div>
-      )}
-
       <ListToolbar label="Search and filters" count={count}>
         <ListToolbarSearch>
           <DraftSearch

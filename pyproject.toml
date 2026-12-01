@@ -31,6 +31,8 @@ dependencies = [
   "dnspython>=2.6",          # a cancellable lookup for names a tenant chooses: server.core.hosts
   "tenacity>=9.0",
   "pyjwt[crypto]>=2.10",
+  # Application Default Credentials for the native Vertex AI client.
+  "google-auth[requests]>=2.40,<3",
   # OpenTelemetry: ship spans + logs to HyperDX / ClickStack's OTLP
   # collector. ClickStack is the OTel consumer in the Loom stack
   # (docs/features/integrations/clickstack.md); this wires the producer side.
@@ -69,7 +71,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.33.4"]
+contract = ["schemathesis==4.34.0"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -105,7 +107,7 @@ dev = [
   "Markdown==3.11.2",
   "mdx-truly-sane-lists==1.3",
   "pymdown-extensions==12.3",
-  "markdown-it-py==4.0.0",
+  "markdown-it-py==4.3.0",
 ]
 # Operator CLI extra — needed only by `dev/loom_ingest.py` to fetch an S3
 # source. Not a server dep; the CLI lazy-imports it with an actionable error

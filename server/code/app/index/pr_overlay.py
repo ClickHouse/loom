@@ -368,8 +368,8 @@ def parsable_paths(
 
 # ---- the load ------------------------------------------------------------------
 
-# (mirror, PR) -> (head sha, overlay): a pushed head misses at once. A posted
-# post-image keys on ("posted:<org>/<ns>", PR) with its digest as the head.
+# ("<org>/<ns>@<mirror>", PR) -> (head sha, overlay): a pushed head misses at once. A
+# posted post-image keys on ("posted:<org>/<ns>", PR) with its digest as the head.
 _CACHE: TtlCache[tuple[str, int], tuple[str, PrOverlay]] = TtlCache(
     lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
 )
@@ -395,21 +395,28 @@ async def load_pr_overlay(
     diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
     """The overlay of one PR from the mirror. Never raises: a head the
-    mirror lacks, or a range with no merge-base, returns an overlay whose
+    mirror lacks, a PR merged after the indexed head (`history_bound.pull_head`: the
+    same answer), or a range with no merge-base, returns an overlay whose
     `reason` says so and whose `ok` is False. Cached for
-    `code_pr_overlay_cache_ttl_s` per (mirror, PR) keyed on the head sha, so the
-    brief's impact read parses once, unless it left changed files unreached."""
-    from server.code.app.index import gitrepo
+    `code_pr_overlay_cache_ttl_s` per (mirror, namespace, PR) keyed on the head sha, so
+    the brief's impact read parses once, unless it left changed files unreached. The
+    namespace is in the key because the overlay classifies against its index, and the
+    branches of one repository share the mirror."""
+    from server.code.app.index import gitrepo, history_bound
 
     ov = PrOverlay(pr_number=int(pr_number))
     if not git_dir:
         ov.reason = NO_REPO
         return ov
-    head = await gitrepo.pull_head_sha(git_dir, pr_number)
+    try:
+        head = await history_bound.pull_head(repo, org, ns, git_dir, branch, pr_number)
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
+        logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
+        head = ""
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov
-    key = (git_dir, int(pr_number))
+    key = (f"{org}/{ns}@{git_dir}", int(pr_number))
     hit = _CACHE.get(key)
     if hit is not None and hit[0] == head:
         return hit[1]

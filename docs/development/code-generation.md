@@ -1,7 +1,8 @@
 # Code generation
 
 Several files in the repository are derived from the code: the SDKs' operation tables
-and wire types, the reference pages, the Codex plugin's copies, the op reach manifest,
+and wire types, the reference pages, the Codex plugin's copies, the standalone skill
+bundles, the op reach manifest,
 the schema dump. Each is committed, so a reader sees it without running anything, and
 the generators marked below have a `--check` mode that exits 1 when the committed file
 differs from what it would write. `make lint` runs each of those checks, and CI runs them
@@ -28,7 +29,10 @@ ruff formatting, an atomic write, and the write-or-check protocol).
 | `sdk_ts_gen.py`             | `sdk/typescript/src/generated/ops.ts`: one interface per model, the `OPS` table, the `OpMap` type                                                                                                                      | `server.operations.registry.ALL_OPERATIONS` (the models' JSON Schemas)                                                                                                                                | yes                        |
 | `sdk_rb_gen.py`             | `sdk/ruby/lib/clickhouse/loom/generated/`: `ops.rb` (the `OPS` table, one class per op group, one method per op) and `errors.rb` (one `Error` subclass per server code)                                                | `server.operations.registry.ALL_OPERATIONS`; the error codes as `docs_reference.py` collects them                                                                                                     | yes                        |
 | `sdk_rust_gen.py`           | `sdk/rust/src/wire_models.rs`: serde contracts, constructors, setters, request `send` methods and replay declarations                                                                                                  | the full registry, Pydantic schemas and collection defaults; names and numeric types are defined in the generator                                                                                     | yes                        |
+| `sdk_go_gen.py`             | `sdk/go/wire/models.gen.go`: Go request and response types; `sdk/go/client.gen.go`: grouped Go methods and root package aliases                                                                                        | the registry's Pydantic input and output models                                                                                                                                                       | yes                        |
 | `agent_plugin_sync.py`      | the Codex plugin's copies of the hook scripts (`hooks/*.mjs`), the shared library (`lib/*.mjs`), the skills and the listing icon (`assets/`), byte-identical with the executable bit                                   | `integrations/claude-code-plugin/`                                                                                                                                                                    | yes                        |
+| `standalone_skills.py`      | `skills/loom-memory/`, `skills/loom-code/` and `skills/loom-status/`: the memory, code and status skills for a client without the plugin; `--zip` writes the zips a release attaches                                   | `integrations/claude-code-plugin/skills/`, the edits in `scripts/codegen/portable_skills.py` and the server's version                                                                                 | yes                        |
+| `served_skills.py`          | `server/transport/served_skills/`: the skills the MCP transport serves and `manifest.json`, each file's SHA-256 digest and size                                                                                        | the `loom-memory` and `loom-code` skills of `integrations/claude-code-plugin/skills/`                                                                                                                 | yes                        |
 | `settings_reference.py`     | the generated [configuration reference](../reference/configuration.md)                                                                                                                                                 | `server/settings/catalog.py`: each field's env var, type, default, and the comment above it                                                                                                           | yes                        |
 | `settings_schema.py`        | `schemas/loom-settings.schema.json`, the JSON Schema of the YAML settings file                                                                                                                                         | the settings fields' types, bounds, defaults and comments, secrets left out                                                                                                                           | yes                        |
 | `settings_example.py`       | `loom.example.yaml`, the settings-file template: every setting but the secrets, commented out at its default under its description, by area                                                                            | the settings catalog's fields, defaults, comments and live marks                                                                                                                                      | yes                        |
@@ -66,6 +70,35 @@ segment, the method the rest with `.` joined, snake_case in Python
 `tests/unit/test_sdk_parity.py` fails when the two op tables, or the two method names of
 any op, differ.
 
+### sdk_go_gen
+
+The `wire` package contains `<Operation>Input` and `<Operation>Output` types.
+The root package exposes aliases for these types and groups the generated
+methods by the first segment of the operation name. The methods share the
+handwritten HTTP transport. Regeneration needs the server's Python
+dependencies and `gofmt` on `PATH`. The check compares both generated files:
+
+```bash
+python scripts/codegen/sdk_go_gen.py
+python scripts/codegen/sdk_go_gen.py --check
+```
+
+Optional fields with a concrete non-nullable type use pointers. A nil pointer
+omits the field; a pointer to `false`, `0` or an empty slice sends that value.
+Optional nullable fields with a concrete type use
+`wire.Optional[T]`: its zero value omits the field, `wire.Null[T]()` sends JSON
+`null`, and `wire.Some(value)` sends a value. Decoding into a fresh struct
+preserves all three states. `Get` reads a concrete value and `IsNull` tests
+for explicit null. Open values and unions with different JSON types use
+`json.RawMessage`. The server validates enum values and applies request
+defaults. Top-level responses include the HTTP fields `ignored_args`,
+`did_you_mean` and `mirrored` when the server sends them. Go skips other
+unknown keys when decoding into a struct.
+
+The schema hash tracks literal defaults and static factory defaults. Factories
+that compute defaults from other request fields run on the server; the
+generator does not hash their behavior.
+
 ### sdk_rust_gen
 
 The Rust SDK commits serde models and async and blocking methods for every
@@ -90,7 +123,7 @@ Caller and authorship inputs receive bound identity; reader filters remain expli
 including omitted fields and wildcards; its bound `run_id` labels revision authorship.
 Run-ledger targets keep their request IDs; a bound run labels reads through a header.
 The generator shares atomic writes and read-only checks with the other generators.
-Checks compare the formatted artifact's bytes; CI uses Rust 1.84.1.
+Checks compare the formatted artifact's bytes; CI uses Rust 1.85.1.
 The handwritten `sdk/rust/src/models.rs` preserves the memory facade's public
 types and decoding defaults. Full wire contracts have separate names such as
 `MemorySetInput` and `MemoryGetOutput`; generation does not replace facade types.
@@ -132,6 +165,46 @@ The two coding-agent plugins differ only in their manifests and hook wiring
 plugin is a self-contained directory a marketplace can check out on its own. After adding a
 hook script or a skill to the Claude Code plugin, run the sync and commit the copies; wire
 a new hook into the Codex `hooks.json` by hand if Codex should run it.
+
+### standalone_skills
+
+A person without the plugin installs Loom's `loom-memory`, `loom-code` and `loom-status`
+skills by hand ([skills without the plugin](../features/integrations/standalone-skills.md)),
+from the root `skills/` folder or a release's zips. Those three directories are the
+plugin's skills with the text that holds only inside the plugin replaced: what a hook
+captures or shows, the session primer, a slash command, a script, a skill the folder does
+not carry. `scripts/codegen/portable_skills.py` holds those
+replacements as exact-text edits (`EDITS`). The copies the MCP transport serves keep a
+table of their own ([served_skills](#served_skills)), so a plugin-only sentence added to
+`loom-memory` or `loom-code` needs an entry in both. An edit whose anchor the source no
+longer holds stops the generator and names the anchor, and so does output that still names
+a hook, the primer, the plugin, a slash command or a script: a plugin-only sentence added
+to one of the three skills fails the check until an edit covers it. The generator adds the
+frontmatter a chat client's upload accepts, with a description of at most 200 characters,
+and the Loom version with one sentence on what to do when the server's is newer. It leaves
+`skills/loom/`, the guide `mentor.guide` serves, alone.
+
+After changing one of those three skills, run it beside `agent_plugin_sync.py` (and
+`served_skills.py` for `loom-memory` or `loom-code`) and commit
+the result:
+
+```bash
+python scripts/codegen/standalone_skills.py
+```
+
+`scripts/release/prepare.py bump` moves the version in the committed files, and the
+release workflow builds the zips with `--zip` and checks them with `--check --zip`.
+
+### served_skills
+
+The MCP transport serves the Claude Code plugin's `loom-memory` and `loom-code` skills
+to clients without the plugin ([MCP reference](../reference/mcp.md#skills)). A served
+file is the plugin's file with the text that holds only beside the plugin's hooks taken
+out: the `SERVED` table in the script names, per file, the sections dropped and the
+passages replaced. After editing one of those two skills, run the generator and commit
+its output. It fails, naming the passage, when an edit touches text the table replaces,
+when the result names a hook, the plugin, a slash command or a skill that is not
+served, and when a file, a skill or the listing passes its size limit.
 
 ### op_reach_census
 

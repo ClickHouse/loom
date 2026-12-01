@@ -46,9 +46,10 @@ keyless providers a degraded-health condition.
 | What your organization has                     | Loom LLM                                       | Embeddings                                                       |
 | ---------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------- |
 | OpenAI API access                              | An available OpenAI model                      | OpenAI; one API key can serve both roles.                        |
-| Anthropic plus an approved embedding provider  | An available Claude model                      | Configure that embedder and its supported authentication.        |
+| Anthropic plus an approved embedding provider  | An available Claude model                      | OpenAI, Gemini or a compatible endpoint, with its key.           |
 | Anthropic API access only                      | An available Claude model                      | The bundled `local` embedder needs no additional API key.        |
 | AWS role with Bedrock model access             | A permitted Bedrock model or inference profile | Cohere Embed v4 through Bedrock, or another configured embedder. |
+| Google Cloud identity with Vertex AI access    | A permitted Gemini publisher model             | A separately configured embedder.                                |
 | No provider key; a model server on the machine | A local model (`local`)                        | The `local` embedder the image carries.                          |
 
 **One OpenAI API key is enough for both roles; an Anthropic key is not required.**
@@ -67,7 +68,8 @@ Anthropic does not provide its own embedding model; Voyage is not a built-in Loo
 [Anthropic's embedding guidance](https://platform.claude.com/docs/en/build-with-claude/embeddings)
 
 Loom's internal model jobs can authenticate with provider API keys, gateway workload
-tokens or deployment AWS credentials. Local models can run without provider credentials.
+tokens, deployment AWS credentials, or Google Application Default Credentials. Local
+models can run without provider credentials.
 Coding-agent CLI logins and subscriptions do not configure Loom's internal providers;
 your external agent's choice of provider is independent.
 
@@ -218,6 +220,131 @@ used when an inference gateway is required. See [native Bedrock](../architecture
 for IAM resources, regional availability, supported dimensions and request limits, and
 [per-job settings](#keep-every-llm-job-on-your-chosen-provider) for model overrides.
 
+### Amazon Bedrock
+
+Native Amazon Bedrock uses the server's AWS SDK credential chain, including deployment
+roles, and needs permission to invoke the selected models or inference profiles. The
+server image includes the AWS SDK; a source install needs its `aws` extra. Activate the
+provider only after every server and worker supports it. AWS credentials stay in the
+deployment; they are not entered as model-provider API keys in Models & keys.
+
+```dotenv
+LOOM_LLM_PROVIDER=bedrock
+LOOM_LLM_MODEL=<model-or-inference-profile-id>
+LOOM_BEDROCK_REGION=us-east-1
+LOOM_REQUIRE_REAL_PROVIDERS=true
+```
+
+Replace the model ID and region with ones your deployment can invoke; there is no
+implicit Bedrock model. Keep the current embedder, or configure Cohere Embed v4
+separately, using an available model or inference profile, for example:
+
+```dotenv
+LOOM_EMBEDDING_PROVIDER=bedrock
+LOOM_EMBEDDING_MODEL=us.cohere.embed-v4:0
+LOOM_EMBEDDING_DIM=1536
+```
+
+Changing the embedding provider requires rebuilding existing vectors. Missing or expired
+AWS credentials fail rather than selecting a fake provider. Native Bedrock cannot be
+used when an inference gateway is required. See [native Bedrock](../architecture/llm-architecture.md#native-bedrock)
+for IAM resources, regional availability, supported dimensions and request limits, and
+[per-job settings](#keep-every-llm-job-on-your-chosen-provider) for model overrides.
+
+### Vertex AI
+
+Use Vertex AI for Loom's text model calls, including memory extraction and synthesis.
+Enable the Vertex AI API, then give the deployment identity
+`aiplatform.endpoints.predict` on the target project. On GKE, use
+[Workload Identity Federation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity).
+On Cloud Run, assign the service account to the service. For a local source install,
+`gcloud auth application-default login` supplies development credentials. The Loom
+process must be able to discover those credentials through
+[Application Default Credentials](https://docs.cloud.google.com/docs/authentication/provide-credentials-adc).
+
+```dotenv
+LOOM_LLM_PROVIDER=vertex
+LOOM_LLM_MODEL=gemini-3.5-flash-lite
+LOOM_VERTEX_PROJECT=<google-cloud-project-id>
+LOOM_VERTEX_LOCATION=global
+```
+
+Select a region, `eu`, `us`, or `global` where the model is available. Choose an
+endpoint that meets your data residency requirements. Activate Vertex AI or change
+its location after all server and worker replicas support the selected configuration.
+Before rolling back to a build that rejects that location, restore a location and
+model the target build supports. If Models & keys has saved settings, use **Use
+environment configuration** to restore the deployment settings. If the reset changes
+the embedder, Loom rebuilds the vectors.
+
+Vertex AI uses deployment credentials and requires no provider API key. Run
+`loom doctor` to check the configuration, then try a Loom operation that makes a
+model call to verify the identity can invoke the model. A per-job override can use
+`vertex:gemini-3.5-flash-lite`. Configure embeddings separately.
+See [Vertex AI architecture](../architecture/llm-architecture.md#vertex-ai)
+and [GKE setup](../operations/kubernetes.md#vertex-ai-on-gke).
+
+#### Use local credentials with Docker Compose
+
+For local development on Linux, run `gcloud auth application-default login` on the
+Docker host. The ADC file is owned by your host user and has mode `0600`. With
+standard Docker Engine UID mapping, grant the Loom container's UID (`999`) read
+access with `setfacl`.
+
+```bash
+setfacl -m u:999:r-- "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}/application_default_credentials.json"
+```
+
+If the filesystem lacks ACLs, mount a separate credential file owned by the mapped
+container UID with mode `0600`. Keep access limited to the identities that need it.
+With rootless Docker, user namespace remapping or Docker Desktop, check how the
+container's UID maps to the host before granting access.
+
+Add this to `compose.override.yaml` next to the stack's `compose.yaml`. If you use
+explicit `-f` flags, include the override last. If you mount a separate
+credential file, set `source` to its absolute path.
+
+```yaml
+services:
+  loom:
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/gcloud/application_default_credentials.json
+    volumes:
+      - type: bind
+        source: ${CLOUDSDK_CONFIG:-${HOME}/.config/gcloud}/application_default_credentials.json
+        target: /run/gcloud/application_default_credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+From the Compose directory, recreate Loom and check that the container user can
+read the file. If you regenerate the credentials, check the file permissions
+again before recreating Loom.
+
+```bash
+docker compose up -d --force-recreate loom
+docker compose exec -T loom sh -c 'test -r "$GOOGLE_APPLICATION_CREDENTIALS"'
+```
+
+#### Use Vertex AI for Ask AI
+
+Ask AI requires an authenticated deployment. For a local Compose stack, follow the
+[dashboard sign-in setup](quickstart.md#2-open-the-dashboard) to enable authentication.
+After all server replicas support Vertex AI for the assistant, add these settings
+alongside `LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`. The assistant uses the
+deployment's Application Default Credentials. Restore the previous assistant settings
+before rolling back to a build without this provider.
+
+```dotenv
+LOOM_ASSISTANT_ENABLED=true
+LOOM_ASSISTANT_PROVIDER=vertex
+LOOM_ASSISTANT_MODEL=gemini-3.5-flash-lite
+```
+
+See [native assistant setup](../operations/assistant.md#configuration) for the model
+pricing and budget settings.
+
 ### Keep every LLM job on your chosen provider
 
 Loom supports different models for different jobs, but you do not need accounts with
@@ -263,9 +390,6 @@ new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. It 
 LOOM_LLM_PROVIDER=local
 LOOM_LLM_MODEL=qwen2.5:3b
 LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1
-LOOM_ASSISTANT_PROVIDER=local
-LOOM_ASSISTANT_MODEL=qwen2.5:3b
-LOOM_ASSISTANT_ANSWER_CEILING_USD=0
 LOOM_MEMORY_EXTRACT_VERIFY_MODELS=
 LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false
 LOOM_LLM_REQUEST_TIMEOUT_S=900
@@ -320,10 +444,9 @@ conversation titles and structured profiles, which run once conversation logging
 profile schema is set up.
 
 For llama.cpp, point `LOOM_LOCAL_LLM_BASE_URL` at its `/v1` root
-(`http://host.docker.internal:8080/v1`) and set `LOOM_LLM_MODEL` to the name it serves;
-for a local assistant, also set `LIBRECHAT_LOCAL_LLM_BASE_URL` to that root and
-`LOOM_ASSISTANT_MODEL` to that name. A server run from a checkout reaches the model at
-`localhost`, the setting's default (`http://localhost:11434/v1`).
+(`http://host.docker.internal:8080/v1`) and set `LOOM_LLM_MODEL` to the name it serves.
+A server run from a checkout reaches the model at `localhost`, the setting's default
+(`http://localhost:11434/v1`).
 
 A per-job model whose name starts with `gpt`, `o1`, `o3`, `o4`, `chatgpt` or `claude` goes
 to that hosted provider whatever `LOOM_LLM_PROVIDER` says; a local model named that way
@@ -335,33 +458,30 @@ setting names the same model.
   listen beyond loopback (`OLLAMA_HOST=0.0.0.0`, with port 11434 closed to the network).
   Under the Helm chart with `networkPolicy.enabled`, add the server's port to
   `networkPolicy.extraEgress`.
-- **The assistant.** `LOOM_ASSISTANT_PROVIDER=local` moves the assistant's agent to
-  LibreChat's `local` endpoint, which calls `LIBRECHAT_LOCAL_LLM_BASE_URL` (default
-  `http://host.docker.internal:11434/v1`), and needs `LOOM_ASSISTANT_MODEL`. The assistant
-  answers by calling Loom's tools, so pick a model the server runs with tool calls (Ollama
-  marks them). A local model has no price, so each answer counts
-  `LOOM_ASSISTANT_ANSWER_CEILING_USD` ($0.10 by default) against the assistant's share of
-  the namespace's daily model cost cap, as any unpriced model does: at the default cap
-  and share, five answers a day. The preset sets the ceiling to `0`, so local answers
-  cost nothing; it is also what an answer cut before its usage arrived costs, so keep it
-  at its default when a hosted model serves the assistant. Under the Helm chart, add
-  `LOCAL_LLM_BASE_URL` to the assistant's Secret; the chart's policy lets LibreChat reach
-  only DNS, its database, Loom and TCP 443, so the model server needs a NetworkPolicy of
-  your own that selects the LibreChat pod.
-- **Quality and capacity.** Evaluate each model's extraction, `memory.ask` answers and
-  assistant tool use on your workload; deployment location alone does not establish
-  quality. Measure latency and capture throughput on the hardware you plan to use,
-  including long prompts and the expected arrival rate. Use the
-  [evaluation procedure](evaluate.md) to compare named local and hosted candidates.
+- **The assistant.** Configure its native provider and a verified price reference
+  separately; see [assistant setup](../operations/assistant.md). A missing price refuses
+  model calls rather than recording an unknown cost as zero.
+- **Quality and speed.** Loom's prompts and thresholds are tuned on hosted models, and no
+  published benchmark covers a local one, so treat a small model as a way to try Loom
+  with no key or to keep everything on the machine, not as an equal: expect extraction,
+  `memory.ask` answers and the assistant's tool use to be weaker, by an amount nobody
+  has measured. A small model on a CPU is slow on long prompts such as extraction, so a
+  busy capture queue backs up; a GPU, or a larger model on a machine with the memory for
+  it, helps. For a team server, a hosted model answers better. Use the
+  [evaluation procedure](evaluate.md) to compare named local and hosted candidates on
+  your workload.
 
 ### Through an inference gateway
 
 Loom can use an inference gateway that serves the OpenAI Responses API or the
-Anthropic Messages API. Select the provider and a model the gateway serves, as well
-as its API root and key; a key alone does not change an explicitly configured fake
-provider. The `openai` provider calls `<root>/responses`. For a server that only
-supports chat completions, use [`LOOM_LLM_PROVIDER=local`](#a-model-server-on-your-machine-no-api-key),
-which sends no API key.
+Anthropic Messages API. Select the provider and a model the gateway serves, then
+configure its API root and key; a key alone does not change an explicitly configured
+fake provider. For general LLM calls, the `openai` provider uses the Responses API at
+`<root>/responses`. Use the [`local` provider](#a-model-server-on-your-machine-no-api-key),
+which sends no API key, for general LLM calls to a gateway that only serves Chat
+Completions. The
+[native assistant](../operations/assistant.md#configuration) has its own provider
+and model settings. Its `openai` route uses Chat Completions.
 
 ```dotenv
 LOOM_LLM_PROVIDER=openai

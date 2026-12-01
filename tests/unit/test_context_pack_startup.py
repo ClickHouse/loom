@@ -15,6 +15,9 @@ import pytest
 
 def _row(key: str, value: str, *, status: str = "active") -> SimpleNamespace:
     return SimpleNamespace(
+        agent="a",
+        user_id="-",
+        session_id="-",
         memory_key=key,
         value=value,
         confidence=1.0,
@@ -88,14 +91,24 @@ def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.parametrize(
-    ("user_id", "session_id", "read"),
-    [("-", "-", ("*", "*")), ("u1", "-", ("u1", "*")), ("u1", "s1", ("u1", "s1"))],
+    ("user_id", "session_id", "read_scope", "read"),
+    [
+        ("-", "-", "namespace", ("*", "*")),
+        ("u1", "-", "namespace", ("u1", "*")),
+        ("u1", "s1", "namespace", ("u1", "*")),
+        ("u1", "s1", "own_session", ("u1", "s1")),
+    ],
 )
 def test_startup_recall_reads_the_identity_sentinel_as_unset(
-    monkeypatch: pytest.MonkeyPatch, user_id: str, session_id: str, read: tuple[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    user_id: str,
+    session_id: str,
+    read_scope: str,
+    read: tuple[str, str],
 ) -> None:
     """`Agent.call` stamps user_id / session_id "-"; like the pack's query path, the
-    startup recall reads it as no filter, not as the rows written with no user."""
+    startup recall reads it as no filter, not as the rows written with no user. A named
+    session is the one that reads: it bounds the listing only under own_session."""
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
@@ -124,6 +137,7 @@ def test_startup_recall_reads_the_identity_sentinel_as_unset(
                 agent="a",
                 user_id=user_id,
                 session_id=session_id,
+                read_scope=read_scope,
                 query="",
                 mode="startup",
                 top_k=5,
@@ -160,7 +174,12 @@ def test_startup_recall_leaves_transcripts_out_before_its_limit(
             return _boom
 
     monkeypatch.setattr("server.core.ch._ch", _DeadCH())
-    for session_id, excluded in (("-", list(excluded_from_unfiltered_search())), ("s1", [])):
+    across = list(excluded_from_unfiltered_search())
+    for session_id, read_scope, excluded in (
+        ("-", "namespace", across),
+        ("s1", "namespace", across),
+        ("s1", "own_session", []),
+    ):
         seen.clear()
         asyncio.run(
             handle_context_pack(
@@ -168,7 +187,9 @@ def test_startup_recall_leaves_transcripts_out_before_its_limit(
                     org="o",
                     namespace="ns",
                     agent="a",
+                    user_id="u1",
                     session_id=session_id,
+                    read_scope=read_scope,
                     query="",
                     mode="startup",
                     top_k=5,

@@ -1,25 +1,25 @@
 # Adoption telemetry collector
 
-Self-hosted servers send one versioned JSON report per completed 12-hour UTC window
-to `POST https://loom.clickhouse.com/api/v1/adoption`. The endpoint validates and
-writes reports to the analytics ClickHouse service. It returns the installation UUID
-and window start after a synchronous insert succeeds. The insert token and warehouse
-view deduplicate retries. The same Vercel project serves the aggregate dashboard at
-`/adoption`.
+Self-hosted servers send a snapshot of each day's domain activity every five minutes
+and an installation report per completed 12-hour UTC window. Both use
+`POST https://loom.clickhouse.com/api/v1/adoption`. The collector validates the payload
+and acknowledges the installation UUID and snapshot timestamp or window start after
+a synchronous insert. The insert token and warehouse views deduplicate retries.
+The same Vercel project serves the dashboard at `/adoption`.
 
 ## Provision the warehouse
 
 1. Apply [warehouse.sql](warehouse.sql) to the analytics ClickHouse service. It creates
    the report, enrollment, and distribution tables and the public views for the
-   adoption site. Apply it as the warehouse owner. Reapplying updates view
-   definitions and preserves the report table. Reports expire 400 days after
-   receipt.
+   adoption site. Apply it as the warehouse owner. Reapplying adds any missing report
+   columns and updates views while preserving rows. Reports expire 400 days after
+   receipt. Domain snapshots expire after two days.
 2. Create a collector user with `INSERT` on
-   `loom_product_analytics.adoption_reports` and
+   `loom_product_analytics.adoption_reports`,
+   `loom_product_analytics.adoption_domain_snapshots`, and
    `loom_product_analytics.oss_metrics`.
-3. Load verified enrollment records into `adoption_enrollments` and registry metrics
-   into `oss_metrics`. The collector records self-reported installation activity.
-   Keep company account verification in the enrollment workflow.
+3. Record internal installation classifications in `adoption_enrollments` and
+   registry metrics in `oss_metrics`. Restrict access to the enrollment table.
 
 ## Configure the site
 
@@ -33,12 +33,16 @@ region and set these server-side environment variables in Production.
 | `LOOM_TELEMETRY_CLICKHOUSE_PASSWORD` | Credential for that user                          |
 | `CRON_SECRET`                        | Secret for the daily snapshot job                 |
 
-Vercel calls `/api/oss-snapshot` daily to save GitHub star and fork counts. The metric
-row key makes repeated runs on the same UTC day replace that day's snapshot. Set a
+Vercel calls `/api/oss-snapshot` daily to save GitHub star and fork counts, release
+asset downloads, and GHCR pulls. The metric row key makes repeated runs on the same
+UTC day replace that day's snapshot. Distribution charts show the latest observed
+total and compare snapshots from consecutive complete periods. Set a
 request rate limit on `/api/v1/adoption` in the deployment firewall. Before releasing
 the reporting worker, send a synthetic report to a deployment configured with a test
-warehouse. Check the acknowledgement, then resend the report and confirm that
-`loom_adoption_windows` contains one row for its installation and window.
+warehouse. Verify acknowledgements for a completed report and a domain snapshot.
+Resend both and check that the warehouse uses one report per installation and
+window and one snapshot per installation and day. Apply the warehouse schema and
+deploy the collector before deploying servers that send snapshots.
 
 Run `node --test docs/lib/adoption-collector.test.mjs docs/lib/oss-snapshot.test.mjs`
 to exercise the two endpoints locally.
@@ -53,10 +57,14 @@ database role `SELECT` on these views in
 
 - `public_adoption_totals`
 - `public_adoption_versions`
+- `public_adoption_first_observation`
 - `public_adoption_retention`
 - `public_adoption_activity`
+- `public_adoption_growth`
 - `public_adoption_lifecycle`
-- `public_adoption_domains`
+- `public_adoption_domain_directories`
+- `public_adoption_domain_accounts`
+- `public_adoption_company_activity`
 - `public_oss_adoption`
 
 The views run with the schema owner's privileges. Set `readonly = 2` on the
@@ -67,24 +75,79 @@ Authorize a dedicated API key for the endpoint and set
 `/run/<id>` URL from the endpoint configuration. Redeploy the site after saving
 the variables.
 
-Vercel caches the aggregate page for an hour. The site fetches repository and release counts
-from GitHub, SDK downloads from PyPI Stats and npm, and container pulls from
-the public package page. Stored registry metrics fill gaps when the public
-sources are unavailable. The page shows the latest observation date for each
-metric and compares reporting periods when both periods have coverage on
-every date.
+The site refreshes warehouse data every 30 seconds when requested. It caches
+Self-hosted pages with a complete response for one minute. Failed warehouse
+refreshes retry after 15 seconds, and the site leaves those pages uncached.
 
-The public page supports 30-, 90-, and 365-day windows. Its chart links preserve
-the selected filters. CSV links export aggregate activity, lifecycle, download,
-and star data for that selection.
+The site fetches repository and release counts from GitHub, SDK downloads from
+PyPI Stats, npm, and crates.io, and container pulls from the public package page.
+Stored registry metrics fill gaps when the public sources are unavailable. Store
+Rust daily downloads in `oss_metrics` with `source = 'crates.io'`,
+`artifact = 'clickhouse-loom'` and `metric = 'sdk_downloads'`. The page shows
+the latest observation date for each metric and compares reporting periods when
+both periods have coverage on every complete UTC day.
 
-The domain list shows distinct names from version 2 reports with attributed
-successful requests in the last 90 complete UTC days. Apply the view and its
-grant before updating the Query API query. Deploy the collector that accepts
-version 2 before releasing workers that send it.
+The public page supports 30-, 90-, and 365-day windows. Daily charts are available
+for 30 days. Weekly and monthly charts are available in every window. CSV exports
+use the selected reporting period.
+
+Apply [warehouse.sql](warehouse.sql) and grant `SELECT` on the listed views before
+updating the saved Query API query. Deploy the collector before releasing workers
+that send live snapshots. Publishing the site does not run the warehouse changes.
+When a version 2 sender has already delivered the final window of a UTC day,
+version 3 measurements start with the next completed day.
+
+The Self-hosted overview and period comparisons use complete UTC days.
+Growth counts each installation once, at the first successful request in its
+retained reports through the latest complete UTC day. Activity groups request,
+feature, transport, model, and installation measures by day, week, and month
+using the same complete-day cutoff.
+
+The first report date comes from the earliest eligible retained window.
+The software versions table counts installations with successful requests and
+uses the version pair from each installation's latest active day in the
+selected window.
+Public metrics exclude internal installations and reports with the smoke test
+version in either software field.
+
+The directory groups installations with successful requests by their sole
+reported email domain, including personal providers. When several domains are
+reported, it uses the sole company domain if present. Installations with
+authentication off or without an unambiguous domain contribute to `—`. A report
+or snapshot that does not say whether authentication is required is assigned by
+its domain. The overview adds the directory's request, installation, and user
+counts and counts only named domains. The overview and directory share the
+selected window of complete UTC days. An installation stays unassigned while its
+window contains reports from before the domain-sharing notice (schema version 1).
+
+The warehouse counts each installation once per period. It prefers completed
+daily request totals over overlapping snapshots. Earlier snapshots report only
+the requests attributed to namespaces and can supply a partial count while a day
+is in progress. Full snapshots supply installation-wide requests and active
+users. Snapshots stay eligible for two hours from observation. Each active
+installation contributes its users: its signed-up users (`registered_users`)
+from its latest complete day in the window that reports them. Until it reports
+them, it contributes the distinct contact addresses at domains with successful
+requests on its latest complete day in the window that names a domain (the sum
+of `user_count` over that day's `user_domains`). Signed-up users count each
+owner once per organization, restricted namespaces included; contacts count each
+address once, standard namespaces only. An installation with neither
+contributes none. A row adds these counts in its `active_accounts` column and
+reports how many installations contributed (`account_reporting_installations`). Software versions and database
+hosting labels use the row's latest active day in the window. The warehouse
+retains the installation identifier and date of an unassigned snapshot for 410
+days so a later snapshot cannot relabel that day's activity. Account identifiers
+and serving process names stay on the installation.
+
+Deploy the site reader, apply the warehouse SQL, then update the saved Query API
+query to return versions for every window. Deploy the collector before upgrading
+reporting workers. Before rolling the collector back, downgrade reporting workers
+so they stop sending signed-up user counts.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.
+The `loom_adoption_disclosed_domains` view also contains attributed counts and
+requires restricted access.
 
 ## Edit the public site
 

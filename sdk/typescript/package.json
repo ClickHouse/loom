@@ -58,6 +58,16 @@
         "default": "./dist/integrations/langchain.cjs"
       }
     },
+    "./integrations/langgraph": {
+      "import": {
+        "types": "./dist/integrations/langgraph.d.mts",
+        "default": "./dist/integrations/langgraph.mjs"
+      },
+      "require": {
+        "types": "./dist/integrations/langgraph.d.cts",
+        "default": "./dist/integrations/langgraph.cjs"
+      }
+    },
     "./integrations/mastra": {
       "import": {
         "types": "./dist/integrations/mastra.d.mts",
@@ -145,6 +155,7 @@
     "@aws-sdk/client-secrets-manager": "^3.0.0",
     "@google/adk": ">=2.5.0 <2.6.0",
     "@langchain/core": ">=1.0.0 <2.0.0",
+    "@langchain/langgraph-checkpoint": ">=1.2.3 <2.0.0",
     "@mastra/core": ">=1.83.0 <1.84.0",
     "@openai/agents": ">=0.22.0 <0.23.0",
     "ai": ">=7.0.0 <8.0.0"
@@ -162,6 +173,9 @@
     "@langchain/core": {
       "optional": true
     },
+    "@langchain/langgraph-checkpoint": {
+      "optional": true
+    },
     "@mastra/core": {
       "optional": true
     },
@@ -177,13 +191,15 @@
     "@arethetypeswrong/cli": "^0.18.5",
     "@biomejs/biome": "^2.5.14",
     "@google/adk": "2.5.0",
-    "@langchain/core": "1.4.0",
+    "@langchain/core": "1.5.1",
+    "@langchain/langgraph": "1.7.5",
+    "@langchain/langgraph-checkpoint": "1.2.3",
     "@mastra/core": "1.83.0",
-    "@mastra/memory": "1.41.1",
+    "@mastra/memory": "1.41.2",
     "@openai/agents": "0.22.0",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "4.1.12",
-    "ai": "7.0.172",
+    "ai": "7.0.181",
     "publint": "^0.3.24",
     "tsdown": "^0.23.0",
     "typescript": "^5.6.0",
@@ -191,7 +207,7 @@
     "zod": "4.6.7"
   },
   "overrides": {
-    "glob": "14.0.2",
+    "glob": "14.0.6",
     "gaxios@6.7.1": {
       "uuid": "11.1.1"
     }

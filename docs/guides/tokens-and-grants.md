@@ -21,7 +21,7 @@ of the token. This guide holds the procedures;
 
 ```bash
 loom mint-token --subject my-bot --org acme --namespaces support --roles writer --ttl-days 30 --save
-# /home/you/.loom/token
+# ~/.loom/token
 ```
 
 `loom` ships with the server package and the Docker image, not with the SDK; in a container
@@ -450,30 +450,20 @@ complete the self-service surface.
 reading needs a grant or a token that names it.
 
 - `LOOM_CODE_ORG_READABLE=true` (or `"org_readable": true` on an entry of
-  `LOOM_CODE_REPOS_JSON`) lets authenticated org members read standard code
-  namespaces with the token it holds.
-- Refreshing requires `writer` and administering requires `admin`. Standard code
-  namespaces accept sufficient token claims or grants, subject to scoped-token
-  ceilings and live grant caps. Restricted namespaces require both (below).
-- An org admin adopts an unowned, standard code namespace with
-  `POST /v1/admin/namespace.adopt`. For a private repository, follow the
-  [configured repository setup order](../operations/code-index-operations.md#configure-the-entry):
-  register the namespace and adopt it before restricting it.
+  `LOOM_CODE_REPOS_JSON`) lets every authenticated principal of the org read every code
+  namespace with the token it holds.
+- Refreshing (`writer`) and administering (`admin`) always come from grants.
+- An unowned code namespace is adopted with `POST /v1/admin/namespace.adopt` (or
+  `loom namespaces-adopt`); a restricted one never is (below).
 
 See [code index repositories](../features/code-index/repositories.md).
 
 ## Restricted namespaces (`classification=restricted`)
 
-A namespace whose directory row or effective code repository classification is
-`restricted` switches automatic access off. With `LOOM_CODE_SELF_SERVICE_ENABLED=true`,
-for an operator-configured repository a persisted `code.repo.set_access` row overrides
-the configured classification and join policy. With self-service disabled, the
-repository registry row does not override static configuration. A restricted directory
-row or effective repository configuration still restricts access. When widening to
-`standard`, update the static configuration too if self-service is disabled and the
-entry is statically restricted. Widening through `code.repo.set_access` requires
-confirmation and the caller's own live admin grant. A read or write on a restricted
-namespace passes only when **all** hold:
+Everything above widens access. `classification` narrows it: a namespace whose
+`loom.namespaces.classification` is `restricted`, or whose `LOOM_CODE_REPOS_JSON` entry says
+`"classification": "restricted"` (either input restricts), switches every default off. A
+read or write passes only when **all** hold:
 
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`
@@ -482,12 +472,18 @@ namespace passes only when **all** hold:
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).
 
-No org-readable rule, `visibility=public`, `org_admin` or `platform_admin` bypasses this. A
-refusal is the generic "cannot access" message, so it does not reveal whether the namespace
-exists. If the classification cannot be read, access is denied.
+An authenticated platform administrator using its own unscoped authority can read every
+registered repository, including restricted entries. This authority remains subject to
+deployment tenancy, token validity, classification availability and `LOOM_RESTRICTED_SERVE`.
+It does not extend to scoped or delegated tokens, impersonated subjects, writes or other
+namespace kinds ([repository read authority](../architecture/security.md#restricted-namespaces)).
+No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
+the generic "cannot access" message, so it does not reveal whether the namespace exists.
+If the classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
-  caller cannot read. `code.repos` can return permitted join, access-request or adoption
+  caller cannot read. `code.repos` returns readable metadata only when its authorization
+  gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`; those rows omit populated index counts and watermarks
   and do not authorize code reads. Other inaccessible entries are omitted. See
   [repository listing and access](../features/code-index/repositories.md#who-can-read).
@@ -515,11 +511,13 @@ exists. If the classification cannot be read, access is denied.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
-> holds the signing key can mint any token; the direct-grant check at request time is what
-> still protects a restricted namespace.
+> holds the signing key can mint any token. Restricted access normally also requires a
+> live direct grant. An unscoped, undelegated, non-impersonating platform administrator
+> may view registered repositories without namespace claims or grants; direct grants do
+> not limit that repository-viewer authority. Protect the signing key.
 
-**To give a reader access, do both:** a direct grant on the subject, and a token that names
-the namespace.
+**To give an ordinary namespace reader access, do both:** a direct grant on the subject,
+and a token that names the namespace.
 
 ```bash
 # as an admin of the namespace
