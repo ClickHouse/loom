@@ -6,9 +6,8 @@ import { type FetchLike, Transport } from "./transport.js";
 
 function fuzzSeed(raw: string | undefined): number {
   if (!raw) return 0x6c6f6f6d;
-  const seed = Number(raw);
-  if (!Number.isInteger(seed)) throw new Error(`LOOM_FUZZ_SEED must be an integer, got ${JSON.stringify(raw)}`);
-  return seed;
+  if (!/^-?\d+$/.test(raw)) throw new Error(`LOOM_FUZZ_SEED must be an integer, got ${JSON.stringify(raw)}`);
+  return Number(raw);
 }
 
 const parameters = {
