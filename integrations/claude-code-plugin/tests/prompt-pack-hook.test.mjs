@@ -13,6 +13,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "loom-prompt-pack.mjs");
@@ -32,9 +33,9 @@ function checkout() {
   return dir;
 }
 
-function run(stdin, env) {
+function run(stdin, env, hook = HOOK, event = "UserPromptSubmit") {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK, "UserPromptSubmit"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [hook, event], { env, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (c) => (out += c));
@@ -268,10 +269,11 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
   return {
     seen,
     dir,
+    env,
     replies,
-    ask: (prompt) =>
+    ask: (prompt, session = "contract") =>
       run(
-        { session_id: "contract", prompt_id: `p-${++promptId}`, cwd: dir, hook_event_name: "UserPromptSubmit", prompt },
+        { session_id: session, prompt_id: `p-${++promptId}`, cwd: dir, hook_event_name: "UserPromptSubmit", prompt },
         env,
       ),
   };
@@ -361,6 +363,13 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
     assert.deepEqual(await quiet.ask(report), { code: 0, out: "", err: "" }, pick);
     assert.equal(quiet.seen[0].body.rerank, "builtin:pick");
   }
+  // The confidence is in the first pick: when that is no place to edit, the picks below it are not sent for it.
+  const migration = { ...results[0], path: "app/migrations/0001_initial.py" };
+  const reply = { "code.search": { ...answer("high")["code.search"], results: [migration, ...results.slice(1)] } };
+  const misplaced = await contractFixture(t, reply, { LOOM_PROMPT_PACK_PICK: "on" });
+  assert.deepEqual(await misplaced.ask(report), { code: 0, out: "", err: "" });
+  const unpicked = await contractFixture(t, reply);
+  assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
   // the environment outranks the install option
   const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
   const stays = await contractFixture(t, answer(""), env);
@@ -368,7 +377,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   assert.equal("rerank" in stays.seen[0].body, false);
 });
 
-test("a search answer injects its pointers only when one of them is worth carrying", async (t) => {
+test("a search answer injects only its places to edit, one pointer per place", async (t) => {
   const answer = (results) => ({ "code.search": { ...REPLIES["code.search"], results } });
   const prompt = "How are nested record prefixes combined before validation?";
   const preambles = await contractFixture(
@@ -395,22 +404,48 @@ test("a search answer injects its pointers only when one of them is worth carryi
   );
   assert.equal((await tests.ask(prompt)).out, "");
   const context = async (fixture, ask) => JSON.parse((await fixture.ask(ask)).out).hookSpecificOutput.additionalContext;
+  const LEAD = "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
   assert.match(
     await context(tests, "Which tests cover how nested record prefixes are combined?"),
     /tests\/test_parser\.py:3-9 test_prefixes/,
   );
-  // Documentation and source the hook does not hold to definitions are the file's content.
+  // A document is a place for a prompt that names its file or asks for documentation.
   const pages = await contractFixture(
     t,
     answer([
-      { path: "docs/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
+      { path: "pages/settings/records.md", start_line: 12, end_line: 40, kind: "comment_block" },
       { path: "CHANGES", start_line: 1, end_line: 40, kind: "other" },
     ]),
   );
-  assert.match(
-    await context(pages, "Update the record settings page to mention the new prefix default"),
-    /- docs\/settings\/records\.md:12-40\n- CHANGES:1-40/,
+  assert.equal((await pages.ask("Update the record settings page to mention the new prefix default")).out, "");
+  assert.equal(
+    await context(pages, "Update pages/settings/records.md to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40`,
   );
+  assert.equal(
+    await context(pages, "Update the documentation of the record settings to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40\n- CHANGES:1-40`,
+  );
+  // What is not a place does not ride along with what is, and a class and its own methods are one place.
+  const mixed = await contractFixture(
+    t,
+    answer([
+      {
+        path: "app/migrations/0001_initial.py",
+        start_line: 6,
+        end_line: 47,
+        symbol: "Migration",
+        kind: "class_skeleton",
+      },
+      { path: "src/parser.py", start_line: 18, end_line: 31, kind: "other" },
+      { path: "src/records.py", start_line: 879, end_line: 1025, symbol: "RecordIndex", kind: "class_skeleton" },
+      { path: "src/records.py", start_line: 934, end_line: 969, symbol: "RecordIndex::combine", kind: "function" },
+      { path: "release/fabfile.py", start_line: 172, end_line: 197, symbol: "gitrepos", kind: "function" },
+    ]),
+    { LOOM_PROMPT_PACK_TOP_K: "5" },
+  );
+  assert.equal(await context(mixed, prompt), `${LEAD}\n- src/records.py:879-1025 RecordIndex`);
+  // Source the hook does not hold to definitions is the file's content.
   const ruby = await contractFixture(
     t,
     answer([
@@ -486,6 +521,103 @@ for (const prompt of [
     assert.ok(!context.includes("return value.strip()"));
   });
 }
+
+/** Adds to the checkout at `dir` the file the fixture's pointer names, the test files `tests`,
+ *  `files` (name to text) and an untracked interpreter of its own. */
+function parserCheckout(dir, { tests = ["tests/test_parser.py"], files = { "pytest.ini": "" } } = {}) {
+  const put = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  put("src/parser.py", "def parse_record(value):\n    return value\n");
+  for (const rel of tests) put(rel, "def test_parse_record():\n    assert True\n");
+  for (const [rel, text] of Object.entries(files)) put(rel, text);
+  const g = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "ignore" });
+  g("add", ".");
+  g("commit", "-qm", "parser");
+  put(path.relative(dir, venvPython(path.join(dir, ".venv"))), "");
+}
+
+const context = (result) => (result.out ? JSON.parse(result.out).hookSpecificOutput.additionalContext : "");
+const POINTERS =
+  "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n" +
+  "- src/parser.py:10-14 Parser.parse_record — (value)";
+/** The test line for the fixture's file, behind the interpreter `parserCheckout` left in `dir`. */
+const testLine = (dir) =>
+  `Loom test for src/parser.py: ${path
+    .relative(dir, venvPython(path.join(dir, ".venv")))
+    .split(path.sep)
+    .join("/")} ` +
+  "-m pytest -q -rf tests/test_parser.py\n" +
+  "It is the one test file named for that file. With -q -rf the last lines are one " +
+  "`FAILED <file>::<test>` line per failing test, then the totals.";
+// The fixture's pointer is Parser.parse_record in src/parser.py: this prompt names it.
+const NAMES_IT = "Why does parse_record drop the last nested record prefix?";
+
+test("a prompt that names a pointer's definition carries the one test named after its file, once a session", async (t) => {
+  const { ask, dir, env, replies, seen } = await contractFixture(t, structuredClone(REPLIES));
+  parserCheckout(dir);
+  const first = await ask(NAMES_IT, "one");
+  assert.equal(first.err, "");
+  assert.equal(context(first), `${POINTERS}\n${testLine(dir)}`);
+  // The same prompt at the same commit gives another session the same bytes, with no request added.
+  assert.equal((await ask(NAMES_IT, "two")).out, first.out);
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.search", "code.search"],
+  );
+  // A session is given a test once: its next prompt carries the pointers alone.
+  assert.equal(context(await ask(NAMES_IT, "one")), POINTERS);
+  // A prompt that does not name the definition, and one that ends by ruling a test run out.
+  assert.equal(context(await ask("How are nested record prefixes combined before validation?", "three")), POINTERS);
+  assert.equal(context(await ask(`${NAMES_IT} Do not run the tests.`, "four")), POINTERS);
+  // The test gate does not name the test again when the session edits the file; a session
+  // whose prompt carried no line gets it then.
+  replies["code.test_gate"] = {
+    obligations: true,
+    tests: [{ test_path: "tests/test_parser.py", why: "stem_partner", run: "pytest tests/test_parser.py" }],
+  };
+  fs.appendFileSync(path.join(dir, "src/parser.py"), "def parse_all(values):\n    return values\n");
+  const gate = path.join(path.dirname(HOOK), "loom-test-gate.mjs");
+  const edit = (session) =>
+    run(
+      { session_id: session, cwd: dir, tool_name: "Bash", tool_input: { command: "sed -i s/a/b/ src/parser.py" } },
+      env,
+      gate,
+      "PostToolUse",
+    );
+  assert.equal((await edit("one")).out, "");
+  assert.equal(seen.at(-1).op, "code.test_gate");
+  assert.equal(JSON.parse((await edit("three")).out).hookSpecificOutput.additionalContext, testLine(dir));
+});
+
+test("a prompt carries no test line where the checkout shows no single test or no pytest", async (t) => {
+  for (const [why, shape] of [
+    ["no pytest configuration", { files: { "setup.cfg": "[flake8]\nexclude = build\n" } }],
+    ["no test file named after the file", { tests: ["tests/test_records.py"] }],
+    ["two test files named after the file", { tests: ["tests/test_parser.py", "src/parser_test.py"] }],
+  ]) {
+    const { ask, dir } = await contractFixture(t, structuredClone(REPLIES));
+    parserCheckout(dir, shape);
+    const sent = await ask(NAMES_IT);
+    assert.equal(sent.err, "", why);
+    assert.equal(context(sent), POINTERS, why);
+  }
+  // The line is the test gate's: an install that turned the gate off, or holds stops
+  // on the named tests alone, gets the pointers and no line.
+  for (const mode of ["off", "block"]) {
+    const gated = await contractFixture(t, structuredClone(REPLIES), { LOOM_TEST_GATE: mode });
+    parserCheckout(gated.dir);
+    assert.equal(context(await gated.ask(NAMES_IT)), POINTERS, mode);
+  }
+  // A test file the checkout does not track is not the repository's test of the file.
+  const { ask, dir } = await contractFixture(t, structuredClone(REPLIES));
+  parserCheckout(dir, { tests: [] });
+  fs.mkdirSync(path.join(dir, "tests"));
+  fs.writeFileSync(path.join(dir, "tests", "test_parser.py"), "");
+  assert.equal(context(await ask(NAMES_IT)), POINTERS);
+});
 
 test("an elided implementation stays a pointer without a fallback request", async (t) => {
   const response = structuredClone(WIRE.symbol_body.response);

@@ -425,9 +425,9 @@ PLUGIN_SCHEMA_PROFILES = (PLUGIN_SCHEMA_PROFILE, *PLUGIN_PLANE_PROFILES.values()
 
 # The request's `X-Loom-Tool-Loading: on-demand`. A plugin's headers helper sends it:
 # nothing tells every session to call a Loom tool (its instruction block names the
-# search for a task that does not say where its code is, or one its prompt hook's
-# pointers miss), so a schema loaded upfront is read on every request of a session
-# that rarely calls it.
+# search for code the agent's own search misses, a task that names no file or symbol,
+# or one its prompt hook's pointers miss), so a schema loaded upfront is read on every
+# request of a session that rarely calls it.
 _ON_DEMAND: ContextVar[bool] = ContextVar("loom_mcp_tool_loading_on_demand", default=False)
 
 

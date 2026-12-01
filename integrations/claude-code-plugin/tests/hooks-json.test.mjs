@@ -115,7 +115,7 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   const after = (tool, mode) => waitedScripts("PostToolUse", { tool_name: tool }, { LOOM_MODE: mode });
   // One script names a changed file's tests per tool: the blast radius after an
   // edit tool, the test gate after a shell. A tool that ran both would get the
-  // tests line twice.
+  // test line twice.
   assert.deepEqual(after("Edit", "both"), ["loom-blast-radius"]);
   assert.deepEqual(after("Write", "both"), ["loom-blast-radius"]);
   assert.deepEqual(after("MultiEdit", "both"), ["loom-blast-radius"]);
@@ -132,7 +132,7 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   // The launcher waits for its answer as long as the script, started alone, holds a read's result.
   assert.equal(fileContext.waitMs, 2 * READ_LOOKUP_TIMEOUT_MS);
   assert.deepEqual(after("Bash", "both"), ["loom-file-context", "loom-test-gate"]);
-  // The tests line is for a file the command changed: a command that only reads
+  // The test line is for a file the command changed: a command that only reads
   // loads no test gate, and in code mode no script at all.
   const shell = (command, mode) =>
     waitedScripts("PostToolUse", { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode });

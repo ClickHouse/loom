@@ -48,21 +48,31 @@ see [agent integration](../../guides/agent-integration.md) and
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
 `LoomMemoryRetriever` its memories (`memory.search`). Both are LangChain `BaseRetriever`s,
 so they work with `invoke`, in a chain, and as an agent tool through
-`create_retriever_tool`. Install with `pip install 'clickhouse-loom[langchain]==1.3.0'`
-(`langchain-core` 1.x).
+`create_retriever_tool`. Install with `pip install 'clickhouse-loom[langchain]'`.
+
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace.
 
 ```python
+from langchain_core.documents import Document
 from loom import Agent, SyncAgent
 from loom.integrations.langchain import LoomKnowledgeRetriever, LoomMemoryRetriever
 
 with SyncAgent(org="acme", namespace="support") as agent:
     docs = LoomKnowledgeRetriever(agent=agent, k=3).invoke("refund policy for annual plans")
 
-async with Agent(org="acme", namespace="support") as agent:
-    memories = await LoomMemoryRetriever(agent=agent, user_id="alice").ainvoke("seat preference")
+
+async def recall_seat_preference(user_id: str) -> list[Document]:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("Recall needs an authenticated user ID")
+
+    async with Agent(org="acme", namespace="support") as agent:
+        retriever = LoomMemoryRetriever(agent=agent, user_id=user_id)
+        return await retriever.ainvoke("seat preference")
 ```
 
-`invoke` needs a `SyncAgent`; `ainvoke` takes an `Agent` or a `SyncAgent`.
+`invoke` needs a `SyncAgent`; `ainvoke` takes an `Agent` or a `SyncAgent`. Await
+`recall_seat_preference` with the authenticated user's ID to search only their memories.
 
 The Python retrievers retain their bound and ambient `SessionProtection` contributors at
 construction and on each callback, including after client rebinding and across worker
@@ -307,29 +317,36 @@ line per hit. With a `SyncAgent` the tool is sync; with an `Agent` it is async, 
 ## OpenAI Agents SDK
 
 `loom_tools` returns Loom's agent verbs as the OpenAI Agents SDK's `FunctionTool`s, so the
-model keeps and reads long-term memory in Loom during a run. For the Python examples,
-install the SDK from the root of the Loom checkout that supplies this guide:
+model keeps and reads long-term memory in Loom during a run. To use the tools without
+`LoomSession`, install the published Python SDK with its `openai-agents` extra. The
+extra installs `openai-agents` 0.24.
 
 ```bash
-pip install './sdk/python[openai-agents]'
+pip install 'clickhouse-loom[openai-agents]==1.3.0'
 ```
 
-The extra installs `openai-agents` 0.24. Native sessions also require a server built
-from that same checkout with the Postgres memory authority; see
-[running the server from source](../../development/local-development.md#running-the-server-from-source).
+Pass a connected [Loom agent](../../reference/python-sdk.md#construction), a model already
+configured by your application and the authenticated user's stable ID. The model can
+recall that user's preference, but it has no Loom write tool and cannot book anything.
 
 ```python
 from agents import Agent as OpenAIAgent, Runner
+from agents import Model, RunResult
 from loom import Agent
 from loom.integrations.openai_agents import loom_tools
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+
+async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) -> RunResult:
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
+        raise ValueError("An authenticated user ID is required")
+
     assistant = OpenAIAgent(
         name="assistant",
-        instructions="Recall what you know about the user before answering.",
-        tools=loom_tools(loom_agent, user_id="alice"),
+        model=model,
+        instructions="Use loom_recall for seat preferences. Say if none are recorded.",
+        tools=loom_tools(loom_agent, user_id=user_id, only=["loom_recall"]),
     )
-    result = await Runner.run(assistant, "Book my usual seat to Lisbon")
+    return await Runner.run(assistant, "What type of seat do I usually prefer?")
 ```
 
 The tools are Loom's `AgentTools`
@@ -350,6 +367,13 @@ the same name reads the same Python history for the same session id and user, an
 handoff between agents of one run keeps it. Python and TypeScript histories are separate
 because the frameworks use different item formats.
 
+The native session examples below use batch writes and require the Loom SDK and server
+from the same source checkout as this guide. From that checkout, install the Python SDK
+with `pip install './sdk/python[openai-agents]'` and
+[run the server from source](../../development/local-development.md#running-the-server-from-source)
+with the Postgres memory authority. The published 1.3.0 SDKs do not make the batch writes
+described here.
+
 Bind the application's existing protection family before constructing either
 native session. The instance retains constructor and callback client families,
 including after rebinding. Python also retains contributors active in the
@@ -361,6 +385,8 @@ returning and suppresses later automatic calls. An initial complete history repl
 may return; follow-up pages, hydration and batch writes stop. Explicit pop, clear
 and model-selected tools remain available, with reply observation retained for the
 session's manual deletions.
+
+In your async application code, pass the `LoomSession` as `session=` to `Runner.run`:
 
 ```python
 from loom.integrations.openai_agents import LoomSession
@@ -413,12 +439,11 @@ established beyond its history, give the model `loom_remember`, or send the turn
 | `key_prefix`           | `openai-agents` | the items' key prefix                                           |
 | `session_settings`     | the SDK's       | `limit`: the default number of latest items `get_items` returns |
 
-Build and install the TypeScript SDK from that same checkout using the
-[SDK source instructions](../../../sdk/typescript/README.md). In your application,
-install its supported native peer:
+For the TypeScript tools without `LoomSession`, install the published SDK and its
+supported peer in your application:
 
 ```bash
-npm install '@openai/agents@>=0.22.0 <0.23.0'
+npm install @clickhouse/loom@1.3.0 '@openai/agents@>=0.22.0 <0.23.0'
 ```
 
 In TypeScript, `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents`
@@ -436,10 +461,12 @@ const assistant = new OpenAIAgent({
 const result = await run(assistant, "Book my usual seat to Lisbon");
 ```
 
-`new LoomSession(agent, sessionId, { userId, keyPrefix })` is the TypeScript `Session`, over
-its native item format and separate session rows. The user is fixed when the session is
-constructed. Binary image and file tool results keep their bytes and media information
-when stored and read back:
+For the TypeScript session example, build and install the SDK from the same checkout as
+the server using the [SDK source instructions](../../../sdk/typescript/README.md), with
+the same `@openai/agents` peer. `new LoomSession(agent, sessionId, { userId, keyPrefix })`
+is the TypeScript `Session`, over its native item format and separate session rows. The
+user is fixed when the session is constructed. Binary image and file tool results keep
+their bytes and media information when stored and read back:
 
 ```ts
 import { LoomSession } from "@clickhouse/loom/integrations/openai-agents";
@@ -508,8 +535,11 @@ restores that, with a local store.
 
 `LoomMemory` implements AutoGen's `Memory` protocol (`autogen_core.memory`), which an
 `AssistantAgent` takes as `memory=[...]`. Install with
-`pip install 'clickhouse-loom[autogen]==1.3.0' autogen-agentchat` (`autogen-core` 0.7;
-`AssistantAgent` comes from `autogen-agentchat`, which the extra does not install).
+`pip install 'clickhouse-loom[autogen]' autogen-agentchat`. The Loom extra installs
+`autogen-core`; `autogen-agentchat` provides `AssistantAgent`.
+
+Run this example inside an async function. `model_client` is the application's
+AutoGen model client, and `protection` is its `SessionProtection` for the conversation.
 
 ```python
 from autogen_agentchat.agents import AssistantAgent
@@ -517,12 +547,13 @@ from autogen_core.memory import MemoryContent, MemoryMimeType
 from loom import Agent
 from loom.integrations.autogen import LoomMemory
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+async with Agent(org="acme", namespace="support", session_protection=protection) as loom_agent:
     memory = LoomMemory(loom_agent, user_id="alice")
     await memory.add(
         MemoryContent(content="Alice prefers aisle seats", mime_type=MemoryMimeType.TEXT)
     )
     assistant = AssistantAgent("assistant", model_client=model_client, memory=[memory])
+    result = await assistant.run(task="Which seat should I book?")
 ```
 
 | AutoGen          | Loom                                                                                                                                                                                                                                                                        |
@@ -559,7 +590,12 @@ and acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memori
 the latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2
 tools, the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the
 model writes memories with `loom_remember`. Install with
-`pip install --upgrade --pre 'clickhouse-loom[ag2]'` (`ag2` 1.3).
+`pip install 'clickhouse-loom[ag2]==1.3.0'` (`ag2` 1.3.x). This uses the `ag2` API.
+Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither
+adapter supports the legacy `autogen` API.
+
+In this example, `config` is the application's AG2 model configuration and
+`protection` is its `SessionProtection` instance for this conversation.
 
 ```python
 from ag2 import Agent as AG2Agent, Middleware
@@ -567,7 +603,7 @@ from ag2.assembly import AssemblerMiddleware
 from loom import Agent
 from loom.integrations.ag2 import LoomRecallPolicy, loom_tools
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+async with Agent(org="acme", namespace="support", session_protection=protection) as loom_agent:
     recall = LoomRecallPolicy(loom_agent, user_id="alice")
     assistant = AG2Agent(
         "assistant",
@@ -614,24 +650,45 @@ Find more projects using AG2 in [Build with AG2](https://github.com/ag2ai/build-
 takes in `context_providers=[...]`: before each run it adds the Loom memories that match
 the user's input to the run's instructions, and after the run it sends the turn's text to
 Loom, which extracts the facts. Install with
-`pip install 'clickhouse-loom[agent-framework]==1.3.0'`
-(`agent-framework-core` 1.26.x). Agent Framework succeeds AutoGen; a new project
+`pip install 'clickhouse-loom[agent-framework]'`. Agent Framework succeeds AutoGen; a new project
 uses this provider, and the [AutoGen](#autogen) memory stays for AutoGen projects.
 
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace. Await
+`run_first_turn` with your configured Agent Framework chat client, the conversation's
+`SessionProtection`, the authenticated user's ID, and the user's message.
+
 ```python
-from agent_framework import Agent
+from agent_framework import Agent, SupportsChatGetResponse
 from loom import Agent as LoomAgent
 from loom.integrations.agent_framework import LoomContextProvider
+from loom.session_protection import SessionProtection
 
-async with LoomAgent(org="acme", namespace="support") as loom_agent:
-    agent = Agent(
-        client=chat_client,
-        instructions="You are a helpful assistant.",
-        context_providers=[LoomContextProvider(loom_agent, user_id="alice")],
-    )
-    session = agent.create_session()
-    await agent.run("I prefer aisle seats", session=session)
+
+async def run_first_turn(
+    chat_client: SupportsChatGetResponse,
+    protection: SessionProtection,
+    user_id: str,
+    message: str,
+) -> str:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("The memory provider needs an authenticated user ID")
+
+    async with LoomAgent(
+        org="acme", namespace="support", session_protection=protection
+    ) as loom_agent:
+        agent = Agent(
+            client=chat_client,
+            instructions="You are a helpful assistant.",
+            context_providers=[LoomContextProvider(loom_agent, user_id=user_id)],
+        )
+        session = agent.create_session()
+        result = await agent.run(message, session=session)
+        return result.text
 ```
+
+For more turns in the same conversation, call `agent.run` inside the same `async with`
+block and pass the existing `session` each time.
 
 The agent keeps its own conversation history: for a run given a session, with no history
 provider configured and a client that does not store the conversation itself, it adds its
@@ -924,21 +981,33 @@ adapter makes no model call itself; its tests supply native memory objects direc
 Pydantic AI extends an agent through tools and toolsets. `loom_toolset` returns Loom's
 agent verbs as a `FunctionToolset`, the same `AgentTools` as the
 [OpenAI Agents SDK](#openai-agents-sdk) adapter. Install with
-`pip install 'clickhouse-loom[pydantic-ai]==1.3.0' 'pydantic-ai-slim[anthropic]'` (`pydantic-ai-slim`
-2.68 or a later 2.x, plus the extra for your model's provider).
+`pip install 'clickhouse-loom[pydantic-ai]'`. Install the `pydantic-ai-slim` extra for
+your model's provider, such as `pydantic-ai-slim[anthropic]`.
+
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace. Await `recall_seat`
+with your configured Pydantic AI model and the authenticated user's ID. The example
+exposes only the recall tool; it does not give the model a memory write tool.
 
 ```python
 from loom import Agent
 from loom.integrations.pydantic_ai import loom_toolset
 from pydantic_ai import Agent as PydanticAgent
+from pydantic_ai.models import Model
 
-async with Agent(org="acme", namespace="support") as loom_agent:
-    assistant = PydanticAgent(
-        "anthropic:claude-sonnet-5-5",
-        instructions="Recall what you know about the user before answering.",
-        toolsets=[loom_toolset(loom_agent, user_id="alice")],
-    )
-    result = await assistant.run("Book my usual seat to Lisbon")
+
+async def recall_seat(model: Model, user_id: str) -> str:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("Recall needs an authenticated user ID")
+
+    async with Agent(org="acme", namespace="support") as loom_agent:
+        assistant = PydanticAgent(
+            model,
+            instructions="Search memory for the user's seat preference before answering.",
+            toolsets=[loom_toolset(loom_agent, user_id=user_id, only=["loom_recall"])],
+        )
+        result = await assistant.run("Which seat do I usually choose?")
+        return result.output
 ```
 
 `user_id`, `session_id` and `run_id` bind every call to one scope; `only=[...]` keeps a
@@ -1114,9 +1183,10 @@ to its AI Agent.
 
 ## Dify
 
-The [Loom tools plugin](../../../integrations/dify/README.md) runs Remember, Recall and
-Search knowledge as native Dify tools. Install its `.difypkg` from a local package
-file and configure a reachable Loom URL, a scoped writer token and the deployment's
+The Loom tools plugin runs Remember, Recall and Search knowledge as native Dify
+tools. Install it from [Dify Marketplace](https://marketplace.dify.ai/plugin/clickhouse/loom)
+or use the [local package instructions](../../../integrations/dify/README.md).
+Configure a reachable Loom URL, a scoped writer token and the deployment's
 organization, namespace and agent. Bind the User ID form field to your app's user;
 it is separate from model-generated arguments.
 
@@ -1124,8 +1194,9 @@ Remember stores a fact, Recall searches that user's memories across agents, and
 Search knowledge searches shared app documents. Both searches stay in the configured
 namespace. The plugin calls the Python SDK, adds no store and keeps data in your Loom
 deployment. [Privacy](../../../integrations/dify/PRIVACY.md) describes credentials,
-network access, provider processing and retention. The package is tested through the
-native plugin SDK against Loom; a Dify application and Dify Cloud have not been tested.
+network access, provider processing and retention. The hosted application test
+exercises native tool workflows in Dify Community Edition. It does not test
+Marketplace installation or Dify Cloud.
 
 The [MCP/OpenAPI setup](mcp-clients.md#hosted-builders-and-chat-apps) also works without
 the package.
@@ -1141,25 +1212,38 @@ explicit, including after an automatic invocation ends. All calls retain respons
 observation, so a marked or malformed reply protects earlier contributors before
 returning or refusing. Namespace, thread and user ids supply no protection authority.
 
-`LoomStore` (`sdk/python/loom/integrations/langgraph.py`) is a LangGraph `BaseStore`, so
-every graph node reaches it through `get_store()`.
+Install the Python SDK and LangGraph to use `LoomStore` as a native `BaseStore`:
+
+```bash
+pip install clickhouse-loom langgraph
+```
+
+In this example, `builder` is the application's `StateGraph`, `input_state` is the
+state to pass to the graph, and `protection` is the application's `SessionProtection`
+for this conversation. Use a stable non-empty `user_id` without `/` or `.`, such as a
+UUID string. Pass the store to `compile` so nodes can reach it through `get_store()`.
 
 ```python
 from loom import Agent
 from loom.integrations.langgraph import LoomStore
 
-store = LoomStore(Agent(org="acme", namespace="support", agent="assistant"))
-graph = builder.compile(store=store)  # nodes: store = get_store()
-
-# inside a node
-store.put(("users", user_id), "prefs", {"seat": "aisle"})
-store.search(("users", user_id), query="seating preference", limit=3)
-
-store.close()  # after the sync API: closes the agent and the loop the sync methods ran on
+loom_agent = Agent(
+    org="acme", namespace="support", agent="assistant", session_protection=protection
+)
+store = LoomStore(loom_agent)
+try:
+    graph = builder.compile(store=store)
+    store.put(("users", user_id), "prefs", {"seat": "aisle"})
+    matches = store.search(("users", user_id), query="seating preference", limit=3)
+    result = graph.invoke(input_state, config={"max_concurrency": 1})
+finally:
+    store.close()
 ```
 
-Use one store either through the sync methods or through the `a*` ones; the sync methods
-run the agent on an event loop the store owns.
+Use one store either through the sync methods or through the `a*` methods. Serialize
+sync calls that share a store: they use the same event loop, which `store.close()`
+closes with the agent. For parallel store calls, run the graph with `ainvoke`, use
+`aput` and `asearch` in its async nodes, and finish with `await loom_agent.close()`.
 
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -1183,9 +1267,12 @@ write and caps the rows one ranked search asks for.
 
 ## LangGraph.js
 
-`LoomStore` from `@clickhouse/loom/integrations/langgraph` extends `BaseStore` from
-`@langchain/langgraph-checkpoint`, an optional peer dependency (1.2.3 or later in the
-1.x line). Install it next to the SDK, and `@langchain/langgraph` to compile a graph.
+This example requires an SDK build that exports `@clickhouse/loom/integrations/langgraph`.
+The published `@clickhouse/loom@1.3.0` package does not have this export.
+
+`LoomStore` extends `BaseStore` from `@langchain/langgraph-checkpoint`, an optional
+peer dependency (1.2.3 or later in the 1.x line). Install it next to the SDK, and
+`@langchain/langgraph` to compile a graph.
 Keys and tags use the layout of the [Python store](#langgraph), so a Python graph and a
 TypeScript graph using the same Loom org, namespace and agent can read each other's items.
 
@@ -1246,7 +1333,15 @@ the ranked-search cap and an optional `SessionCapture`.
 ## Strands Agents
 
 `LoomMemoryStore` implements the `MemoryStore` protocol (`add` / `search`) that the
-Strands Memory Manager folds into the model input before each call.
+Strands Memory Manager uses to recall memories on fresh user turns by default. The
+adapters can import without Strands, but these examples use its Memory Manager. Pass
+your configured Strands `model` to the agent.
+
+For Python, install both SDKs:
+
+```sh
+pip install 'clickhouse-loom==1.3.0' 'strands-agents==1.68.0'
+```
 
 ```python
 from loom import Agent
@@ -1256,19 +1351,31 @@ from strands.memory import MemoryManager
 
 async with Agent(org="acme", namespace="support", agent="assistant") as loom_agent:
     store = LoomMemoryStore(loom_agent, tags=["customer"])
-    agent = StrandsAgent(memory_manager=MemoryManager(stores=[store], add_tool_config=True))
-    agent("Which seat should I pick for my December trip?")
+    agent = StrandsAgent(
+        model=model,
+        memory_manager=MemoryManager(stores=[store], add_tool_config=True),
+    )
+    await agent.invoke_async("Which seat should I pick for my trip?")
 ```
 
-The TypeScript version behaves the same and does not depend on the Strands SDK:
+For TypeScript, use Node.js 22 or later and install both SDKs:
+
+```sh
+npm install @clickhouse/loom@1.3.0 @strands-agents/sdk@1.27.0
+```
 
 ```ts
 import { Datapack } from "@clickhouse/loom";
 import { LoomMemoryStore } from "@clickhouse/loom/integrations/strands";
+import { Agent as StrandsAgent, MemoryManager } from "@strands-agents/sdk";
 
-const agent = new Datapack("acme", "support", { baseUrl, apiKey }).agent("assistant");
-const store = new LoomMemoryStore(agent, { tags: ["customer"] });
-// new MemoryManager({ stores: [store] })
+const loomAgent = new Datapack("acme", "support", { baseUrl, apiKey }).agent("assistant");
+const store = new LoomMemoryStore(loomAgent, { tags: ["customer"] });
+const agent = new StrandsAgent({
+  model,
+  memoryManager: new MemoryManager({ stores: [store], addToolConfig: true }),
+});
+await agent.invoke("Which seat should I pick for my trip?");
 ```
 
 - **`add`** writes `memory.set` under a content-addressed key,
@@ -1294,12 +1401,16 @@ const store = new LoomMemoryStore(agent, { tags: ["customer"] });
 
 `LoomMemoryService` owns two Pipecat `FrameProcessor`s that share one Loom `Agent` and
 user. The recall processor sits after the user context aggregator and before the LLM; the
-capture processor sits after the assistant aggregator. On each `LLMContextFrame` the recall
-processor runs `memory.search` with the turn's latest user text and inserts the matches into
-the shared `LLMContext`. Audio frames, and a second context frame for the same user text,
-pass through with no further Loom call. After the turn, the capture processor sends the
-turn's user and assistant text to `memory.set_from_messages` when it sees the assistant
-aggregator's `LLMContextAssistantTurnFrame`.
+capture processor sits after the assistant aggregator. On a committed `LLMContextFrame`,
+the recall processor searches Loom with the latest user message's text and inserts the
+matches into the shared `LLMContext`. Audio and speculative context frames pass through
+without recall. Another context frame carrying the same committed user message does not
+repeat the search; a new message with identical text does. After the turn, the capture
+processor sends the turn's user and assistant text to `memory.set_from_messages` when it
+sees the assistant aggregator's `LLMContextAssistantTurnFrame`.
+
+Pass the application's existing `SessionProtection` as `session_protection` when creating
+the Loom agent. The example assumes the application supplies it as `protection`.
 
 ```python
 from pipecat.pipeline.pipeline import Pipeline
@@ -1308,7 +1419,7 @@ from pipecat.processors.aggregators.llm_response_universal import LLMContextAggr
 from loom import Agent
 from loom.integrations.pipecat import LoomMemoryService
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+async with Agent(org="acme", namespace="support", session_protection=protection) as loom_agent:
     memory = LoomMemoryService(loom_agent, user_id="alice")
     context = LLMContext([{"role": "system", "content": "Be helpful."}])
     user, assistant = LLMContextAggregatorPair(context)
@@ -1342,8 +1453,7 @@ Extraction runs under a Loom session derived from the user and the service's `se
 and a caller may choose its session ids. When `session_id` is omitted, the service mints one
 for its lifetime, so the turns of one call share a session.
 
-Bind the application's existing `SessionProtection` before creating the service, and
-use one service per logical conversation family. The service retains constructor and
+Use one service per logical conversation family. The service retains constructor and
 callback contributors before native processing awaits, including committed context
 frames whose capture happens later. Client rebinding cannot drop an earlier contributor.
 Native user and session ids provide routing, not protection authority.
@@ -1367,13 +1477,19 @@ fleet support or initialize a capsule during restore.
 
 The [Loom Langflow component](../../../integrations/langflow/README.md) saves a memory,
 searches memories, and searches knowledge documents from a Langflow flow. It is a
-Langflow `Component` with typed inputs for the namespace, the user, and the query, plus
-an action dropdown (`save`, `search memory`, `search documents`). Install
-`clickhouse-loom` in Langflow's Python environment and load
-`integrations/langflow/loom_component.py` as a custom component. The component
-constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or `knowledge.search`;
-the user input is `user_id` on the memory write and search. Knowledge search is
-namespace-scoped. Data stays in your Loom deployment; the component adds no store.
+Langflow `Component` with typed inputs for the namespace, the user, and the query,
+plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
+[extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
+to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
+without the wheel, use the
+[custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
+for Langflow 1.13.3. The hosted package check tests installation and discovery,
+not a live flow.
+
+The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
+`knowledge.search`; the user input is `user_id` on the memory write and search.
+Knowledge search is namespace-scoped. Data stays in your Loom deployment; the
+component adds no store.
 
 ## Agent orchestrators
 

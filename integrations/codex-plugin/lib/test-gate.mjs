@@ -1,17 +1,28 @@
 // Helpers for the loom-test-gate hook (unit-tested).
 //
 // The gate names the tests a change obliges, from `code.test_gate`. It names
-// them when the file is edited: the tool call that changed
-// a file carries one line with the command of the tests the index links to
-// it, or of the file itself when it is a test, or with the changed functions
-// the index links no test to when it has no test to name; once per file per
-// session (`adviceFiles`, `adviceLines`).
+// one when the file is edited: the tool call that changed a file carries the
+// command of one test of it and what the index knows of that test, once per
+// file per session (`adviceFiles`, `adviceLines`). A line is sent only when
+// each of these holds, and nothing is said about tests otherwise:
+//
+//   - the test is the one tracked file named after the edited file
+//     (`sameStemTest`), a test a coverage run measured executing the change,
+//     or the edited test file itself;
+//   - the checkout proves it uses the command's runner (`provenRuns`);
+//   - an interpreter was found for a pytest command, and the command is at
+//     most `MAX_COMMAND` characters;
+//   - the person's latest prompt does not end by ruling a test run out.
+//
+// A prompt whose index pointers name a definition the prompt names gets the
+// same line with the pointers, before any edit (`promptCheck`, from
+// loom-prompt-pack); the test it names is not named again at edit time.
 //
 // A command is named only for a runner the checkout proves it uses: the
 // index derives `pytest <path>` from a test file's name alone, and a
 // repository with its own runner fails that command at set-up. Where the
-// checkout configures no pytest the test files are named without a command
-// (`provenRuns`).
+// checkout configures no pytest the edit-time line is not sent, and a held
+// stop names the test files without a command (`provenRuns`).
 //
 // At Stop it holds nothing unless the install opts in (`gateMode` in
 // lib/loom-client.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
@@ -60,7 +71,7 @@ import {
   resolveServerUrl,
 } from "./loom-client.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
-import { parseLines, readRange } from "./transcript.mjs";
+import { parseLines, readAllLines, readRange } from "./transcript.mjs";
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "str_replace_editor", "apply_patch"]);
 
@@ -225,45 +236,103 @@ function runList(tests, { maxRuns, python }) {
   return { raw, text: runs.length ? `${runs.join(" ; ")}${more > 0 ? ` (+${more} more)` : ""}` : "" };
 }
 
+// The longest command a line carries.
+const MAX_COMMAND = 200;
+// A source file's stem short of this is inside too many other names: `io`, `db`.
+const MIN_STEM = 3;
+
+// The names a test file takes after the source file it tests, by the source's
+// extension: the shapes the index's built-in run recipes give a command to
+// (pytest, `go test`, `cargo test`, vitest).
+const NAMED_AFTER = [
+  [/\.py$/, (stem) => [`test_${stem}.py`, `${stem}_test.py`]],
+  [/\.go$/, (stem) => [`${stem}_test.go`]],
+  [/\.rs$/, (stem) => [`${stem}_test.rs`]],
+  [/\.(?:ts|tsx|js|jsx|mjs)$/, (stem, ext) => [`${stem}.test${ext}`, `${stem}.spec${ext}`]],
+];
+
+/** The file names a test of `rel` takes by its language's convention; none
+ *  for a stem under `MIN_STEM` characters, a package's `__init__`, a stem a
+ *  git pathspec would read as a pattern, and a language with no such
+ *  convention here. */
+function namedAfter(rel) {
+  const base = String(rel || "").slice(String(rel || "").lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [base.slice(0, dot), base.slice(dot)] : [base, ""];
+  if (stem.length < MIN_STEM || stem === "__init__" || !/^[\w.-]+$/.test(stem)) return [];
+  const shape = NAMED_AFTER.find(([re]) => re.test(base));
+  return shape ? shape[1](stem, ext) : [];
+}
+
+/** The one file of `tracked` (repo-relative paths) named after source file
+ *  `rel`: `test_<stem>.py` or `<stem>_test.py` for `<stem>.py`, and the like
+ *  for the other languages of `NAMED_AFTER`. "" when no file or more than one
+ *  carries such a name: two files named after one module say nothing about
+ *  which of them holds its tests. */
+export function sameStemTest(rel, tracked) {
+  const names = namedAfter(rel);
+  const hits = (tracked || []).filter((p) => p !== rel && names.includes(p.slice(p.lastIndexOf("/") + 1)));
+  return hits.length === 1 ? hits[0] : "";
+}
+
+/** The tracked files of the checkout at `root` that carry a name a test of
+ *  `rel` takes: one `git ls-files`, and none for a file with no such name. */
+function trackedNamed(root, rel, timeoutMs = 2000) {
+  const names = namedAfter(rel);
+  if (!names.length) return [];
+  return git(["ls-files", "-z", "--", ...names.map((n) => `:(glob)**/${n}`)], root, { timeoutMs, raw: true })
+    .split("\0")
+    .filter(Boolean);
+}
+
+// The command the index derives from a test file's name: pytest and one path.
+const PLAIN_PYTEST = /^pytest ([^\s-]\S*)$/;
+
+/** `pytest <path>` with the flags that end its output in what the line says:
+ *  `pytest -q -rf <path>`. Any other command is returned as it is. */
+export function quietRun(run) {
+  const plain = PLAIN_PYTEST.exec(String(run || ""));
+  return plain ? `pytest -q -rf ${plain[1]}` : String(run || "");
+}
+
+// What the index knows of the test a line names, by the row's kind.
+const KNOWN = {
+  named: "It is the one test file named for that file.",
+  coverage: "A coverage run measured it executing code this change touches.",
+  changed_test: "It is the test file the change edits.",
+};
+const QUIET_READS =
+  "With -q -rf the last lines are one `FAILED <file>::<test>` line per failing test, then the totals.";
+
 /**
- * The tests of a `code.test_gate` answer about `rel` alone that the
- * edit-time line names: the ones the checkout has. For a source file they
- * are the tests the index links to it, or failing those up to four tests
- * that call other definitions of the file; for a test file, the file itself.
- * A file under a tests directory that no runner takes (a fixture, a
- * conftest) is not a test to run for its own change.
+ * The tests of a `code.test_gate` answer about `rel` alone that a line may
+ * name, in the answer's order: a row with a command, for a file the checkout
+ * has, that is `own` (the one test file named after `rel`, see
+ * `sameStemTest`; its `why` becomes `named`), a test a coverage run measured
+ * (`coverage`) or the edited test file itself (`changed_test`). A test the
+ * index reaches any other way (a call chain, the test map, a neighbour) is
+ * not the file's own test and is not named.
  */
-export function adviceTests(rel, gate, testExists) {
-  return (gate && Array.isArray(gate.tests) ? gate.tests : []).filter(
-    (t) =>
-      t && t.test_path && (t.run || String(t.test_path) !== rel) && (!testExists || testExists(String(t.test_path))),
-  );
+export function adviceTests(rel, gate, { testExists, own = "" } = {}) {
+  return (gate && Array.isArray(gate.tests) ? gate.tests : [])
+    .filter((t) => t && t.test_path && t.run && (!testExists || testExists(String(t.test_path))))
+    .map((t) => (own && String(t.test_path) === own ? { ...t, why: "named" } : t))
+    .filter((t) => Object.hasOwn(KNOWN, t.why));
 }
 
 /**
- * The edit-time line for `rel` from `tests` (see `adviceTests`): their
- * commands, then the tests no runner is known for. With no test, it names
- * `unlinked`, the changed definitions the index links no test to, as the
- * index's view: the graph is a floor, and the line has no reply in which the
- * agent could say that a test does reach them. "" when there is neither.
+ * The test line for `rel`: the command of `test` (a row of `adviceTests`) as
+ * this checkout runs it, then what the index knows of the test and, for a
+ * pytest command, what its output ends with. "" for a command over
+ * `MAX_COMMAND` characters. The same text for the same file, test and
+ * interpreter.
  */
-export function renderAdvice(rel, tests, { maxRuns = 4, maxNames = 4, python, unlinked = "" } = {}) {
-  const parts = [runList(tests, { maxRuns, python }).text].filter(Boolean);
-  const unknown = [...new Set(tests.filter((t) => !t.run).map((t) => String(t.test_path)))];
-  if (unknown.length) {
-    const more = unknown.length - maxNames;
-    parts.push(`no known runner: ${unknown.slice(0, maxNames).join(", ")}${more > 0 ? ` (+${more})` : ""}`);
-  }
-  if (!parts.length && unlinked) parts.push(`the index links no test to ${unlinked}`);
-  return parts.length ? `Loom tests for ${rel}: ${parts.join(" · ")}` : "";
-}
-
-/** The tests of `tests` that `renderAdvice` prints: those of its first
- *  `maxRuns` commands and its first `maxNames` paths with no known runner. */
-export function printedTests(tests, { maxRuns = 4, maxNames = 4 } = {}) {
-  const runs = [...new Set(tests.map((t) => String(t.run || "")).filter(Boolean))].slice(0, maxRuns);
-  const paths = [...new Set(tests.filter((t) => !t.run).map((t) => String(t.test_path)))].slice(0, maxNames);
-  return tests.filter((t) => (t.run ? runs.includes(String(t.run)) : paths.includes(String(t.test_path))));
+export function renderCheck(rel, test, { python } = {}) {
+  const run = String((test && test.run) || "");
+  const quiet = quietRun(run);
+  const command = withPython(quiet, python);
+  if (!command || command.length > MAX_COMMAND || !Object.hasOwn(KNOWN, test.why)) return "";
+  return `Loom test for ${rel}: ${command}\n${KNOWN[test.why]}${quiet === run ? "" : ` ${QUIET_READS}`}`;
 }
 
 /** `runs` with every `pytest <path>` folded into the first one: one command to
@@ -544,11 +613,11 @@ function newest(map, max = 300) {
 
 /** Adds `keys` to the session's test-advice map `field` (`seen`: files asked
  *  about; `retried`: files to ask about once more; `named`: tests a line
- *  named). The state is read and written here
+ *  named, at edit time or with a prompt). The state is read and written here
  *  with nothing between, not locked: two hooks of one session that write in
  *  the same instant (parallel tool calls) keep one's entries, and the other's
  *  file is then asked about twice or its test named twice. */
-function remember(sessionId, field, keys) {
+export function remember(sessionId, field, keys) {
   const state = readSessionState("testadvice", sessionId);
   const map = { ...state[field] };
   for (const key of keys) map[key] = Date.now();
@@ -557,8 +626,9 @@ function remember(sessionId, field, keys) {
 
 /**
  * The edit-time lines for `files` (from `adviceFiles`), as `{ rel, text,
- * tests }` for each file that has one: `tests` counts the tests `text` names,
- * 0 when it names the functions the index links no test to. Each file is
+ * test }` for each file that has one: `test` is the first test of
+ * `adviceTests` whose runner the checkout proves, and `text` is
+ * `renderCheck`'s line for it. Each file is
  * asked about once per session, at its first change, so a function changed
  * later in the same file is not asked about. A file the server gave no
  * answer for is asked about once more, at the next call that names it, so a
@@ -566,10 +636,16 @@ function remember(sessionId, field, keys) {
  * one per tool call. A file whose change is comments only is not asked
  * about and stays unasked: it owes no test until it changes code. A test is
  * named once per session: the test file a session edits after the source
- * file it tests adds no second line with the same command. A test the call's
+ * file it tests adds no second line with the same command, and neither does
+ * a test the prompt's line named. A test the call's
  * own command runs is not named (`runsHere`): the line would arrive on the
- * result of that run. Only the diff's paths, hunk ranges and function
- * names are sent (`diffHeaders`).
+ * result of that run. No line is sent where no interpreter was found for a
+ * pytest command, or when the person's latest prompt ends by ruling a test
+ * run out; the transcript is read for that only when there is a line to
+ * send, and the file then stays unasked, so it gets its line at its next
+ * change after a prompt that takes that back. Only the diff's paths, hunk
+ * ranges and function names are sent
+ * (`diffHeaders`).
  */
 export async function adviceLines(payload, files, { root, repo, token, depth = gateDepth() } = {}) {
   const asked = files
@@ -600,40 +676,63 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
   // No answer (a timeout, a 5xx): the file stays unasked for one more call that names it.
   const again = rels.filter((rel, i) => !gates[i] && !(state.retried || {})[rel]);
   if (again.length) remember(payload.session_id, "retried", again);
-  if (again.length < rels.length) {
-    remember(
-      payload.session_id,
-      "seen",
-      rels.filter((rel) => !again.includes(rel)),
-    );
-  }
   const named = { ...state.named };
   const command = commandText(payload.tool_input);
   const testExists = testsIn(root);
   let python;
   const lines = [];
-  const printed = [];
   for (const [i, [rel]] of asked.entries()) {
-    const tests = adviceTests(rel, gates[i], testExists);
-    // A changed test file with no proven command has nothing to name but itself.
-    const fresh = provenRuns(
-      tests.filter((t) => !named[t.test_path] && !(t.run && runsHere(command, String(t.run)))),
+    const rows = gates[i] && Array.isArray(gates[i].tests) ? gates[i].tests : [];
+    const own = rows.length ? sameStemTest(rel, trackedNamed(root, rel)) : "";
+    const [test] = provenRuns(
+      adviceTests(rel, gates[i], { testExists, own }).filter(
+        (t) => !named[t.test_path] && !runsHere(command, String(t.run)),
+      ),
       root,
-    ).filter((t) => t.run || String(t.test_path) !== rel);
-    if (python === undefined && fresh.some((t) => isPytest(t.run))) python = checkoutPython(root);
-    // Definitions are named only for a file with no test to run in this checkout.
-    const unlinked = tests.length ? "" : unlinkedNames(gates[i]).list;
-    const text = renderAdvice(rel, fresh, { python, unlinked });
+    ).filter((t) => t.run);
+    if (!test) continue;
+    if (python === undefined && isPytest(test.run)) python = checkoutPython(root);
+    const text = isPytest(test.run) && !python ? "" : renderCheck(rel, test, { python });
     if (!text) continue;
-    // A test folded into "(+N more)" was not shown, so its own change still names it.
-    for (const t of printedTests(fresh)) {
-      named[t.test_path] = Date.now();
-      printed.push(t.test_path);
-    }
-    lines.push({ rel, text, tests: fresh.length });
+    named[test.test_path] = Date.now();
+    lines.push({ rel, text, test: test.test_path });
   }
-  if (printed.length) remember(payload.session_id, "named", printed);
+  const declined =
+    lines.length > 0 && declinesTests(payload.transcript_path ? readAllLines(payload.transcript_path) : []);
+  // A file whose line the prompt ruled out stays unasked: a later prompt may take that back.
+  const asking = rels.filter((rel) => !again.includes(rel) && !(declined && lines.some((l) => l.rel === rel)));
+  if (asking.length) remember(payload.session_id, "seen", asking);
+  if (declined) return [];
+  if (lines.length) {
+    remember(
+      payload.session_id,
+      "named",
+      lines.map((l) => l.test),
+    );
+  }
   return lines;
+}
+
+/**
+ * The test line a prompt carries for `rel`, the source file of an index
+ * pointer whose definition the prompt names, as `{ text, test }`; null when
+ * any of these fails: `rel` is a Python file of the checkout at `root` with
+ * exactly one tracked test file named after it, the checkout configures
+ * pytest for that test, the session has not been given the test, an
+ * interpreter was found, and the prompt does not end by ruling a test run
+ * out. Nothing is asked of the server: one `git ls-files`, bounded by
+ * `timeoutMs`, and the reads of `configuresPytest`.
+ */
+export function promptCheck(root, rel, prompt, { sessionId, timeoutMs } = {}) {
+  const inCheckout = testsIn(root);
+  if (!/\.py$/.test(rel) || !inCheckout(rel) || DECLINES.test(String(prompt || "").trim())) return null;
+  const test = sameStemTest(rel, trackedNamed(root, rel, timeoutMs));
+  // A path a shell would split or expand is no command to copy.
+  if (!test || !/^[\w./-]+$/.test(test) || !inCheckout(test) || !configuresPytest(root, test)) return null;
+  if ((readSessionState("testadvice", sessionId).named || {})[test]) return null;
+  const python = checkoutPython(root);
+  const text = python ? renderCheck(rel, { test_path: test, run: `pytest ${test}`, why: "named" }, { python }) : "";
+  return text ? { text, test } : null;
 }
 
 // The prompt's last sentence, whole: "Do not run the test suite.", "Please
@@ -673,10 +772,18 @@ const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&
 /** True when `command` runs `run`, a test's whole command, in this checkout:
  *  `pytest tests/test_a.py::test_one` runs one test of the file, and `echo
  *  "pytest tests/test_a.py"` and `docker exec app pytest tests/test_a.py` run
- *  nothing here. */
+ *  nothing here. A plain `pytest <path>` is also run by a command with
+ *  options before the path (`pytest -q -rf <path>`, the form the line itself
+ *  gives); an option followed by a value of its own (`-k name`) selects a part
+ *  of the file and is not read as one. */
 function runsHere(command, run) {
-  const at = command.indexOf(run);
-  return at >= 0 && /^(?:[\s;|&)]|$)/.test(command.slice(at + run.length)) && ranHere(command.slice(0, at));
+  const plain = PLAIN_PYTEST.exec(run);
+  const found = plain
+    ? new RegExp(`pytest(?:[ \\t]+-[^\\s;|&]+){0,8}[ \\t]+${escapeRe(plain[1])}(?=[\\s;|&)]|$)`).exec(command)
+    : null;
+  const at = found ? found.index : plain ? -1 : command.indexOf(run);
+  const end = at + (found ? found[0].length : run.length);
+  return at >= 0 && /^(?:[\s;|&)]|$)/.test(command.slice(end)) && ranHere(command.slice(0, at));
 }
 
 // A shell command that starts a test runner, wrapped or piped in any way: a

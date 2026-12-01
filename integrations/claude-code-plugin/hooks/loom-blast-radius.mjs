@@ -9,10 +9,11 @@
 // cheap to fix.
 //
 // The test gate's edit-time line rides the same context: the first edit of a
-// file this session also asks `code.test_gate` for the file's tests and names
-// their command (lib/test-gate.mjs), in place of the radius's own count of
-// tests, or names the changed functions the index links no test to. This
-// script is the only one run after an edit tool, so an edit gets one line.
+// file this session also asks `code.test_gate` for the file's tests and, when
+// one of them is the file's own test with a runner the checkout configures,
+// names its command (lib/test-gate.mjs), in place of the radius's own count
+// of tests. This script is the only one run after an edit tool, so an edit
+// gets one line.
 // LOOM_TEST_GATE=block or off leaves the radius alone.
 //
 // Fail-open everywhere: no token, not an indexed repo, untracked file, empty
@@ -20,7 +21,7 @@
 // the two go out together. The same touched-symbol set for a file is reported
 // once per session.
 //
-//   LOOM_BLAST_RADIUS=off        disable the radius; the tests line stays
+//   LOOM_BLAST_RADIUS=off        disable the radius; the test line stays
 //   LOOM_BLAST_MAX_NAMES=5       callers named inline
 //   LOOM_BLAST_DEPTH=1           impact depth (1 or 2)
 //   LOOM_BLAST_PER_HOP=50        impacted rows requested per hop (counts stay exact)
@@ -124,8 +125,8 @@ async function main() {
       .filter(Boolean);
     const decision = decideEmit(readSessionState("blast", payload.session_id), rel, blastSignature(rel, impact));
     writeSessionState("blast", payload.session_id, decision.cache);
-    // A tests line for this file names their command, so the radius does not count them too.
-    const named = advice.some((a) => a.rel === rel && a.tests);
+    // A test line for this file names a command, so the radius does not count tests too.
+    const named = advice.some((a) => a.rel === rel);
     if (decision.emit) blast = renderBlast(rel, impact, { maxNames: MAX_NAMES, touchedPaths, tests: !named });
   }
   const text = [blast, advice.map((a) => a.text).join("\n")].filter(Boolean).join(" ");

@@ -63,7 +63,8 @@ session. Loom's session primer arrives at the top, and from then on:
 
 Then set Loom up in each repository you work in: in a session there, run
 `/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: Loom's
-code search is for a task that does not say where its code is.
+code search is for code the agent's own search misses and for a task that names no file
+or symbol.
 Without that block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 The plugin adds recalled memory to the first prompt of a session and no code pointers;

@@ -1,7 +1,7 @@
 {
   "name": "loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.112",
+  "version": "1.2.120",
   "description": "Shared long-term memory and code intelligence for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -77,7 +77,7 @@
     "stop_test_gate": {
       "type": "boolean",
       "title": "Hold a stop until tests ran",
-      "description": "Off by default. On: in an indexed repository, the end of a session that changed code and ran no test since is held once, with the tests the code index links to the change (LOOM_TEST_GATE=stop does the same). A held stop costs the session at least one more model request. Off, an edited file's tests are still named on the tool call that edited it.",
+      "description": "Off by default. On: in an indexed repository, the end of a session that changed code and ran no test since is held once, with the tests the code index links to the change (LOOM_TEST_GATE=stop does the same). A held stop costs the session at least one more model request. Off, an edited file's own test is still named on the tool call that edited it.",
       "default": false
     },
     "code_repo": {

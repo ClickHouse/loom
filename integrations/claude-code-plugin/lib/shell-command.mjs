@@ -588,7 +588,7 @@ function unquotedText(command) {
  * is false for.
  *
  * Deliberately narrow, the other way round from the shunt's parser: a false
- * positive loses a changed file's tests line, a false negative costs one git
+ * positive loses a changed file's test line, a false negative costs one git
  * call. So a substitution, a subshell, a brace group, a background job, an
  * escape outside single quotes, a program this list does not hold (a test
  * run, an interpreter, `awk`, `xargs`), a program named in quotes and an empty

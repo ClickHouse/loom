@@ -493,11 +493,22 @@ def waiting_names(tags: Sequence[Any], value: str) -> frozenset[str]:
     """The names of a fix record's text that the code link pass holds back: the
     definitions after its last "Fixed in", which its session changed or added. Trunk
     has them as they were before the change, or not at all, until the change lands, so
-    each is linked at the first text of it that differs from the one trunk had when the
-    record was read. None for a memory without the record's tag."""
+    they are linked together at the first head where the text of one of them differs
+    from the one trunk had when the record was read, or that holds the commit the
+    record names. None for a memory without the record's tag."""
     if FIX_RECORD_TAG not in [str(t).lower() for t in tags]:
         return frozenset()
     return frozenset(m.name for m in mentions(_parts(value)[1], cap=64) if not m.in_prose)
+
+
+def waiting_files(tags: Sequence[Any], value: str) -> frozenset[str]:
+    """The files a fix record's text names after its last "Fixed in": the ones it says
+    its session changed, stated as they are after the change. A link to one of them is
+    anchored again where trunk first shows the record's change. None for a memory
+    without the record's tag."""
+    if FIX_RECORD_TAG not in [str(t).lower() for t in tags]:
+        return frozenset()
+    return frozenset(detect_value_files(_parts(value)[1]))
 
 
 def record_key(value: str, repository: Sequence[str] = (), session: str = "") -> str:

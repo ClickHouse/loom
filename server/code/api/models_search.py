@@ -104,8 +104,8 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # None = the deployment default (settings.code_search_bodies_default).
     bodies: Literal["auto", "none"] | None = Field(
         default=None,
-        description="Source response mode: auto includes source, none returns pointers. "
-        "Omit to use the deployment default.",
+        description="auto includes source, none returns pointers. "
+        "Omitted: the deployment default over HTTP, places over MCP.",
     )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
     # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"
