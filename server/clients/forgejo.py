@@ -35,7 +35,7 @@ from server.clients.github import (
 # Forgejo caps a page at its own MAX_RESPONSE_ITEMS (50 by default), so a larger value
 # would change nothing.
 _PAGE_SIZE = 50  # not a setting: the server's own cap
-_ATTEMPTS = 3  # reads of one page, while the list moves under the walk
+_ATTEMPTS = 3  # not a setting: a consistency retry while the list moves under the walk
 
 
 def _headers(token: str) -> dict[str, str]:
