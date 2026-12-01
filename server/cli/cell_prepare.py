@@ -9,16 +9,15 @@ never runs beside an attach or another prepare:
 1. It reads the cell's Postgres (deployment id, `first`, mode and own rows, tenancy rows)
    and the live processes' heartbeats, and refuses a cell whose rows name another cell
    or a process it cannot take on its own (no heartbeat row, another `LOOM_CELL`, other
-   stores).
+   stores, or on a later cell another `keys_fp` than the command's).
 2. It writes a nonce into the cell's Postgres, ClickHouse and bucket, and asks the router
    to register the cell; the router reads the nonces back through the cell's probe
    listener before it records anything. A busy or unreachable listener is retried within
    `--wait`.
 3. It deletes the nonces, checks that every live process runs a configuration the cell
    accepts, using the published directory pair when present, else its own row or the
-   live processes' configuration, and
-   writes the missing `first` and mode rows and the own row where it differs, in one
-   Postgres transaction.
+   live processes' configuration, and writes the missing `first` and mode rows and the
+   own row where it differs, in one Postgres transaction.
 
 A rerun is safe at any point: the router answers the row it holds.
 """
@@ -75,13 +74,14 @@ class _CellRows:
 
 @dataclass
 class _Beat:
-    """One live process: the `LOOM_CELL` it runs with and its fingerprint's stored form
-    (None with no heartbeat row, as a build before cells writes none, or an unreadable
-    one)."""
+    """One live process: the `LOOM_CELL` it runs with, its fingerprint's stored form (None
+    with no heartbeat row, as a build before cells writes none, or an unreadable one) and
+    the root-secret fingerprint its instance row reports."""
 
     instance_id: str
     cell: str
     fingerprint: dict[str, Any] | None
+    keys_fp: str
 
 
 def _args_problem(args: argparse.Namespace) -> str:
@@ -150,6 +150,7 @@ async def _read_beats(ch: Any) -> list[_Beat]:
                 instance_id=str(r["instance_id"]),
                 cell="" if row is None else str(row["cell"]),
                 fingerprint=None if row is None else _fingerprint(str(row["fingerprint"])),
+                keys_fp=str(r["keys_fp"]),
             )
         )
     return beats
@@ -203,6 +204,19 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
             )
         out.append(fields)
     return out
+
+
+def _keys_fp(beats: list[_Beat]) -> str:
+    """This command's root-secret fingerprint, or Refused naming a live process that
+    reports another: the directory records one for the cell, as attach requires."""
+    mine = deployment_config.fingerprints(settings)["keys_fp"]
+    other = [b.instance_id for b in beats if b.keys_fp != mine]
+    if other:
+        raise Refused(
+            f"live process(es) {', '.join(other[:5])} report another root-secret fingerprint "
+            "(keys_fp) than this command's configuration: finish the root-secret rollout first"
+        )
+    return mine
 
 
 def _state_rows(rows: _CellRows) -> int:
@@ -569,7 +583,7 @@ async def _prepare_locked(
     if args.upstream_url is not None:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
         # The row records it; `loom cell update` is checked against it.
-        body["keys_fp"] = deployment_config.fingerprints(settings)["keys_fp"]
+        body["keys_fp"] = _keys_fp(beats)
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
     if args.upstream_url is not None and json_exceeds(body, MAX_BODY_BYTES):

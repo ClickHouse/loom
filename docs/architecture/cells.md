@@ -651,10 +651,9 @@ reservation; it refuses and keeps state. Until first attach publishes its pair,
 first-cell updates stay local. Later registration also records the root-secret
 fingerprint (`keys_fp`) of prepare's own settings, so `loom cell update` on a prepared
 later cell takes the directory path from then on; a rerun with another one refuses
-([preparing a cell](#preparing-a-cell)). A configured-org reservation is not a
-placement, and prepare creates neither placements nor tenancy. A prepared later cell
-stays `attaching` in `enforced` mode: its reserved issuers are not routed and its
-reservations place no org.
+([preparing a cell](#preparing-a-cell)). Prepare creates neither placements nor tenancy.
+A prepared later cell stays `attaching` in `enforced` mode: its reserved issuers are not
+routed and it places no org.
 
 A change to what a cell accepts goes through `loom cell update --config <file>`
 ([operator procedure](../operations/cell-update.md)). The nonsecret settings file
@@ -1097,9 +1096,8 @@ read-only scope, lists any tenancy row the directory does not place.
   and step 4's) is counted but never refused by quota or a closed cell, since the cell
   already serves it and refusing it would strand its data (one past `ORG_MAX_BYTES` the
   directory refuses, below); every other placement of an org the directory does not place
-  yet, a later cell's configured orgs at attach and a changed one at `loom cell update`
-  included, passes the gate, a closed cell and `placements_max` included, so a later cell
-  closed or full before attach refuses the attach, naming the org.
+  yet, a configured org `loom cell update` changes included, passes the gate, a closed cell
+  and `placements_max` included.
 - **The first cell records until `enforced` as a single deployment does.** In `recording`,
   which lasts until step 3 writes `enforced` to the cell's mode (the mode only rises after
   it), a verified request for a new org writes a tenancy row with no placement call, so the
@@ -1359,22 +1357,10 @@ and bucket match the directory registration. It then reads the cell's mode: `enf
 done (exit 0), and any other mode refuses: the directory and the cell's Postgres disagree,
 as after a restore of one of them, and attach lowers and repairs neither.
 
-A later cell is attached only once the first is `serving`. It must hold no org data
-(attach refuses otherwise) and starts in `enforced`. Its attach runs, in order: the
-refusals; one directory transaction, under the directory lock and with the overlap
-refusals run again inside it, that writes `attach_started_at`, the placements of its
-configured orgs and its issuers, patterns and fingerprint (both values of
-`loom.cell_self`), refusing and writing nothing when a read-back names another cell (it
-names the org); the tenancy rows of its configured orgs and its `loom.cell_self`, in the
-cell; the SCIM precondition (`--revoke-unprovisioned` if given); and `serving`. A
-resumed later attach reruns the refusals other than a new cell's and continues from the
-first of these steps not done; the placements are idempotent through the read-back. Its
-people are provisioned by its own identity provider application before they sign in. An
-org's own services are attached as a cell of their own. A new org of people starts with
-`loom cell place --org`, then its people's assignment to that cell's applications; a
-cell with SCIM on admits no one until its first provisioning cycle has run. A cell
-nearing its stores' limits is closed to new orgs: its placement calls answer 503, so its
-issuers' new orgs wait for capacity rather than spill elsewhere.
+Attach refuses a directory row that is not the first cell's, so no later cell is
+attached: a prepared later cell stays `attaching` in `enforced` mode and holds and places
+no org. A cell nearing its stores' limits is closed to new orgs: its placement calls
+answer 503, so its issuers' new orgs wait for capacity rather than spill elsewhere.
 
 A resumed first attach reruns every refusal and continues by the directory row and the
 cell's mode: in `recording` from the scan, in `enforced` from the durable read; whenever

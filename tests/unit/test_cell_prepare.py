@@ -15,7 +15,7 @@ import pytest
 
 from server.cli import cell as cell_cli
 from server.cli import cell_control, cell_prepare
-from server.core import cell
+from server.core import cell, deployment_config
 from server.settings import settings
 
 SHA = "a" * 64
@@ -245,7 +245,8 @@ def test_after_attach_its_own_row_is_the_directorys() -> None:
 
 
 def _beat(i: str, fields: dict[str, Any] | None, on: str = "eu-1") -> cell_prepare._Beat:
-    return cell_prepare._Beat(i, on, None if fields is None else cell.as_value(fields))
+    value = None if fields is None else cell.as_value(fields)
+    return cell_prepare._Beat(i, on, value, deployment_config.fingerprints(settings)["keys_fp"])
 
 
 def test_each_process_is_checked_on_its_own_before_registering(monkeypatch) -> None:
@@ -264,7 +265,7 @@ def test_each_process_is_checked_on_its_own_before_registering(monkeypatch) -> N
         ([], "start the cell first"),
         ([_beat("i-1", None)], "no readable heartbeat row"),
         ([_beat("i-1", mine, on="eu-2")], "another LOOM_CELL"),
-        ([cell_prepare._Beat("i-1", "eu-1", {"v": 99, "fields": mine})], "cannot read"),
+        ([cell_prepare._Beat("i-1", "eu-1", {"v": 99, "fields": mine}, "")], "cannot read"),
         ([_beat("i-1", {**mine, "deployment_id": "dep-2"})], "another deployment id"),
         ([_beat("i-1", {**mine, "bucket": "docs"})], "another deployment id, bucket"),
     ):
@@ -296,11 +297,11 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
 
 
 def test_the_routers_answer_must_agree_with_the_cells_rows_and_processes() -> None:
-    beat = cell_prepare._Beat("i-1", "eu-1", {})
+    beat = cell_prepare._Beat("i-1", "eu-1", {}, "")
     assert cell_prepare._answer_problem(_rows(), OK, [beat]) == ""
     later = {**OK, "is_first": False, "mode": "enforced"}
     assert "`first` row" in cell_prepare._answer_problem(_rows(first=(True, "eu-1")), later, [beat])
-    unset = cell_prepare._Beat("i-2", "", {})
+    unset = cell_prepare._Beat("i-2", "", {}, "")
     assert "without LOOM_CELL=eu-1" in cell_prepare._answer_problem(_rows(), later, [beat, unset])
     # The first cell's processes run without LOOM_CELL until attach.
     assert cell_prepare._answer_problem(_rows(), OK, [beat, unset]) == ""

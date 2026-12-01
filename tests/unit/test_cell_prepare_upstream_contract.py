@@ -264,6 +264,41 @@ async def test_changed_registered_address_stops_before_local_claim_or_acknowledg
     write.assert_not_awaited()
 
 
+@pytest.mark.parametrize("other", ["", "keys-old"])
+@pytest.mark.asyncio
+async def test_later_prepare_refuses_a_live_process_on_another_keys_fp(monkeypatch, other):
+    """The directory records one root-secret fingerprint for a later cell, as attach
+    requires: a live process reporting another stops prepare before any nonce or call."""
+    monkeypatch.setattr(settings, "cell", "eu-2")
+    monkeypatch.setattr(settings, "document_s3_bucket", "")
+    monkeypatch.setattr(settings, "public_base_url", "https://eu-2.loom.example")
+    monkeypatch.setattr(settings, "oauth_issuer", "")
+
+    async def transaction(work):
+        return await work()
+
+    owner = SimpleNamespace(conn=None, transaction=transaction)
+    fields = cell.fingerprint("dep-1")
+    same = _beat("web", fields, on="eu-2")
+    stale = cell_prepare._Beat("workers", "eu-2", cell.as_value(fields), other)
+    write_nonces, register = AsyncMock(), AsyncMock()
+    for name, fake in [
+        ("_read_rows", AsyncMock(return_value=_rows())),
+        ("_read_beats", AsyncMock(return_value=[same, stale])),
+        ("_prefix_objects", AsyncMock(return_value=0)),
+        ("_write_nonces", write_nonces),
+        ("_register", register),
+    ]:
+        monkeypatch.setattr(cell_prepare, name, fake)
+    args = _args(cell="eu-2", host="eu-2.loom.example", probe_url=PROBE, upstream_url=ORIGIN)
+    with pytest.raises(cell_prepare.Refused, match=r"process\(es\) workers report another"):
+        await cell_prepare._prepare_locked(
+            None, args, httpx.URL("http://router.internal"), None, owner
+        )
+    write_nonces.assert_not_awaited()
+    register.assert_not_awaited()
+
+
 @pytest.mark.parametrize("unknown", [False, True], ids=["acknowledged", "unknown-commit"])
 @pytest.mark.asyncio
 async def test_cancelled_registration_cannot_make_an_older_routing_snapshot_fresh(

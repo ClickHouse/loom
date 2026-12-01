@@ -500,8 +500,8 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     # and no attach places a later cell's orgs: a pair naming one could never update.
     if any(value["fields"].get("configured_orgs") for value in (current, pending) if value):
         return (
-            "a later cell registers no configured_orgs: add them with `loom cell update` "
-            "once it is serving"
+            "a later cell registers no configured_orgs: remove configured_orgs from the "
+            "cell's configuration before `loom cell prepare`"
         )
     return fingerprints.registration_pair_refusal(reg, current, pending)
 
@@ -559,19 +559,12 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
                 raise OperatorRefused(refusal)
             return row, False
         await _refuse_registration(conn, reg)
-        columns = ""
-        values = ""
-        pair: tuple[Any, ...] = ()
-        if not reg.is_first:
-            columns, values = ", current_fp, next_fp, keys_fp", ", $11, $12, $13"
-            pair = (reg.current_fp, reg.next_fp, reg.keys_fp)
+        # A first cell's pair and keys_fp are None, None and '': the column defaults.
         await conn.execute(
             "INSERT INTO loom_router.cells (cell, is_first, host, state, mode, mode_set_at, "
-            "credential_sha256, deployment_id, bucket, bucket_prefix, probe_url, upstream_url"
-            + columns
-            + ") VALUES ($1, $2, $3, 'attaching', $4, now(), $5, $6, $7, $8, $9, $10"
-            + values
-            + ")",
+            "credential_sha256, deployment_id, bucket, bucket_prefix, probe_url, upstream_url, "
+            "current_fp, next_fp, keys_fp) VALUES ($1, $2, $3, 'attaching', $4, now(), $5, $6, "
+            "$7, $8, $9, $10, $11, $12, $13)",
             reg.cell,
             reg.is_first,
             reg.host,
@@ -582,7 +575,9 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
             reg.bucket_prefix,
             reg.probe_url,
             reg.upstream_url,
-            *pair,
+            reg.current_fp,
+            reg.next_fp,
+            reg.keys_fp,
         )
         await conn.execute(
             "INSERT INTO loom_router.hosts (host, cell) VALUES ($1, $2)", reg.host, reg.cell

@@ -1279,15 +1279,9 @@ def _registration(
     cell: str, body: Any
 ) -> tuple[directory.Registration, dict[str, str | None]] | JSONResponse:
     known = {"host", "deployment_id", "credential_sha256", "bucket", "bucket_prefix"}
-    if not isinstance(body, dict) or set(body) - known - {
-        "probe_url",
-        "upstream_url",
-        "current_fp",
-        "next_fp",
-        "keys_fp",
-        "nonces",
-        "held",
-    }:
+    if not isinstance(body, dict) or (
+        set(body) - known - {"probe_url", "nonces", "held"} - _LATER_FIELDS
+    ):
         return _refused(
             400,
             "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
