@@ -316,15 +316,10 @@ def _register_timeout() -> httpx.Timeout:
 
 def _check_published_pair(answer: dict[str, Any], body: dict[str, Any]) -> None:
     """Refused unless the router answers exactly the submitted pair."""
-    same = False
-    if {"current_fp", "next_fp"} <= answer.keys():
-        try:
-            same = json.dumps(
-                (answer["current_fp"], answer["next_fp"]), sort_keys=True, allow_nan=False
-            ) == json.dumps((body["current_fp"], body["next_fp"]), sort_keys=True)
-        except ValueError:  # NaN or infinity, which the submitted pair never holds
-            pass
-    if not same:
+    answered = (answer.get("current_fp"), answer.get("next_fp"))
+    if json.dumps(answered, sort_keys=True) != json.dumps(
+        (body["current_fp"], body["next_fp"]), sort_keys=True
+    ):
         raise Refused(
             "the router did not confirm the submitted later fingerprint pair; "
             "stop and rerun prepare"

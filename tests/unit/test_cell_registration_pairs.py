@@ -108,7 +108,8 @@ def test_http_registration_refuses_a_later_pair_naming_configured_orgs(pair_rout
     assert answer.status_code == 400
     assert answer.json()["error"] == (
         "a later cell registers no configured_orgs: remove configured_orgs from the cell's "
-        "configuration before `loom cell prepare`"
+        "configuration before `loom cell prepare`; the first cell takes no --probe-url or "
+        "--upstream-url"
     )
     assert listener.asked == []
     assert written == []

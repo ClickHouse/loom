@@ -1344,14 +1344,14 @@ def _registration(
     is_first = host == shared_host
     upstream = ""
     if is_first:
-        if "current_fp" in body or "next_fp" in body or "keys_fp" in body:
-            return _refused(400, "the first cell registers no fingerprint pair or keys_fp")
-        if "upstream_url" in body:
-            return _refused(400, "the first cell uses the router's upstream: no upstream_url")
         if probe:
             return _refused(
                 400, "the first cell is probed at the router's own address: no probe_url"
             )
+        if "upstream_url" in body:
+            return _refused(400, "the first cell uses the router's upstream: no upstream_url")
+        if "current_fp" in body or "next_fp" in body or "keys_fp" in body:
+            return _refused(400, "the first cell registers no fingerprint pair or keys_fp")
         # The router's own configuration, never prepare's: the deployment it fronts.
         address = routing.cell_address(settings.router_upstream_probe_url) or ""
         if not address:

@@ -498,7 +498,8 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     if any(value["fields"].get("configured_orgs") for value in (current, pending) if value):
         return (
             "a later cell registers no configured_orgs: remove configured_orgs from the "
-            "cell's configuration before `loom cell prepare`"
+            "cell's configuration before `loom cell prepare`; the first cell takes no "
+            "--probe-url or --upstream-url"
         )
     return fingerprints.registration_pair_refusal(reg, current, pending)
 
