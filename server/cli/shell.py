@@ -467,7 +467,8 @@ def _add_shell_client_parsers(sub: Any) -> None:
         "--token",
         default=None,
         help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
-        "~/.loom/config.json token, else ~/.loom/token).",
+        "~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with "
+        "a workload token, only this flag or LOOM_API_KEY).",
     )
     p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
     p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")

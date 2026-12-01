@@ -16297,7 +16297,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token).",
+       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with a workload token, only this flag or LOOM_API_KEY).",
        "metavar": null
       },
       {
