@@ -286,26 +286,52 @@ def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -
     routes._intent(body, "blacklist_global_list")
 
 
-def test_the_largest_action_context_keeps_its_audit_subject_small() -> None:
-    """Every context field is bounded, so the audit subject and a refusal always fit."""
+def test_the_largest_action_context_fits_its_refusal_and_completed_answer() -> None:
     import json
-    from uuid import uuid4
+
+    from fastapi import HTTPException
 
     from server.insights.api.models_cell_admin import CellActionContext
+    from server.insights.app import cell_admin_routes as routes
 
     context = CellActionContext(
         version=1,
         expected_cell="c" * 32,
+        # 64 bytes of UTF-8 each, which the response keeps unescaped.
         expected_deployment_id="\U0001f600" * 16,
-        expected_bot="\U0001f600" * 16,  # 64 bytes of UTF-8; JSON escapes each as 12
-        run_id=str(uuid4()),
+        expected_bot="\U0001f600" * 16,
+        run_id="a046002d-c888-4b54-852b-167f1cb8a443",
         attempt=2**31 - 1,
         command_digest="0" * 64,
     )
-    subject = {
+    refusal = routes._refusal(
+        context, "blacklist_global_add", HTTPException(422, detail={"code": "invalid_arguments"})
+    )
+    assert refusal.status_code == 422
+    assert json.loads(bytes(refusal.body))["code"] == "invalid_arguments"
+    metadata = {
+        "version": 1,
+        "status": "completed",
         "context": context.model_dump(),
         "action": "blacklist_global_add",
         "started_audit": "0" * 64,
-        "result_digest": "0" * 64,
+        "completed_audit": "0" * 64,
     }
-    assert len(json.dumps(subject, sort_keys=True).encode()) < 2048
+    assert len(routes._encode(metadata, 2048)) <= 2048
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("expected_bot", "b" * 65),
+        ("expected_deployment_id", "d" * 65),
+        ("expected_cell", "Alpha"),
+    ],
+)
+def test_a_context_past_the_cell_bounds_is_refused(field: str, value: str) -> None:
+    from pydantic import ValidationError
+
+    from server.insights.api.models_cell_admin import CellActionContext
+
+    with pytest.raises(ValidationError):
+        CellActionContext.model_validate({**_context(), field: value})

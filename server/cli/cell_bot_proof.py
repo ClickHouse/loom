@@ -28,13 +28,11 @@ def _refuse() -> ValueError:
 
 
 def _inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey) -> None:
-    if not history.is_text(cell, 32) or re.fullmatch(r"[a-z0-9-]{1,32}", cell) is None:
-        raise _refuse()
-    if not history.is_text(deployment_id, 256):
+    if not history.is_cell_name(cell) or not history.is_identity(deployment_id):
         raise _refuse()
     for bot in (automation, recovery):
         if (
-            not history.is_text(bot.name, 256)
+            not history.is_identity(bot.name)
             or type(bot.thumbprint) is not str
             or re.fullmatch(r"[A-Za-z0-9_-]{43}", bot.thumbprint) is None
         ):

@@ -45,15 +45,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from server.core import pg, readiness, scim_tokens
+from server.core.cell_identity import NAME as NAME  # re-exported: callers name cell.NAME
 from server.core.errors import caller_text
 from server.settings import Settings, settings
 from server.settings.catalog import is_http_url
 
 log = logging.getLogger(__name__)
 
-# A cell's name: compared exactly, unique in the directory, and the middle field
-# of the cell's SCIM tokens, so it holds no `_`.
-NAME = re.compile(r"[a-z0-9-]{1,32}")
 # A credential's SHA-256 as the directory and the router's settings keep it.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # The largest placement quota: the directory keeps it in a bigint.

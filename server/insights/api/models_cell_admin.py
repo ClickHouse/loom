@@ -12,6 +12,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from server.core import cell
+from server.core.cell_identity import IDENTITY_BYTES
 
 # The largest request body a cell action takes (server/transport/body_limit.py), as
 # cell.capabilities reports it.
@@ -77,6 +78,7 @@ def _cell_name(value: str) -> str:
 
 
 CellName = Annotated[str, AfterValidator(_cell_name)]
+Identity = Annotated[str, AfterValidator(lambda value: _text(value, IDENTITY_BYTES))]
 Reason = Annotated[str, AfterValidator(lambda value: _text(value, 1024, empty=True, controls=True))]
 Nonnegative = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -87,10 +89,10 @@ class CellAdminModel(BaseModel):
 
 class CellTargetContext(CellAdminModel):
     version: Literal[1]
-    # A cell's identity: bounded so its audit subject and refusal always fit.
+    # A cell's identity: bounded so its refusal and completed answer fit 2 KiB.
     expected_cell: CellName
-    expected_deployment_id: ShortName
-    expected_bot: ShortName
+    expected_deployment_id: Identity
+    expected_bot: Identity
 
     @field_validator("version", mode="before")
     @classmethod

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from server.core.cell_identity import IDENTITY_BYTES, NAME
 from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
@@ -105,6 +106,15 @@ def is_text(value: Any, maximum: int, *, empty: bool = False) -> bool:
     )
 
 
+def is_cell_name(value: Any) -> bool:
+    return type(value) is str and NAME.fullmatch(value) is not None
+
+
+def is_identity(value: Any) -> bool:
+    """A cell's deployment id or a bot's name, bounded as the cell bounds it."""
+    return is_text(value, IDENTITY_BYTES)
+
+
 def _uuid(value: Any) -> bool:
     try:
         return type(value) is str and str(uuid.UUID(value)) == value
@@ -116,7 +126,7 @@ def _bot(value: Any) -> bool:
     return (
         type(value) is dict
         and value.keys() == {"name", "thumbprint"}
-        and is_text(value["name"], 256)
+        and is_identity(value["name"])
         and type(value["thumbprint"]) is str
         and re.fullmatch(r"[A-Za-z0-9_-]{43}", value["thumbprint"]) is not None
     )
@@ -125,7 +135,7 @@ def _bot(value: Any) -> bool:
 def check_target(value: Any) -> None:
     if type(value) is not dict or value.keys() != TARGET_KEYS:
         raise _bad()
-    if not is_text(value["cell"], 128) or not is_text(value["deployment_id"], 256):
+    if not is_cell_name(value["cell"]) or not is_identity(value["deployment_id"]):
         raise _bad()
     origin = value["origin"]
     if not is_text(origin, 512):

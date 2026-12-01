@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request
 from server.auth import keyring, machines, revocation
 from server.auth.jwt import AuthInfo
 from server.core import cell
+from server.core.cell_identity import IDENTITY_BYTES
 from server.core.ch import set_query_tag
 from server.core.strict_json import StrictJSONError, decode_json
 from server.insights.api.models_cell_admin import CellTargetContext
@@ -170,7 +171,7 @@ def _pair(value: Any) -> tuple[str, str]:
     if (
         not isinstance(name, str)
         or not name
-        or len(name.encode("utf-8")) > 256
+        or len(name.encode("utf-8")) > IDENTITY_BYTES
         or any(ord(char) < 32 or ord(char) == 127 for char in name)
         or not isinstance(thumbprint, str)
         or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
