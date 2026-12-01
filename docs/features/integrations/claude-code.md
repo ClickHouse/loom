@@ -762,11 +762,19 @@ its own resolves to its parent's index when you can read that one;
 `LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` on the server stops that request. The
 server names a remote on any other host to no outside service, so a fork there gets its
 parent's index through an `upstream` remote that names the parent, or through
-`LOOM_CODE_REPO`. An older server asks GitHub about the first three remotes whatever their
-host. `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
-the `code_repo` option, or `code_repo` in `~/.loom/config.json`) is the fallback candidate
-after the remotes: it serves a session outside any git checkout, or a checkout with no
-index, and gives it that repository's index and scope header. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
+`LOOM_CODE_REPO`. So does a GitHub fork whose remote does not spell the host, such as an
+SSH host alias (`git@github-work:<owner>/<name>`). An older server asks GitHub about the
+first three remotes whatever their host. A plugin older than 1.2.123 names every remote by
+owner and name alone, so with this server a GitHub fork with no `upstream` remote reads
+as not indexed until the plugin is updated.
+
+`LOOM_CODE_REPO=<owner>/<name>` or a bare name (or the `code_repo` option, or `code_repo`
+in `~/.loom/config.json`) is the fallback candidate after the remotes: it serves a session
+outside any git checkout, or a checkout with no index, and gives it that repository's
+index and scope header. Name the indexed repository there: the server does not ask
+GitHub about a fork named as `<owner>/<name>`, which reads as not indexed, and resolves
+one named by its URL (`https://github.com/<owner>/<name>`) to its parent's index, as it
+does a remote. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
 See [code index overview](../code-index/overview.md) and the
 [MCP reference](../../reference/mcp.md) for how the server uses the scope.
 

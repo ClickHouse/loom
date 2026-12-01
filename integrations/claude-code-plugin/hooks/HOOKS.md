@@ -623,9 +623,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   and a prompt of a checkout no hook has looked up in the last ten minutes to
   the repository lookup first (`code.repos`, which carries the remotes' owner
   and name, the host of one on github.com, and no prompt text). They are
-  opt-in because the hook has only the
-  prompt's text to search with: no rule it can apply tells a list that names
-  the code a task changes from one that does not.
+  opt-in because the hook has only the prompt's text to search with: no rule
+  it can apply tells a list that names the code a task changes from one that
+  does not.
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,

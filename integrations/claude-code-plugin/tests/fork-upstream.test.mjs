@@ -149,6 +149,10 @@ test("the lookup names a remote on github.com with its host and any other by own
     "github.com:someone/a3",
     "ssh://git@github.com:22/someone/a4.git",
     "https://GitHub.com/someone/a5",
+    // the host aliases the server folds to github.com
+    "ssh://git@ssh.github.com:443/someone/a6.git",
+    "https://www.github.com/someone/a7",
+    "git@ssh.github.com:someone/a8.git",
   ];
   const elsewhere = [
     "git@git.internal.example:someone/b0.git",
@@ -158,6 +162,8 @@ test("the lookup names a remote on github.com with its host and any other by own
     "https://github.com/group/someone/b4",
     "file:///github.com/someone/b5",
     "github.com/someone/b6",
+    "https://ssh.github.com.internal.example/someone/b7",
+    "git@gist.github.com:someone/b8.git",
   ];
   const dir = checkout([...onGitHub, ...elsewhere].map((url, i) => [`r${i}`, url]));
   // `git remote` lists by name, so the candidates are compared in sorted order

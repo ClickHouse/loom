@@ -221,9 +221,10 @@ function displaySlug(remoteUrl) {
 }
 
 /** A remote on github.com whose path is the owner and the name: a URL or
- *  `[user@]github.com:owner/name`. */
+ *  `[user@]github.com:owner/name`. The host may be `ssh.github.com` or
+ *  `www.github.com`, which the server reads as github.com too. */
 const GITHUB_REMOTE =
-  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?github\.com:)[^/:]+\/[^/]+$/i;
+  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+\/[^/]+$/i;
 
 /** The candidate as `code.repos` is told it. A remote on github.com is named
  *  with its host (`github.com/owner/name`), which lets the server ask GitHub
