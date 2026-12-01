@@ -145,7 +145,9 @@ async def list_items(
     folder listing or other item starts, and the listing records that it ran out, so
     the turn keeps its stamp and lists again. A `file` item is one metadata read on
     every listing, an incremental one too. `fields`: what is read of each file
-    (`gdrive.LISTED_WITH_PERMISSIONS` adds its permissions)."""
+    (`gdrive.LISTED_WITH_PERMISSIONS` adds its permissions). With `limit`, more unique
+    files than it raises `gdrive.TooLarge`, and a query stopped at it leaves the listing
+    not whole."""
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError("listing file bound refused")
     out = Listing(mime_types=include_mime_types(include))
@@ -168,7 +170,6 @@ async def list_items(
     if out.ran_out or out_of_time():
         out.ran_out = True
         return out
-    bound: dict[str, Any] = {"limit": limit} if limit is not None else {}
     found, whole = await gdrive.list_all(
         token,
         sorted(out.folders),
@@ -176,7 +177,7 @@ async def list_items(
         modified_after=modified_after,
         fields=fields,
         pace_s=pace_s,
-        **bound,
+        limit=limit,
     )
     add(found, whole)
     for n, item in enumerate(items):
@@ -194,7 +195,7 @@ async def list_items(
                     modified_after=modified_after,
                     fields=fields,
                     pace_s=pace_s,
-                    **bound,
+                    limit=limit,
                 )
             except gdrive.NotFound:
                 # A drive the account left lists nothing, which says nothing is absent.
@@ -212,7 +213,7 @@ async def list_items(
                 modified_after=modified_after,
                 fields=fields,
                 pace_s=pace_s,
-                **bound,
+                limit=limit,
             )
             add(found, whole)
         elif item["type"] == "file":

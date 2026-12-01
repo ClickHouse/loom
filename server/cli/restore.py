@@ -214,7 +214,7 @@ async def reconcile(
         await _restore_private_sources(ch, apply=True)
     except Exception:  # noqa: BLE001 — local cleanup must finish before any publication
         print(
-            "loom reconcile: connected-account cleanup failed; publication remains held",
+            "loom reconcile: connected-account or crawl cleanup failed; publication remains held",
             file=sys.stderr,
         )
         return 1

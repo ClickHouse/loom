@@ -86,11 +86,13 @@ class _Draft:
     deadline: float
     members: int = 0
 
-    async def validate(self) -> None:
+    async def validate(self, *, fresh: bool = False) -> None:
+        """The Directory steps call this around every read: they keep the org's grant
+        caches. The permit's own read and the commit under the lease are fresh."""
         source = self.source
         if time.monotonic() >= self.deadline:
             raise TimeoutError("crawl registration deadline")
-        await self.permit.validate(source.org)
+        await self.permit.validate(source.org, fresh=fresh)
         if not settings.knowledge_mirrored_sources_enabled or not settings.auth_actually_required():
             raise unavailable()
         await ops._require_source_namespace(source.org, source.namespace)
@@ -102,7 +104,7 @@ class _Draft:
                 current = await store.latest_source(source.org, source.namespace, source.name)
             if current != self.expected:
                 raise OverloadedError("the crawl source changed; retry", retry_after_s=1)
-        await self.permit.validate(source.org)
+        await self.permit.validate(source.org, fresh=False)
 
 
 async def _draft(source: KnowledgeSource, expected: KnowledgeSource | None) -> _Draft:
@@ -162,14 +164,14 @@ async def _approve(
 
 async def _commit(source: KnowledgeSource, draft: _Draft) -> None:
     async with ops.sources_lease(source.org, source.namespace):
-        await draft.validate()
+        await draft.validate(fresh=True)
         # Recheck the approval under the publication lease.
         await crawl_authority.validate_indexed(source)
         await store.write_state(
             source.org, source.namespace, source.name, state_value="", detail={}
         )
         await store.insert_source(source)
-        await draft.permit.validate(source.org)
+        await draft.permit.validate(source.org, fresh=False)
         await crawl_authority.validate_indexed(source)
 
 

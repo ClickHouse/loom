@@ -229,13 +229,13 @@ A source has a `credential_mode`:
 The gate of `add`, `update`, `check`, `sync_now` and `remove` drops from `admin` to
 `writer`. The handler then requires `admin` for a `shared` source, and for a `crawl`
 source `admin` of the namespace with `org_admin` or `platform_admin` on every one of
-those ops. On a `connected` source only its owner adds items or changes `include`, since the items read
-with the owner's account; its owner or an admin of the namespace may `check`, `sync_now`
-and `remove` it, and only its owner, who sees them, removes its items. `rotate` stays
-`admin` (for a crawl, also the org-wide role) and is refused for a `connected` source,
-whose credential is its owner's connection. Owners are compared as canonical subjects
-(`server/auth/aliases.py` `canonical_subject`), so a person's other spellings are the
-same owner.
+those ops. On a `connected` source only its owner adds items or changes `include`, since
+the items read with the owner's account; its owner or an admin of the namespace may
+`check`, `sync_now` and `remove` it, and only its owner, who sees them, removes its
+items. `rotate` stays `admin` (for a crawl, also the org-wide role) and is refused for a
+`connected` source, whose credential is its owner's connection. Owners are compared as
+canonical subjects (`server/auth/aliases.py` `canonical_subject`), so a person's other
+spellings are the same owner.
 
 `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` (default 8) bounds a namespace's `shared` and
 `crawl` sources, as today. `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` (default 8)
@@ -1028,13 +1028,14 @@ pass, and until it completes the source's listing row keeps its older start, so 
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (its connected owner sees fresh or stale). A stopped sync hides every
-mirrored document once the stale bound passes. The writes of a crawl over 2000 people
-are not measured yet; that measurement comes with the first live qualification.
+mirrored document once the stale bound passes.
 
-How lists from several accounts of one source, a stopped source's rows, and restores of
-either store are handled is the implementing pull request's to specify against these
-four parts (a person a crawl stops reading is covered above); each must leave no list or
-row that admits someone the store no longer names.
+A crawl lists each eligible person's files with that person's access and publishes only
+when every listing is complete: each copy keeps the file's own permission list, and a
+copy retires only once every eligible presenter's complete listing no longer reaches it. A removed or retired source queues its copies for retirement under its
+mirror and source id, and its row keeps no credential, selection or approval. An offline
+restore retires every crawl source the same way and clears every stored approval, so no
+restored row admits a reader until an administrator registers the source again.
 
 ### Threat model
 

@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         await restore_all(apply=not args.dry_run, ch=ch)
         await restore_crawls(apply=not args.dry_run, ch=ch)
         print(
-            "connected-account restore cleanup completed; connections must be established again"
+            "connected-account and crawl restore cleanup completed; connections and crawl sources must be registered again"
             if not args.dry_run
             else "dry run: no connection authority was changed"
         )
@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_connected(run, org_free=gate)
     except Exception:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
         print(
-            "connected-account restore cleanup failed; keep the deployment stopped", file=sys.stderr
+            "connected-account or crawl restore cleanup failed; keep the deployment stopped",
+            file=sys.stderr,
         )
         return 1
 

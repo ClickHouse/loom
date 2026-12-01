@@ -3380,7 +3380,7 @@
           "default": 4096,
           "minimum": 1,
           "type": "integer",
-          "description": "Crawl registry rows one root-secret reseal or restore reads in all; a larger registry refuses instead of doing partial work."
+          "description": "Crawl registry rows one reseal or restore read takes: the orgs, then each org's sources, and each key's approvals. A larger set refuses instead of doing partial work."
         },
         "knowledge_gaps_enabled": {
           "default": false,

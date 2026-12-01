@@ -132,3 +132,44 @@ async def test_namespace_retirement_clears_the_crawl_selection(
     (retired,) = world["inserted"]
     assert not retired.active and retired.pending_delete
     assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [True, False])
+async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_grants(
+    world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
+) -> None:
+    from server.core import request_work
+    from server.knowledge.api.models_sources import KnowledgeSourceListInput
+
+    asked: list[bool] = []
+
+    async def checked(_src: KnowledgeSource, *, fresh: bool = True) -> None:
+        asked.append(fresh)
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def listed(*_a: Any) -> list[KnowledgeSource]:
+        return [_SOURCE]
+
+    async def states(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def nothing_refused(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(crawl_sources, "require_operator", checked)
+    monkeypatch.setattr(sources.store, "list_sources", listed)
+    monkeypatch.setattr(sources.store, "read_states", states)
+    monkeypatch.setattr(sources, "_source_refusal", nothing_refused)
+    marker = request_work._current.set(None)
+    request_work.begin()
+    try:
+        out = await sources.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org="org", namespace="team")
+        )
+    finally:
+        request_work._current.reset(marker)
+    (entry,) = out.sources
+    assert asked == [False]
+    assert entry.crawl_options == (_SOURCE.crawl_options if operator else {})

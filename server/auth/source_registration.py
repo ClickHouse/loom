@@ -219,9 +219,8 @@ class Approval:
         identity = await resolve_reader(scope.org, claims.subject)
         if identity is None or identity.subject != self.registrant:
             raise Refused()
-        for address in identity.emails:
-            if await scim.deactivated(address):
-                raise Refused()
+        if await scim.any_deactivated(sorted(identity.emails)):
+            raise Refused()
         # Same metadata and role law as a real request, with fresh target grants and lineage.
         if fresh:
             spellings = await aliases.verified_spellings(scope.org, claims.subject)

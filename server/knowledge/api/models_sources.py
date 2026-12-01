@@ -527,7 +527,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
     documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
     namespace admin may, and for a crawl source only one who also holds the org-wide
     role; `confirm` must equal the name. A mirrored source always queues retirement of
-    its own copies, regardless of `delete_documents`, and answers no document count."""
+    its own copies, regardless of `delete_documents`, and answers no document count. A
+    crawl source an offline restore retired answers CREDENTIAL_REFUSED: the restore
+    already queued its copies."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

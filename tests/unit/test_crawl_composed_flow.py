@@ -414,3 +414,22 @@ async def test_reactivation_readmits_the_person_on_the_next_registration_check(
     assert back.crawl_proof is not None and back.crawl_proof.members == 1
     assert "one@example.com" not in back.crawl_proof.model_dump_json()
     assert set(back.crawl_proof.read_scopes) == {scope.value for scope in gdrive.ReadScope}
+
+
+async def test_registration_re_reads_grants_only_at_its_permit_and_commit(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import source_registration
+
+    reads: list[bool] = []
+    real = source_registration.Approval.validate
+
+    async def recorded(self: Any, *, fresh: bool = True) -> None:
+        reads.append(fresh)
+        await real(self, fresh=fresh)
+
+    monkeypatch.setattr(source_registration.Approval, "validate", recorded)
+    await _register(world)
+    # Every Directory step keeps the org's grant caches; only the permit, the captured
+    # approval and the commit under the lease re-read the grants.
+    assert reads.count(True) == 3 and reads.count(False) > 3

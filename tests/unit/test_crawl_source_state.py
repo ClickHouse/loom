@@ -230,3 +230,22 @@ async def test_a_retired_crawl_row_without_options_can_be_written_again() -> Non
     )
     await sources.insert_source(retired, ch=Store())
     assert written[0]["options_json"] == "{}"
+
+
+async def test_a_bounded_listing_left_with_folders_is_not_whole(monkeypatch: Any) -> None:
+    from server.clients import gdrive
+    from server.knowledge.app import source_gdrive_items
+
+    queries: list[str] = []
+
+    async def get(*_args: Any, params: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        queries.append(params["q"])
+        return {"files": [{"id": "a"}, {"id": "a"}, {"id": "b"}]}
+
+    monkeypatch.setattr(gdrive, "bearer_get", get)
+    folders = [
+        {"type": "folder", "id": f"1AbCdEfGhIjKlMn{n:03d}"} for n in range(gdrive.MAX_PARENTS + 1)
+    ]
+    # The first chunk's raw rows pass the bound: the next chunk of folders is never asked.
+    listing = await source_gdrive_items.list_items("token", folders, ["docs"], pace_s=0, limit=2)
+    assert len(queries) == 1 and listing.whole is False

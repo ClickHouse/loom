@@ -259,16 +259,22 @@ async def list_all(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Every file of `mime_types` in any of `folder_ids`, oldest change first, or only
     those changed after `modified_after` (a `valid_stamp`), and whether the store
-    searched everything (`list_query`); MAX_PARENTS folders per query."""
+    searched everything (`list_query`); MAX_PARENTS folders per query. With `limit`,
+    no folder is searched once more than `limit` files are in, and the flag does not
+    say so: a caller compares the count with its bound."""
     files: list[dict[str, Any]] = []
     whole = True
     for start in range(0, len(folder_ids), MAX_PARENTS):
         if limit is not None and len(files) > limit:
             break
         query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types)
-        bound: dict[str, Any] = {"limit": limit - len(files)} if limit is not None else {}
         found, complete = await list_query(
-            token, query, modified_after=modified_after, fields=fields, pace_s=pace_s, **bound
+            token,
+            query,
+            modified_after=modified_after,
+            fields=fields,
+            pace_s=pace_s,
+            limit=None if limit is None else limit - len(files),
         )
         files.extend(found)
         whole = whole and complete
@@ -289,7 +295,8 @@ async def list_query(
     change first, or only those changed after `modified_after` (a `valid_stamp`),
     and whether the store searched everything: False when any page says
     `incompleteSearch`. Pages are paced; a failure on any page raises, so every page
-    was read. With `limit`, paging stops once more than `limit` files are in."""
+    was read. With `limit`, paging stops once more than `limit` files are in; the flag
+    then does not say pages were left, so a caller compares the count with its bound."""
     if modified_after and not valid_stamp(modified_after):
         raise ValueError("modified_after is not a modification stamp")
     if modified_after:
