@@ -27,18 +27,31 @@ class KnowledgeSourceLiveDocument(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    source_id: UUID
-    resource_id: str = Field(repr=False)
-    uri: str = Field(repr=False)
-    source_link: str | None = Field(repr=False)
-    fetched_at: int
-    title: str = Field(repr=False)
-    text: str = Field(repr=False)
-    mime_type: str
+    source_id: UUID = Field(description="Registered source that served the read.")
+    resource_id: str = Field(repr=False, description="The selected resource identifier.")
+    uri: str = Field(repr=False, description="Stable source URI to cite; never fetched.")
+    source_link: str | None = Field(
+        repr=False, description="Upstream display link, when the worker supplied one."
+    )
+    fetched_at: int = Field(description="Unix seconds when the worker read the document.")
+    title: str = Field(repr=False, description="Document title.")
+    text: str = Field(repr=False, description="Current document text, up to 4,000,000 bytes.")
+    mime_type: str = Field(description="Media type of the text.")
 
 
 class KnowledgeSourceLiveOutput(BaseModel):
     status: Literal[
         "ok", "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"
-    ]
-    document: KnowledgeSourceLiveDocument | None = Field(default=None, repr=False)
+    ] = Field(
+        description=(
+            "`ok` returns the document. `denied`: the caller has no current access to this"
+            " selected resource; do not retry. `reconnect`: the caller's connection needs"
+            " to be re-authorized. `overloaded`: live read capacity is full; retry later."
+            " `timeout`: the read or delivery deadline passed; retry later."
+            " `unavailable`: the worker or source is unreachable. `unsupported`: the"
+            " document exceeds the live size limits or the source cannot serve it."
+        )
+    )
+    document: KnowledgeSourceLiveDocument | None = Field(
+        default=None, repr=False, description="The document when `status` is `ok`."
+    )

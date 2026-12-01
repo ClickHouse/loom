@@ -78,8 +78,9 @@ so this prerequisite does not enable user setup on its own.
 A live request lives with its API request. It has a separate read deadline and
 admission limit from refresh work, a bounded delivery budget after the read,
 and no durable payload queue. Loom checks the size of the document before
-publication. It budgets 16 MiB for the document and its escaped MCP text copy.
-A document beyond that budget returns `unsupported` with no document. The
+publication. Document text is limited to 4,000,000 UTF-8 bytes, and the encoded
+document with its escaped MCP text copy to 16 MiB. A document beyond either limit
+returns `unsupported` with no document. The
 transports also reject echoed argument names and MCP request IDs that exceed their
 size limits or cannot be encoded as UTF-8. Loom returns ignored argument names to
 the caller without logging or caching them. Denial, reconnect, saturation,
@@ -116,8 +117,8 @@ locks and every runnable eraser covers these tables.
 
 ## Requirements for stored copies
 
-Worker copy writes and stored read authorization are not yet connected. Imports
-must use the existing original, document, chunk, extraction, indexing and
+Worker copy writes and stored read authorization are not connected. Before they
+are, imports must use the existing original, document, chunk, extraction, indexing and
 accounting paths. The identity of a copy is its source UUID and the exact scoped
 resource identity. A display link is provenance only. The copy's stable source
 URI is never an outbound fetch target. Refresh must retain the copy identity while updating content or receipt time.
@@ -134,8 +135,8 @@ publication. Derived memory and cached results must not extend access.
 
 ## Requirements for refresh and retirement
 
-The runtime does not yet schedule refresh or accept worker uploads. Loom must
-schedule and claim bounded refresh jobs. Each claim targets one worker and
+The runtime does not schedule refresh or accept worker uploads. Before it does, Loom
+must schedule and claim bounded refresh jobs. Each claim targets one worker and
 the approved source revision, with a lease and a monotonically fenced attempt.
 The worker must upload an idempotent completion for the exact claim. The server
 must check the fence, deadline, registration and current connection before

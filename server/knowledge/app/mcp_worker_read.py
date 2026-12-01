@@ -116,7 +116,8 @@ class WorkerDocument(BaseModel):
         repr=False
     )
     title: Annotated[str, StringConstraints(max_length=4096)] = Field(repr=False)
-    text: Annotated[str, StringConstraints(min_length=1, max_length=4_000_000)] = Field(repr=False)
+    # The UTF-8 byte budget is checked after the digest, so oversize reads are unsupported.
+    text: Annotated[str, StringConstraints(min_length=1)] = Field(repr=False)
     revision: Annotated[str, StringConstraints(max_length=2048)] | None = Field(repr=False)
     source_link: Annotated[str, StringConstraints(max_length=2048)] | None = Field(repr=False)
     mime_type: Annotated[str, StringConstraints(min_length=1, max_length=128)]

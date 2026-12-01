@@ -131,9 +131,13 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proof.content_sha256, result.content_sha256)
 
     async def test_channel_distinguishes_utf8_budget_from_digest_mismatch(self) -> None:
-        too_large = "é" * 2_000_001
-        for digest, reason in ((None, "unsupported"), ("0" * 64, "denied")):
-            with self.subTest(reason=reason):
+        cases = (
+            ("é" * 2_000_001, None, "unsupported"),
+            ("a" * 4_000_001, None, "unsupported"),
+            ("é" * 2_000_001, "0" * 64, "denied"),
+        )
+        for too_large, digest, reason in cases:
+            with self.subTest(chars=len(too_large), reason=reason):
                 transport = httpx.MockTransport(
                     partial(self._wire_fixture, text=too_large, digest=digest)
                 )
