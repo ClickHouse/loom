@@ -8,6 +8,7 @@ import pytest
 from asyncpg import InvalidPasswordError
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.core.errors import BackendTimeoutError
 from server.insights.store import adoption_telemetry as adoption_store
 from server.insights.workers import adoption_telemetry
 from server.settings import Settings, settings
@@ -56,6 +57,25 @@ async def test_postgres_version_is_reported_with_implicit_host(
     monkeypatch.setattr(settings, "pg_dsn", "postgresql:///loom")
     monkeypatch.setattr(adoption_telemetry.pg, "fetchval", AsyncMock(return_value="17.5"))
     assert await adoption_telemetry._postgres_metadata() == {"postgres_version": "17.5"}
+
+
+@pytest.mark.parametrize(
+    "error", [BackendTimeoutError(), DatabaseError("Code: 159. Timeout exceeded.")]
+)
+async def test_window_user_count_timeout_preserves_daily_report(error: Exception) -> None:
+    ch = AsyncMock()
+    ch.query_all.side_effect = [[], error]
+    ch.query_one.return_value = {"daily_successful_requests": 3, "active_accounts": 2}
+    end = datetime(2026, 11, 27, tzinfo=UTC)
+
+    report = await adoption_store.window_report(
+        end - timedelta(hours=12), end, uuid4(), restricted=set(), ch=ch
+    )
+
+    assert report["schema_version"] == 3
+    assert report["daily_successful_requests"] == 3
+    assert report["active_accounts"] == 2
+    assert all(f"active_accounts_{days}d" not in report for days in (30, 90, 365))
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

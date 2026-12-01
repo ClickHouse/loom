@@ -78,7 +78,8 @@ unclassified routes. It contains no full email addresses, names, operation strin
 actor identifiers, process identifiers, customer content, or credentials. Email domains come from contact
 addresses on active standard namespaces, including self-reported addresses from password
 signup. Active users include service identities. Loom counts each authenticated identity
-once per organization and installation in the reported window. The public totals add
+once per organization and installation in the reported window using its retained
+request history. The public totals add
 these counts across installations, so an identity shared by multiple installations
 can count more than once.
 Serving process counts include web workers and can include more than one process when a

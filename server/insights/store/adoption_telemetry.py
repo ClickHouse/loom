@@ -11,6 +11,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server import __version__
 from server.core.ch import CHClient, sequential_reads
 from server.core.ch_errors import error_code
+from server.core.errors import BackendTimeoutError
 from server.core.naming import not_mirror_sql
 
 _REQUEST_SCOPE = f"""
@@ -194,6 +195,8 @@ async def _period_accounts(end: datetime, ch: CHClient) -> dict[str, Any]:
             {"start": end - timedelta(days=365), "end": end},
             settings=_PERIOD_ACCOUNTS_READ_LIMITS,
         )
+    except BackendTimeoutError:
+        return {}
     except DatabaseError as exc:
         if error_code(exc) in _PERIOD_ACCOUNTS_LIMIT_CODES:
             return {}
