@@ -23,6 +23,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from server.clients import mcp_source as source
+from server.core.ch import current_query_tag, query_tag
 
 ENDPOINT = "https://source.example/mcp"
 IDENTITY = "doc://workspace/one"
@@ -65,8 +66,6 @@ def mapping(name: str, *, search: bool = False) -> source.MCPToolMapping:
         "value",
         fixed_arguments={"workspace": "fixed"},
         items_path=("documents",) if search else (),
-        cursor_argument="cursor" if search else None,
-        next_cursor_path=None,
     )
 
 
@@ -479,6 +478,18 @@ async def test_content_limit_is_enforced_without_truncating_evidence(
 
 
 @pytest.mark.asyncio
+async def test_client_leaves_the_callers_query_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    with query_tag("caller"):
+        async with (
+            synthetic_server(monkeypatch),
+            client(config(approved_resource_ids=(IDENTITY,))) as remote,
+        ):
+            await remote.read(IDENTITY)
+            assert current_query_tag() == "caller"
+        assert current_query_tag() == "caller"
+
+
+@pytest.mark.asyncio
 async def test_revocation_prevents_the_next_read(monkeypatch: pytest.MonkeyPatch) -> None:
     allowed = True
 
@@ -884,7 +895,8 @@ def test_schema_hardening_retains_supported_subset_validation() -> None:
 def paginated_config() -> source.MCPSourceConfig:
     conf = config(tools=True)
     assert conf.search is not None
-    return replace(conf, search=replace(conf.search, next_cursor_path=("cursor",)))
+    search = replace(conf.search, cursor_argument="cursor", next_cursor_path=("cursor",))
+    return replace(conf, search=search)
 
 
 @pytest.mark.parametrize("cursor_argument", [None, "undeclared", "numeric"])
@@ -895,6 +907,52 @@ def test_search_mapping_requires_a_string_cursor_argument(cursor_argument: str |
     search.input_schema["properties"]["numeric"] = {"type": "integer"}
     with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
         client(replace(conf, search=search))
+
+
+def test_search_mapping_refuses_a_cursor_argument_without_a_cursor_path() -> None:
+    conf = paginated_config()
+    assert conf.search is not None
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(replace(conf, search=replace(conf.search, next_cursor_path=None)))
+
+
+@pytest.mark.parametrize(
+    "fixed",
+    [
+        {"workspace": "fixed", "undeclared": "x"},
+        {"workspace": "other"},
+        {},
+    ],
+    ids=["undeclared", "invalid", "required-missing"],
+)
+def test_tool_mapping_checks_fixed_arguments_at_construction(fixed: dict[str, Any]) -> None:
+    conf = config(tools=True)
+    assert conf.read is not None
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(replace(conf, read=replace(conf.read, fixed_arguments=fixed)))
+
+
+@pytest.mark.parametrize(
+    "identity", ["https://docs.example:443/a", "https://user:secret@docs.example/a", "not a uri"]
+)
+def test_resource_selection_must_keep_its_uri_spelling(identity: str) -> None:
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(config(approved_resource_ids=(identity,)))
+
+
+def test_limits_count_utf8_bytes_not_escapes() -> None:
+    text = "日本語"
+    assert source._json(text, len(json.dumps(text, ensure_ascii=False).encode()))
+    with pytest.raises(source.MCPSourceError, match="limit"):
+        source._json(text, len(json.dumps(text, ensure_ascii=False).encode()) - 1)
+
+
+def test_mapped_text_that_is_not_a_string_is_a_schema_error() -> None:
+    conf = config(tools=True)
+    assert conf.read is not None
+    value = {"id": IDENTITY, "title": "t", "text": 5, "uri": IDENTITY}
+    with pytest.raises(source.MCPSourceError, match="schema"):
+        client(conf)._evidence(value, conf.read)
 
 
 def test_search_mapping_refuses_a_required_cursor_argument() -> None:

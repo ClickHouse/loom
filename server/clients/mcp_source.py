@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, get_args
 from urllib.parse import urlsplit
 
 import anyio
@@ -28,7 +28,6 @@ from pydantic import AnyUrl, field_validator
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
-from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.webhooks import pinned_target
 
@@ -41,16 +40,7 @@ class MCPSourceError(Exception):
     """Only a fixed code may cross the client boundary."""
 
     def __init__(self, code: ErrorCode) -> None:
-        if code not in {
-            "config",
-            "unsupported",
-            "denied",
-            "protocol",
-            "schema",
-            "limit",
-            "timeout",
-            "closed",
-        }:
+        if code not in get_args(ErrorCode):
             code = "protocol"
         self.code = code
         super().__init__("MCP source " + code)
@@ -244,7 +234,12 @@ def _canonical_json(value: Any) -> bytes:
 
 def _json(value: Any, maximum: int) -> bytes:
     encoded = _canonical_json(value)
-    if len(encoded) > maximum:
+    # Limits count UTF-8 bytes; the escaped canonical form is only for hashing.
+    try:
+        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+    except (ValueError, TypeError, RecursionError):
+        raise MCPSourceError("schema") from None
+    if size > maximum:
         raise MCPSourceError("limit")
     return encoded
 
@@ -562,9 +557,20 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
             mapping.input_schema, mapping.cursor_argument
         ) or mapping.cursor_argument in mapping.input_schema.get("required", []):
             raise MCPSourceError("config")
-    elif mapping.next_cursor_path is not None:
+    # A cursor argument is only sent with a cursor the response path issued.
+    if (mapping.cursor_argument is None) != (mapping.next_cursor_path is None):
         raise MCPSourceError("config")
     _json(mapping.fixed_arguments, 16_384)
+    properties = mapping.input_schema.get("properties", {})
+    if not set(mapping.fixed_arguments) <= set(properties) or not set(
+        mapping.input_schema.get("required", [])
+    ) <= {*mapping.fixed_arguments, mapping.argument_name}:
+        raise MCPSourceError("config")
+    for name, fixed in mapping.fixed_arguments.items():
+        try:
+            _validate(properties[name], fixed, 16_384)
+        except MCPSourceError:
+            raise MCPSourceError("config") from None
     if mapping.argument_name in mapping.fixed_arguments or (
         mapping.cursor_argument is not None
         and (
@@ -663,6 +669,13 @@ class MCPSourceClient:
         self._selected_ids = frozenset(
             _string(identity) for identity in config.approved_resource_ids
         )
+        if config.read is None:
+            # Resource reads send each selected id as a URI, so it must keep its spelling.
+            for identity in self._selected_ids:
+                try:
+                    _resource_uri(identity)
+                except (MCPSourceError, ValueError):
+                    raise MCPSourceError("config") from None
         self._resource_titles: dict[str, str] = {}
         self._config_sha256 = hashlib.sha256(_json(asdict(self._config), 131_072)).hexdigest()
 
@@ -835,7 +848,6 @@ class MCPSourceClient:
         await self._authorize()
 
     async def _close(self) -> None:
-        set_query_tag("mcp-source.cleanup")
         owner = self._owner_task
         if owner is None:
             return
@@ -888,7 +900,6 @@ class MCPSourceClient:
         self, action: Callable[[ClientSession], Awaitable[_T]], *, pins_tools: bool
     ) -> _T:
         generation = self._tool_catalog_generation
-        set_query_tag("mcp-source")
         try:
             self._check_state(require_session=True)
             async with asyncio.timeout_at(self._deadline):
@@ -1058,7 +1069,9 @@ class MCPSourceClient:
         identity = _string(_path(value, mapping.id_path))
         title = _string(_path(value, mapping.title_path, identity))
         text = _path(value, mapping.text_path)
-        if not isinstance(text, str) or len(text.encode()) > self._config.limits.max_content_bytes:
+        if not isinstance(text, str):
+            raise MCPSourceError("schema")
+        if len(text.encode()) > self._config.limits.max_content_bytes:
             raise MCPSourceError("limit")
         uri = _string(_path(value, mapping.uri_path, identity))
         try:

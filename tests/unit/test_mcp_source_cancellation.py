@@ -1687,6 +1687,14 @@ async def test_native_resource_identity_is_not_normalized(
     fixture = ResourceURIs("resources", block=False)
     selected = noncanonical if phase == "request" else canonical
     config = replace(fixture.config(), approved_resource_ids=(selected,))
+    if phase == "request":
+        # A selection the SDK would respell is refused before any request.
+        with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+            source.MCPSourceClient(
+                config, None, validate_access=access, _transport=FixtureTransport(fixture)
+            )
+        assert fixture.reads == 0
+        return
     async with source.MCPSourceClient(
         config, None, validate_access=access, _transport=FixtureTransport(fixture)
     ) as remote:
@@ -1814,18 +1822,22 @@ async def test_native_resource_uri_profile(monkeypatch: pytest.MonkeyPatch, iden
 
     fixture = Resource("resources", block=False)
     config = replace(fixture.config(), approved_resource_ids=(identity,))
+    if identity.startswith("https:"):
+        # A credential-bearing selection is refused before any request.
+        with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+            source.MCPSourceClient(
+                config, None, validate_access=access, _transport=FixtureTransport(fixture)
+            )
+        assert fixture.reads == 0
+        return
     async with source.MCPSourceClient(
         config, None, validate_access=access, _transport=FixtureTransport(fixture)
     ) as remote:
-        if identity.startswith("https:"):
-            with pytest.raises(source.MCPSourceError, match="unsupported"):
-                await remote.list_resources()
-        else:
-            page = await remote.list_resources()
-            assert page.items[0].resource_id == identity
-            evidence = await remote.read(identity)
-            assert evidence.resource_id == identity and evidence.receipt is not None
-    assert fixture.reads == (0 if identity.startswith("https:") else 1)
+        page = await remote.list_resources()
+        assert page.items[0].resource_id == identity
+        evidence = await remote.read(identity)
+        assert evidence.resource_id == identity and evidence.receipt is not None
+    assert fixture.reads == 1
 
 
 @pytest.mark.asyncio

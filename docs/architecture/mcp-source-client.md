@@ -46,7 +46,8 @@ and [authorization contract](https://modelcontextprotocol.io/specification/2025-
 
 Standard resource listing and reading use `resources/list` and `resources/read` when the
 server advertises resources. Native resource URIs must retain their exact spelling through
-SDK parsing and cannot contain URL credentials. Tool-based reads require an explicit
+SDK parsing and cannot contain URL credentials; a selected identity that fails this check is
+refused when the client is constructed, before any request. Tool-based reads require an explicit
 mapping approved by the caller's control plane. A mapping names the exact tool, its
 argument and result schemas, fixed scope arguments and result selectors. Searches
 require a selector for the result list. Search text, a selected resource
@@ -71,7 +72,7 @@ disabled independently of configuration validation.
 
 Each read produces normalized evidence: resource identity, citation URI, title, media
 type, content and any supplied revision. A read receipt binds the requested identity,
-configured operation and returned body; listing metadata and search snippets have no
+configured operation and returned text; listing metadata and search snippets have no
 successful resource-read receipt. Identity is scoped by the source connection;
 the same upstream identifier on another connection denotes separate evidence. A caller
 that persists a document must retain the connection and resource identity with its
