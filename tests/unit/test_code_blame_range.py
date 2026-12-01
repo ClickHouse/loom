@@ -739,6 +739,40 @@ async def test_a_window_end_outside_the_indexed_head_does_not_resolve(wired, mon
 
 
 @pytest.mark.asyncio
+async def test_the_default_window_start_is_a_cut_this_namespaces_head_contains(
+    wired, monkeypatch
+) -> None:
+    """The oldest release cut is later than the commit this namespace indexes. It is no
+    start for a window that ends at the head, though the head of another namespace the
+    caller may read contains it."""
+    import server.auth.authz as authz
+    from server.code.app.index import commit_coverage, gitrepo
+
+    repo, git, _ = wired
+    other_head = "5" * 40
+    repo.state["code-clickhouse-26-3"] = other_head
+
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
+        return ancestor != BASE or descendant == other_head
+
+    async def _all(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
+    monkeypatch.setattr(authz, "row_in_scope", _all)
+    commit_coverage.reset()
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched", org=ORG, namespace=NS, path=PATH, start_line=10, end_line=12
+        )
+    )
+    assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
+    assert out.window["error"] == "from did not resolve: (no release cut known)"
+    assert out.window["from_sha"] == "" and out.window["to_sha"] == TO
+    assert not [c for c in git.calls if c[0] in ("blame", "merge-base")]
+
+
+@pytest.mark.asyncio
 async def test_the_default_window_end_is_the_indexed_head_or_no_answer(wired) -> None:
     """A state read that fails is not a namespace with nothing indexed. The window's
     default end is the head a second read returns, never the mirror's branch tip; a

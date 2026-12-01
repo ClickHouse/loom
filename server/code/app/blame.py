@@ -294,8 +294,10 @@ async def _resolve_window(
         w.sources["from"] = src
     else:
         points = await _branch_points(git_dir)
-        if points and not await view.holds(points[0][2]):
-            points = []  # the oldest release cut is later than this index
+        # The default start is a cut of this namespace's own history: one later than
+        # its head is no start for a window that ends at the head.
+        if points and not await history_bound.contains(git_dir, await view.head(), points[0][2]):
+            points = []
         w.from_sha = points[0][2] if points else ""
         w.from_ref = f"v{points[0][0]}.1.1-new" if points else ""
         w.sources["from"] = "default"

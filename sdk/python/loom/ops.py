@@ -18987,6 +18987,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
     prior_revision: Required[int]
     digest: Required[str]
     steps: NotRequired[list[str]]
+    outcome: NotRequired[Literal["opened", "superseded", "withdrawn"]]
 
 
 class ProfileActivityInput(TypedDict, total=False):
