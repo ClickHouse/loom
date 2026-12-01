@@ -43,7 +43,7 @@ async def test_a_pool_shares_one_median_under_its_first_number(
     assert pooled[4]["samples"] == 2 and pooled[4]["p50_steps"] == 5
 
     alone = await procedure_ledger.cost_by_revision(
-        org="o", namespace="ns", memory_key="p:ship", pool=[]
+        org="o", namespace="ns", memory_key="p:ship", pool=[3]
     )
     assert sorted(alone) == [1, 3, 4]
     assert alone[3]["samples"] == 2 and alone[3]["p50_steps"] == 8

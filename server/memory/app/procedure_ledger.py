@@ -214,7 +214,7 @@ async def cost_by_revision(
             "ns": namespace,
             "key": memory_key,
             "pool": pool,
-            "head": pool[0] if pool else 0,
+            "head": pool[0],
         },
     )
     return {
