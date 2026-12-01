@@ -633,7 +633,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
   value instead. The search reads the request as one line, cut at 2,000
-  characters. A request the line does not hold whole goes beside it with its
+  characters. A request of more lines or characters goes beside it with its
   lines, redacted the same way and cut at 20,000 characters (`report`): the
   index reads the definitions a request names from that text, the innermost
   frames of a pasted Python traceback, which are printed last and one to a

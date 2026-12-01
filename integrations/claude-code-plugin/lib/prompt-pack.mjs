@@ -183,15 +183,15 @@ function requestText(prompt) {
 export const REPORT_MAX_CHARS = 20000;
 
 /** The `report` field of the per-prompt code.search, or none: the request with
- *  its lines, redacted, when the query is not all of it (the query is one line
- *  and stops at 2,000 characters). The index reads the definitions a text names
- *  from it: a pasted traceback is read by its lines and prints its innermost
- *  frame last, so the query alone gives the index no frame, or the outermost
- *  ones. The search itself reads the query. */
+ *  its lines, redacted, when it has more lines or characters than the query
+ *  (one line that stops at 2,000 characters). The index reads the definitions a
+ *  text names from it: a pasted traceback is read by its lines and prints its
+ *  innermost frame last, so the query alone gives the index no frame, or the
+ *  outermost ones. The search itself reads the query. */
 function requestReport(prompt, token) {
   const text = requestText(prompt);
   const query = oneLine(text);
-  if (query.length < MIN_PROMPT_CHARS || text === query.slice(0, 2000)) return {};
+  if (query.length < MIN_PROMPT_CHARS || (query.length <= 2000 && !text.includes("\n"))) return {};
   return { report: redactHead(text, REPORT_MAX_CHARS, token).slice(0, REPORT_MAX_CHARS) };
 }
 
