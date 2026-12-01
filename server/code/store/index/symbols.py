@@ -29,6 +29,40 @@ from server.core.ch_params import FIELD_BYTES, chunks
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 
 
+def _marks_in_force(keys: str) -> str:
+    """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
+    `keys` and that no compiler-tier row of the file was written after. A delta that
+    applies or deletes a file writes such a row whichever build runs it, and a build that
+    predates the marks never empties one, so its refresh retires the mark here."""
+    return f"""
+        WITH marks AS (
+            -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+            SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
+                   max(version) AS marked
+            FROM loom.code_index_state FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND {keys} AND state_value != ''
+            GROUP BY path
+        ),
+        written AS (
+            SELECT path, max(version) AS refreshed
+            FROM (
+                SELECT path, version FROM loom.code_symbols
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
+                  AND path IN (SELECT path FROM marks)
+                UNION ALL
+                SELECT path, version FROM loom.code_edges
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
+                  AND path IN (SELECT path FROM marks)
+            )
+            GROUP BY path
+        )
+        SELECT marks.path AS path
+        FROM marks LEFT JOIN written ON written.path = marks.path
+        WHERE marks.marked > ifNull(written.refreshed, 0)
+    """
+
+
 def _concat_key_parts(refs: list[str]) -> str:
     """Keep each concatenation small even for a name spanning thousands of fields."""
     while len(refs) > 1:
@@ -545,7 +579,8 @@ class SymbolsMixin(CodeRepoBase):
         writes a file row when the file's bytes change, so a row newer than the
         watermark is content the compiler tier has not seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a skipped document left
-        the rows of its earlier state."""
+        the rows of its earlier state, until any build applies the file again
+        (`_marks_in_force`)."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))[:200]
@@ -565,13 +600,9 @@ class SymbolsMixin(CodeRepoBase):
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
               AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
-              AND path NOT IN (
-                  -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
-                  SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':')
-                  FROM loom.code_index_state FINAL
-                  WHERE org = {org:String} AND namespace = {ns:String}
-                    AND state_key IN {marks:Array(String)} AND state_value != ''
-              )
+              AND path NOT IN ("""
+            + _marks_in_force("state_key IN {marks:Array(String)}")
+            + """)
             """,
             {"org": org, "ns": ns, "paths": asked, "marks": marks},
         )
@@ -580,15 +611,11 @@ class SymbolsMixin(CodeRepoBase):
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         """The paths `tier` holds marked stale (`SCIP_STALE_PREFIX`): its last delta for
-        each skipped the file's document."""
+        each skipped the file's document, and no build has applied the file since
+        (`_marks_in_force`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:"
         rows = await self._ch.query_all(
-            """
-            SELECT substring(state_key, length({mark:String}) + 1) AS path
-            FROM loom.code_index_state FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND startsWith(state_key, {mark:String}) AND state_value != ''
-            """,
+            _marks_in_force("startsWith(state_key, {mark:String})"),
             {"org": org, "ns": ns, "mark": prefix},
         )
         return {str(r["path"]) for r in rows}
