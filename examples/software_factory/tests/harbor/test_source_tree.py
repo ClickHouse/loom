@@ -12,7 +12,7 @@ from examples.software_factory.harbor.source_tree import index_roots, indexed_fi
 class SourceTreeContracts(unittest.TestCase):
     def test_source_export_reads_normalized_roots_as_literal_paths_in_real_git(self):
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())) / "mirror"
-        names = ("src/x/a.py", "src/*/b.py", "tests/t.py", "docs/d.md", "other/o.py")
+        names = ("src/x/a.py", "src/*/b.py", "tests/t.py", "docs/d.md", "other/o.py", "srcx/s.py")
         for name in (*names, ".hidden/h.py"):
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text(name)
@@ -28,6 +28,7 @@ class SourceTreeContracts(unittest.TestCase):
             (["src/", "tests/./", "docs//"], names[:4]),
             ([".", "src"], names),
             (["src/*"], ("src/*/b.py",)),
+            (["src/x/a.py"], ("src/x/a.py",)),
         ]:
             with self.subTest(roots=roots):
                 exported = source_files(repo, commit, roots)

@@ -58,12 +58,13 @@ def source_files(repo, commit, roots):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise PermissionError("Pin the public commit")
     roots = index_roots(roots)
-    # Roots are plain paths; ls-tree must not read ':' pathspec magic such as ':/'.
+    # "." selects the whole tree, so ls-tree then takes no pathspec.
     paths = () if "." in roots else roots
     if git(repo, "rev-parse", commit + "^{commit}").decode().strip() != commit:
         raise PermissionError("Git source commit differs")
     output = {}
     total = 0
+    # Roots are plain paths; ls-tree must not read ':' pathspec magic such as ':/'.
     for record in git(repo, "--literal-pathspecs", "ls-tree", "-rz", commit, "--", *paths).split(
         b"\0"
     ):
