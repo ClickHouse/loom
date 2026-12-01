@@ -589,7 +589,7 @@ async def _prepare_locked(
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
     if args.upstream_url is not None and json_exceeds(body, MAX_BODY_BYTES):
-        raise Refused("the later registration body exceeds 64 KiB")
+        raise Refused(f"the later registration body exceeds {MAX_BODY_BYTES // 1024} KiB")
     try:
         await _write_nonces(ch, body["nonces"])
         answer = await _register(args, router, body, transport)

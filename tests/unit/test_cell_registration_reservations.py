@@ -169,6 +169,7 @@ async def test_later_registration_records_its_pair_and_root_secret_fingerprint(m
     assert args[-3:] == (reg.current_fp, reg.next_fp, "keys-eu-2")
 
 
+@pytest.mark.asyncio
 async def test_later_registration_audits_its_root_secret_fingerprint(monkeypatch):
     reg, rows, _ = _scenario("disjoint")
     conn = _InsertingConnection(reg, rows)

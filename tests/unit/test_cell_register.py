@@ -17,7 +17,7 @@ from starlette.testclient import TestClient
 
 from server.core import cell
 from server.router import app as router_app
-from server.router import directory
+from server.router import directory, routing
 from server.settings import settings
 
 OPERATOR = "lco_" + "7" * 128
@@ -253,7 +253,7 @@ def test_an_address_is_written_one_way_however_it_is_spelled(router) -> None:
         ("http://[FD00:0:0:0:0:0:0:7]:7790", "http://[fd00::7]:7790"),
         ("https://eu-2.internal:443/", "https://eu-2.internal"),
     ):
-        assert router_app.routing.cell_address(spelled) == written
+        assert routing.cell_address(spelled) == written
 
 
 def test_a_rerun_the_directory_refuses_is_refused_before_the_probe(router) -> None:

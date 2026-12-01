@@ -511,8 +511,7 @@ cell's orgs, so `loom cell update` could never update that pair.
 A later cell whose directory row holds a blank origin and `keys_fp` and no pair cannot go
 forward: a rerun and attach refuse it, `loom cell update` changes only its local pair, and
 `loom cell remove` deletes only the directory row, so a fresh prepare is then refused by the
-cell's own `loom.cell_first`, `loom.tenancy_mode` and `loom.cell_self` rows. Its recovery is
-the
+cell's own `loom.cell_first`, `loom.tenancy_mode` and `loom.cell_self` rows. Recovery:
 [fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
 which deletes those rows and `loom.tenancy` and drops the org triggers, then
 `loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL` again,
@@ -1393,11 +1392,11 @@ directory is unavailable, and writes:
   one that matches is kept;
 - once the tenancy rows are back, the directory's recorded mode over the mode row, only
   upward (`recording` to `enforced`), never down;
-- once the directory row holds the cell's fingerprint (attach writes it), its
-  `loom.cell_self` from it (`current` and `next`); before attach the directory holds
-  none, and the restored `loom.cell_self` stays as the backup holds it (a missing
-  `current` is written by a rerun of `loom cell prepare` once the cell starts, a lost
-  `next` by `loom cell update --config` again).
+- once the directory row holds the cell's fingerprint (a later cell's registration or the
+  first cell's attach writes it), its `loom.cell_self` from it (`current` and `next`);
+  before that the directory holds none, and the restored `loom.cell_self` stays as the
+  backup holds it (a missing `current` is written by a rerun of `loom cell prepare` once the
+  cell starts, a lost `next` by `loom cell update --config` again).
 
 A first cell restored to before its prepare, and not yet attached, serves nothing on the
 shared host at its processes with `LOOM_CELL` set (one with it unset serves as a single

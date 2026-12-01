@@ -484,7 +484,7 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
         return ""
     try:
         if json_exceeds((current, pending), MAX_BODY_BYTES):
-            return "the registration fingerprint pair exceeds 64 KiB"
+            return f"the registration fingerprint pair exceeds {MAX_BODY_BYTES // 1024} KiB"
     except (TypeError, ValueError, RecursionError, UnicodeError):
         return "the registration fingerprint pair is unreadable"
     if (
