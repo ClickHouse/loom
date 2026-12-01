@@ -147,7 +147,7 @@ async def test_add_with_sweep_reports_the_swept_count(monkeypatch) -> None:
 
     inserted: list[dict[str, Any]] = []
 
-    async def fake_insert(row):
+    async def fake_insert(row, **_):
         inserted.append(row)
 
     async def fake_bump(**kw):

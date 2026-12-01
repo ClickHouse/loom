@@ -48,11 +48,11 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     persisted.clear()
     write_tags.clear()
 
-    async def put(kind: str, key: tuple, value: object = None) -> None:
+    async def put(kind: str, key: tuple, value: object = None, **_: object) -> None:
         persisted.append((kind, key, value))
         write_tags.append(current_query_tag())
 
-    async def clear(kind: str, key: tuple) -> None:
+    async def clear(kind: str, key: tuple, **_: object) -> None:
         persisted.append((kind, key, None))
         write_tags.append(current_query_tag())
 
@@ -200,7 +200,9 @@ def test_budget_set_install(
     monkeypatch.setattr(
         budgets,
         "get_overrides",
-        lambda: type("X", (), {"set": lambda s, op, ms: None, "clear": lambda s, op: None})(),
+        lambda: type(
+            "X", (), {"set": lambda s, op, ms, **_: None, "clear": lambda s, op, **_: None}
+        )(),
     )
     r = client.post(
         "/v1/admin/budget.set",
@@ -228,7 +230,9 @@ def test_budget_set_clear_omits_budget_ms(
     monkeypatch.setattr(
         budgets,
         "get_overrides",
-        lambda: type("X", (), {"set": lambda s, op, ms: None, "clear": lambda s, op: None})(),
+        lambda: type(
+            "X", (), {"set": lambda s, op, ms, **_: None, "clear": lambda s, op, **_: None}
+        )(),
     )
     r = client.post(
         "/v1/admin/budget.set",
@@ -252,7 +256,9 @@ def test_budget_set_missing_budget_ms_when_not_clear(
     monkeypatch.setattr(
         budgets,
         "get_overrides",
-        lambda: type("X", (), {"set": lambda s, op, ms: None, "clear": lambda s, op: None})(),
+        lambda: type(
+            "X", (), {"set": lambda s, op, ms, **_: None, "clear": lambda s, op, **_: None}
+        )(),
     )
     r = client.post(
         "/v1/admin/budget.set",

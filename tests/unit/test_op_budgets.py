@@ -125,5 +125,7 @@ async def test_budget_change_keeps_validation_text_private_and_adopts_only_after
     put.side_effect = stored
     result = await limit_changes.change_budget("memory.search", **arguments)
     assert result == {"ok": True, "op": "memory.search", "budget_ms": 42}
-    put.assert_awaited_once_with(limit_changes.ro.BUDGET_OP, ("memory.search",), 42)
-    adopted.assert_called_once_with("memory.search", 42)
+    put.assert_awaited_once_with(
+        limit_changes.ro.BUDGET_OP, ("memory.search",), 42, ch=None, deadline=None
+    )
+    adopted.assert_called_once_with("memory.search", 42, bounded=False)

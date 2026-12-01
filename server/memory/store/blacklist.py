@@ -18,7 +18,6 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from server.core import ch_names
 from server.core.ch import set_query_tag, statement_timeout
 from server.core.ch_bounded import BoundedReadError, read_rows
 from server.core.repo_base import _CHClient, _default_client
@@ -207,20 +206,22 @@ async def _bounded_insert(table: str, row: dict[str, Any], *, ch: Any, deadline:
             )
 
 
-_COLUMN_TYPES = {
-    "pattern_id": "UUID",
-    "org": "LowCardinality(String)",
-    "namespace": "LowCardinality(String)",
-    "pattern": "String",
-    "pattern_type": "Enum8('substring'=1,'regex'=2)",
-    "scope": "Enum8('namespace'=1,'org'=2,'global'=3)",
-    "reason": "String",
-    "created_by": "String",
-    "hit_count": "UInt64",
-    "created_at": "DateTime",
-    "tombstoned_at": "Nullable(DateTime)",
-    "last_hit_at": "Nullable(DateTime)",
-}
+_ROW_KEYS = frozenset(
+    {
+        "pattern_id",
+        "org",
+        "namespace",
+        "pattern",
+        "pattern_type",
+        "scope",
+        "reason",
+        "created_by",
+        "hit_count",
+        "created_at",
+        "tombstoned_at",
+        "last_hit_at",
+    }
+)
 _ROW_PROJECTION = (
     "pattern_id, org, namespace, pattern, pattern_type, scope, "
     "reason, created_by, hit_count, toUnixTimestamp(created_at) AS created_at, "
@@ -229,68 +230,8 @@ _ROW_PROJECTION = (
 )
 
 
-async def check_bounded_storage(*, ch: Any, deadline: float) -> None:
-    import re
-
-    tables = await read_rows(
-        "SELECT engine, engine_full, sorting_key FROM system.tables "
-        "WHERE database = {database:String} AND name = 'blacklist' LIMIT 2 FORMAT JSONEachRow",
-        {"database": ch_names.database()},
-        ch=ch,
-        deadline=deadline,
-        row_bytes=16384,
-        total_bytes=16384,
-        max_rows=1,
-        tag="cell.each.blacklist_shape",
-    )
-    if len(tables) != 1 or set(tables[0]) != {"engine", "engine_full", "sorting_key"}:
-        raise BoundedReadError("Unsupported blacklist storage")
-    table = tables[0]
-    # Engine arguments end before ORDER BY/SETTINGS; quoted Keeper paths can hold parentheses.
-    definition = re.match(
-        rf"{re.escape(str(table['engine']))}\(((?:[^'()]|'(?:[^'\\]|\\.|'')*')*)\)(?=\s|$)",
-        table["engine_full"] if type(table["engine_full"]) is str else "",
-    )
-    if (
-        table["engine"]
-        not in {"ReplacingMergeTree", "ReplicatedReplacingMergeTree", "SharedReplacingMergeTree"}
-        or type(table["engine_full"]) is not str
-        or type(table["sorting_key"]) is not str
-        or not table["engine_full"].startswith(table["engine"] + "(")
-        or definition is None
-        or re.search(r"(?:^|,)\s*created_at\s*$", definition[1]) is None
-        or table["sorting_key"].replace(" ", "").strip("()") != "org,namespace,pattern_id"
-    ):
-        raise BoundedReadError("Unsupported blacklist storage")
-    columns = await read_rows(
-        "SELECT name, type FROM system.columns "
-        "WHERE database = {database:String} AND table = 'blacklist' "
-        "ORDER BY position LIMIT 257 FORMAT JSONEachRow",
-        {"database": ch_names.database()},
-        ch=ch,
-        deadline=deadline,
-        row_bytes=1024,
-        total_bytes=262144,
-        max_rows=256,
-        tag="cell.each.blacklist_columns",
-    )
-    found: dict[str, str] = {}
-    for column in columns:
-        if (
-            set(column) != {"name", "type"}
-            or type(column["name"]) is not str
-            or type(column["type"]) is not str
-            or column["name"] in found
-        ):
-            raise BoundedReadError("Unsupported blacklist columns")
-        found[column["name"]] = column["type"].replace(" ", "")
-    # A later migration may add columns; reads name theirs, so only the known ones must match.
-    if any(found.get(name) != kind for name, kind in _COLUMN_TYPES.items()):
-        raise BoundedReadError("Unsupported blacklist columns")
-
-
 def _decode_bounded_row(row: dict[str, Any]) -> dict[str, Any]:
-    if set(row) != set(_COLUMN_TYPES):
+    if row.keys() != _ROW_KEYS:
         raise BoundedReadError("Malformed blacklist row")
     for key in (
         "pattern_id",

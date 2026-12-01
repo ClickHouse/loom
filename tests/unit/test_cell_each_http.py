@@ -96,6 +96,7 @@ async def test_ambiguous_action_never_becomes_retryable(
             answer["context"]["expected_deployment_id"] = "foreign"
         else:
             answer["completed_audit"] = ""
+            answer["result"]["credential"] = "must-not-be-saved"
         return 200, answer
 
     monkeypatch.setattr(client, "_request", request)
@@ -108,6 +109,7 @@ async def test_ambiguous_action_never_becomes_retryable(
     assert saved["outcomes"]["alpha"]["attempt"] == 1
     assert saved["outcomes"]["alpha"]["completion"] is None
     assert sends == ["action"]
+    assert "must-not-be-saved" not in path.read_text()
 
 
 @pytest.mark.asyncio
@@ -497,3 +499,21 @@ def test_a_completed_result_with_an_extra_field_is_recorded_completed(tmp_path: 
     completion = client._completion(answer, _target(), state)
     assert completion["completed_audit"] == "b" * 64
     assert "a_newer_field" not in completion
+
+
+@pytest.mark.asyncio
+async def test_router_fields_a_newer_router_adds_are_left_out_of_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    newer = {**_target(), "a_newer_field": "ignored"}
+
+    async def request(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        if args[2].endswith("/administration"):
+            return 200, {"version": 1, "cell": newer, "a_newer_field": 1}
+        return 200, {"version": 1, "cells": [newer], "a_newer_field": 1}
+
+    monkeypatch.setattr(client, "_request", request)
+    deadline = time.monotonic() + 9
+    router = "https://router.example.com"
+    assert await client._census(None, router, "unit-root", deadline) == [_target()]
+    await client._point(None, router, "unit-root", _target(), deadline)

@@ -719,7 +719,7 @@ class Limiter:
         """Bound adoption without opening or reconfiguring the shared bucket table."""
         from server.core.ch_bounded import BoundedReadError
 
-        if len(DEFAULT_LIMITS) > 64 or op_class not in DEFAULT_LIMITS:
+        if op_class not in DEFAULT_LIMITS:
             raise BoundedReadError("Unsupported rate-limit class")
         if any(
             len(buckets) > MAX_BUCKETS

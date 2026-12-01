@@ -22,19 +22,13 @@ def limiter(monkeypatch: pytest.MonkeyPatch) -> Limiter:
     return Limiter(clock=lambda: 10.0)
 
 
-@pytest.mark.parametrize("failure", ["unknown-class", "class-count"])
 def test_unknown_rate_classes_refuse_without_opening_a_backend(
-    limiter: Limiter, monkeypatch: pytest.MonkeyPatch, failure: str
+    limiter: Limiter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if failure == "class-count":
-        monkeypatch.setattr(
-            ratelimit, "DEFAULT_LIMITS", {f"class-{i}": Limit(1, 1) for i in range(65)}
-        )
     backend = Mock(side_effect=AssertionError("preflight must not resolve a backend"))
     monkeypatch.setattr(limiter, "_store", backend)
-    op_class = "class-0" if failure == "class-count" else "unknown"
     with pytest.raises(BoundedReadError, match="Unsupported rate-limit class"):
-        limiter.check_bounded_namespace_change("work", op_class, clear=False)
+        limiter.check_bounded_namespace_change("work", "unknown", clear=False)
     backend.assert_not_called()
     assert limiter._ns_overrides == {}
 

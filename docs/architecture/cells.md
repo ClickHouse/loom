@@ -112,9 +112,8 @@ What spans orgs becomes per cell:
   and overrides, policy rules, rate-limit and budget overrides, signing-key rotation, a
   subject's revocation. `loom cell each -- <command>` runs an org-free admin command in
   every cell with a short-lived credential per cell, records each cell's outcome,
-  resumes confirmed no-action failures, and stops on an uncertain mutation;
-  `loom doctor` compares the
-  cells' settings and configuration fingerprints and names what differs;
+  resumes confirmed no-action failures, and stops on an uncertain mutation; `loom doctor`
+  compares the cells' settings and configuration fingerprints and names what differs;
 - the code and tracker orgs (`LOOM_CODE_ORG`, `LOOM_TRACKER_ORG`) are each cell's own:
   each cell indexes its own repositories, at the ingest cost of each;
 - an operator's platform view and the dashboard are per cell, at the cell's host.

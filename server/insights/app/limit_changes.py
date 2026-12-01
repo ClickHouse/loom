@@ -26,7 +26,6 @@ async def change_namespace_rate(
     ch: Any = None,
 ) -> dict[str, Any]:
     limiter = get_limiter()
-    bounded: dict[str, Any] = {} if deadline is None else {"deadline": deadline, "ch": ch}
     if deadline is not None:
         limiter.check_bounded_namespace_change(namespace, op_class, clear=clear)
     result: dict[str, Any] = {
@@ -36,7 +35,7 @@ async def change_namespace_rate(
         "op_class": op_class,
     }
     if clear:
-        await ro.clear(ro.RATELIMIT_NAMESPACE, (namespace, op_class), **bounded)
+        await ro.clear(ro.RATELIMIT_NAMESPACE, (namespace, op_class), ch=ch, deadline=deadline)
         if deadline is not None:
             limiter.check_bounded_namespace_change(namespace, op_class, clear=True)
         limiter.clear_namespace_limit(namespace, op_class)
@@ -53,7 +52,8 @@ async def change_namespace_rate(
         ro.RATELIMIT_NAMESPACE,
         (namespace, op_class),
         {"capacity": capacity, "rate": rate},
-        **bounded,
+        ch=ch,
+        deadline=deadline,
     )
     if deadline is not None:
         limiter.check_bounded_namespace_change(namespace, op_class, clear=False)
@@ -72,14 +72,13 @@ async def change_budget(
     ch: Any = None,
 ) -> dict[str, Any]:
     overrides = get_overrides()
-    bounded: dict[str, Any] = {} if deadline is None else {"deadline": deadline, "ch": ch}
-    adoption: dict[str, Any] = {} if deadline is None else {"bounded": True}
-    if deadline is not None:
+    bounded = deadline is not None
+    if bounded:
         overrides.check_bounded_change(op, consumer=consumer, clear=clear)
     if consumer:
         if clear:
-            await ro.clear(ro.BUDGET_CONSUMER, (consumer, op or "*"), **bounded)
-            overrides.clear_for_consumer(consumer, op, **adoption)
+            await ro.clear(ro.BUDGET_CONSUMER, (consumer, op or "*"), ch=ch, deadline=deadline)
+            overrides.clear_for_consumer(consumer, op, bounded=bounded)
             return {"ok": True, "cleared": True, "op": op, "consumer": consumer}
         value = budget if budget is not None else budget_ms
         if value is None:
@@ -98,8 +97,8 @@ async def change_budget(
                     "message": "budget must be a non-negative integer (ms) or '<n>x'",
                 },
             )
-        await ro.put(ro.BUDGET_CONSUMER, (consumer, op or "*"), value, **bounded)
-        overrides.set_for_consumer(consumer, op, value, **adoption)
+        await ro.put(ro.BUDGET_CONSUMER, (consumer, op or "*"), value, ch=ch, deadline=deadline)
+        overrides.set_for_consumer(consumer, op, value, bounded=bounded)
         return {
             "ok": True,
             "op": op,
@@ -108,8 +107,8 @@ async def change_budget(
             "budget_ms": value if isinstance(value, int) else None,
         }
     if clear:
-        await ro.clear(ro.BUDGET_OP, (op,), **bounded)
-        overrides.clear(op, **adoption)
+        await ro.clear(ro.BUDGET_OP, (op,), ch=ch, deadline=deadline)
+        overrides.clear(op, bounded=bounded)
         return {"ok": True, "cleared": True, "op": op}
     if budget_ms is None:
         raise HTTPException(
@@ -130,6 +129,6 @@ async def change_budget(
                 "message": "budget_ms must be a whole number of ms >= 0",
             },
         ) from error
-    await ro.put(ro.BUDGET_OP, (op,), budget_ms, **bounded)
-    overrides.set(op, budget_ms, **adoption)
+    await ro.put(ro.BUDGET_OP, (op,), budget_ms, ch=ch, deadline=deadline)
+    overrides.set(op, budget_ms, bounded=bounded)
     return {"ok": True, "op": op, "budget_ms": budget_ms}

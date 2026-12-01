@@ -151,12 +151,11 @@ async def record(
         return await revocation.record_cutoff(
             subject, issued_before=at, reason=reason, revoked_by=by
         )
-    bounded: dict[str, Any] = {} if deadline is None else {"deadline": deadline, "ch": ch}
-    async with revocation.subject_change(subject, **bounded):
+    async with revocation.subject_change(subject, deadline=deadline, ch=ch):
         current = (
             await revocation.stored(subject)
             if deadline is None
-            else await revocation.stored_bounded(subject, **bounded)
+            else await revocation.stored_bounded(subject, deadline=deadline, ch=ch)
         )
         if (
             current is not None
@@ -165,19 +164,11 @@ async def record(
         ):
             if progress is not None:
                 progress["recorded"] = True
-            revocation.remember_row(current, **({} if deadline is None else {"bounded": True}))
+            revocation.remember_row(current, bounded=deadline is not None)
             return current, True
-        if deadline is None:
-            row = await revocation.revoke(subject, reason=reason, revoked_by=by)
-        else:
-            row = await revocation.revoke(
-                subject,
-                reason=reason,
-                revoked_by=by,
-                deadline=deadline,
-                ch=ch,
-                progress=progress,
-            )
+        row = await revocation.revoke(
+            subject, reason=reason, revoked_by=by, deadline=deadline, ch=ch, progress=progress
+        )
         if progress is not None:
             progress["recorded"] = True
         return row, False
@@ -215,11 +206,7 @@ async def finish(
             at = revoked[subject]
             outright = at is None
             in_force = None if at is None else datetime.fromtimestamp(at, UTC)
-            families = (
-                await oauth_store.session_families(subject)
-                if deadline is None
-                else await oauth_store.session_families(subject, deadline=deadline, ch=ch)
-            )
+            families = await oauth_store.session_families(subject, deadline=deadline, ch=ch)
             sessions = sum(
                 revocation.kills(at, newest) and not revocation.is_revoked(family)
                 for family, newest in families.items()
@@ -240,29 +227,17 @@ async def finish(
             )
     finally:  # a revocation that landed is recorded, even if the marking did not finish
         end_user_org = org_of_end_user_revocation(subject)
-        if deadline is None:
-            await audit_revocation(
-                row,
-                token_id=subject,
-                kind="subject",
-                by=by,
-                org=end_user_org or org,
-                sessions=sessions,
-                tokens=tokens,
-                kept=kept,
-            )
-        else:
-            await audit_revocation(
-                row,
-                token_id=subject,
-                kind="subject",
-                by=by,
-                org=end_user_org or org,
-                sessions=sessions,
-                tokens=tokens,
-                kept=kept,
-                deadline=deadline,
-            )
+        await audit_revocation(
+            row,
+            token_id=subject,
+            kind="subject",
+            by=by,
+            org=end_user_org or org,
+            sessions=sessions,
+            tokens=tokens,
+            kept=kept,
+            deadline=deadline,
+        )
     return Revoked(
         row=row, kept=kept, outright=outright, cutoff=in_force, sessions=sessions, tokens=tokens
     )

@@ -352,7 +352,7 @@ async def take(
             holder=holder,
             may_take_over=may_take_over,
             expect_free=expect_free,
-            **({} if deadline is None else {"deadline": deadline}),
+            deadline=deadline,
         )
         # No attempt starts after the wait, however late we woke; 0 is one attempt.
         won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
@@ -462,8 +462,7 @@ async def holding(
     the TTL."""
     from server.core.ch import statement_timeout
 
-    bounded: dict[str, Any] = {} if deadline is None else {"deadline": deadline}
-    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch, **bounded)
+    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch, deadline=deadline)
     if lease is None:
         yield False
         return

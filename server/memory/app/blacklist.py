@@ -154,7 +154,6 @@ async def _store_pattern(
     now = naive_utc_now_seconds()
     stored_org, stored_ns = _scope_args(input.scope, input.org, input.namespace)
     created_by = _stamped_author(input.created_by)
-    bounded: dict[str, Any] = {} if deadline is None else {"deadline": deadline, "ch": ch}
     await blacklist_repo.insert_row(
         {
             "pattern_id": pattern_id,
@@ -169,10 +168,13 @@ async def _store_pattern(
             "created_at": now,
             "tombstoned_at": None,
         },
-        **bounded,
+        ch=ch,
+        deadline=deadline,
     )
     invalidate_cache()
-    await _bump_version(updated_by=f"add:{created_by or 'unknown'}", org=stored_org, **bounded)
+    await _bump_version(
+        updated_by=f"add:{created_by or 'unknown'}", org=stored_org, deadline=deadline, ch=ch
+    )
     return now
 
 
@@ -239,7 +241,6 @@ async def add_global_bounded(
         pattern_type=pattern_type,
         reason=reason,
     )
-    await blacklist_repo.check_bounded_storage(ch=ch, deadline=deadline)
     if pattern_type == "regex":
         await _check_global_regex(pattern, ch=ch, deadline=deadline)
     async with leases.holding(
@@ -278,8 +279,6 @@ async def _check_global_regex(pattern: str, *, ch: Any, deadline: float) -> None
             total += compile_regex(stored).programsize
         except ValidationError:
             continue  # The ordinary cache likewise excludes invalid stored programmes.
-        if total > REGEX_PROGRAM_PER_SCOPE:
-            raise BoundedReadError("The global regex programme exceeds its allowance")
     if total > REGEX_PROGRAM_PER_SCOPE:
         raise BoundedReadError("The global regex programme exceeds its allowance")
 
@@ -288,7 +287,6 @@ async def list_global_bounded(limit: int, *, ch: Any, deadline: float) -> dict[s
     from server.core.ch import sequential_reads
 
     require_global_authority("list")
-    await blacklist_repo.check_bounded_storage(ch=ch, deadline=deadline)
     with sequential_reads():
         rows = await blacklist_repo.global_list_bounded(limit, ch=ch, deadline=deadline)
     return {

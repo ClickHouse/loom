@@ -188,8 +188,6 @@ async def load_settings(
     """Read setting-kind rows, or one exact setting, without a full override scan."""
     from server.settings import Settings
 
-    if len(Settings.model_fields) > 4096:
-        raise BoundedReadError("Settings catalog exceeds its allowance")
     maximum = 1024 if name is None else 1
     params: dict[str, Any] = {"kind": SETTING, "limit": maximum + 1}
     predicate = ""

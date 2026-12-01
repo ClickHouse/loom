@@ -165,3 +165,91 @@ def test_nested_nonfinite_setting_input_refuses_before_business_coercion(bad: fl
                 "clear": False,
             }
         )
+
+
+_SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False, "expected": None}
+
+
+@pytest.mark.parametrize(
+    ("action", "arguments", "secret"),
+    [
+        ("settings_set", {**_SETTING, "name": "no_such_setting"}, False),
+        ("settings_set", {**_SETTING, "name": "web_workers", "value": 2}, False),
+        ("settings_set", _SETTING, True),
+        ("settings_set", {**_SETTING, "value": "not-a-number"}, False),
+        ("settings_history", {"name": "no_such_setting", "limit": 50}, False),
+        (
+            "ratelimit_namespace_set",
+            {"namespace": "work", "op_class": "no_such_class", "capacity": 1.0, "rate": 1.0},
+            False,
+        ),
+        ("budget_set", {"op": "no.such_op", "budget_ms": 10}, False),
+    ],
+    ids=[
+        "unknown-setting",
+        "startup-setting",
+        "secret-setting",
+        "invalid-value",
+        "unknown-history-setting",
+        "unknown-rate-class",
+        "unknown-operation",
+    ],
+)
+async def test_an_invalid_argument_refuses_before_the_started_audit(
+    action: str, arguments: dict[str, Any], secret: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+
+    from server.cli import cell_each_http
+    from server.core import settings_overrides
+    from server.core.hashing import sha256_value
+    from server.insights.app import cell_admin_routes as routes
+    from server.insights.app.cell_admin_auth import (
+        AutomationBinding,
+        VerifiedCellAdmin,
+        require_cell_admin,
+    )
+    from tests.unit.principals import principal
+
+    auth = principal("platform_admin", namespaces=(), subject="sa:automation-alpha")
+    verified = VerifiedCellAdmin(
+        auth, AutomationBinding("alpha", "deploy-alpha", "automation-alpha", "A" * 43)
+    )
+    monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
+    monkeypatch.setattr(settings_overrides, "is_secret_field", lambda name: secret)
+    business = AsyncMock(side_effect=AssertionError("business reached"))
+    audit = AsyncMock(side_effect=AssertionError("audit reached"))
+    monkeypatch.setattr(routes.actions, action, business)
+    monkeypatch.setattr(routes.audit, "emit_strict", audit)
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+    model = {
+        "settings_set": models.CellSettingsSetInput,
+        "settings_history": models.CellSettingsHistoryInput,
+        "ratelimit_namespace_set": models.CellRatelimitNamespaceSetInput,
+        "budget_set": models.CellBudgetSetInput,
+    }[action]
+    dumped = model.model_validate({"context": _context(), **arguments}).model_dump(
+        mode="json", exclude={"context"}
+    )
+    context = {
+        **_context(),
+        "command_digest": sha256_value({"action": action, "arguments": dumped}),
+    }
+    app = FastAPI()
+    app.include_router(routes.cell_admin_router)
+    app.dependency_overrides[require_cell_admin] = lambda: auth
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://cell.example"
+    ) as client:
+        response = await client.post(
+            "/v1/admin/cell." + action, json={"context": context, **arguments}
+        )
+    answer = response.json()
+    assert response.status_code == 422
+    assert answer["status"] == "refused" and answer["phase"] == "before_business"
+    assert answer["code"] == "invalid_arguments"
+    assert answer["code"] in cell_each_http._REFUSAL_CODES
+    business.assert_not_awaited()
+    audit.assert_not_awaited()

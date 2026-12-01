@@ -309,7 +309,9 @@ async def revoke(
         revoked_by=revoked_by,
         issued_before=issued_before,
         reread=False,
-        **({} if deadline is None else {"deadline": deadline, "ch": ch, "progress": progress}),
+        deadline=deadline,
+        ch=ch,
+        progress=progress,
     )
 
 
@@ -373,10 +375,7 @@ async def _write(
         await _bounded_insert(row, ch=ch or get_client(), deadline=deadline)
     if progress is not None:
         progress["recorded"] = True
-    if deadline is None:
-        remember_row(row)
-    else:
-        remember_row(row, bounded=True)
+    remember_row(row, bounded=deadline is not None)
     if reread:  # a caller writing several re-reads once, after them
         await refresh()
     return row

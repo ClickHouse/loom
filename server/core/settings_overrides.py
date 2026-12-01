@@ -122,15 +122,11 @@ async def _change(
     if clear:
         if (name,) not in snapshot.get(KIND, {}):
             raise ValidationError(f"{name} has no override to reset")
-        bounded: dict[str, Any] = {} if deadline is None else {"deadline": deadline}
-        await ro.clear(KIND, (name,), ch=ch, **bounded)
+        await ro.clear(KIND, (name,), ch=ch, deadline=deadline)
         _restore(name)
     else:
         checked = check(name, value)
-        if deadline is not None:
-            _finite(name, checked)
-        bounded = {} if deadline is None else {"deadline": deadline}
-        await ro.put(KIND, (name,), to_json(Settings, name, checked), ch=ch, **bounded)
+        await ro.put(KIND, (name,), to_json(Settings, name, checked), ch=ch, deadline=deadline)
         _apply(name, checked)
     return before, row(name) if known else None
 
@@ -138,13 +134,15 @@ async def _change(
 def check_selected(name: str) -> None:
     """Only known, non-secret LIVE fields belong to cell administration."""
     field = Settings.model_fields.get(name)
-    if (
-        len(Settings.model_fields) > 4096
-        or field is None
-        or not is_live(field)
-        or is_secret_field(name)
-    ):
+    if field is None or not is_live(field) or is_secret_field(name):
         raise BoundedReadError("Cell administration requires a non-secret LIVE setting")
+
+
+def check_change(name: str, value: Any, *, clear: bool) -> None:
+    """The checks of a bounded change that read no stored state."""
+    check_selected(name)
+    if not clear:
+        _finite(name, check(name, value))
 
 
 def _finite(name: str, value: Any) -> None:
@@ -164,7 +162,7 @@ async def change_bounded(
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Refresh only this setting before the ordinary precondition and stored-first change."""
-    check_selected(name)
+    check_change(name, value, clear=clear)
     snapshot = await ro.load_settings(name=name, deadline=deadline, ch=ch)
     if (name,) in snapshot[KIND]:
         checked = check(name, snapshot[KIND][(name,)])
@@ -185,8 +183,6 @@ async def change_bounded(
 
 async def refresh_bounded(*, deadline: float, ch: _CHClient | None = None) -> None:
     """Adopt a complete bounded setting snapshot only after all selected values validate."""
-    if len(Settings.model_fields) > 4096:
-        raise BoundedReadError("Settings catalog exceeds its allowance")
     eligible = {
         name
         for name, field in Settings.model_fields.items()
@@ -334,8 +330,6 @@ def rows(*, prefix: str = "", changed: bool = False) -> list[dict[str, Any]]:
 
 def selected_rows(*, prefix: str = "") -> list[dict[str, Any]]:
     """Bound the non-secret LIVE listing before accumulating its output rows."""
-    if len(Settings.model_fields) > 4096:
-        raise BoundedReadError("Settings catalog exceeds its allowance")
     out = []
     consumed = 0
     for item in _rows(prefix=prefix, changed=False, selected=True):

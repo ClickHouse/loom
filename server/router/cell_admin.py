@@ -42,7 +42,7 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def public_pair(raw: str) -> dict[str, dict[str, str]]:
-    """Require two distinct public identities; empty legacy metadata refuses."""
+    """Require two distinct public identities; empty or malformed metadata refuses."""
     _text(raw, 1024)
     try:
         entries = json.loads(raw, object_pairs_hook=_unique)

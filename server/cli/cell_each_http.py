@@ -242,12 +242,16 @@ async def _request(
             return response.status_code, _object(bytes(raw))
 
 
-def _target(value: dict[str, Any]) -> dict[str, Any]:
-    history._target(value)
-    if re.fullmatch(r"[a-z0-9-]{1,32}", value["cell"]) is None:
+def _target(value: Any) -> dict[str, Any]:
+    if type(value) is not dict:
         raise _refuse()
-    _origin(value["origin"])
-    return value
+    # A newer router may add fields; the run stores and compares the ones it knows.
+    target = {key: value[key] for key in history._TARGET_KEYS if key in value}
+    history._target(target)
+    if re.fullmatch(r"[a-z0-9-]{1,32}", target["cell"]) is None:
+        raise _refuse()
+    _origin(target["origin"])
+    return target
 
 
 async def _census(
@@ -261,16 +265,19 @@ async def _census(
         limit=4 * 1024 * 1024,
         deadline=deadline,
     )
-    if status != 200 or answer.keys() != {"version", "cells"} or not _version(answer["version"]):
+    if (
+        status != 200
+        or not {"version", "cells"} <= answer.keys()
+        or not _version(answer["version"])
+    ):
         raise _refuse()
-    rows = answer["cells"]
-    if type(rows) is not list or not 1 <= len(rows) <= 4096:
+    if type(answer["cells"]) is not list or not 1 <= len(answer["cells"]) <= 4096:
         raise _refuse()
+    rows = [_target(row) for row in answer["cells"]]
     cells: set[str] = set()
     deployments: set[str] = set()
     origins: set[str] = set()
     for row in rows:
-        _target(row)
         if row["cell"] in cells or row["deployment_id"] in deployments or row["origin"] in origins:
             raise _refuse()
         cells.add(row["cell"])
@@ -290,7 +297,7 @@ async def _point(
     )
     if (
         status != 200
-        or answer.keys() != {"version", "cell"}
+        or not {"version", "cell"} <= answer.keys()
         or not _version(answer["version"])
         or _target(answer["cell"]) != target
     ):

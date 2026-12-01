@@ -48,6 +48,9 @@ async def change(
         "name": name,
         "value": row["value"] if row else None,
         "previous": before["value"] if before else None,
+        # Where `previous` came from: an override to set back, or the value of the
+        # process that made the change (an env or a default), which a reset restores.
+        # None for a setting this build lacks (the reset of a retired one's override).
         "previous_source": before["source"] if before else None,
         "cleared": clear,
     }
@@ -83,7 +86,7 @@ async def history(
         subject = json.loads(r["subject"]) if deadline is None else decode_json(r["subject"])
         if deadline is not None and (
             not isinstance(subject, dict)
-            or set(subject) != {"name", "value", "previous", "previous_source", "cleared"}
+            or not {"name", "value", "previous", "previous_source", "cleared"} <= subject.keys()
             or subject["name"] != name
             or type(subject["cleared"]) is not bool
             or subject["previous_source"] is not None

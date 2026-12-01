@@ -9,12 +9,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from fastapi import HTTPException
 from pydantic import BaseModel
 
 from server.core import settings_overrides
 from server.core.ch import statement_timeout
 from server.core.ch_bounded import BoundedReadError
+from server.core.errors import ValidationError
+from server.core.ratelimit import DEFAULT_LIMITS
 from server.insights.api.models_cell_admin import (
+    CellActionInput,
     CellBudgetSetInput,
     CellRatelimitNamespaceSetInput,
     CellSettingsHistoryInput,
@@ -43,6 +47,25 @@ async def _allowance(deadline: float) -> AsyncIterator[float]:
     async with asyncio.timeout_at(deadline):
         with statement_timeout(min(2.0, remaining)):
             yield deadline
+
+
+def check_arguments(input: CellActionInput) -> None:
+    """Refuse an argument no stored state can make valid, before the started audit."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    try:
+        if isinstance(input, CellSettingsSetInput):
+            settings_overrides.check_change(input.name, input.value, clear=input.clear)
+        elif isinstance(input, CellSettingsHistoryInput):
+            settings_overrides.check_selected(input.name)
+        elif isinstance(input, CellRatelimitNamespaceSetInput):
+            if input.op_class not in DEFAULT_LIMITS:
+                raise ValidationError(f"no rate-limit class is named {input.op_class!r}")
+        elif isinstance(input, CellBudgetSetInput):
+            if input.op != "*" and input.op not in OPERATIONS_BY_NAME:
+                raise ValidationError(f"no operation is named {input.op!r}")
+    except (BoundedReadError, ValidationError) as error:
+        raise HTTPException(422, detail={"code": "invalid_arguments"}) from error
 
 
 def _result(model: BaseModel) -> dict[str, Any]:
@@ -125,10 +148,6 @@ async def budget_set(
     deadline: float,
     ch: Any = None,
 ) -> dict[str, Any]:
-    from server.operations.registry import OPERATIONS_BY_NAME
-
-    if input.op != "*" and input.op not in OPERATIONS_BY_NAME:
-        raise BoundedReadError("Unsupported operation budget")
     async with _allowance(deadline) as deadline:
         result = await limit_changes.change_budget(
             input.op,

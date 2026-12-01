@@ -172,21 +172,12 @@ async def _bump_version(
     authority the pattern's policy generation moves too (its org's, or the
     deployment's for a global one, `org` '*'), so a write admitted against the old
     patterns starts over and is checked against the new ones."""
-    if deadline is None:
-        await _repo.insert_version(time.time_ns(), updated_by=updated_by, ch=get_client())
-    else:
-        await _repo.insert_version(
-            time.time_ns(),
-            updated_by=updated_by,
-            ch=ch or get_client(),
-            deadline=deadline,
-        )
+    await _repo.insert_version(
+        time.time_ns(), updated_by=updated_by, ch=ch or get_client(), deadline=deadline
+    )
     from server.core import pg
 
-    if deadline is None:
-        await pg.bump_policy("" if org == "*" else org)
-    else:
-        await pg.bump_policy("" if org == "*" else org, deadline=deadline)
+    await pg.bump_policy("" if org == "*" else org, deadline=deadline)
 
 
 def invalidate_cache() -> None:
