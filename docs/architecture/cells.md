@@ -1546,8 +1546,10 @@ A lost claim acknowledgement or local session also ends the attempt.
 The single `--wait` deadline includes connection setup, every repair phase and cleanup.
 Restore's session owner follows the [control session rules](#control-mutation-fencing),
 and a second signal does not extend the deadline. A lost connection or an expired
-deadline leaves an unknown outcome: repeat the same command. A refusal the router
-answers names its reason and code; fix the cause and run the command again. After
+deadline after the claim request leaves an unknown outcome: repeat the same command.
+Any failure before the claim request reports the cell as not restored, because nothing
+before it changes cell metadata. A refusal the router answers names its reason and
+code; fix the cause and run the command again. After
 verifying the ClickHouse authority, restore checks the first-cell write policy before
 probes or repair, within the same deadline.
 

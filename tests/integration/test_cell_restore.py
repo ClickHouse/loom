@@ -400,8 +400,10 @@ async def test_restore_owns_raw_backend_before_initialization(
             await asyncio.wait_for(closing.wait(), 0.3)
             task.cancel("second initialization cancellation")
         if ending == "deadline":
-            with pytest.raises(TimeoutError, match="--wait"):
+            # A deadline before the claim request is a definite refusal.
+            with pytest.raises(cell_restore.NotRestored, match="--wait") as caught:
                 await task
+            assert isinstance(caught.value.__cause__, TimeoutError)
         else:
             with pytest.raises(asyncio.CancelledError, match="first initialization cancellation"):
                 await task
@@ -461,12 +463,13 @@ async def test_late_raw_connection_stays_with_closed_budget_owner(cell_db, monke
         scoped.setattr(pg, "close_owned", public_close)
         budget = cell_restore.Budget(0.4)
         try:
-            with pytest.raises(TimeoutError, match="--wait"):
+            with pytest.raises(cell_restore.NotRestored, match="--wait") as caught:
                 await cell_restore.Restore(
                     argparse.Namespace(cell="first", wait=0.4),
                     httpx.URL("http://127.0.0.1:7901"),
                     budget,
                 ).run(object())
+            assert isinstance(caught.value.__cause__, TimeoutError)
             assert time.monotonic() <= budget.end + 0.1
             assert closed == [owned["pid"]] and initialized == []
             assert not await observer.fetchval(
@@ -506,13 +509,13 @@ async def test_raw_initialization_preserves_original_error_after_public_close(
     monkeypatch.setattr(pg, opening, fail)
     observer = await asyncpg.connect(settings.pg_dsn)
     try:
-        with pytest.raises(ValueError) as caught:
+        with pytest.raises(cell_restore.NotRestored) as caught:
             await cell_restore.Restore(
                 argparse.Namespace(cell="first", wait=1),
                 httpx.URL("http://127.0.0.1:7901"),
                 cell_restore.Budget(1),
             ).run(object())
-        assert caught.value is failure
+        assert caught.value.__cause__ is failure
         assert not await observer.fetchval(
             "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1)", owned["pid"]
         )

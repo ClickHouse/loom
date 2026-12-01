@@ -580,10 +580,13 @@ async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkey
     conn = await asyncpg.connect(stores["first"])
     try:
         before = await conn.fetchval("SELECT row_to_json(s)::text FROM loom.cell_self s")
-        with pytest.raises((ValueError, cell_control.Refused)):
+        with pytest.raises((ValueError, cell_control.Refused)) as caught:
             await cell_restore.Restore(
                 argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
             ).run(ch)
+        if failure in ("pair", "type"):  # refused before the claim request
+            assert isinstance(caught.value, cell_restore.NotRestored)
+            assert isinstance(caught.value.__cause__, cell_control.Refused)
         assert "migration" not in called and "nonces" not in called and ch.writes == []
         assert await conn.fetchval("SELECT row_to_json(s)::text FROM loom.cell_self s") == before
         assert await conn.fetchval("SELECT count(*) FROM loom.tenancy") == 0
