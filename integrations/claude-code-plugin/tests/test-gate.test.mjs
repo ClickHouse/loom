@@ -369,6 +369,7 @@ test("the options a checkout sets for pytest are read from the settings file pyt
       ["n2", "pyproject.toml", '[tool.other]\naddopts = "-ra"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'],
       ["n3", "setup.cfg", "[flake8]\naddopts = -ra\n"],
       ["n4", "tox.ini", "[testenv]\naddopts = -ra\n"],
+      ["n7", "pyproject.toml", '[tool.pytest.ini_options]\nminversion = "7"\n[[tool.other]]\naddopts = "-ra"\n'],
       ["n5", "conftest.py", "addopts = '-ra'\n"],
       ["n6", "notes.txt", "addopts = -ra\n"],
     ]) {

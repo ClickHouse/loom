@@ -221,7 +221,7 @@ function pytestSection(dir, [name, section]) {
   const at = section.exec(text);
   if (!at) return undefined;
   const body = text.slice(at.index + at[0].length);
-  const next = /^[ \t]*\[[^\]\n]*\][ \t]*(?:#.*)?$/m.exec(body);
+  const next = /^[ \t]*\[\[?[^\]\n]*\]\]?[ \t]*(?:#.*)?$/m.exec(body);
   return next ? body.slice(0, next.index) : body;
 }
 
