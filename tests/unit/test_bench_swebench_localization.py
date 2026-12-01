@@ -188,3 +188,46 @@ def test_the_index_step_reads_the_registry_before_it_looks_up_the_entry(
     ):
         asyncio.run(S._index_step("org", "code-x", "abc", 1, str(tmp_path / "paths")))
     assert looked_up == []
+
+
+class _BackfillStarted(Exception):
+    """The step reached the backfill; the test ends there."""
+
+
+@pytest.mark.parametrize(
+    ("watermark", "delta_mode"), [("", "commit"), ("old", "repair")], ids=["backfill", "repair"]
+)
+def test_the_backfill_the_index_step_starts_can_size_its_workers(
+    monkeypatch, tmp_path, watermark: str, delta_mode: str
+) -> None:
+    """The step builds the backfill's arguments itself, and the backfill reads its
+    worker count from them: none named, so a repair stays in one process."""
+    from types import SimpleNamespace
+
+    from server.cli import code_backfill
+    from server.code.app.index import gitrepo, repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index
+    from server.core import ch
+    from server.observability import cost_accumulator
+
+    started: list[int] = []
+
+    async def _backfill(args) -> int:
+        started.append(code_backfill._worker_count(args, 1, None, edge_pass=False))
+        raise _BackfillStarted
+
+    monkeypatch.setattr(cost_accumulator, "report_embed", cost_accumulator.report_embed)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: SimpleNamespace(git_dir="/g"))
+    monkeypatch.setattr(
+        index, "CodeRepo", lambda: AsyncMock(get_state=AsyncMock(return_value=watermark))
+    )
+    changed = [SimpleNamespace(path="a.py", status="M")]
+    monkeypatch.setattr(gitrepo, "diff_files", AsyncMock(return_value=changed))
+    monkeypatch.setattr(code_backfill, "_backfill", _backfill)
+
+    with pytest.raises(_BackfillStarted):
+        asyncio.run(S._index_step("org", "code-x", "abc", 1, str(tmp_path / "paths"), delta_mode))
+    assert started == [1]

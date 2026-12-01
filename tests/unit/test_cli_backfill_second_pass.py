@@ -107,6 +107,7 @@ def _harness(
         if chunk[0] == plan["fail_batch"]:
             raise _Interrupted(chunk[0])
         plan["batches"].append(chunk[0])
+        k["counters"]["files"] += len(chunk)
         code_backfill.count_unwritten(k["counters"], plan["unwritten"].get(chunk[0], {}))
         return ""
 
@@ -198,20 +199,6 @@ def test_declining_the_pass_clears_what_an_earlier_run_owed(
     assert store.state["backfill_edges_owed:index"] == ""
 
 
-def test_an_edge_pass_with_a_failed_file_stays_owed_until_a_rerun_finishes_clean(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
-    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    plan["edge_errors"] = 1  # one file's edge ingest failed
-    _backfill()
-    assert plan["edges"] == 1
-    assert store.state["backfill_edges_owed:index"] == "first-backfill"
-    plan["edge_errors"] = 0
-    assert _backfill() == 0  # no batch left, the pass still owed
-    assert plan["edges"] == 2
-    assert store.state["backfill_edges_owed:index"] == ""
-
-
 def _sized_host(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """A host that sizes a run of `_PATHS` at four workers when the run names no count;
     the count each run settled on, none of them started."""
@@ -268,6 +255,24 @@ def test_a_pass_recorded_by_a_sized_run_cannot_be_declined_by_the_next(
     plan["fail_batch"] = None
     assert _backfill(workers=None, no_edges_second_pass=True) == 0
     assert counts == [4, 4] and plan["edges"] == 1
+    assert store.state["backfill_edges_owed:index"] == ""
+
+
+def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A file whose edges-only ingest raises is counted as an error, inside what a run
+    of this size may fail, and one that fails on its own content fails in every pass:
+    a pass that ran to its end with it is done, so the next run can decline the pass
+    and stay in one process."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    counts = _sized_host(monkeypatch)
+    plan["edge_errors"] = 1
+    assert _backfill(workers=None) == 0  # batches written side by side: owed "workers"
+    assert plan["edges"] == 1
+    assert store.state["backfill_edges_owed:index"] == ""
+    assert _backfill(workers=None, no_edges_second_pass=True) == 0
+    assert counts == [4, 1] and plan["edges"] == 1
     assert store.state["backfill_edges_owed:index"] == ""
 
 

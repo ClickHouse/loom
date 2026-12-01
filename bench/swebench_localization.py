@@ -628,6 +628,7 @@ async def _repair_delta(
                 commit=sha,
                 paths_file=str(listed),
                 concurrency=concurrency,
+                workers=None,
             )
         )
     if rc == 0:
@@ -682,6 +683,7 @@ async def _index_step(
             commit=sha,
             paths_file="",
             concurrency=concurrency,
+            workers=None,
         )
         out["mode"] = "backfill"
         out["rc"] = await _backfill(args)

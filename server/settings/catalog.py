@@ -1268,10 +1268,7 @@ class CodeSettings(BaseModel):
     # so lanes add throughput. 1 = one commit at a time across all entries.
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
     # Worker processes of a `loom code backfill` index phase that passes no
-    # `--workers`. 0 = sized from the host: one per two CPUs and per GiB of free
-    # memory, at most 8, one per 50 files, and one when a hosted embedder embeds
-    # inline or the host's free memory cannot be read (no /proc/meminfo and no
-    # cgroup memory limit). Set it on a host the backfill shares with a busy server.
+    # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
     code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by

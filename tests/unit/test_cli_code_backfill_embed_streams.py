@@ -24,9 +24,8 @@ class _Local(_Hosted):
     def __init__(self) -> None:
         self.shares: list[int] = []
 
-    def one_thread_streams(self, processes: int) -> int:
+    def one_thread_streams(self, processes: int) -> None:
         self.shares.append(processes)
-        return 1
 
 
 def test_the_command_s_own_process_embeds_on_every_cpu(
