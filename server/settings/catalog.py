@@ -877,6 +877,10 @@ class CodeSettings(BaseModel):
     # retirement (code.repo.remove), which only deletes.
     code_intel_enabled: bool = True
 
+    # Maximum render attempts for code.map and orientation context packs when
+    # the indexed head advances; at least 1. Exhaustion returns a retryable overload.
+    code_map_render_attempts: int = Field(default=3, ge=1)
+
     # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
     # {"pattern": <regex over the repo-relative test path>, "run": <template>},
     # tried before the built-ins. Templates may use {path} {dir} {stem} {name}

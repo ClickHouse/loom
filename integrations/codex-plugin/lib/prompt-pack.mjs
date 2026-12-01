@@ -160,12 +160,39 @@ const CARD_REQUEST_RE =
  *  ahead of a file's other chunks, a word like `manual` reads as asking for
  *  documentation, and an id or a commit hash takes a search term. */
 export function searchQuery(prompt) {
+  const q = oneLine(requestText(prompt));
+  return q.length >= MIN_PROMPT_CHARS ? q : String(prompt || "").trim();
+}
+
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+
+/** The request of `searchQuery` as it is written: the same sentences, each
+ *  with the whitespace that follows it, so the text keeps its lines. */
+function requestText(prompt) {
   const p = String(prompt || "");
   const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
   const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
-  const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
-  const q = kept.join(" ").replace(/\s+/g, " ").trim();
-  return q.length >= MIN_PROMPT_CHARS ? q : p.trim();
+  const parts = body.split(/((?<=[.!?])\s+|\n{2,})/);
+  let kept = "";
+  for (let at = 0; at < parts.length; at += 2)
+    if (!INSTRUCTION_RE.test(parts[at])) kept += parts[at] + (parts[at + 1] ?? "");
+  return kept.trim();
+}
+
+// The most of a request sent beside the query: the server reads no more of one.
+export const REPORT_MAX_CHARS = 20000;
+
+/** The `report` field of the per-prompt code.search, or none: the request with
+ *  its lines, redacted, when the query is not all of it (the query is one line
+ *  and stops at 2,000 characters). The index reads the definitions a text names
+ *  from it: a pasted traceback is read by its lines and prints its innermost
+ *  frame last, so the query alone gives the index no frame, or the outermost
+ *  ones. The search itself reads the query. */
+function requestReport(prompt, token) {
+  const text = requestText(prompt);
+  const query = oneLine(text);
+  if (query.length < MIN_PROMPT_CHARS || text === query.slice(0, 2000)) return {};
+  return { report: redactHead(text, REPORT_MAX_CHARS, token).slice(0, REPORT_MAX_CHARS) };
 }
 
 /** The trimmed text of the first wrapper block that has a close tag, or null.
@@ -208,6 +235,7 @@ export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {})
     org: repo.org,
     namespace: repo.namespace,
     query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
+    ...requestReport(prompt, token),
     top_k: topK,
     token_budget: 600,
     bodies: "none",

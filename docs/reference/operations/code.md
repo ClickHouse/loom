@@ -1538,6 +1538,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `query` | `str` | required | Issue, task, behavior question or identifier to locate in indexed code. |
+| `report` | `str` | `''` | The whole text, with its line breaks, when `query` is only its opening (a bug report the caller cut to search with). |
 | `top_k` | `int` | `5` | At most this many results per page (1-25). |
 | `token_budget` | `int \| None` | `None` | Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET (default 0). |
 | `path_prefix` | `str` | `''` | Keep only units whose path starts with this prefix; "" = the whole namespace. |

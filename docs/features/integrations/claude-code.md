@@ -32,7 +32,7 @@ end of this section are the exceptions. The plugin sends:
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
   observations also carry the working subdirectory;
-- prompts: the first 2,000 characters, to fetch recalled memories for them
+- prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where the install turns the code pointers on, to search the code
   index (`code.search`); `LOOM_PROMPT_CONTEXT=off` stops both
   ([what a prompt gets](#what-a-prompt-gets));
@@ -868,7 +868,9 @@ the client's budget for a slower one
 
 Two lookups can answer a prompt before the model reads it. Each sends the first 2,000
 characters of the prompt, secrets redacted, to the server, and what comes back is added
-to the request as additional context.
+to the request as additional context. The code search also sends a prompt of more lines
+or characters with its lines, redacted and cut at 20,000 characters: the index reads the
+frames of a pasted traceback and the names a prompt spells as code from that text.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |

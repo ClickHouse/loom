@@ -282,7 +282,7 @@ def test_context_pack_task_with_no_hits_falls_back_to_the_map(
         return _Found([])
 
     async def render_map(repo, org, ns, prefix, budget):
-        return "# Repo map"
+        return hc._MapArtifact(text="# Repo map", commit_sha="abc123")
 
     async def docs(org, ns, text, budget):
         return text

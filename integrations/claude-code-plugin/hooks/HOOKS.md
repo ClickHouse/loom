@@ -251,7 +251,8 @@ record: the run and its usage counters.
 
 Two lookups can answer a prompt before the model reads it. Each sends the
 first 2,000 characters of the prompt, secrets redacted, to the server and
-adds what comes back to the request. Three install options decide which run;
+adds what comes back to the request; the code pointers' search also sends a
+prompt of more lines or characters with its lines, to 20,000 characters. Three install options decide which run;
 a variable of the same meaning outranks its option, and a wiring with no
 install option (Codex, a hand-wired client) sets the variable.
 
@@ -631,7 +632,14 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. Under either gate each unit of the answer is held to the
+  value instead. The search reads the request as one line, cut at 2,000
+  characters. A request the line does not hold whole goes beside it with its
+  lines, redacted the same way and cut at 20,000 characters (`report`): the
+  index reads the definitions a request names from that text, the innermost
+  frames of a pasted Python traceback, which are printed last and one to a
+  line, and the names spelled as code. A server that does not know the field
+  reads the query alone and names the field in `ignored_args`. Under either
+  gate each unit of the answer is held to the
   place test on its own, and only the units that pass, the answer's places to
   edit, are sent, one pointer per place, because the model re-reads the
   pointers on every later request: a unit that is not a place is not carried
