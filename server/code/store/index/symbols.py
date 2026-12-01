@@ -31,19 +31,27 @@ NameCandidates = dict[str, list[tuple[str, str, str]]]
 
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
-    `keys` and that no compiler-tier row of the file was written after. A delta that
-    changes or retires a file's compiler rows writes such a row whichever build runs it, and
-    a build that predates the marks never empties one, so its refresh retires the mark
-    here. A refresh that writes no row leaves the mark counting."""
+    `keys` and that no completed apply has refreshed. A refresh retires a mark once a
+    compiler-tier row of the file is newer than the mark and the mark's tier has since
+    moved its watermark (`TIERS`). An apply writes a round's symbols and edges in
+    separate inserts and the worker moves the watermark only after the whole apply, so
+    the rows of an apply that failed part way leave the mark counting. A delta that
+    changes or retires a file's compiler rows writes such a row whichever build runs it,
+    and a build that predates the marks never empties one, so its completed refresh
+    retires the mark here. A refresh that writes no row leaves the mark counting."""
+    producers = ", ".join(f"'{t.producer}'" for t in TIERS)
+    watermarks = ", ".join(f"'{t.watermark_key}'" for t in TIERS)
     return f"""
         WITH marks AS (
             -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
             SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
+                   transform(splitByChar(':', state_key)[2], [{producers}], [{watermarks}], '')
+                       AS watermark,
                    max(version) AS marked
             FROM loom.code_index_state FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {keys} AND state_value != ''
-            GROUP BY path
+            GROUP BY path, watermark
         ),
         written AS (
             SELECT path, max(version) AS refreshed
@@ -57,10 +65,20 @@ def _marks_in_force(keys: str) -> str:
                   AND path IN (SELECT path FROM marks)
             )
             GROUP BY path
+        ),
+        done AS (
+            -- a tier's watermark is written once the whole apply has landed
+            SELECT state_key AS watermark, version AS completed
+            FROM loom.code_index_state FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND state_key IN ({watermarks}) AND state_value != ''
         )
-        SELECT marks.path AS path
-        FROM marks LEFT JOIN written ON written.path = marks.path
+        SELECT DISTINCT marks.path AS path
+        FROM marks
+        LEFT JOIN written ON written.path = marks.path
+        LEFT JOIN done ON done.watermark = marks.watermark
         WHERE marks.marked > ifNull(written.refreshed, 0)
+           OR ifNull(done.completed, 0) < ifNull(written.refreshed, 0)
     """
 
 
@@ -580,7 +598,7 @@ class SymbolsMixin(CodeRepoBase):
         writes a file row when the file's bytes change, so a row newer than the
         watermark is content the compiler tier has not seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a skipped document left
-        the rows of its earlier state, until any build applies the file again
+        the rows of its earlier state, until an apply of the file by any build completes
         (`_marks_in_force`)."""
         if not paths:
             return set()
@@ -612,8 +630,8 @@ class SymbolsMixin(CodeRepoBase):
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         """The paths `tier` holds marked stale (`SCIP_STALE_PREFIX`): its last delta for
-        each skipped the file's document, and no build has applied the file since
-        (`_marks_in_force`)."""
+        each skipped the file's document, and no apply of the file by any build has
+        completed since (`_marks_in_force`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:"
         rows = await self._ch.query_all(
             _marks_in_force("startsWith(state_key, {mark:String})"),

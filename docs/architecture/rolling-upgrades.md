@@ -1013,9 +1013,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     document fails under a worker that applies version 1 only and applies with its mark
     under N's. N-1 never empties a mark, so when it applies a later version-1 delta that
     converts a marked file, the mark stays and the watermark moves past the refresh. N
-    counts a mark only while no compiler-tier row of the file is newer, so that refresh
-    retires it; `tests/integration/test_code_scip_stale_mark.py` applies the two in that
-    order. A kept delta file (`scip-full --apply-delta`) is read by the CLI that
+    counts a mark until a compiler-tier row of the file is newer and the tier's
+    watermark moved after that row, so the refresh retires it once its apply completes,
+    and a retry whose edge insert fails after its symbol insert does not;
+    `tests/integration/test_code_scip_stale_mark.py` applies both orders. A kept delta file (`scip-full --apply-delta`) is read by the CLI that
     applies it: N-1's CLI applies a retained version-2 file as version 1, so a skipped
     file's partial entry replaces its rows and no stale mark is written. Apply a kept
     file with the CLI of the build that wrote it, during a rollout or a rollback. N's

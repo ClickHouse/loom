@@ -28,8 +28,9 @@ STAGE_KEY = "bootstrap_stage"
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,
 # until a later delta of that tier applies or deletes the file and empties it. A mark
-# counts only while no compiler-tier row of the file is newer, so a refresh that writes
-# a row, by a build that writes no marks, retires it too.
+# counts until a compiler-tier row of the file is newer and the tier's watermark moved
+# after that row, so a completed refresh that writes a row, by a build that writes no
+# marks, retires it too, and the rows of an apply that failed part way do not.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
