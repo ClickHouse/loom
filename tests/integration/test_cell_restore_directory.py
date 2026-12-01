@@ -531,11 +531,15 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
             return await real_migrate(session)
 
         monkeypatch.setattr(pg_migrate, "migrate_borrowed", observed)
+        # A session timeout past --wait, so the migration's own bound is what the check sees.
+        monkeypatch.setattr(settings, "pg_statement_timeout_ms", 60_000)
         result = await cell_restore.Restore(
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(OfflineClickHouse())
-        # The migration ran under the restore's deadline, cancelled with its client.
-        assert seen[0] == "1s" and seen[1] != "0"
+        # The migration ran under the rest of --wait, cancelled with its client.
+        timeout = seen[1]
+        seconds = float(timeout[:-2]) / 1000 if timeout.endswith("ms") else float(timeout[:-1])
+        assert seen[0] == "1s" and 0 < seconds <= 15
         assert result["prepare_required"] is (own_case == "absent")
         assert result["configuration_recovery_required"] is (own_case == "mismatching")
         assert result["resume_attach"] is True

@@ -175,7 +175,7 @@ async def _migrate(conn: Any, seconds: float) -> None:
     await conn.execute(f"SET statement_timeout = {max(1, int(seconds * 1000))}")
     await conn.execute("SET client_connection_check_interval = '1s'")
     await pg_migrate.migrate_borrowed(conn)
-    await conn.execute(f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}")
+    await conn.execute("RESET statement_timeout")
     await conn.execute("RESET client_connection_check_interval")
     if not await local.schema_current(conn):
         raise ValueError("Postgres migrations remain pending")

@@ -607,7 +607,7 @@ async def test_migrations_run_bounded_by_the_rest_of_the_wait(monkeypatch):
         "SET statement_timeout = 12500",
         "SET client_connection_check_interval = '1s'",
         "migrate",
-        f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}",
+        "RESET statement_timeout",
         "RESET client_connection_check_interval",
     ]
 
