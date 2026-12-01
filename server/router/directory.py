@@ -467,8 +467,8 @@ class Registration:
     upstream_url: str = ""
     current_fp: dict[str, Any] | None = None
     next_fp: dict[str, Any] | None = None
-    # A later cell's root-secret fingerprint, which `loom cell update` is checked against
-    # before attach; `attach/begin` writes the live processes' one on every call.
+    # A later cell's root-secret fingerprint: the row's value, which `loom cell update`
+    # is checked against.
     keys_fp: str = ""
 
 
@@ -522,7 +522,9 @@ def _overlaps(prefix: str, other: str) -> bool:
 async def register(reg: Registration) -> tuple[Cell, bool]:
     """`loom cell prepare`: the cell's row as `attaching` (mode `recording` on the first
     cell, `enforced` on a later one), its host row and an audit row, in one transaction
-    under the directory lock; and whether this call wrote them.
+    under the directory lock; and whether this call wrote them. It expects a Registration
+    the router's parser (`app._registration`) already judged against the registered
+    stores.
 
     A rerun (a row of the same name) answers that row, or is refused when its first-cell
     standing, deployment id, host, bucket, prefix or addresses differ from the row's or its

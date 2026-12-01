@@ -98,6 +98,20 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
     assert written == []
 
 
+def test_http_registration_names_the_upgrade_to_an_older_later_prepare(pair_router):
+    client, listener, written = pair_router
+    body = _later_body()
+    for name in ("upstream_url", "current_fp", "next_fp", "keys_fp"):
+        del body[name]
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 400
+    reason = answer.json()["error"]
+    assert "upgraded `loom cell prepare`" in reason
+    assert all(name in reason for name in ("upstream_url", "current_fp", "next_fp", "keys_fp"))
+    assert listener.asked == []
+    assert written == []
+
+
 def _registration() -> directory.Registration:
     body = _later_body()
     return directory.Registration(

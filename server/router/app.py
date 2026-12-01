@@ -1272,6 +1272,10 @@ def _is_operator_hash(sha: str) -> bool:
     return hmac.compare_digest(sha, settings.router_operator_sha256)
 
 
+# What only a later cell's registration names; a build that sends none of them predates it.
+_LATER_FIELDS = frozenset({"upstream_url", "current_fp", "next_fp", "keys_fp"})
+
+
 def _registration(
     cell: str, body: Any
 ) -> tuple[directory.Registration, dict[str, str | None]] | JSONResponse:
@@ -1367,6 +1371,12 @@ def _registration(
         # without it), and a rerun probes and answers without it.
         upstream = routing.cell_address(settings.router_upstream_url) or ""
     else:
+        if not _LATER_FIELDS & body.keys():
+            return _refused(
+                400,
+                "a later cell's registration needs an upgraded `loom cell prepare`, which "
+                "sends " + ", ".join(sorted(_LATER_FIELDS)),
+            )
         if not {"current_fp", "next_fp"} <= body.keys():
             return _refused(400, "a later cell names current_fp and next_fp explicitly")
         if _text(body, "keys_fp", needed=True) is None:

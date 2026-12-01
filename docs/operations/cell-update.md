@@ -63,6 +63,12 @@ pair. It places no org and reserves no issuer or pattern; attach checks and rese
 both local values later. A later cell's registration records its pair and root-secret
 fingerprint, so its updates take the directory path from prepare on.
 
+A later cell that an older build prepared records no pair or root-secret fingerprint
+in the directory: update changes only its local pair, and a prepare rerun and attach
+refuse it. To bring it forward, clear its local state with the
+[fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state), run
+`loom cell remove --cell <cell>`, then prepare it again with this build.
+
 ## Finish or revert
 
 Install and roll out the reserved configuration, then run:

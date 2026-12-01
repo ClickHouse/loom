@@ -568,7 +568,7 @@ async def _prepare_locked(
         body["probe_url"] = args.probe_url
     if args.upstream_url is not None:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
-        # What `loom cell update` sends before attach writes the live processes' one.
+        # The row records it; `loom cell update` is checked against it.
         body["keys_fp"] = deployment_config.fingerprints(settings)["keys_fp"]
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()

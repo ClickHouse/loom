@@ -190,7 +190,8 @@ included, to `attaching` and `serving` cells alike, in order:
 The router reaches a cell at the `upstream_url` its directory row records, an address
 inside the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written
 by prepare, so registering it changes no route; a later cell's is the one prepare names
-and the router verifies, and its own host forwards there from registration on), never at
+and the router verifies, and its own host forwards there from registration on, though
+the cell holds and places no org until an attach), never at
 the cell's public host, which names the router itself; before the first cell is
 registered, rule 4's cell is the deployment it was put in front of
 (`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the first
@@ -496,20 +497,31 @@ verified main origin in the registration transaction before any local prepared-r
 acknowledgment. The first cell accepts neither a caller-supplied upstream field nor a
 probe address; its addresses remain the router's configuration.
 
-Every router must support this registration input before preparing a later cell.
-An unknown field or a response missing the exact verified origin refuses; the client
-does not retry without the field. A rerun preserves the exact registered origin,
-including refusing a registered later cell whose origin is blank. It never fills or
-moves that address. Surviving local state is not cleared to bypass this refusal.
-Registration immediately invalidates this replica's credential and routing caches,
-even if the request is cancelled after commit. An in-flight older routing read cannot
-mark its table fresh after invalidation; the last table remains available during a
-directory outage. Other replicas retain their ordinary refresh bounds. Unknown commit or
-reply outcomes stop the invocation before local writes; a fresh normal prepare rerun reads
+Every router must support this registration input before preparing a later cell. An
+older router refuses the new fields as unknown, and a router of this build refuses a
+later registration that names none of `upstream_url`, `current_fp`, `next_fp` and
+`keys_fp` with a 400 asking for an upgraded `loom cell prepare`. A response missing the
+exact verified origin refuses; the client does not retry without the field. A rerun
+preserves the exact registered origin and refuses a registered later cell whose origin
+is blank; it never fills or moves that address.
+
+A later cell that an older build registered (a blank origin and `keys_fp`, no pair)
+cannot go forward: a rerun and attach refuse it, `loom cell update` changes only its
+local pair, and `loom cell remove` deletes only the directory row, so a fresh prepare
+is then refused by the cell's own `loom.cell_first`, `loom.tenancy_mode` and
+`loom.cell_self` rows. Its recovery is the
+[fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
+which deletes those rows and `loom.tenancy` and drops the org triggers, then
+`loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL`
+again, `loom cell prepare` from this build.
+
+The replica that answers a registration reads credentials and routes again at once;
+other replicas do so within `LOOM_ROUTER_DIRECTORY_CACHE_S`. Unknown commit or reply
+outcomes stop the invocation before local writes; a fresh normal prepare rerun reads
 and verifies the actual row.
 
-Attach accepts the first cell only, so a prepared later cell is neither attached nor
-ready for public traffic.
+Attach accepts the first cell only, so a prepared later cell is not attached: its host
+forwards to it from registration on, but it holds and places no org.
 
 `loom cell update --probe-url`
 replaces a later cell's under the directory lock after the same check and a fresh nonce
@@ -630,8 +642,8 @@ fill a blank directory pair or change a reservation; it refuses and retains stat
 Before first attach publishes its pair, first-cell updates remain local. Later
 registration also records the root-secret fingerprint (`keys_fp`) of prepare's own
 settings, so a prepared later cell's `loom cell update` takes the directory-fenced
-path from then on; a rerun keeps the recorded value, and `attach/begin` writes the
-live processes' one. A configured-org reservation is not a placement, and prepare
+path from then on; the registered value is the row's value, and a rerun keeps it. A
+configured-org reservation is not a placement, and prepare
 creates neither placements nor tenancy.
 A prepared later cell remains attaching/enforced: its reserved issuers are not
 routed and its reservations do not admit fleet business actions.
