@@ -1820,6 +1820,11 @@ settings:
   # Stale paths re-ingested per run. [restart]
   # code_reconcile_heal_per_pass: 200
 
+  # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
+  # stale, missing or gone, up to the count owed; the queued dependents drain takes the
+  # rest. 0 = the drain may take the whole budget. [restart]
+  # code_reconcile_heal_reserve_share: 0.5
+
   # Max distinct chunk commits a run compares; past it the stale set is a floor
   # (`truncated`). [restart]
   # code_reconcile_max_commits: 1000

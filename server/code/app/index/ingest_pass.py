@@ -526,11 +526,12 @@ async def _drain_dependents(
     budget: PassBudget | None,
 ) -> tuple[Any, int]:
     """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
-    heal budget, ahead of its heal. While paths are stale, missing or gone, the queue
-    gets at most half the budget: the heal's own dependents overflow into that queue, so
-    a drain that could take the whole budget would hold the next heals at zero for as
-    many reconciles as the queue is long. Returns the drain (None when dependents are
-    off) and the budget left for the heal, backfill and tombstones."""
+    heal budget, ahead of its heal. While paths are stale, missing or gone, the heal
+    keeps what it owes, up to `code_reconcile_heal_reserve_share` of the budget, and the
+    drain takes the rest: the heal's own dependents overflow into that queue, so a drain
+    that could take the whole budget would hold the next heals at zero for as many
+    reconciles as the queue is long. Returns the drain (None when dependents are off)
+    and the budget left for the heal, backfill and tombstones."""
     heal_budget = int(settings.code_reconcile_heal_per_pass)
     if not settings.code_ingest_dependents_enabled:
         return None, heal_budget
@@ -542,7 +543,8 @@ async def _drain_dependents(
         repo,
         cfg,
         head,
-        budget=heal_budget - min(owed, heal_budget // 2),
+        budget=heal_budget
+        - min(owed, int(heal_budget * settings.code_reconcile_heal_reserve_share)),
         embedding_model=get_embedder().model_name,
         stop_after=budget.stop_after if budget is not None else None,
     )

@@ -1652,6 +1652,13 @@
           "type": "integer",
           "description": "Stale paths re-ingested per run."
         },
+        "code_reconcile_heal_reserve_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget."
+        },
         "code_reconcile_interval_seconds": {
           "default": 3600,
           "type": "integer",

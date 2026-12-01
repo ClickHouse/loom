@@ -1053,26 +1053,30 @@ async def test_a_reconcile_that_changed_no_name_resolves_nothing(monkeypatch) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("stale", "missing", "drain_budget", "heal_budget"),
+    ("stale", "missing", "share", "drain_budget", "heal_budget"),
     [
-        (300, 0, 100, 100),  # stale paths: the queue gets half, the heal the other half
-        (30, 10, 160, 40),  # fewer owed than half: the heal's floor is what it owes
-        (0, 0, 200, 0),  # nothing owed: the queue may take the whole budget
+        (300, 0, 0.5, 100, 100),  # more owed than the reserve: the heal keeps the reserve
+        (30, 10, 0.5, 160, 40),  # fewer owed than the reserve: the heal keeps what it owes
+        (0, 0, 0.5, 200, 0),  # nothing owed: the queue may take the whole budget
+        (300, 0, 0.25, 150, 50),  # a smaller share reserves less
+        (300, 0, 1.0, 0, 200),  # the whole budget reserved while 300 are owed
     ],
 )
 async def test_the_dependents_queue_never_takes_the_heals_floor(
-    monkeypatch, stale: int, missing: int, drain_budget: int, heal_budget: int
+    monkeypatch, stale: int, missing: int, share: float, drain_budget: int, heal_budget: int
 ) -> None:
     """A heal's own dependents overflow into `dependents_pending`, which the next
     reconcile drains ahead of its heal from the same budget. A queue as long as the
-    budget would hold the heal of the stale, missing and gone paths at zero; the drain
-    takes at most half the budget while any of them is owed."""
+    budget would hold the heal of the stale, missing and gone paths at zero; while any
+    of them is owed, the heal keeps what it owes, up to `code_reconcile_heal_reserve_share`
+    of the budget, and the drain takes the rest."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import reconcile
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 200)
+    monkeypatch.setattr(settings, "code_reconcile_heal_reserve_share", share)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     cfg = repo_config(
         org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)

@@ -495,9 +495,10 @@ differs and gone when it is absent. Rows without a blob fall back to one
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
 `LOOM_CODE_RECONCILE_HEAL_PER_PASS` stale paths through `ingest_file`; only new content
-is embedded. Queued dependents drain first from the same budget, and take at most half of
-it while any path is stale, missing or gone, since the heal's own dependents refill that
-queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
+is embedded. Queued dependents drain first from the same budget. While paths are stale,
+missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
+(half by default) of the budget, and the drain takes the rest, since the heal's own
+dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
 healed the same way. The `loom.code.stale_files` gauge reports the count.
 
 ## Watermarks and coverage

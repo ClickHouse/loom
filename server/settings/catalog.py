@@ -1520,6 +1520,10 @@ class CodeSettings(BaseModel):
     code_reconcile_interval_seconds: int = 3600
     # Stale paths re-ingested per run.
     code_reconcile_heal_per_pass: int = 200
+    # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale,
+    # missing or gone, up to the count owed; the queued dependents drain takes the rest.
+    # 0 = the drain may take the whole budget.
+    code_reconcile_heal_reserve_share: float = Field(default=0.5, ge=0.0, le=1.0)
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
     code_reconcile_max_commits: int = 1000
