@@ -164,7 +164,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
         truncated: false,
         namespace_version: "",
       } as never)
-      .mockResolvedValueOnce({ entries: [], rows_read: 0, total: 100, truncated: false, namespace_version: "" } as never);
+      .mockResolvedValueOnce({
+        entries: [],
+        rows_read: 0,
+        total: 100,
+        truncated: false,
+        namespace_version: "",
+      } as never);
     expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
   });
 
