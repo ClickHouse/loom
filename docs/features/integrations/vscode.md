@@ -117,13 +117,14 @@ configured in the repository's settings instead: see
 loom install --client vscode --server-url https://loom.example.com --token "$LOOM_API_KEY" --toolset coding
 ```
 
-This merges a `servers.loom` entry into `mcp.json` for the default profile in
-VS Code Stable at the standard user data location. The entry has no input prompt, so
-VS Code can also forward it to the Copilot harness. To use a named profile,
-VS Code Insiders, or a different user data location, copy the dashboard's **VS Code**
-entry (it carries your server's URL and token), open the intended profile, run
-**MCP: Open User Configuration**, which opens that profile's editor-managed `mcp.json`
-(not the Copilot file), and add the entry under `servers`, keeping the other entries.
+This merges a `servers.loom` entry into the `mcp.json` of the VS Code Stable default
+profile at the standard user data location. The entry has no input prompt, so VS Code can
+also forward it to the Copilot harness. For a named profile, VS Code Insiders, or a
+different user data location, copy the dashboard's **VS Code** entry (it carries your
+server's URL and token; add `?toolset=coding` to its `url` for a session that uses the
+code index), open the intended profile, run **MCP: Open User Configuration**, which opens
+that profile's editor-managed `mcp.json` (not the Copilot file), and add the entry under
+`servers`, keeping the other entries.
 
 Editor entries that use `${input:...}` prompts are not forwarded to the Copilot harness.
 For sessions that read the editor's `mcp.json` directly, such as the deprecated

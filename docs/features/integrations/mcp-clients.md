@@ -28,13 +28,14 @@ rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in th
 | an agent driven through its SDK or its headless command line     | [headless bots](../../guides/headless-bots.md#3-connect-the-runtime)       | the plugin's tools, hooks and skills when it is loaded by path, else the tools alone                                                             |
 | an orchestrator running several agents                           | one MCP mount per agent ([frameworks.md](frameworks.md))                   | shared memory across the agents                                                                                                                  |
 
-A plain MCP entry does not install session hooks or the code shunt. The `loom_activate`
-tool can load the session primer on demand. Loom still records an implicit run per MCP
-session and names the agent after the client's `clientInfo.name` (`Cursor` becomes
-`cursor`). To teach the agent when to call the tools, add the
-[agent instructions](agent-instructions.md) block to a coding client's rule file, with
-`?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the default
-only for Claude Code, Codex, Cursor, Gemini CLI and OpenCode).
+A plain MCP entry does not install session hooks or the code shunt. The session primer
+arrives in the `initialize` instructions where the client reads them, and `loom_activate`
+returns it on demand. Loom still records an implicit run per MCP session and names the
+agent after the client's `clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent
+when to call the tools, add the [agent instructions](agent-instructions.md) block to a
+coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset coding`
+with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI and
+OpenCode).
 
 ### Skills from the server
 
