@@ -19,8 +19,8 @@ async def repair(conn: Any, descriptor: dict[str, Any]) -> None:
         raise ValueError("Postgres schema is still pending before trigger repair")
     await _tables(conn, descriptor)
     defects = await cell_triggers.missing(conn) + await cell_triggers.first_missing(conn)
-    if defects:
-        raise ValueError("; ".join(d.text for d in defects))
+    if defects:  # a rerun meets them again until they are fixed
+        raise local.NotRestored("; ".join(d.text for d in defects))
     await local.transaction(conn, local.nothing)
     await pg_migrate.unlock(conn, pg_migrate.LOCK_KEY)
 
@@ -32,12 +32,15 @@ async def _tables(conn: Any, descriptor: dict[str, Any]) -> None:
         if not await apg.lock_held(conn):
             raise ValueError("restore lost its operator lock during trigger repair")
         if state == "partial":
-            outcome = await cell_triggers.ensure_restore_missing_own_table(
-                conn,
-                table,
-                cell_name=descriptor["cell"],
-                is_first=descriptor["is_first"],
-            )
+            try:
+                outcome = await cell_triggers.ensure_restore_missing_own_table(
+                    conn,
+                    table,
+                    cell_name=descriptor["cell"],
+                    is_first=descriptor["is_first"],
+                )
+            except RuntimeError as error:  # the state it requires, which a rerun reads again
+                raise local.NotRestored(str(error)) from error
         else:
             outcome = await cell_triggers.ensure_table(
                 conn, table, recording_first=True, attempts=1

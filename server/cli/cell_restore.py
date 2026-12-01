@@ -298,7 +298,7 @@ class Restore:
             failed = sys.exc_info()[0] is not None
             try:
                 await self.budget.close()
-            except BaseException:
+            except BaseException:  # cleanup keeps the operation's own failure
                 if not failed:
                     raise
 
@@ -395,7 +395,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
             failed = sys.exc_info()[0] is not None
             try:
                 await budget.call(disconnect(ch), cleanup=True)
-            except BaseException:
+            except BaseException:  # cleanup keeps the operation's own failure
                 if not failed:
                     raise
 
