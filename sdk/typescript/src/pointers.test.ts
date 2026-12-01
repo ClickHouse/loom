@@ -63,8 +63,9 @@ describe("the pointer block", () => {
       expect(request).toBeNull();
       return;
     }
+    if (!request) throw new Error("no request for a prompt the hook searches for");
     expect(request).toEqual({ ...SHARED.request, query: c.query, top_k: topK });
-    expect(blockFor(prompt, request ?? { query: "", top_k: topK }, replyOf(c))).toBe(c.block);
+    expect(blockFor(prompt, request, replyOf(c))).toBe(c.block);
   });
 
   it("reads what a query asks for as the index and the hook do", () => {

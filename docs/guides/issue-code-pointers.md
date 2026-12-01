@@ -79,8 +79,9 @@ command prints nothing on standard output, says why on standard error and exits 
 Either way, start the agent with no block.
 
 The rule that builds the block runs in the client, so only these two SDKs carry it. The
-Go, Rust, Ruby, Java and .NET SDKs are generated operation tables with no such method:
-a pipeline written in one of them runs the command.
+generators of the Go, Rust and Ruby SDKs write one method per operation and nothing
+else, and the Java and .NET clients cover the memory operations. A pipeline in another
+language runs the command.
 
 ## What is sent
 

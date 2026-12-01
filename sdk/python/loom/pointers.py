@@ -572,16 +572,14 @@ def _places(
         for unit in ranked
         if not any(other is not unit and _within(unit, other) for other in ranked)
     ]
-    sent = {
-        id(by_length(chosen)): by_length(chosen) for unit in outermost for chosen in by_name(unit)
-    }
+    sent = [by_length(chosen) for unit in outermost for chosen in by_name(unit)]
     # No range inside another: two ranges that overlap without one holding the other can
     # each choose a unit inside both.
     return [
         unit
         for unit in ranked
-        if id(unit) in sent
-        and not any(other is not unit and _within(unit, other) for other in sent.values())
+        if any(unit is one for one in sent)
+        and not any(other is not unit and _within(unit, other) for other in sent)
     ][:cap]
 
 
