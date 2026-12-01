@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+import threading
 import urllib.request
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 from mcp import types
+from mcp.client.session import ClientSession
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
@@ -999,6 +1001,34 @@ def test_limits_count_utf8_bytes_not_escapes() -> None:
     source._json(text, len(json.dumps(text, ensure_ascii=False).encode()))
     with pytest.raises(source.MCPSourceError, match="limit"):
         source._json(text, len(json.dumps(text, ensure_ascii=False).encode()) - 1)
+
+
+@pytest.mark.asyncio
+async def test_mapped_output_is_validated_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validate = source._validate
+    threads: list[bool] = []
+
+    def recording(schema: dict[str, Any], value: Any, maximum: int) -> None:
+        threads.append(threading.current_thread() is threading.main_thread())
+        validate(schema, value, maximum)
+
+    async def refuse(*args: Any) -> None:
+        raise AssertionError("the SDK validated the output on the event loop")
+
+    monkeypatch.setattr(source, "_validate", recording)
+    monkeypatch.setattr(ClientSession, "_validate_tool_result", refuse)
+    conf = config(tools=True, approved_resource_ids=(IDENTITY,))
+    async with synthetic_server(monkeypatch, tools=True), client(conf) as remote:
+        await remote.read(IDENTITY)
+    # Configuration and input checks run on the loop; only the output check does not.
+    assert threads[-1] is False and threads.count(False) == 1
+
+
+def test_a_lone_surrogate_in_the_configuration_is_a_config_error() -> None:
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(config(approved_resource_ids=("doc://workspace/\ud800",)))
 
 
 def test_mapped_text_that_is_not_a_string_is_a_schema_error() -> None:

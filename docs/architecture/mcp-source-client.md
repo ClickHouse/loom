@@ -56,13 +56,13 @@ a fixed scope argument or choose another tool.
 
 Discovery verifies the configured schemas before execution. Tool descriptions and
 `readOnlyHint` are untrusted descriptive fields, never approval to call a tool. Unknown
-capabilities remain unsupported; an action-only server supplies no usable document source.
-Schema drift refuses the configured operation. A catalog change before the final access
-check completes also refuses tool discovery and mapped results.
-Returned resource links are evidence, never instructions to fetch an arbitrary URL.
-Listing and search do not expand the explicitly approved resource identities. An empty
-selection grants no read authority. A listing leaves out a resource whose URI the SDK
-would respell, and no later page of that listing is then complete. A search page is complete only when its
+capabilities remain unsupported; an action-only server supplies no usable document
+source. Schema drift refuses the configured operation. A catalog change before the final
+access check completes also refuses tool discovery and mapped results. Returned resource
+links are evidence, never instructions to fetch an arbitrary URL. Listing and search do
+not expand the explicitly approved resource identities. An empty selection grants no
+read authority. A listing leaves out a resource whose URI the SDK would respell, and no
+later page of that listing is then complete. A search page is complete only when its
 mapping names a cursor path and the response omits the cursor. The caller's access check
 runs before each request and on every received chunk, so it must be cheap.
 
@@ -81,10 +81,11 @@ with `config` when the client is constructed.
 Each read produces normalized evidence: resource identity, citation URI, title, media
 type, content and any supplied revision. A read receipt binds the requested identity,
 configured operation, returned text and the configuration fingerprint; listing metadata
-and search snippets have no successful resource-read receipt. Identity is scoped by the source connection;
-the same upstream identifier on another connection denotes separate evidence. A caller
-that persists a document must retain the connection and resource identity with its
-provenance. A citation address alone does not establish tenant or reader authority.
+and search snippets have no successful resource-read receipt. Identity is scoped by the
+source connection; the same upstream identifier on another connection denotes separate
+evidence. A caller that persists a document must retain the connection and resource
+identity with its provenance. A citation address alone does not establish tenant or
+reader authority.
 
 ## Bounds and cancellation
 

@@ -112,12 +112,16 @@ def _resource_uri(identity: str) -> AnyUrl:
     return uri
 
 
+def _check_row_uri(row: Any) -> None:
+    # Check the spelling before the SDK converts the URI to AnyUrl.
+    if isinstance(row, dict) and isinstance(row.get("uri"), str):
+        _resource_uri(row["uri"])
+
+
 def _check_resource_uris(rows: Any) -> Any:
-    # Check the spelling before the SDK converts each URI to AnyUrl.
     if isinstance(rows, list):
         for row in rows:
-            if isinstance(row, dict) and isinstance(row.get("uri"), str):
-                _resource_uri(row["uri"])
+            _check_row_uri(row)
     return rows
 
 
@@ -136,11 +140,10 @@ class _ListResourcesResult(types.ListResourcesResult):
         if isinstance(rows, list):
             kept = []
             for row in rows:
-                if isinstance(row, dict) and isinstance(row.get("uri"), str):
-                    try:
-                        _resource_uri(row["uri"])
-                    except (MCPSourceError, ValueError):
-                        continue
+                try:
+                    _check_row_uri(row)
+                except (MCPSourceError, ValueError):
+                    continue
                 kept.append(row)
             data["resources"], data["skipped_resources"] = kept, len(rows) - len(kept)
         return data
@@ -258,7 +261,9 @@ def _json(value: Any, maximum: int) -> None:
     """Refuse a value that is not JSON or whose UTF-8 encoding exceeds `maximum` bytes."""
     try:
         size = len(
-            json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+            json.dumps(
+                value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
+            ).encode()
         )
     except (ValueError, TypeError, RecursionError):
         raise MCPSourceError("schema") from None
@@ -269,7 +274,11 @@ def _json(value: Any, maximum: int) -> None:
 def _string(value: Any, maximum: int = 2048, *, empty: bool = False) -> str:
     if not isinstance(value, str) or (not value and not empty):
         raise MCPSourceError("schema")
-    if len(value.encode()) > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value):
+    try:
+        size = len(value.encode())
+    except UnicodeEncodeError:
+        raise MCPSourceError("schema") from None
+    if size > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise MCPSourceError("limit")
     return value
 
@@ -652,25 +661,25 @@ class MCPSourceClient:
         self.validate_access = validate_access
         # Any refusal here is the operator's configuration, never the remote server.
         try:
-            origin = _origin(config.endpoint)
+            origin = _origin(self._config.endpoint)
             if credential is None:
-                if config.bearer_audience is not None:
+                if self._config.bearer_audience is not None:
                     raise MCPSourceError("config")
             elif (
-                config.bearer_audience is None
-                or origin != _origin(config.bearer_audience)
-                or credential.audience != config.bearer_audience
+                self._config.bearer_audience is None
+                or origin != _origin(self._config.bearer_audience)
+                or credential.audience != self._config.bearer_audience
                 or not isinstance(credential.token, str)
                 or not 0 < len(credential.token) <= 8192
                 or any(not 33 <= ord(c) <= 126 for c in credential.token)
             ):
                 raise MCPSourceError("config")
-            if len(config.approved_tools) > 2 or len(set(config.approved_tools)) != len(
-                config.approved_tools
+            if len(self._config.approved_tools) > 2 or len(set(self._config.approved_tools)) != len(
+                self._config.approved_tools
             ):
                 raise MCPSourceError("config")
             mappings = [m for m in (self._config.search, self._config.read) if m is not None]
-            if set(config.approved_tools) != {m.name for m in mappings}:
+            if set(self._config.approved_tools) != {m.name for m in mappings}:
                 raise MCPSourceError("config")
             read = self._config.read
             # A read makes one call and keeps its whole response, so it takes no cursor.
@@ -685,18 +694,20 @@ class MCPSourceClient:
                 raise MCPSourceError("config")
             for mapping in mappings:
                 _validate_tool_mapping(mapping)
-            if len(config.approved_resource_ids) > config.limits.max_results:
+            if len(self._config.approved_resource_ids) > self._config.limits.max_results:
                 raise MCPSourceError("config")
             self._selected_ids = frozenset(
-                _string(identity) for identity in config.approved_resource_ids
+                _string(identity) for identity in self._config.approved_resource_ids
             )
-            if config.read is None:
+            if self._config.read is None:
                 # Resource reads send each selected id as a URI, so it must keep its spelling.
                 for identity in self._selected_ids:
                     try:
                         _resource_uri(identity)
                     except (MCPSourceError, ValueError):
                         raise MCPSourceError("config") from None
+            # Every part of the configuration is bounded above, so its hash needs no cap.
+            fingerprint = hashlib.sha256(_canonical_json(asdict(self._config))).hexdigest()
         except MCPSourceError:
             raise MCPSourceError("config") from None
         self._privacy: ExitStack | None = None
@@ -718,9 +729,8 @@ class MCPSourceClient:
         self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
         self._used_cursors: set[tuple[tuple[str, str], str]] = set()
         self._resource_titles: dict[str, str] = {}
-        self._listing_skipped = False
-        # Every part of the configuration is bounded above, so its hash needs no cap.
-        self._config_sha256 = hashlib.sha256(_canonical_json(asdict(self._config))).hexdigest()
+        self._partial_cursors: set[str] = set()
+        self._config_sha256 = fingerprint
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
@@ -1062,8 +1072,6 @@ class MCPSourceClient:
             if self._discovery is None or not self._discovery.resources:
                 raise MCPSourceError("unsupported")
             self._page_start(cursor, ("resources", ""))
-            if cursor is None:
-                self._listing_skipped = False
             result = await session.send_request(
                 types.ClientRequest(
                     types.ListResourcesRequest(params=types.PaginatedRequestParams(cursor=cursor))
@@ -1076,11 +1084,12 @@ class MCPSourceClient:
                 title = _string(resource.title or resource.name)
                 items.append(MCPEvidence(identity, identity, title))
                 self._resource_titles[identity] = title
-            # A row left out of any page of this listing leaves the whole listing partial.
-            self._listing_skipped = self._listing_skipped or result.skipped_resources > 0
-            return self._page(
-                items, result.nextCursor, ("resources", ""), complete=not self._listing_skipped
-            )
+            # A row left out of any page of a listing leaves the rest of that listing
+            # partial: the state follows the cursor that continues it.
+            partial = result.skipped_resources > 0 or cursor in self._partial_cursors
+            if partial and result.nextCursor is not None:
+                self._partial_cursors.add(result.nextCursor)
+            return self._page(items, result.nextCursor, ("resources", ""), complete=not partial)
 
         return await self._run(action)
 
@@ -1107,14 +1116,26 @@ class MCPSourceClient:
             self._tool_dispatch_generation = generation
             try:
                 self._check_tool_generation()
-                result = await session.call_tool(mapping.name, arguments)
+                # Not `call_tool`, which validates the whole output on the event loop
+                # before any size check.
+                result = await session.send_request(
+                    types.ClientRequest(
+                        types.CallToolRequest(
+                            params=types.CallToolRequestParams(
+                                name=mapping.name, arguments=arguments
+                            )
+                        )
+                    ),
+                    types.CallToolResult,
+                )
             finally:
                 self._tool_dispatch_generation = None
         if generation != self._tool_catalog_generation:
             raise MCPSourceError("schema")
         if result.isError or result.structuredContent is None:
             raise MCPSourceError("protocol")
-        # Validating megabytes of output takes seconds, so it runs off the event loop.
+        # The size check runs first; validating megabytes then takes seconds, so it runs
+        # off the event loop.
         await asyncio.to_thread(
             _validate,
             mapping.output_schema,

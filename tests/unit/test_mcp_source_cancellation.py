@@ -1663,14 +1663,22 @@ async def test_a_row_left_out_of_an_early_page_leaves_the_listing_partial(
     pages = {
         None: ([IDENTITY, "https://docs.example:443/a"], "page-2"),
         "page-2": (["doc://workspace/two"], None),
+        "fresh": ([IDENTITY], "fresh-2"),
     }
+    starts = 0
 
     class TwoPages(HTTPFixture):
         async def reply(self, request: httpx.Request) -> httpx.Response:
             if request.method == "POST":
                 payload = json.loads(await request.aread())
                 if payload["method"] == "resources/list":
-                    uris, cursor = pages[(payload.get("params") or {}).get("cursor")]
+                    nonlocal starts
+                    requested = (payload.get("params") or {}).get("cursor")
+                    if requested is None:
+                        starts += 1
+                        # A second listing finds the upstream row renamed.
+                        requested = None if starts == 1 else "fresh"
+                    uris, cursor = pages[requested]
                     result: dict[str, Any] = {"resources": [{"uri": u, "name": u} for u in uris]}
                     if cursor:
                         result["nextCursor"] = cursor
@@ -1685,6 +1693,9 @@ async def test_a_row_left_out_of_an_early_page_leaves_the_listing_partial(
     ) as remote:
         first = await remote.list_resources()
         assert [item.resource_id for item in first.items] == [IDENTITY]
+        # Another listing that skips nothing does not make the first one complete.
+        other = await remote.list_resources()
+        assert other.next_cursor == "fresh-2" and not other.complete
         last = await remote.list_resources(first.next_cursor)
         assert [item.resource_id for item in last.items] == ["doc://workspace/two"]
         assert last.next_cursor is None and not last.complete
