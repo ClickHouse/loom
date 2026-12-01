@@ -1071,6 +1071,9 @@ class MCPSourceClient:
             if cursor in self._run_cursors[run]:
                 raise MCPSourceError("protocol")
             self._run_cursors[run].add(cursor)
+            # A cursor another run still holds is taken over with that run's partial state.
+            if self._cursor_runs.get((scope, cursor)) in self._partial_runs:
+                self._partial_runs.add(run)
             self._cursor_runs[scope, cursor] = run
         return MCPPage(
             tuple(items), cursor, complete and run not in self._partial_runs and cursor is None

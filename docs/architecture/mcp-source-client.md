@@ -113,7 +113,8 @@ to their operation and query, so a cursor from one query cannot authorize anothe
 listing or search from its first page is a run: a cursor continues the run that last
 issued it and can be used once, and a run that issues the same cursor twice ends the
 session with `protocol`. A restarted listing may receive the cursors a server issued
-before, as servers with offset cursors do.
+before, as servers with offset cursors do; a run that takes over the cursor of a
+partial run is partial too.
 A successful final page closes that listing operation. It does not establish a deletion
 history, complete reader permissions, revision support or a subscription contract.
 Partial pages, errors, refused access and notifications are never deletion evidence.
