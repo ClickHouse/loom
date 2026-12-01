@@ -1035,10 +1035,11 @@ It is the one test file named for that file. With -q -rf the last lines are one 
     then the totals, which the line says. Where the repository set its own options, the
     line adds none to them.
   - the repository's own `-n` form, where pytest-xdist is installed for the interpreter
-    and the repository's instructions run pytest with it: `CLAUDE.md`, `AGENTS.md`,
-    `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`, `noxfile.py` and `pyproject.toml`
-    at the root, then the CI workflows. The line names the file it read, here in a
-    checkout that sets its own `addopts`:
+    and the repository's instructions run pytest with `-n auto` or `-n logical`:
+    `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`,
+    `noxfile.py` and `pyproject.toml` at the root, then the CI workflows. A number of
+    workers is not copied: it is the count of the machine the command was written for.
+    The line names the file it read, here in a checkout that sets its own `addopts`:
 
     ```text
     Loom test for src/app/router.py: .venv/bin/python -m pytest -n auto tests/test_router.py
@@ -1046,10 +1047,6 @@ It is the one test file named for that file. With -q -rf the last lines are one 
     ```
 
     An `addopts` that sets `-n` already applies to every run, so the command adds none.
-
-  - one test in place of the file, when the index links a test of that file to the
-    changed code by a direct call: `<path>::<test>`, run without `-n`, with
-    `The index links <test> in it to the changed code.`
 
   A command over 200 characters is not sent.
 
@@ -1068,7 +1065,8 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   or shell command that changed the file. It costs no model request. A file is asked about at
   its first change only, so a function changed later in the same file is not named. A
   test that shell command itself runs is not named on its own result: any pytest run in
-  the checkout that names the file or a test in it counts, whatever its options. A shell command
+  the checkout that names the file counts, whatever its other options; a run of one test
+  of it (`<path>::<test>`, `-k <name>`) does not. A shell command
   that only reads wrote no file, so the session waits for no git call and no request
   after it; a file changed out of the hooks' sight, by a formatter run that names no
   file, is named at the next command that names it and may have written.

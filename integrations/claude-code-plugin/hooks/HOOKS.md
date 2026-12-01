@@ -824,7 +824,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
     command (`checkoutPython`), and the command is at most 200 characters.
   - **A pytest command is the checkout's.** `pytest <path>` is printed as
     `<python> -m pytest <options> <path>`, each part read from the file
-    system with nothing started (`pytestOptions`, `testId`). A read that
+    system with nothing started (`pytestOptions`). A read that
     finds nothing leaves `<python> -m pytest -q -rf <path>`.
     - `-q -rf`, with which the output ends in one
       `FAILED <file>::<test>` line per failing test and the totals (the
@@ -839,20 +839,18 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
       (`hasXdist`): `xdist/__init__.py` is in the `site-packages` of the
       virtualenv that holds the interpreter (`pyvenv.cfg` two folders above
       it), or of the installation the interpreter's file resolves to. The
-      form (`parallelForm`): the first pytest command with `-n auto`,
-      `-n logical` or `-n <2 or more>` (or `--numprocesses`) in CLAUDE.md,
+      form (`parallelForm`): the first pytest command with `-n auto` or
+      `-n logical` (or `--numprocesses`) in CLAUDE.md,
       AGENTS.md, CONTRIBUTING.md, CONTRIBUTING.rst, README.md, README.rst,
       Makefile, tox.ini, noxfile.py and pyproject.toml at the root, then in
       at most 20 files of .github/workflows by name, each read 256 KB deep.
-      The line names the file: `CLAUDE.md runs pytest with -n auto.` Both
-      are read at the session's first line for the checkout and kept in the
-      test gate's session state.
-    - the id of one test in place of the file, when the row's `evidence`
-      names a test of that file one call from the change and pytest's
-      defaults collect it (a function named `test…`, in classes with
-      `Test` in their names): `<path>::<test>`, run without `-n`, and the
-      line says `The index links <test> in it to the changed code.`, or how
-      many tests of the file the index links and that this one is first.
+      A number of workers is not copied: it is the count of the machine the
+      command was written for. The `-n` has to be the pytest command's own:
+      the words between `pytest` and it are options, their values and
+      paths, so the `-n` of another program on the same line is not read
+      (`workers`). The line names the file:
+      `CLAUDE.md runs pytest with -n auto.` Both are read at the session's
+      first line for the checkout and kept in the test gate's session state.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
     for that only when there is a line to send. The file then stays
@@ -864,10 +862,12 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   asked about once more. A test is named once per session, at edit time or
   with a prompt (**loom-prompt-pack**, above), and not when
   the call's own command runs it in this checkout (`runsHere`): a pytest
-  command that names the file or a test in it, whatever its options
-  (`pytest -n auto <path>`, `pytest <path>::test_one`), does; a path that
-  is the value of `--ignore` or `--deselect`, a run in a container and a
-  command that only prints do not. The line costs no model request.
+  command that names the file, whatever its other options and wherever
+  they stand (`pytest -n auto <path>`, `pytest <path> -x`), does; a run of
+  a part of the file (`pytest <path>::test_one`, `pytest -k name <path>`),
+  a path that is the value of `--ignore` or `--deselect`, a run in a
+  container and a command that only prints do not. The line costs no model
+  request.
   A shell command that only reads wrote no file, so it starts no git
   process and asks nothing (`readsOnly` in lib/shell-command.mjs: every
   part of it, across `;`, `&&`, `||`, `|` and line ends, starts a program

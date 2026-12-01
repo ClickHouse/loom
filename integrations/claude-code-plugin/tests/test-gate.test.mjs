@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gateAdvises, gateHoldsStop, gateMode } from "../lib/loom-client.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { readSessionState, sessionStatePath } from "../lib/tmp-state.mjs";
 import {
   advicePayload,
   adviceTests,
@@ -20,13 +20,13 @@ import {
   provenRuns,
   pytestAddopts,
   pytestOptions,
+  remember,
   renderCheck,
   renderGate,
   runsHere,
   sameStemTest,
   sessionScope,
   sessionStart,
-  testId,
   venvPython,
   writtenSince,
 } from "../lib/test-gate.mjs";
@@ -198,7 +198,7 @@ test("the line is one command and what the index knows of its test", () => {
   // A command with its own options, a folded one and another runner's are left as they are.
   for (const run of ["pytest -x tests/test_a.py", "pytest tests/test_a.py tests/test_b.py", "go test ./src/", ""]) {
     assert.equal(checkoutRun(run), run);
-    assert.equal(checkoutRun(run, { quiet: false, parallel: "-n auto", id: "tests/test_a.py::test_one" }), run);
+    assert.equal(checkoutRun(run, { quiet: false, parallel: "-n auto" }), run);
   }
   const named = { test_path: "tests/test_a.py", why: "named", run: "pytest tests/test_a.py" };
   const text = renderCheck("src/a.py", named, { python: ".venv/bin/python" });
@@ -245,11 +245,7 @@ test("a pytest command is written the way the checkout runs pytest", () => {
   // Options the repository set: no output flag is added. Its -n form goes before the path.
   assert.equal(checkoutRun(run, { quiet: false }), "pytest tests/test_a.py");
   assert.equal(checkoutRun(run, { parallel: "-n auto" }), "pytest -q -rf -n auto tests/test_a.py");
-  assert.equal(checkoutRun(run, { quiet: false, parallel: "-n 4" }), "pytest -n 4 tests/test_a.py");
-  // One test is run by its id, and without workers.
-  const id = "tests/test_a.py::TestA::test_one";
-  assert.equal(checkoutRun(run, { parallel: "-n auto", id }), `pytest -q -rf ${id}`);
-  assert.equal(checkoutRun(run, { quiet: false, parallel: "-n auto", id }), `pytest ${id}`);
+  assert.equal(checkoutRun(run, { quiet: false, parallel: "-n logical" }), "pytest -n logical tests/test_a.py");
   // The line says what the checkout proves of each part, and nothing of a part it lacks.
   const named = { test_path: "tests/test_a.py", why: "named", run };
   const python = ".venv/bin/python";
@@ -263,64 +259,27 @@ test("a pytest command is written the way the checkout runs pytest", () => {
       "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
   );
   assert.equal(
-    renderCheck("src/a.py", named, { python, parallel: "-n 4", source: ".github/workflows/ci.yml" }),
-    "Loom test for src/a.py: .venv/bin/python -m pytest -q -rf -n 4 tests/test_a.py\n" +
-      `It is the one test file named for that file. ${QUIET_READS} .github/workflows/ci.yml runs pytest with -n 4.`,
+    renderCheck("src/a.py", named, { python, parallel: "-n logical", source: ".github/workflows/ci.yml" }),
+    "Loom test for src/a.py: .venv/bin/python -m pytest -q -rf -n logical tests/test_a.py\n" +
+      `It is the one test file named for that file. ${QUIET_READS} .github/workflows/ci.yml runs pytest with -n logical.`,
   );
-  // A row whose call chain names a test of the file: the command runs that test.
-  const chain = { ...named, hop: 1, callers: 1, evidence: "tests.test_a::test_one reaches the change in 1 hop(s)" };
+  // A row whose call chain names one test of the file still runs the file: the row is the
+  // file's, and its other tests cover the rest of the change.
+  const chain = { ...named, hop: 1, callers: 3, evidence: "tests.test_a::test_one reaches the change in 1 hop(s)" };
   assert.equal(
     renderCheck("src/a.py", chain, { python, quiet: false, parallel: "-n auto", source: "CLAUDE.md" }),
-    "Loom test for src/a.py: .venv/bin/python -m pytest tests/test_a.py::test_one\n" +
-      "It is the one test file named for that file. The index links test_one in it to the changed code.",
-  );
-  assert.equal(
-    renderCheck("src/a.py", { ...chain, callers: 3 }, { python }),
-    "Loom test for src/a.py: .venv/bin/python -m pytest -q -rf tests/test_a.py::test_one\n" +
-      "It is the one test file named for that file. " +
-      `The index links 3 tests in it to the changed code, test_one first. ${QUIET_READS}`,
+    "Loom test for src/a.py: .venv/bin/python -m pytest -n auto tests/test_a.py\n" +
+      "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
   );
   // Another runner's command takes none of it.
   assert.equal(
     renderCheck(
       "pkg/store.go",
-      { ...chain, test_path: "pkg/store_test.go", run: "go test ./pkg/" },
+      { ...named, test_path: "pkg/store_test.go", run: "go test ./pkg/" },
       { quiet: false, parallel: "-n auto", source: "CLAUDE.md" },
     ),
     "Loom test for pkg/store.go: go test ./pkg/\nIt is the one test file named for that file.",
   );
-});
-
-test("the test a row's call chain names becomes a pytest id only when pytest would collect it", () => {
-  const row = (evidence, test_path = "pkg/tests/test_w.py") => ({ test_path, evidence });
-  const hop = (name, n = 1) => `${name} reaches the change in ${n} hop(s)`;
-  // The index's forms of a name: bare, behind its module, inside a class.
-  assert.equal(testId(row(hop("test_builds"))), "pkg/tests/test_w.py::test_builds");
-  assert.equal(testId(row(hop("pkg.tests.test_w::test_builds"))), "pkg/tests/test_w.py::test_builds");
-  assert.equal(testId(row(hop("test_w::test_builds"))), "pkg/tests/test_w.py::test_builds");
-  assert.equal(testId(row(hop("tests.test_w::TestWidget::test_size"))), "pkg/tests/test_w.py::TestWidget::test_size");
-  assert.equal(testId(row(hop("WidgetTests::test_size"))), "pkg/tests/test_w.py::WidgetTests::test_size");
-  // A coverage row keeps the chain's test after what the run measured.
-  assert.equal(
-    testId(row(`a coverage run measured it executing App::run; ${hop("test_run")}`)),
-    "pkg/tests/test_w.py::test_run",
-  );
-  // No id: a test two calls away, a helper, a class pytest's defaults do not collect, a name
-  // that is not Python's, a row without a chain, and a test file of another language.
-  for (const evidence of [
-    hop("test_far", 2),
-    hop("tests.test_w::make_widget"),
-    hop("tests.test_w::Helper::test_size"),
-    hop("TEST_F(Parts, x)"),
-    hop("tests.test_w::test_a;rm"),
-    "named after pkg/w.py",
-    "in the diff",
-    "",
-  ]) {
-    assert.equal(testId(row(evidence)), "", evidence);
-  }
-  assert.equal(testId(row(hop("TestStore"), "pkg/store_test.go")), "");
-  assert.equal(testId(null), "");
 });
 
 test("the options a checkout sets for pytest are read from the settings file pytest reads", () => {
@@ -447,27 +406,32 @@ test("the -n form is the first one the repository's own instructions run pytest 
   };
   try {
     assert.deepEqual(parallelForm(root), { parallel: "" });
-    // What is no form to copy: one worker or none, a count that is an expression, another
-    // program's -n, an option with no pytest before it, a file that is not read.
-    put("Makefile", "test:\n\tpytest -n 1 tests\n\tpytest -n 0 tests\n\tpytest tests | head -n 5\n");
+    // What is no form to copy: a number of workers, which is one machine's; a count that
+    // is an expression; another program's -n, piped to or in the same sentence; an option
+    // with no pytest before it; a file that is not read.
+    put("Makefile", "test:\n\tpytest -n 1 tests\n\tpytest -n 96 tests\n\tpytest tests | head -n auto\n");
     put(".github/workflows/ci.yml", "run: python -m pytest -n ${{ matrix.workers || 4 }} tests\n");
-    put(".github/workflows/notes.txt", "pytest -n 8\n");
+    put(".github/workflows/notes.txt", "pytest -n auto\n");
     put("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-n auto"\n');
-    put("docs/testing.md", "pytest -n 8 tests\n");
-    put("README.md", "Run `mypytest -n 3` or `pytest-watch -n 3`; pytest tests # -n 6 is faster\n");
+    put("docs/testing.md", "pytest -n auto tests\n");
+    put("README.md", "Run `mypytest -n auto` or `pytest-watch -n auto`; pytest tests # -n auto is faster\n");
+    put("CONTRIBUTING.md", "Run pytest, then `sometool log -n auto` for what changed.\n");
+    put("CONTRIBUTING.rst", "Run ``pytest tests/`` and then ``sometool -n auto``.\n");
+    put("AGENTS.md", "Run pytest then sometool log -n auto\nRun pytest tests/ and sometool -n auto\n");
+    put("CLAUDE.md", "Run `pytest` first; `git log -n 5` shows what changed. pytest -x so sometool -n auto\n");
     assert.deepEqual(parallelForm(root), { parallel: "" });
     // Each place a repository says how its tests run, the later-read one first.
     for (const [file, text, parallel] of [
-      [".github/workflows/z.yaml", "      - run: pytest --numprocesses=2 tests\n", "-n 2"],
-      [".github/workflows/a.yml", "      - run: python -m pytest -x -n 4 --cov tests\n", "-n 4"],
+      [".github/workflows/z.yaml", "      - run: pytest --numprocesses=auto tests\n", "-n auto"],
+      [".github/workflows/a.yml", "      - run: python -m pytest -x -n logical --cov tests\n", "-n logical"],
       ["pyproject.toml", '[tool.hatch.envs.default.scripts]\ntest = "pytest -n logical {args}"\n', "-n logical"],
       ["noxfile.py", 'session.run("pytest", "tests")\nsession.run("sh", "-c", "pytest -nauto tests")\n', "-n auto"],
-      ["tox.ini", "[testenv]\ncommands = pytest -n 3 {posargs}\n", "-n 3"],
-      ["Makefile", "test:\n\t.venv/bin/py.test -n 12 tests\n", "-n 12"],
-      ["README.rst", "Run ``pytest tests -n 5``.\n", "-n 5"],
-      ["README.md", "Run `uv run pytest tests -n 6`.\n", "-n 6"],
-      ["CONTRIBUTING.rst", "    $ pytest --numprocesses 7\n", "-n 7"],
-      ["CONTRIBUTING.md", "    pytest -n 8\n", "-n 8"],
+      ["tox.ini", "[testenv]\ncommands = pytest tests {posargs} -n logical\n", "-n logical"],
+      ["Makefile", "test:\n\t.venv/bin/py.test -n 4 unit\n\t$(PYTHON) -m pytest $(ARGS) -n auto\n", "-n auto"],
+      ["README.rst", "Run ``pytest tests -n logical``.\n", "-n logical"],
+      ["README.md", 'Run `uv run pytest tests/unit tests/api -m "not slow" -n auto`.\n', "-n auto"],
+      ["CONTRIBUTING.rst", "    $ pytest --numprocesses logical\n", "-n logical"],
+      ["CONTRIBUTING.md", "    pytest -k 'fast and not net' --cov=pkg -n auto\n", "-n auto"],
       ["AGENTS.md", "pixi run -e test -- python -m pytest pkg -n auto  # All tests in parallel\n", "-n auto"],
       ["CLAUDE.md", "uv run pytest pkg -n logical  # All tests in parallel\n", "-n logical"],
     ]) {
@@ -524,13 +488,29 @@ test("a session reads how the checkout runs pytest once, and a read that finds n
     fs.rmSync(path.join(root, "pyproject.toml"));
     assert.deepEqual(pytestOptions(root, "tests/test_a.py", python, { sessionId: id }), { ...first, quiet: true });
     assert.deepEqual(of("after"), { quiet: true, parallel: "" });
+    // What another hook of the session notes while the files are read is kept: the state is
+    // read again before it is written. Here the note is made when the interpreter is looked up.
+    const busy = session("busy");
+    const env = {
+      get PATH() {
+        remember(busy, "named", ["tests/test_b.py"]);
+        return "";
+      },
+    };
+    assert.deepEqual(pytestOptions(root, "tests/test_a.py", "python3", { sessionId: busy, env }), {
+      quiet: true,
+      parallel: "",
+    });
+    const kept = readSessionState("testadvice", busy);
+    assert.deepEqual(Object.keys(kept.named), ["tests/test_b.py"]);
+    assert.deepEqual(kept.runner, { [root]: { parallel: "" } });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     for (const id of sessions) fs.rmSync(sessionStatePath("testadvice", id), { force: true });
   }
 });
 
-test("a command runs a file's test when a pytest run of it names the file or a test in it", () => {
+test("a command runs a file's test when a pytest run of it names the file", () => {
   const run = "pytest tests/test_a.py";
   for (const command of [
     "pytest tests/test_a.py",
@@ -539,9 +519,6 @@ test("a command runs a file's test when a pytest run of it names the file or a t
     "/opt/venv/bin/python -m pytest -n auto tests/test_a.py",
     "python -m pytest tests/test_a.py tests/test_b.py -q -x -n 4 2>&1 | tail -5",
     "uv run pytest tests/test_b.py tests/test_a.py -n auto -q",
-    "pytest tests/test_a.py::test_one",
-    "pytest -q -rf tests/test_a.py::TestA::test_one -x",
-    "pytest -k name tests/test_a.py",
     "sed -i s/1/2/ src/a.py && timeout 60 .venv/bin/pytest --tb=short tests/test_a.py; echo done",
     "cat > /tmp/t.py <<'E'\nimport pytest\nE\npython /tmp/t.py; python -m pytest tests/test_a.py -q",
   ]) {
@@ -554,6 +531,11 @@ test("a command runs a file's test when a pytest run of it names the file or a t
     "pytest other/tests/test_a.py",
     "pytest tests --ignore tests/test_a.py",
     "pytest tests --deselect tests/test_a.py::test_one",
+    // A run of a part of the file is not a run of it.
+    "pytest tests/test_a.py::test_one",
+    "pytest -q -rf tests/test_a.py::TestA::test_one -x",
+    "pytest -k name tests/test_a.py",
+    "pytest -n auto tests/test_a.py -k name",
     "pytest tests --ignore=tests/test_a.py",
     'echo "pytest tests/test_a.py"',
     "docker exec app pytest tests/test_a.py",
@@ -1966,7 +1948,7 @@ test("a changed file's own test rides the tool call that changed it, once", asyn
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-")));
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-advice-tmp-")));
   const sources = [..."abdfjkm"].map((n) => `src/mod_${n}.py`).concat("src/old.py");
-  const tests = [..."abceghimqr"].map((n) => `tests/test_mod_${n}.py`);
+  const tests = [..."abceghimqrs"].map((n) => `tests/test_mod_${n}.py`);
   for (const f of [...sources, ...tests]) {
     fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
     fs.writeFileSync(path.join(dir, f), "def f():\n    return 1\n");
@@ -2177,19 +2159,16 @@ test("a changed file's own test rides the tool call that changed it, once", asyn
     write("tests/test_mod_q.py", "def test_g():\n    assert True\n");
     assert.equal(await shell("sed -i s/1/2/ tests/test_mod_q.py && python -m pytest -q -rf tests/test_mod_q.py"), null);
     assert.ok(asked.includes("/v1/code.test_gate tests/test_mod_q.py"), asked.join(", "));
-    // So is a run of one test of the file, by its id or by a name.
+    // So is the file run with the repository's -n form, wherever the options stand.
+    write("tests/test_mod_s.py", "def test_g():\n    assert True\n");
+    assert.equal(await shell("sed -i s/1/2/ tests/test_mod_s.py && pytest -n auto tests/test_mod_s.py -x"), null);
+    assert.ok(asked.includes("/v1/code.test_gate tests/test_mod_s.py"), asked.join(", "));
+    // A command that runs one test of the file, runs it elsewhere or only prints its command did not run it here.
     for (const [n, command] of [
       ["g", "sed -i s/1/2/ tests/test_mod_g.py && pytest tests/test_mod_g.py::test_g"],
-      ["r", "sed -i s/1/2/ tests/test_mod_r.py && pytest -n auto -k test_g tests/test_mod_r.py"],
-    ]) {
-      write(`tests/test_mod_${n}.py`, "def test_g():\n    assert True\n");
-      assert.equal(await shell(command), null, command);
-      assert.ok(asked.includes(`/v1/code.test_gate tests/test_mod_${n}.py`), asked.join(", "));
-    }
-    // A command that runs the file elsewhere or only prints its command did not run it here.
-    for (const [n, command] of [
       ["h", "docker exec app pytest tests/test_mod_h.py"],
       ["i", 'sed -i s/1/2/ tests/test_mod_i.py; echo "pytest tests/test_mod_i.py"'],
+      ["r", "sed -i s/1/2/ tests/test_mod_r.py && pytest -n auto -k test_g tests/test_mod_r.py"],
     ]) {
       write(`tests/test_mod_${n}.py`, "def test_g():\n    assert True\n");
       assert.match(

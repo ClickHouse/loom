@@ -25,12 +25,11 @@
 // stop names the test files without a command (`provenRuns`).
 //
 // A pytest command is written the way the checkout runs pytest
-// (`pytestOptions`, `testId`): `-q -rf` only where the checkout's pytest
-// settings set no `addopts`; the `-n` form the repository's own instructions
-// run pytest with, where pytest-xdist is installed for the interpreter; and
-// the id of the test the index links to the change in place of its file.
-// Each is read from the file system, nothing is started, and a read that
-// finds nothing leaves `pytest -q -rf <path>`.
+// (`pytestOptions`): `-q -rf` only where the checkout's pytest settings set
+// no `addopts`, and the `-n` form the repository's own instructions run
+// pytest with, where pytest-xdist is installed for the interpreter. Each is
+// read from the file system, nothing is started, and a read that finds
+// nothing leaves `pytest -q -rf <path>`.
 //
 // At Stop it holds nothing unless the install opts in (`gateMode` in
 // lib/loom-client.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
@@ -367,36 +366,11 @@ const PLAIN_PYTEST = /^pytest ([^\s-]\S*)$/;
 /** `pytest <path>` as the checkout runs it: with `-q -rf`, the flags that end
  *  its output in what the line says, unless the checkout sets its own options
  *  (`quiet` false); then `parallel`, the repository's `-n` form; then the
- *  path, or `id`, one test of it, which is run without `parallel`: workers
- *  started for one test only add their start. Any other command is returned
- *  as it is. */
-export function checkoutRun(run, { quiet = true, parallel = "", id = "" } = {}) {
+ *  path. Any other command is returned as it is. */
+export function checkoutRun(run, { quiet = true, parallel = "" } = {}) {
   const plain = PLAIN_PYTEST.exec(String(run || ""));
   if (!plain) return String(run || "");
-  return ["pytest", quiet ? "-q -rf" : "", id ? "" : parallel, id || plain[1]].filter(Boolean).join(" ");
-}
-
-// What a row's `evidence` ends with when a call chain links a test of the
-// file to the change: the test's qualified name.
-const CHAIN = /(?:^|; )(\S{1,300}) reaches the change in 1 hop\(s\)$/;
-
-/** The pytest id of the test a `code.test_gate` row names in its file, the
- *  nearest of the tests a call chain links to the change: `<file>::<test>` or
- *  `<file>::<Class>::<test>`. The index writes the name as
- *  `[<module>::][<Class>::]<function>`; the module is left out. "" when the
- *  row names no test one call from the change, or names what pytest's
- *  defaults do not collect: a function not named `test…`, or a class with no
- *  `Test` in its name. */
-export function testId(test) {
-  const file = String((test && test.test_path) || "");
-  const named = CHAIN.exec(String((test && test.evidence) || ""));
-  if (!named || !/\.py$/.test(file)) return "";
-  const parts = named[1].split("::");
-  const stem = file.slice(file.lastIndexOf("/") + 1, -3);
-  if (parts.length > 1 && (parts[0].includes(".") || parts[0] === stem)) parts.shift();
-  const fn = parts.pop();
-  if (!/^test\w*$/.test(fn) || !parts.every((cls) => /^\w*Test\w*$/.test(cls))) return "";
-  return [file, ...parts, fn].join("::");
+  return ["pytest", quiet ? "-q -rf" : "", parallel, plain[1]].filter(Boolean).join(" ");
 }
 
 // What the index knows of the test a line names, by the row's kind.
@@ -427,32 +401,21 @@ export function adviceTests(rel, gate, { testExists, own = "" } = {}) {
 /**
  * The test line for `rel`: the command of `test` (a row of `adviceTests`) as
  * this checkout runs it, then what the index knows of the test and, for the
- * index's `pytest <path>`, what the checkout proves of the command: the test
- * a call chain links to the change, which the command then runs in place of
- * the file (`testId`); what the output ends with under `-q -rf`; and the
- * file that runs pytest with `parallel` (`source`). `quiet`, `parallel` and
- * `source` are `pytestOptions`' answer; without it the command is `pytest -q
- * -rf <path>`. "" for a command over `MAX_COMMAND` characters. The same text
- * for the same file, test, interpreter and options.
+ * index's `pytest <path>`, what the checkout proves of the command: what the
+ * output ends with under `-q -rf`, and the file that runs pytest with
+ * `parallel` (`source`). `quiet`, `parallel` and `source` are
+ * `pytestOptions`' answer; without it the command is `pytest -q -rf <path>`.
+ * "" for a command over `MAX_COMMAND` characters. The same text for the same
+ * file, test, interpreter and options.
  */
 export function renderCheck(rel, test, { python, quiet = true, parallel = "", source = "" } = {}) {
   const run = String((test && test.run) || "");
   const plain = PLAIN_PYTEST.test(run);
-  const id = plain ? testId(test) : "";
-  const command = withPython(checkoutRun(run, { quiet, parallel, id }), python);
+  const command = withPython(checkoutRun(run, { quiet, parallel }), python);
   if (!command || command.length > MAX_COMMAND || !Object.hasOwn(KNOWN, test.why)) return "";
   const says = [KNOWN[test.why]];
-  if (id) {
-    const name = id.slice(id.lastIndexOf("::") + 2);
-    const linked = Number(test.callers) || 1;
-    says.push(
-      linked > 1
-        ? `The index links ${linked} tests in it to the changed code, ${name} first.`
-        : `The index links ${name} in it to the changed code.`,
-    );
-  }
   if (plain && quiet) says.push(QUIET_READS);
-  if (plain && parallel && !id) says.push(`${source} runs pytest with ${parallel}.`);
+  if (plain && parallel) says.push(`${source} runs pytest with ${parallel}.`);
   return `Loom test for ${rel}: ${command}\n${says.join(" ")}`;
 }
 
@@ -605,19 +568,41 @@ const RUN_FILES = [
 ];
 const WORKFLOWS = ".github/workflows";
 const MAX_WORKFLOWS = 20;
-// A pytest command with xdist's worker count, in one simple command and at
-// most 256 characters on, so a long line costs time in proportion to its
-// length: `-n auto`, `-n logical`, or two workers or more. `-n 0` and `-n 1`
-// run no test in parallel, and a count that is an expression is not one to
-// copy.
-const PARALLEL =
-  /(?<![\w.-])py\.?test(?![\w.-])[^\n;|&#]{0,256}?\s(?:-n[ \t]*|--numprocesses[= ])(auto|logical|[2-9]|[1-9]\d+)(?![\w.-])/;
+// A pytest command and what follows it in its simple command, at most 256
+// characters on, so a long line costs time in proportion to its length. A
+// backtick ends it too: in prose the command's code span ends there.
+const PYTEST_RUN = /(?<![\w.-])py\.?test(?![\w.-])(?=([^\n;|&#`]{0,256}))/g;
+// xdist's worker option, and the counts every machine takes. A number is the
+// count of the machine the command was written for, and one that is an
+// expression is not one to copy.
+const WORKERS = /^(?:-n|--numprocesses(?:=|$))(.*)$/;
+const ANY_MACHINE = /^(auto|logical)(?![\w.-])/;
+
+/** The worker count `args`, the text after `pytest` in one command, runs
+ *  pytest with: `auto` or `logical`, "" for any other count or none. The
+ *  words before `-n` have to be pytest's own, so that the `-n` of another
+ *  program on the same line is not read (`Run pytest then git log -n 5`): a
+ *  word that is no option and has no `/`, `.`, `$` or `{` in it stands only
+ *  first or after an option, as its value. */
+function workers(args) {
+  if (!/^\s/.test(args)) return "";
+  const words = args.match(/"[^"]*"|'[^']*'|\S+/g) || [];
+  let value = true;
+  for (const [i, word] of words.entries()) {
+    const set = WORKERS.exec(word);
+    if (set) return (ANY_MACHINE.exec(set[1] || words[i + 1] || "") || ["", ""])[1];
+    const option = word.startsWith("-");
+    if (!option && !value && !/[/.${]/.test(word)) return "";
+    value = option;
+  }
+  return "";
+}
 
 /** The `-n` form the repository at `root` runs pytest with, as `{ parallel,
- *  source }`: the first pytest command with one in `RUN_FILES` at the root,
- *  then in at most `MAX_WORKFLOWS` workflow files by name, each read
- *  `FILE_HEAD` bytes deep; `source` is the file. `{ parallel: "" }` when
- *  none has one. */
+ *  source }`: the first pytest command with `-n auto` or `-n logical`
+ *  (`workers`) in `RUN_FILES` at the root, then in at most `MAX_WORKFLOWS`
+ *  workflow files by name, each read `FILE_HEAD` bytes deep; `source` is the
+ *  file. `{ parallel: "" }` when none has one. */
 export function parallelForm(root) {
   let workflows = [];
   try {
@@ -631,8 +616,10 @@ export function parallelForm(root) {
     // No workflows.
   }
   for (const source of [...RUN_FILES, ...workflows]) {
-    const found = PARALLEL.exec(readRange(path.join(root, source), 0, FILE_HEAD).toString());
-    if (found) return { parallel: `-n ${found[1]}`, source };
+    for (const run of readRange(path.join(root, source), 0, FILE_HEAD).toString().matchAll(PYTEST_RUN)) {
+      const count = workers(run[1]);
+      if (count) return { parallel: `-n ${count}`, source };
+    }
   }
   return { parallel: "" };
 }
@@ -649,15 +636,17 @@ export function parallelForm(root) {
  *
  *  The second is read once per session and checkout and kept in the test
  *  gate's session state, so a session pays its file reads at its first line.
- *  Whatever is not found leaves the plain form: `-q -rf`, no `-n`. */
+ *  The state is read again after those reads and written with nothing
+ *  between, as `remember` does. Whatever is not found leaves the plain form:
+ *  `-q -rf`, no `-n`. */
 export function pytestOptions(root, testPath, python, { sessionId, env } = {}) {
   const addopts = pytestAddopts(root, testPath);
   const quiet = !addopts;
   if (/(?:^|\s)(?:-n|--numprocesses)/.test(addopts)) return { quiet };
-  const state = readSessionState("testadvice", sessionId);
-  let known = (state.runner || {})[root];
+  let known = (readSessionState("testadvice", sessionId).runner || {})[root];
   if (!known) {
     known = hasXdist(root, python, { env }) ? parallelForm(root) : { parallel: "" };
+    const state = readSessionState("testadvice", sessionId);
     writeSessionState("testadvice", sessionId, { ...state, runner: { ...state.runner, [root]: known } });
   }
   return { quiet, ...known };
@@ -1010,11 +999,13 @@ const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&
 /** True when `command` runs `run`, a test's command, in this checkout: `echo
  *  "pytest tests/test_a.py"` and `docker exec app pytest tests/test_a.py` run
  *  nothing here. The index's `pytest <path>` is run by any pytest command
- *  that names the path or a test in it, whatever its options and wherever
- *  they stand: `pytest -q -rf <path>`, `pytest -n auto <path>`, `pytest
- *  <path>::test_one -x`, the forms the line itself gives among them. A path
- *  that is the value of `--ignore` or `--deselect` is left out, not run. Any
- *  other runner's command is run when it stands in `command` whole. */
+ *  that names the path, whatever its other options and wherever they stand:
+ *  `pytest -q -rf <path>`, `pytest -n auto <path>`, `pytest <path> -x`, the
+ *  forms the line itself gives among them. A run of a part of the file is
+ *  not a run of it (`pytest <path>::test_one`, `pytest -k name <path>`), and
+ *  a path that is the value of `--ignore` or `--deselect` is left out, not
+ *  run. Any other runner's command is run when it stands in `command`
+ *  whole. */
 export function runsHere(command, run) {
   const plain = PLAIN_PYTEST.exec(run);
   if (!plain) {
@@ -1025,11 +1016,8 @@ export function runsHere(command, run) {
     const words = found[1].trim().split(/\s+/);
     return (
       ranHere(command.slice(0, found.index)) &&
-      words.some(
-        (word, i) =>
-          (word === plain[1] || word.startsWith(`${plain[1]}::`)) &&
-          !/^--(?:ignore|deselect)$/.test(words[i - 1] || ""),
-      )
+      !words.some((word) => word.startsWith("-k")) &&
+      words.some((word, i) => word === plain[1] && !/^--(?:ignore|deselect)$/.test(words[i - 1] || ""))
     );
   });
 }

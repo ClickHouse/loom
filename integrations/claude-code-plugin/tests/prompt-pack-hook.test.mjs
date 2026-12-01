@@ -592,7 +592,7 @@ test("a prompt that names a pointer's definition carries the one test named afte
   assert.equal(JSON.parse((await edit("three")).out).hookSpecificOutput.additionalContext, testLine(dir));
 });
 
-test("the test line runs pytest the way the checkout does: its options, its -n form, one linked test", async (t) => {
+test("the test line runs pytest the way the checkout does: its options and its -n form", async (t) => {
   const { ask, dir, env, replies } = await contractFixture(t, structuredClone(REPLIES));
   // The repository sets pytest's options and tells its contributors to run it in parallel.
   parserCheckout(dir, {
@@ -617,7 +617,7 @@ test("the test line runs pytest the way the checkout does: its options, its -n f
     `${POINTERS}\nLoom test for src/parser.py: ${python} -m pytest -n auto tests/test_parser.py\n` +
       "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
   );
-  // At edit time the index's row names the test of the file that calls the change: that test is run.
+  // At edit time the same command: a row that names one test of the file still runs the file.
   replies["code.test_gate"] = {
     obligations: true,
     tests: [
@@ -641,8 +641,8 @@ test("the test line runs pytest the way the checkout does: its options, its -n f
   );
   assert.equal(
     JSON.parse(edited.out).hookSpecificOutput.additionalContext,
-    `Loom test for src/parser.py: ${python} -m pytest tests/test_parser.py::test_parse_record\n` +
-      "It is the one test file named for that file. The index links test_parse_record in it to the changed code.",
+    `Loom test for src/parser.py: ${python} -m pytest -n auto tests/test_parser.py\n` +
+      "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
   );
 });
 
