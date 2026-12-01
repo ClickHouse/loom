@@ -325,7 +325,10 @@ async def _administration_read() -> AsyncIterator[Any]:
     """One fresh bounded read, with no fleet credential or successful-state cache."""
     async with _reading(), asyncio.timeout(_ADMINISTRATION_READ_S), _connection() as conn:
         async with conn.transaction(readonly=True):
-            await conn.execute("SET LOCAL statement_timeout = '2s'")
+            # SET takes no bind parameter; the value is this module's constant, in ms.
+            await conn.execute(
+                f"SET LOCAL statement_timeout = {int(_ADMINISTRATION_READ_S * 1000)}"
+            )
             yield conn
 
 

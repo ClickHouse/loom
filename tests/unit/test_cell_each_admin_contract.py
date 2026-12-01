@@ -8,6 +8,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.cell_identity import IDENTITY_BYTES
+
 ACTION_PATHS = [
     "capabilities",
     "settings_list",
@@ -296,10 +298,10 @@ def test_the_largest_action_context_fits_its_refusal_and_completed_answer() -> N
 
     context = CellActionContext(
         version=1,
-        expected_cell="c" * 32,
-        # 64 bytes of UTF-8 each, which the response keeps unescaped.
-        expected_deployment_id="\U0001f600" * 16,
-        expected_bot="\U0001f600" * 16,
+        expected_cell="c" * 32,  # the longest name `cell_identity.NAME` matches
+        # IDENTITY_BYTES of UTF-8 each, which the response keeps unescaped.
+        expected_deployment_id="\U0001f600" * (IDENTITY_BYTES // 4),
+        expected_bot="\U0001f600" * (IDENTITY_BYTES // 4),
         run_id="a046002d-c888-4b54-852b-167f1cb8a443",
         attempt=2**31 - 1,
         command_digest="0" * 64,
@@ -323,8 +325,8 @@ def test_the_largest_action_context_fits_its_refusal_and_completed_answer() -> N
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("expected_bot", "b" * 65),
-        ("expected_deployment_id", "d" * 65),
+        ("expected_bot", "b" * (IDENTITY_BYTES + 1)),
+        ("expected_deployment_id", "d" * (IDENTITY_BYTES + 1)),
         ("expected_cell", "Alpha"),
     ],
 )

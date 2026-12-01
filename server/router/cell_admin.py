@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell import normalise_host
-from server.core.cell_identity import IDENTITY_BYTES, NAME
+from server.core.cell_identity import IDENTITY_BYTES, NAME, is_text
 from server.core.strict_json import decode_json
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
@@ -20,18 +20,9 @@ class InvalidAdministration(ValueError):
 
 
 def _text(value: Any, maximum: int) -> str:
-    try:
-        size = len(value.encode("utf-8")) if type(value) is str else 0
-    except UnicodeError as error:
-        raise InvalidAdministration("Invalid administration identity") from error
-    if (
-        type(value) is not str
-        or not value
-        or size > maximum
-        or any(ord(char) < 32 or ord(char) == 127 for char in value)
-    ):
+    if not is_text(value, maximum):
         raise InvalidAdministration("Invalid administration identity")
-    return value
+    return str(value)
 
 
 def public_pair(raw: str) -> dict[str, dict[str, str]]:

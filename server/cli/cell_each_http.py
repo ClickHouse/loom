@@ -25,6 +25,13 @@ if TYPE_CHECKING:
     from server.cli.cell_each import Command
 
 _ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: the server contract fixes the maximum result size
+# The cell's envelope, mirrored here because the coordinator loads no server module:
+# ACTION_TIMEOUT_S in server/insights/app/cell_admin_routes.py and MAX_BODY_BYTES in
+# server/insights/api/models_cell_admin.py.
+_ACTION_TIMEOUT_S = 30  # not a setting: a cell reporting a larger one refuses
+_ACTION_WAIT_S = _ACTION_TIMEOUT_S + 5.0  # not a setting: the action's time and the round trip
+_BODY_LIMIT = 65536  # not a setting: a cell reporting a smaller one refuses
+_CAPABILITIES_LIMIT = 65536  # not a setting: a capabilities answer is far smaller
 # Read rows print only when they carry these fields; newer cells may add more.
 _READ_ROWS = {
     "settings_list": ("settings", {"name", "value", "source"}),
@@ -204,7 +211,7 @@ async def request_json(
     form: dict[str, str] | None = None,
     action: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    remaining = min(35.0 if action else 15.0, deadline - time.monotonic())
+    remaining = min(_ACTION_WAIT_S if action else 15.0, deadline - time.monotonic())
     if remaining <= 0:
         raise _refuse()
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
@@ -215,7 +222,7 @@ async def request_json(
     arguments: dict[str, Any] = {"headers": headers, "timeout": remaining}
     if body is not None:
         encoded = _encoded(body)
-        if len(encoded) > 65536:
+        if len(encoded) > _BODY_LIMIT:
             raise _refuse()
         arguments["content"] = encoded
         headers["Content-Type"] = "application/json"
@@ -472,7 +479,7 @@ async def _capability(
         target["origin"] + "/v1/admin/cell.capabilities",
         bearer=token,
         body={"context": context},
-        limit=65536,
+        limit=_CAPABILITIES_LIMIT,
         deadline=deadline,
     )
     if status != 200 or not {"version", "context", "actions", "limits"} <= answer.keys():
@@ -484,8 +491,8 @@ async def _capability(
         not known_version(answer["version"])
         or not _same_context(answer["context"], context)
         or type(limits) is not dict
-        or not _ordered(limits.get("action_timeout_s"), 30)
-        or not _ordered(65536, limits.get("max_body_bytes"))
+        or not _ordered(limits.get("action_timeout_s"), _ACTION_TIMEOUT_S)
+        or not _ordered(_BODY_LIMIT, limits.get("max_body_bytes"))
         or not _ordered(limits.get("max_response_bytes"), _ACTION_LIMIT)
         or type(actions) is not list
         or len(actions) > 1024
@@ -627,11 +634,11 @@ async def _cell(
             client, target, manifest["keys"][(target["cell"], target["deployment_id"])], deadline
         )
         await _capability(client, target, token, state["command"]["action"], deadline)
-        if min(token_end, deadline) - time.monotonic() < 35:
+        if min(token_end, deadline) - time.monotonic() < _ACTION_WAIT_S:
             raise _refuse()
         preview = _context(target, state)
         preview["attempt"] += 1
-        if len(_encoded({"context": preview, **state["command"]["arguments"]})) > 65536:
+        if len(_encoded({"context": preview, **state["command"]["arguments"]})) > _BODY_LIMIT:
             raise _refuse()
     except Exception as e:  # noqa: BLE001 — preflight has invoked no administration business helper
         refusal = history.RATE_LIMITED if isinstance(e, RateLimited) else history.PREFLIGHT_REFUSED
@@ -650,7 +657,7 @@ async def _cell(
             bearer=token,
             body=body,
             limit=_ACTION_LIMIT,
-            deadline=min(deadline, time.monotonic() + 35),
+            deadline=min(deadline, time.monotonic() + _ACTION_WAIT_S),
             action=True,
         )
         code = _no_action(answer, target, state)

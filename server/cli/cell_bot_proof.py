@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli import cell_each_http as transport
 from server.cli import cell_each_state as history
+from server.core import cell_identity
 
 if TYPE_CHECKING:
     import httpx
@@ -27,7 +28,7 @@ def _refuse() -> ValueError:
     return ValueError("Bot provisioning proof refused")
 
 
-def _inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey) -> None:
+def check_inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey) -> None:
     if not history.is_cell_name(cell) or not history.is_identity(deployment_id):
         raise _refuse()
     for bot in (automation, recovery):
@@ -67,8 +68,8 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         or answer["subject"] != "sa:" + name
         or answer["namespaces"] != ["*"]
         or answer["roles"] != ["PLATFORM_ADMIN"]
-        or not history.is_text(answer["org"], 256)
-        or not history.is_text(answer["kid"], 256)
+        or not cell_identity.is_text(answer["org"], 256)
+        or not cell_identity.is_text(answer["kid"], 256)
         or type(expires) is not int
         or type(issued) is not int
         or not 0 < expires - issued <= 60
@@ -162,7 +163,7 @@ async def prove_pair(
     """Return public records after two live proofs; perform no metadata write or action."""
     import httpx
 
-    _inputs(cell, deployment_id, automation, recovery)
+    check_inputs(cell, deployment_id, automation, recovery)
     origin = transport.checked_origin(origin)
     tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
     deadline = time.monotonic() + 30.0

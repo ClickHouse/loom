@@ -26,11 +26,13 @@ async def provision(
     row = await cell_control.request(router, args.cell, transport, "", method="GET")
     if row.get("state") != "serving" or row.get("mode") != "enforced":
         raise cell_control.refused("automation provisioning requires a serving, enforced cell")
-    row = await cell_control.claim(owner.conn, call, row)
     automation = cell_bot_proof.BotKey(
         args.automation_bot, args.automation_thumbprint, args.automation_key
     )
     recovery = cell_bot_proof.BotKey(args.recovery_bot, args.recovery_thumbprint, args.recovery_key)
+    # Refuse bad arguments before the claim, which rotates the cell's control generation.
+    cell_bot_proof.check_inputs(row["cell"], row["deployment_id"], automation, recovery)
+    row = await cell_control.claim(owner.conn, call, row)
     bots = await owner.call(
         lambda: cell_bot_proof.prove_pair(
             cell=row["cell"],

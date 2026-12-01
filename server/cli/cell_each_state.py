@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from server.core.cell_identity import IDENTITY_BYTES, NAME
+from server.core.cell_identity import IDENTITY_BYTES, NAME, is_text
 from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
@@ -88,22 +88,6 @@ def _json(value: Any) -> bytes:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     except (TypeError, ValueError, UnicodeError, RecursionError):
         raise _bad() from None
-
-
-def is_text(value: Any, maximum: int, *, empty: bool = False) -> bool:
-    """Whether `value` is UTF-8 text of at most `maximum` bytes with no control
-    characters (and not empty unless `empty`)."""
-    if type(value) is not str:
-        return False
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeError:
-        return False
-    return (
-        (empty or bool(value))
-        and size <= maximum
-        and not any(ord(char) < 32 or ord(char) == 127 for char in value)
-    )
 
 
 def is_cell_name(value: Any) -> bool:

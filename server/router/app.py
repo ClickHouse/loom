@@ -66,6 +66,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from server.core import cell as cell_state
+from server.core.cell_identity import IDENTITY_BYTES, is_text
 from server.core.cell_identity import NAME as CELL_NAME
 from server.core.cell_probe import PATH as PROBE_PATH
 from server.router import cell_admin, directory, fingerprints, routing
@@ -1361,6 +1362,11 @@ def _registration(
             400,
             f"host and deployment_id are required; each field is text of at most {_TEXT_MAX} "
             "characters, with no NUL and no lone surrogate",
+        )
+    # Cell administration reads the deployment id back under the same bound.
+    if not is_text(deployment_id, IDENTITY_BYTES):
+        return _refused(
+            400, f"deployment_id is at most {IDENTITY_BYTES} UTF-8 bytes, with no control character"
         )
     host = cell_state.normalise_host(host_text)
     # A host is written once and never moved: the address rule, one spelling.

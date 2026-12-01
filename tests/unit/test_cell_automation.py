@@ -156,6 +156,20 @@ def test_a_bot_name_past_the_identity_bound_is_refused(store, size):
         assert store.cells["eu-1"]["break_glass"] == entries
 
 
+def bot_args(**overrides: Any) -> argparse.Namespace:
+    values = {
+        "cell": "eu-1",
+        "automation_bot": "automation",
+        "automation_thumbprint": "A" * 43,
+        "automation_key": Path("/automation"),
+        "recovery_bot": "recovery",
+        "recovery_thumbprint": "B" * 43,
+        "recovery_key": Path("/recovery"),
+        "ca_file": None,
+    }
+    return argparse.Namespace(**{**values, **overrides})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("proof_fails", [False, True])
 async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, proof_fails):
@@ -163,16 +177,7 @@ async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, 
 
     row = _cell_row(state="serving", mode="enforced")
     row["mutation_generation"] = str(row["mutation_generation"])
-    args = argparse.Namespace(
-        cell="eu-1",
-        automation_bot="automation",
-        automation_thumbprint="A" * 43,
-        automation_key=Path("/automation"),
-        recovery_bot="recovery",
-        recovery_thumbprint="B" * 43,
-        recovery_key=Path("/recovery"),
-        ca_file=None,
-    )
+    args = bot_args()
     events = []
 
     async def request(_url, _name, _transport, path, body=None, **kwargs):
@@ -243,12 +248,37 @@ async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkey
         conn = Connection()
 
     with pytest.raises(cell_control.Refused, match="do not match"):
-        await cell_automation.provision(
-            Owner(), httpx.URL("https://router.example"), argparse.Namespace(cell="eu-1")
-        )
+        await cell_automation.provision(Owner(), httpx.URL("https://router.example"), bot_args())
     assert request.await_count == 1
     assert request.call_args.kwargs == {"method": "GET"}
     proof.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"automation_bot": "a" * (IDENTITY_BYTES + 1)},
+        {"recovery_thumbprint": "B" * 42},
+        {"recovery_bot": "automation"},
+    ],
+)
+async def test_bad_bot_arguments_refuse_before_the_claim(monkeypatch, overrides):
+    from server.cli import cell_automation
+
+    row = _cell_row(state="serving", mode="enforced")
+    row["mutation_generation"] = str(row["mutation_generation"])
+    request = AsyncMock(return_value=row)
+    claim = AsyncMock(side_effect=AssertionError("claimed before the arguments were checked"))
+    monkeypatch.setattr(cell_control, "request", request)
+    monkeypatch.setattr(cell_control, "claim", claim)
+
+    with pytest.raises(ValueError, match="Bot provisioning proof refused"):
+        await cell_automation.provision(
+            object(), httpx.URL("https://router.example"), bot_args(**overrides)
+        )
+    assert request.await_count == 1
+    claim.assert_not_awaited()
 
 
 def test_bot_proof_accepts_a_whoami_with_fields_it_does_not_prove() -> None:

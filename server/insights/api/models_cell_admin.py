@@ -11,21 +11,15 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from server.core.cell_identity import IDENTITY_BYTES, NAME
+from server.core.cell_identity import IDENTITY_BYTES, NAME, is_text
 
 # The largest request body a cell action takes (server/transport/body_limit.py).
 MAX_BODY_BYTES = 65536  # not a setting: a coordinator refuses a cell reporting a smaller one
 
 
 def _text(value: str, maximum: int, *, empty: bool = False, controls: bool = False) -> str:
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeError:
-        raise ValueError("Text must be UTF-8") from None
-    if (not empty and not size) or size > maximum or "\0" in value:
-        raise ValueError("Text is empty, oversized or contains NUL")
-    if not controls and any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise ValueError("Identifier contains control characters")
+    if not is_text(value, maximum, empty=empty, controls=controls):
+        raise ValueError("Text is empty, oversized, not UTF-8 or contains control characters")
     return value
 
 
@@ -127,7 +121,7 @@ class CellActionInput(CellAdminModel):
             encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False)
         except (ValueError, TypeError, OverflowError):
             raise ValueError("Arguments must be finite JSON") from None
-        if len(encoded.encode("utf-8")) > 65536:
+        if len(encoded.encode("utf-8")) > MAX_BODY_BYTES:
             raise ValueError("Arguments exceed the cell administration limit")
         return self
 

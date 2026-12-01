@@ -15,6 +15,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from server.core.cell_identity import IDENTITY_BYTES
 from server.router import app as router_app
 from server.router import directory
 from server.settings import settings
@@ -252,12 +253,14 @@ def test_a_listener_echoing_the_longest_bucket_and_prefix_is_read(router) -> Non
     client, listener, calls = router
     longest = "\x01" * 1024  # six bytes each as JSON text, the most one character takes
     nonces = {k: "\x01" * 128 for k in NONCES}
+    # A deployment id holds no control character: twelve JSON bytes per four UTF-8 bytes.
+    deployment = "\U0001f600" * (IDENTITY_BYTES // 4)
     listener.answer = {
-        "deployment_id": longest,
+        "deployment_id": deployment,
         "nonces": nonces,
         "bucket": {"name": longest, "prefix": longest},
     }
-    body = _body(deployment_id=longest, bucket=longest, bucket_prefix=longest, nonces=nonces)
+    body = _body(deployment_id=deployment, bucket=longest, bucket_prefix=longest, nonces=nonces)
     assert _post(client, body).status_code == 200 and len(calls) == 1
 
 
@@ -481,6 +484,7 @@ def test_a_busy_or_unreachable_probe_answers_503_with_a_code(router) -> None:
         _body(bucket_prefix="eu-1/"),
         _body(bucket_prefix="/eu-1"),
         _body(deployment_id="dep\x001"),
+        _body(deployment_id="d" * (IDENTITY_BYTES + 1)),  # past a deployment id's bound
         _body(held=...),  # what prepare found in the stores is always named
         _body(held={"tenancy_rows": 0}),
         _body(held={**HELD, "tenancy_rows": -1}),

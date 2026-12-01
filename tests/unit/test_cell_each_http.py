@@ -538,3 +538,11 @@ async def test_router_fields_a_newer_router_adds_are_left_out_of_the_target(
     router = "https://router.example.com"
     assert await client._census(None, router, "unit-root", deadline) == [_target()]
     await client._point(None, router, "unit-root", _target(), deadline)
+
+
+def test_the_coordinators_envelope_mirrors_the_cells() -> None:
+    from server.insights.api.models_cell_admin import MAX_BODY_BYTES
+    from server.insights.app.cell_admin_routes import ACTION_TIMEOUT_S
+
+    assert client._ACTION_TIMEOUT_S == ACTION_TIMEOUT_S
+    assert client._BODY_LIMIT == MAX_BODY_BYTES
