@@ -383,12 +383,22 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
             ProcedureReviseInput(org="o", namespace="ns", memory_key="p:ship", graph=_graph_ab())
         )
     )
-    assert (out.prior_revision, out.revision) == (1, 3)
-    assert "pending_revision" not in row and row["revision"] == 3
+    # The accepted revision serves again under its own number, so its runs stay the
+    # baseline for the next revision, which skips the withdrawn number 2.
+    assert (out.prior_revision, out.revision) == (1, 1)
+    assert "pending_revision" not in row and row["revision"] == 1
     assert [n["id"] for n in row["graph"]["nodes"]] == ["n1", "n2"]
     assert out.steps == row["steps"] == ["a", "b"]
     assert row["revisions"][-1]["outcome"] == "withdrawn"
     assert not row.get("rejected")
+    nxt = asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(
+                org="o", namespace="ns", memory_key="p:ship", graph=_graph_ab(extra=True)
+            )
+        )
+    )
+    assert (nxt.prior_revision, nxt.revision) == (1, 3)
 
     # An accepted graph that carries a rejected digest (a forced retry the gate kept)
     # is still withdrawn to, not refused as rejected.

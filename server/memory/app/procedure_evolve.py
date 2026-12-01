@@ -561,6 +561,9 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         if graph_digest(current) == digest:
             raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = int(value.get("revision", 1) or 1)
+        # A withdrawal moves `revision` back to the accepted one; numbers it already
+        # handed out stay used, so a withdrawn revision's runs never count for a new one.
+        issued = max(cur_rev, int(value.get("revision_issued", 0) or 0))
         new_graph = carry_stats(current, proposed)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
         if pend is not None and prior is not None:
@@ -571,15 +574,19 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
                     if withdrawn:
                         r["withdrawn"] = {"reason": input.reason, "by": input.agent}
             if withdrawn:
-                # Testing the accepted graph against itself could only reject it.
+                # Testing the accepted graph against itself could only reject it. The
+                # accepted revision serves again under its own number, so its runs keep
+                # counting as the next revision's baseline.
                 restored = carry_stats(current, prior)
+                accepted = int(baseline["prior_revision"])
                 value.pop("pending_revision")
                 value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
                 value["graph"] = restored.model_dump()
                 value["steps"] = live_steps(restored) or list(baseline["steps"] or [])
-                value["revision"] = cur_rev + 1
-                out["revision"] = cur_rev + 1
-                out["prior_revision"] = int(baseline["prior_revision"])
+                value["revision"] = accepted
+                value["revision_issued"] = issued
+                out["revision"] = accepted
+                out["prior_revision"] = accepted
                 out["steps"] = list(value["steps"])
                 return value
         else:
@@ -596,7 +603,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         }
         revisions.append(
             {
-                "revision": cur_rev + 1,
+                "revision": issued + 1,
                 "digest": digest,
                 "reason": input.reason,
                 "by": input.agent,
@@ -608,8 +615,8 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         value["graph"] = new_graph.model_dump()
         value["steps"] = live_steps(new_graph) or list(value.get("steps", []))
         value["template"] = False  # must re-prove itself
-        value["revision"] = cur_rev + 1
-        out["revision"] = cur_rev + 1
+        value["revision"] = value["revision_issued"] = issued + 1
+        out["revision"] = issued + 1
         out["prior_revision"] = int(baseline["prior_revision"])
         out["steps"] = list(value["steps"])
         return value
