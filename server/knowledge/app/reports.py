@@ -229,11 +229,18 @@ async def handle_knowledge_reports_submit(
     started_s = int(time.time())
     try:
         rules.check_target(input.kind, input.target_kind, input.target_key)
+        problem = rules.check_problem(input.problem)
         evidence = rules.check_evidence(input.evidence)
     except rules.ReportRefused as e:
         raise _refusal(e) from e
     reporter = await _caller(input.org, input.agent)
     report_id = _report_id(input.org, input.namespace, reporter, input)
+    # A repeat is answered before any check that could have changed since the first filing.
+    existing = await reports_store.latest(input.org, input.namespace, report_id)
+    if existing is not None:
+        return KnowledgeReportsSubmitOutput(
+            report_id=report_id, state=existing["state"], version=int(existing["version"])
+        )
     related = await _linked(input.org, input.namespace, report_id, [], input.related)
     now = naive_utc_now()
     row: dict[str, Any] = {
@@ -250,7 +257,7 @@ async def handle_knowledge_reports_submit(
         "target_key": input.target_key,
         "target_version": input.target_version,
         "target_sha256": input.target_sha256,
-        "problem": input.problem.strip(),
+        "problem": problem,
         "suggested_correction": input.suggested_correction.strip(),
         "run_id": input.run_id,
         "evidence": evidence,

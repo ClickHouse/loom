@@ -41,6 +41,14 @@ def check_target(kind: str, target_kind: str, target_key: str) -> None:
         raise ReportRefused(f"an {kind} report names the memory or document it is about")
 
 
+def check_problem(problem: str) -> str:
+    """The problem as stored: trimmed, and never empty."""
+    text = problem.strip()
+    if not text:
+        raise ReportRefused("a report says what is wrong or missing")
+    return text
+
+
 def check_evidence(refs: list[str]) -> list[str]:
     """Each reference is `gap:<id>`, `reflection:<id>` or `run:<id>`. Returns them in
     order with duplicates dropped."""

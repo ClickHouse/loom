@@ -478,3 +478,24 @@ def test_a_link_to_an_erased_report_does_not_block_new_links(
     _as(monkeypatch, "maria", Role.ADMIN)
     _update(report_id=second, related=[third, third])
     assert store.rows[second]["related"] == [first, third]
+
+
+def test_a_retry_returns_the_report_after_its_target_or_link_is_gone(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    first = _submit(problem="One.").report_id
+    second = _submit(problem="Two.", related=[first])
+    del store.rows[first]  # the related report was erased
+    _target(monkeypatch, None)  # and the target is gone
+    again = _submit(problem="Two.", related=[first])
+    assert (again.report_id, again.version) == (second.report_id, 1)
+
+
+def test_a_whitespace_only_problem_is_refused(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    with pytest.raises(ValidationError, match="what is wrong or missing"):
+        _submit(problem=" \n\t ")
+    assert store.inserts == []
