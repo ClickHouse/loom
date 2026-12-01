@@ -123,14 +123,15 @@ For Cursor or VS Code against a single-user server on the same machine, no token
 needed: use the [Cursor install link](../features/integrations/cursor.md#mcp-tools) or
 follow the [VS Code setup](../features/integrations/vscode.md#local-single-user-server).
 To connect the Copilot harness to another Loom server, use the
-[Copilot configuration file](../features/integrations/vscode.md#any-other-server). With a
-token, in the dashboard, open **Settings → Tokens**, fill in the **New token** form (press
-**New token** first if a token exists) and press **Create token**, then choose your client
-under **Connect**. The dialog shows the entry for its config file, with the token in it.
-The **VS Code** option gives you the editor profile entry. For any other MCP client, copy
-the entry from [MCP clients](../features/integrations/mcp-clients.md). With the `loom` CLI
-installed (`pip install -e .` from a clone of the repository), one command writes the
-entry instead:
+[Copilot configuration file](../features/integrations/vscode.md#remote-or-authenticated-server).
+For a server that needs a token, in the dashboard, open **Settings → Tokens**, fill in the
+**New token** form (press **New token** first if a token exists) and press
+**Create token**, then choose your client (Cursor, VS Code, Cline, Windsurf, Zed, Gemini
+CLI, OpenCode or Claude Desktop) under **Connect**. The dialog shows the entry for its
+config file, with the token in it. The **VS Code** option gives you the editor profile
+entry. For any other MCP client, copy the entry from
+[MCP clients](../features/integrations/mcp-clients.md). With the `loom` CLI installed
+(`pip install -e .` from a clone of the repository), one command writes the entry instead:
 
 ```bash
 loom install --client cursor --server-url https://loom.example.com --token "$LOOM_API_KEY"
