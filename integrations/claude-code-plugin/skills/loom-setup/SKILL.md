@@ -37,9 +37,6 @@ It prints one line. Relay it, then tell the user what applies:
 - **A marker without its pair:** setup left the file alone. The user deletes
   the stray marker line; do not edit their file unasked.
 
-The file is CLAUDE.md (at the root, or under `.claude/`), or AGENTS.md under
-Codex, where CLAUDE.md imports it with a line `@AGENTS.md`, and where the
-repository has AGENTS.md and no CLAUDE.md: Claude Code reads AGENTS.md only
-while it finds no CLAUDE.md, so setup creates none beside it and deletes one
-that holds only the block. A block that one of those files already holds
-stays there.
+The file is CLAUDE.md (at the root or under `.claude/`), or AGENTS.md under
+Codex, where CLAUDE.md imports it (`@AGENTS.md`) or where there is no
+CLAUDE.md. A block one of those files already holds stays there.
