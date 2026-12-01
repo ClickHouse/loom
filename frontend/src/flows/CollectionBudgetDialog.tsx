@@ -132,8 +132,10 @@ export function CollectionBudgetDialog({
               <NumberField
                 id="collection-cost-cap"
                 label="Daily cost cap (USD)"
-                aria-describedby="collection-budget-help"
                 {...fieldError("collection-cost-cap-error", capError)}
+                aria-describedby={
+                  capError ? "collection-cost-cap-error collection-budget-help" : "collection-budget-help"
+                }
                 step="any"
                 value={cap}
                 onChange={(value: string) => {
@@ -145,8 +147,10 @@ export function CollectionBudgetDialog({
               <NumberField
                 id="collection-user-cap"
                 label="Daily cap per user (USD)"
-                aria-describedby="collection-budget-help"
                 {...fieldError("collection-user-cap-error", userCapError)}
+                aria-describedby={
+                  userCapError ? "collection-user-cap-error collection-budget-help" : "collection-budget-help"
+                }
                 step="any"
                 value={userCap}
                 onChange={(value: string) => {

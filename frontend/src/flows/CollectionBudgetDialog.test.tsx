@@ -80,13 +80,18 @@ it("shows a large stored cap with its cents and an inbox-only edit sends only th
   expect(api.setCollectionBudget).toHaveBeenCalledWith("o", "col-a", { budget_alert_inbox: "" });
 });
 
-it.each(["2000000", "-1"])("refuses the cap %s on its field without a request", async (value) => {
+it.each([
+  ["Daily cost cap (USD)", "2000000"],
+  ["Daily cost cap (USD)", "-1"],
+  ["Daily cost cap (USD)", ""],
+  ["Daily cap per user (USD)", "2000000"],
+])("refuses %s = %j on its field without a request", async (label, value) => {
   render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
-  const field = await screen.findByLabelText("Daily cost cap (USD)");
+  const field = await screen.findByLabelText(label);
   fireEvent.change(field, { target: { value } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
   expect(field).toHaveAttribute("aria-invalid", "true");
-  expect(field).toHaveAccessibleDescription("Enter a number from 0 to 1,000,000");
+  expect(field).toHaveAccessibleDescription(/^Enter a number from 0 to 1,000,000 Caps count spend/);
   expect(api.setCollectionBudget).not.toHaveBeenCalled();
 });
 
