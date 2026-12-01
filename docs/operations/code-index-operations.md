@@ -269,6 +269,14 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
+- With a local embedding model, `--embed` embeds one text per inference, each inference
+  on one thread, as many side by side in a process as the CPUs it may use (its affinity,
+  lowered by a CPU quota) divided by `--workers`, at least one. The files in flight
+  (`--concurrency`) feed those streams, so a file of many chunks is embedded across all
+  of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
+  model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
+  `--phase embed` and a hosted model embed as before: one batched call at a time for
+  each file or page.
 - One process parses and extracts at about one core. `--workers N` runs the index
   phase's batches and the edge pass in N more processes. Each worker is the
   same command, started with the same arguments, so it runs as the command does: as
