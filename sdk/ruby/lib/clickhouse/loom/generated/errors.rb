@@ -670,6 +670,11 @@ module ClickHouse
       CODE = "PRECONDITION_FAILED"
     end
 
+    # `PREFLIGHT_REFUSED`: Server code
+    class PreflightRefused < Error
+      CODE = "PREFLIGHT_REFUSED"
+    end
+
     # `PROBE_BUSY`: Server code
     class ProbeBusy < Error
       CODE = "PROBE_BUSY"
@@ -703,6 +708,11 @@ module ClickHouse
     # `READS_LLM_FREE`: HTTP 409. 409 — `memory.ask` or `code.ask` asked for a model's answer while `LOOM_READS_LLM_FREE` is on.
     class ReadsLlmFree < Error
       CODE = "READS_LLM_FREE"
+    end
+
+    # `READ_INCOMPLETE`: Server code
+    class ReadIncomplete < Error
+      CODE = "READ_INCOMPLETE"
     end
 
     # `RECALL_REQUIRES_FILTER`: Server code
@@ -890,6 +900,11 @@ module ClickHouse
       CODE = "SOURCE_UNREACHABLE"
     end
 
+    # `SUBJECT_REVOCATION_INCOMPLETE`: Server code
+    class SubjectRevocationIncomplete < Error
+      CODE = "SUBJECT_REVOCATION_INCOMPLETE"
+    end
+
     # `SUBSTRING_NOT_FOUND`: Server code
     class SubstringNotFound < Error
       CODE = "SUBSTRING_NOT_FOUND"
@@ -970,7 +985,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (193 codes); a code not
+    # The Error subclass for each server code (196 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1106,6 +1121,7 @@ module ClickHouse
       "POSTGRES_REFUSED" => PostgresRefused,
       "POSTGRES_UNAVAILABLE" => PostgresUnavailable,
       "PRECONDITION_FAILED" => PreconditionFailed,
+      "PREFLIGHT_REFUSED" => PreflightRefused,
       "PROBE_BUSY" => ProbeBusy,
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
@@ -1113,6 +1129,7 @@ module ClickHouse
       "PUBLICATION_PENDING" => PublicationPending,
       "RATE_LIMITED" => RateLimited,
       "READS_LLM_FREE" => ReadsLlmFree,
+      "READ_INCOMPLETE" => ReadIncomplete,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,
       "REMOTE_REFUSED" => RemoteRefused,
       "REPO_EXISTS" => RepoExists,
@@ -1150,6 +1167,7 @@ module ClickHouse
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
+      "SUBJECT_REVOCATION_INCOMPLETE" => SubjectRevocationIncomplete,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_NOT_BLOCKABLE" => TaskNotBlockable,
       "TASK_NOT_DEFERRABLE" => TaskNotDeferrable,

@@ -154,8 +154,17 @@ stores only the two purposes, names and public thumbprints in `break_glass`, wit
 operator audit in the same transaction. Registration reruns preserve this pair.
 
 Each action awaits a strict started audit, its owning business helper, and a strict
-completed audit. Correlation fields do not provide idempotency. Before a mutating
-request can leave the coordinator, its private durable state records `dispatching`.
+completed audit. The business helper is the ordinary owner the admin routes, the op or
+the CLI call, not a copy of it: the route runs it inside one bounded context, the
+action's thirty-second deadline with a time limit and memory, rows-read and result
+ceilings on each ClickHouse statement (`server.core.ch.statement_ceilings`), and the
+result must fit 2 MiB. A ceiling fails the action; it never truncates a read. Display
+truncation of long reasons and setting values happens on the ordinary rows after they
+are read. Arguments no stored state can make valid refuse before the started audit;
+every failure after it is unsettled.
+
+Correlation fields do not provide idempotency. Before a mutating request can leave the
+coordinator, its private durable state records `dispatching`.
 An ambiguous response becomes `UNSETTLED` and stops later cells. Resume refuses this
 uncertainty before reading credentials or opening a network connection. Completed
 outcomes remain immutable; an explicit correlated refusal before business work may be

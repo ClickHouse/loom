@@ -73,15 +73,28 @@ The supported command families are closed:
 Tenant policy, org-limit sweeps, arbitrary commands and native store operations are
 not supported. Use `loom cell each --help` for coordinator options. A server lacking
 the capability contract or requested action refuses before business work; the command
-does not fall back to an older API. `blacklist global list` prints the first 512
-characters of each reason and 256 of each author, and sets `reason_truncated` or
-`created_by_truncated` when it shortened one. `settings list` prints the first 512
-characters of a longer text value and sets `value_truncated`; `settings history` prints
-the first 2048 characters of a longer value's JSON and sets `value_truncated` or
-`previous_truncated`. A stored value whose JSON escapes past 32 KiB is not read by
-`settings list` or `settings set`: the cell keeps the value its own refresh adopted, and
-`settings set --expect` on that setting refuses. A stored value its setting refuses is
-skipped and logged, as each server's refresh skips it.
+does not fall back to an older API.
+
+Each action calls the code that `loom settings`, `loom signing-key`,
+`loom revoke-token`, `/v1/admin/budget.set`, `/v1/admin/ratelimit.set` and
+`blacklist.add` call, with the same checks. The cell runs it inside one bounded
+context: a thirty-second deadline for the whole action, and a two-second limit and
+fixed memory, rows-read and result ceilings on each ClickHouse statement. Postgres statements keep the cell's
+statement timeout. A read that hits a ceiling fails the action rather than returning
+part of an answer. The answer is capped at 2 MiB.
+
+Long text is shortened only in what an action answers, never in what it reads or
+stores. `blacklist global list` shows the first 512 characters of each reason and 256
+of each author, and sets `reason_truncated` or `created_by_truncated` when it
+shortened one. `settings list` shows the first 512 characters of a longer text value
+and sets `value_truncated`; `settings history` shows the first 2048 characters of a
+longer value's JSON and sets `value_truncated` or `previous_truncated`.
+
+A cell refuses before its started audit, with no business work, when the bot or cell
+cannot be verified or an argument can never be valid: an unknown, secret or
+startup-only setting, a value the setting refuses, an unknown rate-limit class or
+operation, a subject no token carries, or a regex that does not compile. Any failure
+after the started audit, a deadline or ceiling included, answers as unsettled.
 
 The command runs one cell at a time. It reads the directory before the run, again for
 each target, and once after all attempts. Exit zero requires every target to have a
