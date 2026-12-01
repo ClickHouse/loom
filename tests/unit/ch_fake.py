@@ -32,12 +32,22 @@ Answer = Rows | Callable[[str, dict[str, Any]], Rows]
 SERVER_URL = "http://db.invalid:8123"
 
 
-def server_error(message: str, code: int = 395) -> DatabaseError:
-    """A ClickHouse server error as the HTTP driver raises it, `message` after the
-    server's `Code: <n>. DB::Exception: `."""
-    body = f"Code: {code}. DB::Exception: {message}"
+def server_error(
+    message: str,
+    code: int = 395,
+    *,
+    body_code: int | None = None,
+    with_header: bool = True,
+    detail: bool | str = True,
+    retried: bool = False,
+) -> DatabaseError:
+    """A ClickHouse server error as the HTTP driver raises it: `message` after the
+    server's `Code: <n>. DB::Exception: `, the code also in the exception-code header
+    unless `with_header` is false. `detail` is the driver's `show_clickhouse_errors`."""
+    body = f"Code: {code if body_code is None else body_code}. DB::Exception: {message}"
+    header = str(code) if with_header else None
     return build_http_error(
-        500, str(code), body, show_clickhouse_errors=True, url=SERVER_URL, retried=False
+        500, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
     )
 
 
