@@ -256,3 +256,39 @@ def test_merge_keeps_docs_when_project_is_a_generated_tsconfig_scip_json(
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
     assert docs == {"packages/app/src/a.ts": "from-app"}
+
+
+def test_merge_drops_root_docs_when_sibling_app_configs_share_the_owner_scope(
+    tmp_path: Path,
+) -> None:
+    """A root index merged last must not replace docs from a more specific dir."""
+    app = tmp_path / "app.scip"
+    test = tmp_path / "test.scip"
+    root = tmp_path / "root.scip"
+    app.write_bytes(_index_with_docs(["packages/app/src/a.ts"], ["from-app"]))
+    test.write_bytes(_index_with_docs(["packages/app/src/a.spec.ts"], ["from-test"]))
+    root.write_bytes(
+        _index_with_docs(
+            ["src/main.ts", "packages/app/src/a.ts"],
+            ["from-root", "from-root-ref"],
+        )
+    )
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [app, test, root],
+        out,
+        projects=[
+            "packages/app/tsconfig.app.json",
+            "packages/app/tsconfig.test.json",
+            "tsconfig.app.json",
+        ],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {
+        "packages/app/src/a.ts": "from-app",
+        "packages/app/src/a.spec.ts": "from-test",
+        "src/main.ts": "from-root",
+    }

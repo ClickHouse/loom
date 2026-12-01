@@ -60,10 +60,9 @@ def _preferred_owner(projects: list[str], relpath: str) -> str | None:
         return None
     best_scope = max(len(project_scope(project)) for project in owners)
     tied = [project for project in owners if len(project_scope(project)) == best_scope]
-    if len(tied) != 1:
-        # Sibling explicit tsconfigs share a directory scope; none of them
-        # is a unique owner, so each keeps the documents it emitted.
-        return None
+    # Sibling explicit tsconfigs share a directory scope. Returning one of
+    # them still lets each sibling keep its documents (scopes match) while
+    # a shorter ancestor, such as a root tsconfig, is dropped.
     return tied[0]
 
 
