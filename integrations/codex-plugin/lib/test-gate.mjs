@@ -246,16 +246,17 @@ const SPANS = [
  *  `testPath`, as one text: the `addopts` of the settings file pytest reads,
  *  which is the first of `PYTEST_SETTINGS` in the test's folder or one above
  *  it. "" when that file sets none or there is no such file. A TOML list or
- *  string and an ini value may run over several lines. */
+ *  string and an ini value may run over several lines, and an ini file may
+ *  write the name with `:` for `=`. */
 export function pytestAddopts(root, testPath) {
-  const settings = upFrom(root, testPath, (dir) => {
+  const [settings, ini] = upFrom(root, testPath, (dir) => {
     for (const entry of PYTEST_SETTINGS) {
       const text = pytestSection(dir, entry);
-      if (text !== undefined) return text;
+      if (text !== undefined) return [text, !entry[0].endsWith(".toml")];
     }
     return undefined;
-  });
-  const set = /^[ \t]*addopts[ \t]*=[ \t]*(.*)$/m.exec(settings || "");
+  }) || ["", false];
+  const set = (ini ? /^[ \t]*addopts[ \t]*[=:][ \t]*(.*)$/m : /^[ \t]*addopts[ \t]*=[ \t]*(.*)$/m).exec(settings);
   if (!set) return "";
   const after = settings
     .slice(set.index + set[0].length)
@@ -290,6 +291,27 @@ export function pytestAddopts(root, testPath) {
  *  set-up. Such a test is named by its path alone. */
 export function provenRuns(tests, root) {
   return (tests || []).map((t) => (isPytest(t?.run) && !configuresPytest(root, t.test_path) ? { ...t, run: "" } : t));
+}
+
+// The files that show a checkout runs its tests through another program than
+// a bare pytest, with what in each shows it: tox's own sections, a nox file,
+// a make target named for tests.
+const OTHER_RUNNERS = [
+  ["tox.ini", /^[ \t]*\[(?:tox|testenv)[\]:]/m],
+  ["noxfile.py", null],
+  ["Makefile", /^test[\w-]*[ \t]*:(?!=)/m],
+];
+
+/** The file at `root` that shows the checkout runs its tests through tox,
+ *  nox or make (`OTHER_RUNNERS`), "" when none does. Asked for a test whose
+ *  `pytest <path>` the checkout does not prove (`provenRuns`): its line then
+ *  names the test and this file, and gives no command. */
+export function otherRunner(root) {
+  for (const [name, shows] of OTHER_RUNNERS) {
+    const file = path.join(root, name);
+    if (isFile(file) && (!shows || shows.test(readRange(file, 0, FILE_HEAD).toString()))) return name;
+  }
+  return "";
 }
 
 /** The definitions of a gate's `unlinked`, by short name: the first
@@ -417,6 +439,22 @@ export function renderCheck(rel, test, { python, quiet = true, parallel = "", so
   if (plain && quiet) says.push(QUIET_READS);
   if (plain && parallel) says.push(`${source} runs pytest with ${parallel}.`);
   return `Loom test for ${rel}: ${command}\n${says.join(" ")}`;
+}
+
+/**
+ * The test line for `rel` where the checkout does not prove the command of
+ * `test` (a row of `adviceTests` that `provenRuns` left without one) and
+ * `runner` (`otherRunner`) shows how it runs its tests: the test's path, what
+ * the index knows of the test, and that file, with no command. "" with no
+ * such file, or for a path over `MAX_COMMAND` characters.
+ */
+export function renderNamed(rel, test, runner) {
+  const named = String((test && test.test_path) || "");
+  if (!runner || !named || named.length > MAX_COMMAND || !Object.hasOwn(KNOWN, test.why)) return "";
+  return (
+    `Loom test for ${rel}: ${named}\n${KNOWN[test.why]} ` +
+    `No command is given: the checkout configures no pytest for it, and ${runner} is where it runs its tests.`
+  );
 }
 
 /** `runs` with every `pytest <path>` folded into the first one: one command to
@@ -579,13 +617,28 @@ const WORKERS = /^(?:-n|--numprocesses(?:=|$))(.*)$/;
 const ANY_MACHINE = /^(auto|logical)(?![\w.-])/;
 // A word that rules a command out: "Never use `pytest -n auto`". The `no` of
 // an option is none (`--no-cov`, `-p no:cacheprovider`).
-const RULED_OUT = String.raw`(?<![\w-])(?:not|never|no|avoid|without|\w+n['’]t)(?![\w:-])`;
-// What stands before a pytest command on its line when the repository does
-// not run it: a comment marker of the files read, or one of those words.
-const NOT_RUN = new RegExp(String.raw`#|<!--|^\s*(?:\.\.(?:\s|$)|;)|${RULED_OUT}`, "i");
+const RULED_OUT = String.raw`(?<![\w-])(?:not|never|no|cannot|avoid|without|\w+n['’]t)(?![\w:-])`;
+const RULES_OUT = new RegExp(RULED_OUT, "i");
+// What stands before a pytest command on its line when the line comments it
+// out, by the markers of the files read: `#` at the line's start or after a
+// space (an issue's `#12` is none), `<!--`, and at the line's start `;` or
+// reStructuredText's `..` (a directive, `.. note::`, is none).
+const COMMENTED = /(?:^|\s)#(?!\d)|<!--|^\s*(?:\.\.(?:\s+(?!.*::)|$)|;)/;
 // The same word in what a sentence says of the command after its code span,
 // up to the next clause: "`pytest -n auto` is not safe here".
 const THEN_RULED_OUT = new RegExp(`^\`[^\\n,;:.()|]*${RULED_OUT}`, "i");
+// The files whose text is sentences: a prohibition there stands anywhere in
+// the command's sentence, also on the line above it, and a line break inside
+// a sentence is a space.
+const PROSE_RUN = /\.(?:md|rst)$/;
+// Where the text a sentence says before a command starts: after the `.`, `!`
+// or `?` that ends the sentence before (`e.g.` and `i.e.` end none), after a
+// blank line unless the line above it ends in `:` and so introduces what
+// follows (a code block), and at a list item's or a heading's marker.
+const SENTENCE_START =
+  /(?<!\b(?:e\.g|i\.e))[.!?]["')\]]*\s+|(?<!:[ \t]*)\n[ \t]*\n\s*|\n[ \t]*(?:[-*+]|\d+[.)]|#+)[ \t]+/g;
+// The most of a sentence read before a command.
+const SENTENCE_MAX = 1024;
 
 /** The worker count `args`, the text after `pytest` in one command, runs
  *  pytest with: `auto` or `logical`, "" for any other count or none. The
@@ -612,8 +665,12 @@ function workers(args) {
  *  (`workers`) in `RUN_FILES` at the root, then in at most `MAX_WORKFLOWS`
  *  workflow files by name, each read `FILE_HEAD` bytes deep; `source` is the
  *  file. A command the repository does not run is passed over: one its line
- *  comments out or rules out before it (`NOT_RUN`), or rules out after its
- *  code span (`THEN_RULED_OUT`), each read at most 256 characters far.
+ *  comments out (`COMMENTED`), one a word rules out before it (`RULED_OUT`)
+ *  on its line, or in a Markdown or reStructuredText file in its sentence
+ *  (`SENTENCE_START`, at most `SENTENCE_MAX` characters back), and one a
+ *  sentence rules out after its code span (`THEN_RULED_OUT`, 256 characters
+ *  far). A prohibition in another sentence or list item is not read. A name
+ *  that is no regular file is not opened: a FIFO there would hold the hook.
  *  `{ parallel: "" }` when none has one. */
 export function parallelForm(root) {
   let workflows = [];
@@ -628,13 +685,24 @@ export function parallelForm(root) {
     // No workflows.
   }
   for (const source of [...RUN_FILES, ...workflows]) {
+    if (!isFile(path.join(root, source))) continue;
     const text = readRange(path.join(root, source), 0, FILE_HEAD).toString();
+    const prose = PROSE_RUN.test(source);
+    const starts = prose ? [...text.matchAll(SENTENCE_START)].map((m) => m.index + m[0].length) : [];
+    let next = 0;
     for (const run of text.matchAll(PYTEST_RUN)) {
       const count = workers(run[1]);
+      if (!count) continue;
       const end = run.index + run[0].length + run[1].length;
       const before = text.slice(Math.max(0, run.index - 256), run.index);
       const line = before.slice(before.lastIndexOf("\n") + 1);
-      if (!count || NOT_RUN.test(line) || THEN_RULED_OUT.test(text.slice(end, end + 256))) continue;
+      while (next < starts.length && starts[next] <= run.index) next += 1;
+      const from = Math.max(next ? starts[next - 1] : 0, run.index - SENTENCE_MAX);
+      const after = text.slice(end, end + 256);
+      const ruledOut = prose
+        ? RULES_OUT.test(text.slice(from, run.index)) || THEN_RULED_OUT.test(after.replace(/\n(?![ \t]*\n)/g, " "))
+        : RULES_OUT.test(line) || THEN_RULED_OUT.test(after);
+      if (COMMENTED.test(line) || ruledOut) continue;
       return { parallel: `-n ${count}`, source };
     }
   }
@@ -866,7 +934,9 @@ export function remember(sessionId, field, keys) {
  * The edit-time lines for `files` (from `adviceFiles`), as `{ rel, text,
  * test }` for each file that has one: `test` is the first test of
  * `adviceTests` whose runner the checkout proves, and `text` is
- * `renderCheck`'s line for it. Each file is
+ * `renderCheck`'s line for it; where the checkout proves none, the first
+ * test, named without a command where the checkout shows another runner
+ * (`renderNamed`). Each file is
  * asked about once per session, at its first change, so a function changed
  * later in the same file is not asked about. A file the server gave no
  * answer for is asked about once more, at the next call that names it, so a
@@ -918,23 +988,31 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
   const command = commandText(payload.tool_input);
   const testExists = testsIn(root);
   let python;
+  let runner;
   const lines = [];
   for (const [i, [rel]] of asked.entries()) {
     const rows = gates[i] && Array.isArray(gates[i].tests) ? gates[i].tests : [];
     const own = rows.length ? sameStemTest(rel, trackedNamed(root, rel)) : "";
-    const [test] = provenRuns(
+    const proven = provenRuns(
       adviceTests(rel, gates[i], { testExists, own }).filter(
         (t) => !named[t.test_path] && !runsHere(command, String(t.run)),
       ),
       root,
-    ).filter((t) => t.run);
+    );
+    // The first test with a command the checkout proves, else the first one, named without a command.
+    const test = proven.find((t) => t.run) || proven[0];
     if (!test) continue;
+    if (!test.run) runner ??= otherRunner(root);
     if (python === undefined && isPytest(test.run)) python = checkoutPython(root);
     const options =
       isPytest(test.run) && python
         ? pytestOptions(root, test.test_path, python, { sessionId: payload.session_id })
         : {};
-    const text = isPytest(test.run) && !python ? "" : renderCheck(rel, test, { python, ...options });
+    const text = !test.run
+      ? renderNamed(rel, test, runner)
+      : isPytest(test.run) && !python
+        ? ""
+        : renderCheck(rel, test, { python, ...options });
     if (!text) continue;
     named[test.test_path] = Date.now();
     lines.push({ rel, text, test: test.test_path });
@@ -959,19 +1037,25 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
  * The test line a prompt carries for `rel`, the source file of an index
  * pointer whose definition the prompt names, as `{ text, test }`; null when
  * any of these fails: `rel` is a Python file of the checkout at `root` with
- * exactly one tracked test file named after it, the checkout configures
- * pytest for that test, the session has not been given the test, an
+ * exactly one tracked test file named after it, the session has not been
+ * given the test, the checkout configures pytest for that test and an
  * interpreter was found, and the prompt does not end by ruling a test run
- * out. Nothing is asked of the server: one `git ls-files`, bounded by
- * `timeoutMs`, and the reads of `configuresPytest`.
+ * out. Where the checkout configures no pytest for the test and shows
+ * another runner, the line names the test without a command
+ * (`renderNamed`). Nothing is asked of the server: one `git ls-files`,
+ * bounded by `timeoutMs`, and the reads of `configuresPytest`.
  */
 export function promptCheck(root, rel, prompt, { sessionId, timeoutMs } = {}) {
   const inCheckout = testsIn(root);
   if (!/\.py$/.test(rel) || !inCheckout(rel) || DECLINES.test(String(prompt || "").trim())) return null;
   const test = sameStemTest(rel, trackedNamed(root, rel, timeoutMs));
   // A path a shell would split or expand is no command to copy.
-  if (!test || !/^[\w./-]+$/.test(test) || !inCheckout(test) || !configuresPytest(root, test)) return null;
+  if (!test || !/^[\w./-]+$/.test(test) || !inCheckout(test)) return null;
   if ((readSessionState("testadvice", sessionId).named || {})[test]) return null;
+  if (!configuresPytest(root, test)) {
+    const named = renderNamed(rel, { test_path: test, why: "named" }, otherRunner(root));
+    return named ? { text: named, test } : null;
+  }
   const python = checkoutPython(root);
   if (!python) return null;
   const options = pytestOptions(root, test, python, { sessionId });
@@ -1012,8 +1096,11 @@ const LAUNCHER = /^\s*(?:(?:env|-u\s+\w+|\w+=\S*|timeout\s+\S+|(?:uv|poetry)\s+r
 const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl)\s/;
 // The options with which pytest runs a part of what its paths name, or
 // none of it: a name or mark expression, the tests that failed last, a
-// stepwise run, a deselected test, a collection only.
-const PARTIAL = /^(?:-[km]|--(?:lf|last-failed|sw|stepwise|deselect|co|collect-only)\b)/;
+// stepwise run, a deselected test, a collection or a fixture set-up only, and
+// the ones that print what pytest knows and exit (its fixtures, markers,
+// cache, help or version).
+const PARTIAL =
+  /^(?:-[kmhV]|--(?:lf|last-failed|sw|stepwise|deselect|co|collect-only|setup-only|setup-plan|fixtures|fixtures-per-test|markers|cache-show|help|version)\b)/;
 /** True when `head`, a command's text up to a pytest run, shows the run
  *  started in this checkout. */
 const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&|(\n]/).pop());

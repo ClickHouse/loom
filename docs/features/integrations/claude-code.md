@@ -252,16 +252,20 @@ above it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/
 or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under
 your home folder: the client reads it in every checkout, and `AGENTS.md` beside it.
 Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
-`CLAUDE.md` that imports it. Setup picks the block's file from the repository alone, so it
-names `AGENTS.md` on that machine too, and it adds the line `@AGENTS.md` to the
+file that imports it. Setup picks the block's file from the repository alone, so it
+names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
+(a line `@AGENTS.md`, the path from that file's folder), Claude Code reads it and setup
+adds nothing more. Where none does, setup adds the line `@AGENTS.md` to the
 `CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
 held only the block becomes that one line. Your sessions then read the repository's
 `AGENTS.md`, which they did not before. Every machine reads the two files, with or
 without a file of its own above the checkout, so commit them together. Where a
 teammate's setup wrote the block into `AGENTS.md` and your machine has such a file, the
 session-start line and `/loom:loom-status` say that the block is not read, and
-`/loom:loom-setup` adds the `CLAUDE.md`. `--remove` takes the block out and leaves the
-import line.
+`/loom:loom-setup` adds the line. `--remove` takes the block out and leaves the
+import line. A block in an `AGENTS.md` that a later `CLAUDE.md` with text does not import
+is the one Codex reads: setup under Claude Code writes its own into that `CLAUDE.md`, and
+`--remove` there leaves the `AGENTS.md` one to the Codex plugin's `$loom-setup --remove`.
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -795,7 +799,7 @@ server names a remote on any other host to no outside service, so a fork there g
 parent's index through an `upstream` remote that names the parent, or through
 `LOOM_CODE_REPO`. So does a GitHub fork whose remote does not spell the host, such as an
 SSH host alias (`git@github-work:<owner>/<name>`). An older server asks GitHub about the
-first three remotes whatever their host. A plugin older than 1.2.123 names every remote by
+first three remotes whatever their host. A plugin older than 1.2.126 names every remote by
 owner and name alone, so with this server a GitHub fork with no `upstream` remote reads
 as not indexed until the plugin is updated.
 
@@ -942,10 +946,11 @@ and set the variable.
   the search text of each prompt (at most 2,000 characters, after the plugin's redaction)
   as the `query` of a row in `loom.code_search_trace`, under the repository's code
   namespace, with the ids and paths of the results. The plugin's search names no user,
-  so the row's `user_id` is `-`. For a restricted repository the row holds a digest of the
+  so the row's `user_id` is `-`, unless the token is narrowed to one user: the server
+  then writes that user's id. For a restricted repository the row holds a digest of the
   text and no path. The row is deleted after 180 days or when the namespace is erased; a
-  `user_id` erasure deletes the rows a caller wrote under that user id, so it does not
-  reach the plugin's. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
+  `user_id` erasure deletes the rows written under that user id, so it reaches the
+  plugin's only for such a token. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
   search trace ([retention and erasure](../memory/retention-and-erasure.md)).
 - **`prompt_recall` is free text at install.** `true`, `yes` and `1` read as `on`, like
   every other switch. Any other value that is not `first` or an off word (`off`,
@@ -1088,6 +1093,16 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   interpreter: the checkout's `.venv` or `venv`, an active virtualenv, or `python3` or
   `python` on `PATH`, named without starting it. `LOOM_CODE_TEST_GATE_RUN_TEMPLATES` on
   the server gives your own harness a command.
+- **A path without a command where another program runs the tests.** Where the checkout
+  configures no pytest for the test and its root shows that tox, nox or make runs the
+  tests (`tox.ini` with a `[tox]` or `[testenv…]` section, `noxfile.py`, or a `Makefile`
+  target whose name starts with `test`), the line names the test and that file:
+
+  ```text
+  Loom test for src/app/router.py: tests/test_router.py
+  It is the one test file named for that file. No command is given: the checkout configures no pytest for it, and tox.ini is where it runs its tests.
+  ```
+
 - **A command to copy, written the way the checkout runs pytest.** `pytest <path>` is
   printed as `<python> -m pytest <options> <path>`. Each part is read from the checkout's
   files, nothing is started, and a part that is not found is left out:
@@ -1100,8 +1115,12 @@ It is the one test file named for that file. With -q -rf the last lines are one 
     `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`,
     `noxfile.py` and `pyproject.toml` at the root, then the CI workflows. A number of
     workers is not copied: it is the count of the machine the command was written for.
-    Neither is a command its line comments out, or one a sentence rules out
-    (``Never use `pytest -n auto` ``, `` `pytest -n auto` is not safe here``).
+    Neither is a command its line comments out, or one its sentence rules out
+    (``Never use `pytest -n auto` ``, `` `pytest -n auto` is not safe here``). The
+    sentence is read on the command's line and, in a Markdown or reStructuredText file,
+    on the lines above it up to 1,024 characters back. A prohibition in another sentence
+    or list item, or in words other than `not`, `never`, `no`, `cannot`, `avoid`,
+    `without` and a word in `n't`, is not read.
     The line names the file it read, here in a checkout that sets its own `addopts`:
 
     ```text
@@ -1113,10 +1132,11 @@ It is the one test file named for that file. With -q -rf the last lines are one 
 
   A command over 200 characters is not sent.
 
-- **Otherwise nothing.** A file with no test of its own, a checkout that configures no
-  runner for it, no interpreter, or a prompt that ends by saying not to run tests: the
-  tool result carries no line about tests. Loom does not list tests by path without a
-  command, and does not name the changed functions the index links no test to.
+- **Otherwise nothing.** A file with no test of its own, a checkout that shows no
+  runner for it, no interpreter for a pytest command, or a prompt that ends by saying not
+  to run tests: the tool result carries no line about tests. Loom does not list the other
+  tests the index reaches, and does not name the changed functions the index links no
+  test to.
 - **With the prompt, when the pointers are on.** With `prompt_pack` on, a prompt whose
   pointers include a definition the prompt names (the last part of its name, four
   characters or more, as a whole word) gets the same two lines below the pointers, for
