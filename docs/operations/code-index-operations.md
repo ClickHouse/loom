@@ -1278,7 +1278,9 @@ that builds nothing leaves it, and the next run that builds without such a failu
 clears it, so it comes back when a module that still cannot fetch its dependency next
 changes. Under `entry-lock --tier go`, which sees only its command's exit and output, a
 clean exit with no such failure clears it. A module that fails for any other reason
-still fails the tier, and its record names the unreachable ones too.
+still fails the tier, and its record names the unreachable ones too. Every pass runs a
+module that fails the tier again, from the base of the window it failed in, until it
+builds, whether or not the branch has moved.
 
 The record is read where each reader already looks:
 

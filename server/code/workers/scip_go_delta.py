@@ -21,9 +21,10 @@ path the checkout lacks) is skipped by the runner and named in the pass
 outcome, never fatal to the pass; it fails the tier's health record (kind `module`)
 until a run builds again. One that fails only for a dependency this host cannot
 fetch (a private repository) is noted instead (state `unavailable`), not failed.
-Either way the watermark moves on without it: the module is kept under
+The watermark moves on without either. A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
-pass runs it again from that base until it builds, whether or not the branch moved.
+pass runs it again from that base until it builds, whether or not the branch moved;
+a module noted `unavailable` runs again when a window changes it.
 
 House rule: the SERVER never parses protobuf — scip-go and the
 conversion run in subprocesses; the worker consumes the JSON deltas.
@@ -77,6 +78,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.index.repos import RepoConfig
+    from server.code.domain.index.tier_health import TierHealth
     from server.code.store.index import CodeRepo
 
 logger = logging.getLogger("loom.workers.code_scip_go_delta")
@@ -222,13 +224,24 @@ async def _kept_when_nothing_built(repo: CodeRepo, cfg: RepoConfig) -> bool:
     """Whether a pass that builds nothing leaves the tier's record as it is: it holds a
     module that would not build (kind `module`) or a module whose dependency cannot be
     fetched (`unavailable`). Any other record such a pass clears."""
-    from server.code.domain.index import tier_health
-
-    raw = await repo.get_state(cfg.org, cfg.namespace, tier_health.state_key(PRODUCER))
-    record = tier_health.parse(PRODUCER, raw or "")
+    record = await _tier_record(repo, cfg)
     if record is None:
         return False
     return record.state == "unavailable" or (record.failing and record.kind == "module")
+
+
+async def _tier_record(repo: CodeRepo, cfg: RepoConfig) -> TierHealth | None:
+    from server.code.domain.index import tier_health
+
+    raw = await repo.get_state(cfg.org, cfg.namespace, tier_health.state_key(PRODUCER))
+    return tier_health.parse(PRODUCER, raw or "")
+
+
+async def _unnamed_module_failure(repo: CodeRepo, cfg: RepoConfig) -> bool:
+    """Whether the tier fails on a module that no retry key names: the record of a
+    build that did not keep its failed modules."""
+    record = await _tier_record(repo, cfg)
+    return record is not None and record.failing and record.kind == "module"
 
 
 async def _retry(repo: CodeRepo, cfg: RepoConfig) -> dict[str, str]:
@@ -258,8 +271,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
     if target == scip_commit and not retry:
-        if not await _kept_when_nothing_built(repo, cfg):
-            return True  # compiler tier is current
+        if not await _unnamed_module_failure(repo, cfg):
+            return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
         # A module failure kept from before failed modules were retried: they are not
         # named, so every module runs again.
         scip_commit = ""
@@ -347,7 +360,9 @@ async def _build(
             )
             lines = module_failures(log)
             failed.extend(lines)
-            still_failing.update((_failed_dir(line), base) for line in lines)
+            # A dependency this host cannot fetch is noted, not retried on every pass.
+            broken, _unreachable = split_module_failures(lines)
+            still_failing.update((_failed_dir(line), base) for line in broken)
             # One delta per module the harness ran over (a full run: every go.mod it lists)
             expected = modules or await _module_dirs(checkout)
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))

@@ -615,3 +615,31 @@ async def test_a_module_failure_recorded_without_its_modules_runs_every_module_a
     calls = await _passes(monkeypatch, tmp_path, state, ["done lib\ndone svc\n"], [])
     assert calls == [("--full", "b" * 40, [])]
     assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_module_whose_dependency_cannot_be_fetched_is_not_retried_every_pass(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+    calls = await _passes(monkeypatch, tmp_path, state, [f"{_PRIVATE}\n"], ["svc/a.go"])
+    assert calls == [("a" * 40, "b" * 40, ["svc"])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "unavailable"
+    assert not state.get("scip_commit_go_retry")
+    # the branch has not moved, so the module does not run again
+    assert await _passes(monkeypatch, tmp_path, state, [f"{_PRIVATE}\n"], []) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_note_at_the_current_commit_does_not_run_every_module(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    note = tier_health.unavailable(None, "go", _PRIVATE.removeprefix("skip "), t0).to_json()
+    state = {"git_head": "b" * 40, "scip_commit_go": "b" * 40, "tier_health:go": note}
+    assert await _passes(monkeypatch, tmp_path, state, ["done lib\n"], []) == []
+    assert state["tier_health:go"] == note
