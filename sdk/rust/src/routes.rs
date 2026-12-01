@@ -124,8 +124,10 @@ impl Client {
     /// response. A status below 400 is a response; any other is `Error::Api`.
     ///
     /// Only `CallOptions::timeout` and `CallOptions::request_id` apply. The
-    /// SDK resends only on a 429, after the server's hint and within the
-    /// client's pacing budget. A refused HTTP/2 stream returns a transport
+    /// SDK resends on a 429 after the server's hint and within the client's
+    /// pacing budget. A provider can replace a rejected token once; a changed
+    /// token retries the 401. An unchanged token or a second rejection stops
+    /// authentication retries. A refused HTTP/2 stream returns a transport
     /// error without a retry. For a method that can write, a 5xx without
     /// an explicit retry flag or a code proving the handler did not run
     /// is reported as nonretryable: the server may already have applied it.
