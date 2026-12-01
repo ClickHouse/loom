@@ -325,18 +325,28 @@ extra installs `openai-agents` 0.24.
 pip install 'clickhouse-loom[openai-agents]==1.3.0'
 ```
 
+Pass a connected [Loom agent](../../reference/python-sdk.md#construction), a model already
+configured by your application and the authenticated user's stable ID. The model can
+recall that user's preference, but it has no Loom write tool and cannot book anything.
+
 ```python
 from agents import Agent as OpenAIAgent, Runner
+from agents import Model, RunResult
 from loom import Agent
 from loom.integrations.openai_agents import loom_tools
 
-async with Agent(org="acme", namespace="support") as loom_agent:
+
+async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) -> RunResult:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("An authenticated user ID is required")
+
     assistant = OpenAIAgent(
         name="assistant",
-        instructions="Recall what you know about the user before answering.",
-        tools=loom_tools(loom_agent, user_id="alice"),
+        model=model,
+        instructions="Use loom_recall for seat preferences. Say if none are recorded.",
+        tools=loom_tools(loom_agent, user_id=user_id, only=["loom_recall"]),
     )
-    result = await Runner.run(assistant, "Book my usual seat to Lisbon")
+    return await Runner.run(assistant, "What type of seat do I usually prefer?")
 ```
 
 The tools are Loom's `AgentTools`
@@ -375,6 +385,8 @@ returning and suppresses later automatic calls. An initial complete history repl
 may return; follow-up pages, hydration and batch writes stop. Explicit pop, clear
 and model-selected tools remain available, with reply observation retained for the
 session's manual deletions.
+
+In your async application code, pass the `LoomSession` to your configured `assistant`:
 
 ```python
 from loom.integrations.openai_agents import LoomSession
