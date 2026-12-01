@@ -634,8 +634,10 @@ and the cell's `keys_fp` must differ from every other cell's non-empty one. The 
 admits at most 4096 registered cells including the new cell, 4 MiB of selected reservation
 JSON and `keys_fp` values, and 64 KiB per value. An exceeded bound or an unreadable stored
 reservation refuses registration, naming the bound, rather than omitting a cell.
-`loom cell update` bounds only its own cell's pair, so pending rollouts across the fleet can
-pass the 4 MiB total; finishing or reverting them, or removing a cell, brings it back.
+A later cell's pair is at most 48 KiB, at registration and at every `loom cell update`, so a
+prepare rerun's 64 KiB body can always carry it. Update bounds only its own cell's pair, so
+pending rollouts across the fleet can pass the 4 MiB total; finishing or reverting them, or
+removing a cell, brings it back.
 
 A later registration refuses a pair whose configured orgs name an org placed in another
 cell, as `loom cell update` does. A configured org placed nowhere stays a reservation, and

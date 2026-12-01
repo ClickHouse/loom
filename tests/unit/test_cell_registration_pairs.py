@@ -127,7 +127,7 @@ def test_http_registration_bounds_the_pair_as_it_is_stored(pair_router):
         headers={"Authorization": f"Bearer {OPERATOR}", "Content-Type": "application/json"},
     )
     assert answer.status_code == 400
-    assert answer.json()["error"] == "the registration fingerprint pair exceeds 64 KiB"
+    assert answer.json()["error"] == "the registration fingerprint pair exceeds 48 KiB"
     assert listener.asked == []
     assert written == []
 

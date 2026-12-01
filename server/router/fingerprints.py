@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core import cell, org_patterns
-from server.router.limits import MAX_BODY_BYTES, json_exceeds
+from server.router.limits import MAX_BODY_BYTES, MAX_PAIR_BYTES, json_exceeds
 
 
 def readable(value: Any) -> bool:
@@ -99,8 +99,8 @@ def later_pair_refusal(reg: Mapping[str, Any]) -> str:
     """A later registration reserves one bounded, readable, store-matching pair."""
     current, pending = reg.get("current_fp"), reg.get("next_fp")
     try:
-        if json_exceeds((current, pending), MAX_BODY_BYTES):
-            return f"the registration fingerprint pair exceeds {MAX_BODY_BYTES // 1024} KiB"
+        if json_exceeds((current, pending), MAX_PAIR_BYTES):
+            return f"the registration fingerprint pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
     except (ValueError, RecursionError):
         return "the registration fingerprint pair is unreadable"
     if current is None or not readable(current) or (pending is not None and not readable(pending)):

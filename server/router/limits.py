@@ -20,6 +20,9 @@ MAX_KEYS = 10_000  # not a setting: memory per replica, not behaviour
 # unread. A cell's placement carries its fingerprint, so `attach/begin` refuses one whose
 # placement body could pass this.
 MAX_BODY_BYTES = 64 * 1024  # not a setting: the request's own shape bounds it
+# A later cell's fingerprint pair, at registration and at every update, leaves room in
+# one registration body for its other fields, so a prepare rerun can always send it.
+MAX_PAIR_BYTES = MAX_BODY_BYTES - 16 * 1024  # not a setting: derived
 # A registration reads every cell's reservations; these bound that read's row count and
 # bytes, so one registration's statement and memory stay bounded.
 MAX_CELLS = 4096  # not a setting: the most cells one directory holds
