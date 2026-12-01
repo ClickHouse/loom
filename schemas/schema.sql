@@ -2283,6 +2283,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `assignee` String DEFAULT '',
     `reason` String DEFAULT '',
     `resolution_revision` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     `created_at` DateTime64(3, 'UTC'),
     `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `deleted` Bool DEFAULT false

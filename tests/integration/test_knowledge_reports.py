@@ -65,6 +65,8 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "assignee": "",
         "reason": "",
         "resolution_revision": "",
+        "actor": "human:alice",
+        "source_class": "asserted",
         "created_at": T0,
         "updated_at": T0,
         "deleted": False,
@@ -80,7 +82,13 @@ async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
     assert got == first
 
     taken = _row(
-        org, "r-1", version=2, state="taken", assignee="maria", updated_at=T0 + timedelta(minutes=1)
+        org,
+        "r-1",
+        version=2,
+        state="taken",
+        assignee="maria",
+        actor="human:maria",
+        updated_at=T0 + timedelta(minutes=1),
     )
     await reports_store.insert_version(taken)
     assert await reports_store.latest(org, NS, "r-1") == taken
@@ -134,6 +142,14 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     )
     assert again.report_id == out.report_id and again.version == 1
 
+    async def writer() -> tuple[str, str]:
+        row = await reports_store.latest(org, NS, out.report_id)
+        assert row is not None
+        return row["actor"], row["source_class"]
+
+    # Each version names its own writer; with auth off, the identity's agent or "-".
+    assert await writer() == ("cli", "asserted")
+
     upd = {"org": org, "namespace": NS, "report_id": out.report_id}
     taken = await reports_app.handle_knowledge_reports_update(
         KnowledgeReportsUpdateInput(**upd, action="take")
@@ -142,10 +158,12 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
         KnowledgeReportsUpdateInput(**upd, action="request_evidence", reason="Which runs?")
     )
     assert (taken.version, asked.state, asked.version) == (2, "needs_evidence", 3)
+    assert await writer() == ("-", "asserted")
     added = await reports_app.handle_knowledge_reports_evidence(
         KnowledgeReportsEvidenceInput(**upd, evidence=["run:r9"])
     )
     assert (added.state, added.version) == ("taken", 4)
+    assert await writer() == ("cli", "asserted")
 
     got = await reports_app.handle_knowledge_reports_get(KnowledgeReportsGetInput(**upd))
     assert got.found and got.report is not None

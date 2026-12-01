@@ -44,6 +44,8 @@ from server.knowledge.api.models_reports import (
 from server.knowledge.app.people import one_person, token_person
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.provenance import source_class_for
 
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
 # step for it, so no report is written while one serves.
@@ -69,6 +71,16 @@ def _require_rollout() -> None:
             "not every replica serves knowledge reports yet; retry once the rollout is done",
             retry_after_s=30,
         )
+
+
+def _stamped(row: dict[str, Any], fallback: str) -> dict[str, Any]:
+    """The version with its writer stamped from the token, never the body: `fallback`
+    names the writer when no token does (auth off), as `_caller` does."""
+    return {
+        **row,
+        "actor": writer_actor(fallback),
+        "source_class": source_class_for(default="asserted"),
+    }
 
 
 def _refusal(e: rules.ReportRefused) -> ValidationError:
@@ -284,7 +296,7 @@ async def handle_knowledge_reports_submit(
             return KnowledgeReportsSubmitOutput(
                 report_id=report_id, state=existing["state"], version=int(existing["version"])
             )
-        await _fenced_insert(row, started_s, {reporter, input.user_id})
+        await _fenced_insert(_stamped(row, input.agent), started_s, {reporter, input.user_id})
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
@@ -384,7 +396,7 @@ async def handle_knowledge_reports_update(
         next_row["version"] = int(row["version"]) + 1
         next_row["updated_at"] = naive_utc_now()
         people = {row["reporter"], row["user_id"], row["assignee"], maintainer}
-        await _fenced_insert(next_row, started_s, people)
+        await _fenced_insert(_stamped(next_row, "-"), started_s, people)
     return KnowledgeReportsUpdateOutput(
         report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
     )
@@ -416,7 +428,9 @@ async def handle_knowledge_reports_evidence(
             "updated_at": naive_utc_now(),
         }
         await _fenced_insert(
-            next_row, started_s, {row["reporter"], row["user_id"], row["assignee"]}
+            _stamped(next_row, row["agent"]),
+            started_s,
+            {row["reporter"], row["user_id"], row["assignee"]},
         )
     return KnowledgeReportsEvidenceOutput(
         report_id=row["report_id"], state=state, version=next_row["version"]

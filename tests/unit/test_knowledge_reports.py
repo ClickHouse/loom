@@ -39,6 +39,7 @@ class _Auth:
     def __init__(self, subject: str, role: Role = Role.WRITER) -> None:
         self.subject = subject
         self.creator = ""
+        self.is_service_account = False
         self.roles = [role]
 
     def has_ns_roles(self) -> bool:
@@ -340,6 +341,27 @@ def test_a_maintainer_takes_asks_and_resolves(
     assert store.rows[rid]["assignee"] == ""
 
 
+def test_each_version_is_stamped_with_the_token_that_wrote_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=rid, action="request_evidence", reason="Which invoice?")
+    _as(monkeypatch, "alice")
+    asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"])
+        )
+    )
+    assert [(r["version"], r["actor"], r["source_class"]) for r in store.inserts] == [
+        (1, "human:alice", "asserted"),
+        (2, "human:maria", "asserted"),
+        (3, "human:alice", "asserted"),
+    ]
+
+
 def test_an_update_names_something_to_change(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -493,7 +515,9 @@ def test_a_retry_returns_the_report_after_its_target_or_link_is_gone(
     assert (again.report_id, again.version) == (second.report_id, 1)
 
 
-def test_a_whitespace_only_problem_is_refused(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_whitespace_only_problem_is_refused(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _as(monkeypatch, "alice")
     _target(monkeypatch, (3, "a" * 64))
     with pytest.raises(ValidationError, match="what is wrong or missing"):

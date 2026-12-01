@@ -36,6 +36,8 @@ COLUMNS: tuple[str, ...] = (
     "assignee",
     "reason",
     "resolution_revision",
+    "actor",
+    "source_class",
     "created_at",
     "updated_at",
     "deleted",

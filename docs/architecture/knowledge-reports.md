@@ -91,6 +91,11 @@ a read, then a write, under the report's claim (`leases.holding`), so two writer
 both build on the same version; the second is told to retry (503). Inserts wait for the
 async insert, so the next read on any replica sees the change.
 
+Every version carries the `actor` and `source_class` of the write that made it, stamped by
+the server from the token (`writer_actor`, `source_class_for(default="asserted")`), never
+from the body: a maintainer's change names the maintainer, added evidence the reporter.
+With auth off the writer is the identity's agent, or `-` for an update.
+
 ## Read scope
 
 A token bounded below the namespace (`read_scope` `own_user` or `own_session`) cannot call
