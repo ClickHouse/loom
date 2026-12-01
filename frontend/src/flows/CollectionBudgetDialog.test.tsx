@@ -66,7 +66,7 @@ it("shows a stored 32-bit cap as entered and saves nothing when it is unchanged"
   expect(close).toHaveBeenCalledTimes(1);
 });
 
-it("an inbox-only edit does not resend a cap whose stored value has more digits than shown", async () => {
+it("shows a large stored cap with its cents and an inbox-only edit sends only the inbox", async () => {
   vi.mocked(api.getNamespace).mockResolvedValueOnce({
     namespace: "col-a",
     daily_cost_cap_usd: Math.fround(123456.78),
@@ -74,9 +74,18 @@ it("an inbox-only edit does not resend a cap whose stored value has more digits 
     budget_alert_inbox: "owned",
   } as api.NamespaceInfo);
   render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
-  fireEvent.change(await screen.findByLabelText("Budget warning inbox"), { target: { value: "" } });
+  expect(await screen.findByLabelText("Daily cost cap (USD)")).toHaveValue(123456.78);
+  fireEvent.change(screen.getByLabelText("Budget warning inbox"), { target: { value: "" } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
   expect(api.setCollectionBudget).toHaveBeenCalledWith("o", "col-a", { budget_alert_inbox: "" });
+});
+
+it("refuses a cap above the server limit without a request", async () => {
+  render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("Daily cost cap (USD)"), { target: { value: "2000000" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
+  expect(await screen.findByRole("alert")).toHaveTextContent("0 to 1,000,000");
+  expect(api.setCollectionBudget).not.toHaveBeenCalled();
 });
 
 it("keeps a failed save open and sends no write before its policy read succeeds", async () => {

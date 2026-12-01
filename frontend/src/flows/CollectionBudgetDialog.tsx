@@ -11,10 +11,17 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, Loading } from "../components/ui";
 import { toast } from "../components/Toast";
 
-/** The collection cap is stored as a 32-bit float: show it at that precision. */
+/** The collection cap is stored as a 32-bit float: show the shortest decimal that rounds to it. */
 function shownCap(value: number): string {
-  return String(Number(value.toPrecision(7)));
+  for (let digits = 1; digits < 9; digits++) {
+    const shown = Number(value.toPrecision(digits));
+    if (Math.fround(shown) === value) return String(shown);
+  }
+  return String(value);
 }
+
+/** The largest cap the server accepts, in USD. */
+const MAX_CAP_USD = 1_000_000;
 
 /** Mounted per collection and open session, so a draft cannot target another collection. */
 export function CollectionBudgetDialog({
@@ -68,10 +75,12 @@ export function CollectionBudgetDialog({
       !userCap.trim() ||
       !Number.isFinite(next.daily_cost_cap_usd) ||
       next.daily_cost_cap_usd < 0 ||
+      next.daily_cost_cap_usd > MAX_CAP_USD ||
       !Number.isFinite(next.daily_user_cost_cap_usd) ||
-      next.daily_user_cost_cap_usd < 0
+      next.daily_user_cost_cap_usd < 0 ||
+      next.daily_user_cost_cap_usd > MAX_CAP_USD
     ) {
-      setError("Caps must be finite, non-negative numbers");
+      setError("Caps must be numbers from 0 to 1,000,000");
       return;
     }
     // The field shows the stored cap rounded, so an unedited field is compared as text.
@@ -116,7 +125,8 @@ export function CollectionBudgetDialog({
             <>
               <p id="collection-budget-help" className="text-sm text-text-muted">
                 Caps count spend over the last 24 hours. 0 inherits the server default. The collection cap still applies
-                to the collection as a whole.
+                to the collection as a whole. Reaching a cap stops model work such as questions over documents until
+                spend drops below it; writes are still accepted.
               </p>
               <NumberField
                 id="collection-cost-cap"
