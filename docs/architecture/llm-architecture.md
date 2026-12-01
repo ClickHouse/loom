@@ -676,7 +676,7 @@ fact and restatements of a stored memory come from the primary alone, so a succe
 primary can still apply them. If the primary fails, the batch is kept. The conflict
 resolver judges after a write, on the leader, and can revise stored content. These model
 judgments do not replace authorization or the direct write's admission checks. Answers,
-summaries and titles also use models; each feature's failure behavior is listed below.
+summaries and titles also use models.
 
 **Why.** A model-decided authorization or admission check cannot be reproduced,
 audited or unit-tested, and it adds cost and latency to every write. The deterministic
