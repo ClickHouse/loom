@@ -157,6 +157,18 @@ def repo_key(repo: str, git_remote: str) -> str:
     return f"{host}/{path}" if host else path
 
 
+def stated_repo_key(value: str) -> str:
+    """`repo_key` of a value that names its host: a URL, a `user@host:path` remote or
+    `host/owner/name` (a dotted first segment). '' for a bare `owner/name`: `repo_key`
+    reads that as GitHub's, which the caller did not say."""
+    raw = (value or "").strip()
+    if _remote_parts(raw) is None:
+        first, _, rest = raw.partition("/")
+        if "." not in first or not rest:
+            return ""
+    return repo_key(raw, "")
+
+
 def provider_for(remote: str) -> str:
     try:
         return parse_remote(remote).provider

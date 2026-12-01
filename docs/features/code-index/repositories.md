@@ -76,6 +76,12 @@ chunks carry a vector; until then `code.search` answers lexically
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
+`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch` and
+`code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
+a repository clones it, stores and embeds its files and can run its build code, and its
+access setting decides who reads it. A person does both, in the dashboard, with
+`loom call` or through an SDK, and an agent session cannot.
+
 Rules:
 
 - An org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) active self-service

@@ -301,7 +301,7 @@ an indexed repository:
 
 - It reads the checkout's remotes (`origin`, then `upstream`, then the others) and looks
   them up among the repositories the server indexes. A fork with no index of its own uses
-  its parent's index.
+  its parent's index when one of its remotes (`upstream`, by convention) names the parent.
 - You need read access to that repository's code namespace. The dashboard's
   **Repositories** page shows what you can read and lets you join.
 - On a match, the session's code questions are scoped to that repository, and grep and

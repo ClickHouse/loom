@@ -1234,7 +1234,7 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 
 Add a repository's branch as a new read-only index.
 
-`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited
+`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1271,7 +1271,7 @@ Add a repository's branch as a new read-only index.
 
 Index another branch of a repository the caller maintains.
 
-`POST /v1/code.repo.add_branch` · MCP `loom_code_repo_add_branch` · role `admin` · write · audited
+`POST /v1/code.repo.add_branch` · MCP `loom_code_repo_add_branch` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1299,7 +1299,7 @@ Index another branch of a repository the caller maintains.
 
 What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog…
 
-`POST /v1/code.repo.remote_branches` · MCP `loom_code_repo_remote_branches` · role `viewer` · read
+`POST /v1/code.repo.remote_branches` · MCP `loom_code_repo_remote_branches` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -195,6 +195,7 @@
  "code_fetch_stale_after_seconds": 3600,
  "code_fork_upstream_budget_s": 1.5,
  "code_fork_upstream_cache_ttl_s": 86400.0,
+ "code_fork_upstream_lookup_enabled": true,
  "code_fork_upstream_miss_ttl_s": 600.0,
  "code_fusion_signals": true,
  "code_gh_items_backfill_days": 730,

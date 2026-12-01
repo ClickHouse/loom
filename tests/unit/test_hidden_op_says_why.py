@@ -74,6 +74,28 @@ def test_a_readonly_deployment_default_routes_reads_only(monkeypatch) -> None:
     assert early is None and rewritten["params"]["name"] == "loom_memory_set"
 
 
+@pytest.mark.parametrize(
+    "op",
+    ["code.repo.remote_branches", "code.repo.add", "code.repo.add_branch", "code.repo.set_access"],
+)
+def test_a_person_adds_a_repository_and_sets_who_reads_it(op: str) -> None:
+    """Adding a repository clones, stores and embeds it, and its access setting decides
+    who reads it: neither `loom_op` nor the tool name runs those from a session."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+
+    res = _call(op, {"org": "acme", "repo": "acme/widgets", "namespace": "code-widgets"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    assert body["error"] == f"{op} exists but is not callable on this MCP connection"
+    assert body["instead"].startswith("this needs the user: ask them to do it in the dashboard")
+    tool = OPERATIONS_BY_NAME[op].mcp_tool_name
+    direct = asyncio.run(mcp_call._resolve_tool(9, tool, None, None, "coding"))
+    assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    listed = mcp_op.catalog("code repo add branch access remote", limit=500)["ops"]
+    assert op not in {row["op"] for row in listed}
+
+
 def test_unlock_says_only_the_owner_unlocks() -> None:
     body = _call("memory.unlock")["structuredContent"]
     assert body["code"] == "OP_NOT_ON_MCP" and "only the user" in body["instead"]
