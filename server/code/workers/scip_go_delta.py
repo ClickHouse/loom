@@ -24,7 +24,9 @@ fetch (a private repository) is noted instead (state `unavailable`), not failed.
 The watermark moves on without either. A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
-a module noted `unavailable` runs again when a window changes it.
+a module noted `unavailable` runs again when a window changes it. A module failure
+that no retry key names clears the watermark, so every module runs until a run
+gets as far as naming the modules that failed.
 
 House rule: the SERVER never parses protobuf — scip-go and the
 conversion run in subprocesses; the worker consumes the JSON deltas.
@@ -272,7 +274,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     retry = await _retry(repo, cfg)
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
-        # every module runs again, whether or not the branch has moved.
+        # every module runs again, whether or not the branch has moved. The watermark is
+        # cleared first, so a run that stops before it names a module runs in full again.
+        if scip_commit:
+            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
         scip_commit = ""
     elif target == scip_commit and not retry:
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current

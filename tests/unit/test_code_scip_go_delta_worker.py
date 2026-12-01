@@ -632,6 +632,41 @@ async def test_a_module_failure_recorded_without_its_modules_runs_every_module_o
 
 
 @pytest.mark.asyncio
+async def test_a_full_run_for_an_unnamed_module_failure_that_times_out_runs_again(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: svc: scip-go failed:", t0)
+    state = {"git_head": "b" * 40, "scip_commit_go": "b" * 40, "tier_health:go": record.to_json()}
+    calls: list[tuple[str, str, list[str]]] = []
+    logs: list[str | BaseException] = [TimeoutError("harness timed out"), "done lib\ndone svc\n"]
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        log = logs.pop(0)
+        if isinstance(log, BaseException):
+            raise log
+        return log
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()  # the full run stops before it names a module
+    assert res.errors and tier_health.parse("go", state["tier_health:go"]).failing
+    with p1, p2:
+        res = await w.run_pass()  # the next pass owes the same full run
+    assert not res.errors, res.errors
+    assert calls == [("--full", "b" * 40, []), ("--full", "b" * 40, [])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+    assert state["scip_commit_go"] == "b" * 40
+
+
+@pytest.mark.asyncio
 async def test_a_module_whose_dependency_cannot_be_fetched_is_not_retried_every_pass(
     monkeypatch, tmp_path: Path
 ) -> None:
