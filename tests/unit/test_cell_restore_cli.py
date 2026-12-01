@@ -171,10 +171,14 @@ async def test_oversize_http_response_refuses_before_decoding(monkeypatch):
         (409, {"error": "the restored stores name another deployment"}, "(409): the restored"),
         (401, {"error": "operator credential refused"}, "(401): operator credential refused"),
         (404, {"error": "no cell", "code": "NO_SUCH_CELL"}, "(404 NO_SUCH_CELL): no cell"),
-        (503, {"error": "deadline", "code": "BACKEND_UNAVAILABLE"}, "(503 BACKEND_UNAVAILABLE)"),
+        (
+            503,
+            {"error": "deadline", "code": "BACKEND_UNAVAILABLE"},
+            "the directory is unavailable for restore-read (503 BACKEND_UNAVAILABLE): deadline",
+        ),
     ],
 )
-async def test_router_refusal_names_its_error_and_code(monkeypatch, status, answer, said):
+async def test_a_router_answer_names_its_status_error_and_code(monkeypatch, status, answer, said):
     await _http(monkeypatch, status, answer)
     with pytest.raises(cell_restore.NotRestored, match=re.escape(said)):
         await cell_restore._page(
