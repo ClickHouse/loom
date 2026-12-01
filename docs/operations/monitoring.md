@@ -474,12 +474,13 @@ it; op budgets measure the handler alone. The request span adds response
 serialization and the request's tail writes, which is what a client waits for.
 Over HTTP the call span opens before the token check. Over MCP it opens after
 the endpoint's own checks: an end-user token, an unsupported
-`MCP-Protocol-Version` header, an oversized batch (answered with HTTP 200)
-and, outside open mode, a missing or invalid bearer or an unloaded revocation
-list record no call span, only the request span with its HTTP status. A call
-that fails with `error` or `timeout` sets the span status to `Error`. A
-`refusal` (bad input, auth, or capacity such as `OVERLOADED`) does not, so the
-error-rate panel leaves out load shedding. Count refusals by
+`MCP-Protocol-Version` header, an oversized batch (answered with HTTP 200), a
+bearer whose person is not provisioned or whose provisioning cannot be
+checked, and, outside open mode, a missing or invalid bearer or an unloaded
+revocation list record no call span, only the request span with its HTTP
+status. A call that fails with `error` or `timeout` sets the span status to
+`Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does
+not, so the error-rate panel leaves out load shedding. Count refusals by
 `loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their

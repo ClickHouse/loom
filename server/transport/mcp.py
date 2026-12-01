@@ -557,10 +557,11 @@ def attach(app: FastAPI) -> None:
                 # Session ids are server-assigned at initialize; without
                 # issuing one here clients never send the header back and the
                 # session→agent cache can never be read.
+                client = _initialize_client_name(req)
                 if not session_id:
-                    session_id = new_session_id(_initialize_client_name(req))
+                    session_id = new_session_id(client)
                 response.headers["Mcp-Session-Id"] = session_id
-                _remember_client_for_session(session_id, _initialize_client_name(req))
+                _remember_client_for_session(session_id, client)
             client_name = _resolve_client_name(req, session_id)
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)

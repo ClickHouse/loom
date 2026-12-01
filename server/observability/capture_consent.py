@@ -194,6 +194,8 @@ __all__ = [
     "LEVELS",
     "global_default",
     "invalidate",
+    "level_uncached",
+    "narrow_to",
     "resolve",
     "resolve_most_restrictive",
     "resolve_or_off",

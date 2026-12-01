@@ -43,6 +43,7 @@ _CALLERS = {"plugin", "sdk", "cli", "agent"}
 # Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
 _REFUSALS = {"input", "auth", "capacity"}
 _TIMEOUT_CODES = {"BACKEND_TIMEOUT", "EMBED_TIMEOUT"}
+_TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
 
 
 def _identifier(value: Any) -> str:
@@ -166,8 +167,7 @@ def mcp_call(
         values.update(supplied)
     with bind({**parse(values), "transport": "mcp"}):
         carrier = _trace_context(headers, meta)
-        tool = {"langfuse.observation.type": "tool"}
-        with _call_span("mcp.tool", carrier, operation, tool) as span:
+        with _call_span("mcp.tool", carrier, operation, _TOOL_OBSERVATION) as span:
             yield span
 
 
@@ -236,7 +236,9 @@ def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
     return context
 
 
-def _start(name: str, carrier: Mapping[str, str], extra: Mapping[str, str]) -> tuple[Any, Any, Any]:
+def _start(
+    name: str, carrier: Mapping[str, str], attributes: Mapping[str, str]
+) -> tuple[Any, Any, Any]:
     """Enter a new root span linked to the caller's trace.
 
     Returns the span's context manager, the span and the enclosing request
@@ -249,9 +251,11 @@ def _start(name: str, carrier: Mapping[str, str], extra: Mapping[str, str]) -> t
         remote = TraceContextTextMapPropagator().extract(carrier)
         upstream = trace.get_current_span(remote).get_span_context()
         outer = trace.get_current_span()
-        attributes: dict[str, str | bool] = {"loom.call.root": True, **extra}
+        span_attributes: dict[str, str | bool] = {"loom.call.root": True, **attributes}
         if upstream.is_valid:
-            attributes["langfuse.trace.metadata.loom_parent_trace_id"] = f"{upstream.trace_id:032x}"
+            span_attributes["langfuse.trace.metadata.loom_parent_trace_id"] = (
+                f"{upstream.trace_id:032x}"
+            )
         else:
             upstream = outer.get_span_context()
         manager = trace.get_tracer("loom.handlers").start_as_current_span(
@@ -260,7 +264,7 @@ def _start(name: str, carrier: Mapping[str, str], extra: Mapping[str, str]) -> t
             links=[trace.Link(upstream)] if upstream.is_valid else [],
             record_exception=False,
             set_status_on_exception=False,
-            attributes=attributes,
+            attributes=span_attributes,
         )
         span = manager.__enter__()
         if not outer.is_recording():

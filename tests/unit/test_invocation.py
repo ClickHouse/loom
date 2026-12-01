@@ -1122,3 +1122,5 @@ def test_in_open_mode_a_bad_bearer_still_records_the_mcp_call(spans, mcp_client)
     assert response.status_code == 200
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
     assert len(roots) == 1
+    assert roots[0].attributes["loom.operation"] == "loom_op.help"
+    assert roots[0].attributes["loom.call.outcome"] == "success"
