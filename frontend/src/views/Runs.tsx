@@ -319,22 +319,15 @@ const NUMERIC = "block w-full text-right tabular-nums";
 
 /**
  * The columns. Relied on, Took and Started sort on the server, one at a time: Click UI
- * draws the arrow and calls `onSort` from its header; the label is a button so the sort
- * is reachable by keyboard (Click UI's header is a clickable `div`), and `aria-sort` on
- * the header says which column orders the rows. A header kept only for a screen reader
- * (grouped tables after the first) keeps `aria-sort` but no button, so nothing focusable
- * hides in it.
+ * draws the arrow, renders a sortable header's label as a button and calls `onSort` from
+ * it, and `aria-sort` on the header says which column orders the rows. A header kept only
+ * for a screen reader (grouped tables after the first) keeps `aria-sort` but is not
+ * sortable, so no button hides in it.
  */
 function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[] {
   const [key, dir] = splitOrder(order);
   const column = (label: string, k: SortKey, width: string, numeric: boolean): TableColumnConfigProps => ({
-    label: sortable ? (
-      <button type="button" className="rounded">
-        {label}
-      </button>
-    ) : (
-      label
-    ),
+    label,
     width,
     isSortable: sortable,
     sortDir: key === k ? dir : undefined,

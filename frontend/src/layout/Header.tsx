@@ -131,14 +131,7 @@ export function Header() {
               // Icon-only below lg: the tooltip names it there, as every icon button's does.
               tip={newWorded ? undefined : "New"}
               trigger={
-                // A tooltip that only repeats the name is not read again as its description.
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  iconLeft="plus"
-                  aria-label="New"
-                  aria-describedby={undefined}
-                >
+                <Button type="secondary" htmlType="button" iconLeft="plus" aria-label="New">
                   <NewLabel />
                 </Button>
               }
@@ -245,7 +238,8 @@ function Menu({
       {/* One tree with or without a tip, so a change of width keeps the trigger (and its
           focus); MenuTrigger keeps its own open state under the tooltip's. */}
       <Tip content={tip ?? label} disabled={!tip}>
-        <MenuTrigger>{trigger}</MenuTrigger>
+        {/* The tip only names a trigger that shows no word: it is not read again. */}
+        <MenuTrigger aria-describedby={undefined}>{trigger}</MenuTrigger>
       </Tip>
       {/* Radix names the menu after its trigger with aria-labelledby, which outranks
           aria-label; dropping it lets the label name the menu. */}

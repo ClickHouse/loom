@@ -426,8 +426,8 @@ def test_a_file_whose_parse_runs_past_the_deadline_is_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.2)
-    slow = b"package x\nvar s = " + b"`" * 60_000
-    sources = {PATH: POST.encode(), "src/slow.go": slow}
+    slow = b"a=(" * 30_000  # the Bash grammar parses it in tens of seconds
+    sources = {PATH: POST.encode(), "src/slow.sh": slow}
     ov = po.PrOverlay(
         pr_number=7, changed_paths=list(sources), hunks={p: [(1, 1)] for p in sources}
     )
@@ -498,8 +498,8 @@ def test_an_open_brief_over_a_partial_overlay_is_served_unstored(
 
 def test_the_event_loop_runs_while_an_overlay_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.5)
-    slow = (b"package x\nvar s = " + b"`" * 60_000).decode()
-    img = po.PostImage(pr_number=7, files={"src/slow.go": slow}, diff="")
+    slow = "a=(" * 30_000  # the Bash grammar parses it in tens of seconds
+    img = po.PostImage(pr_number=7, files={"src/slow.sh": slow}, diff="")
     ticks = 0
 
     async def run() -> None:

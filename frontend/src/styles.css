@@ -1777,8 +1777,9 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 
   /* Runs: a numeric column's header (Relied on, Took) sits right, over its numbers, with
-     Click UI's sort arrow before the label. */
-  .runs-numeric-header > div {
+     Click UI's sort arrow before the label. The header's content is its first child, a
+     button when the column sorts. */
+  .runs-numeric-header > :first-child {
     justify-content: flex-end;
   }
 

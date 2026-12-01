@@ -24,10 +24,14 @@ _EXTRACT = _SERVER / "code" / "domain" / "extract"
 
 # Inputs some grammars parse in quadratic time: each takes tens of seconds unbounded
 _SLOW = [
-    ("slow.go", b"package x\nvar s = " + b"`" * 60_000),
-    ("slow.js", b"a" + b"<" * 120_000),
+    ("slow.cpp", b"a" + b"a::<" * 8_000),
     ("slow.sh", b"a=(" * 30_000),
+    ("redirects.sh", b"a" + b"<a>" * 30_000),
 ]
+# A header the C++ grammar parses in tens of seconds
+_SLOW_HEADER = "a" + "a::<" * 8_000
+# An input the Bash grammar parses in over a second
+_SECONDS = b"a=(" * 6_000
 
 
 @pytest.fixture
@@ -204,7 +208,7 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
     monkeypatch.setattr(ih, "_header_cache", {})
 
     async def header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str, bool]:
-        return "'\\''" * 30_000, True
+        return _SLOW_HEADER, True
 
     async def none(*a: Any) -> list[str]:
         return []
@@ -290,7 +294,7 @@ def test_headers_whose_parses_stop_spend_the_deadline(monkeypatch: pytest.Monkey
 
     async def header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str, bool]:
         read.append(path)
-        return "'\\''" * 30_000, True
+        return _SLOW_HEADER, True
 
     async def none(*a: Any) -> list[str]:
         return []
@@ -384,13 +388,13 @@ def test_the_event_loop_runs_while_an_ingest_round_parses(
 
     # the child passes it, so the server makes the whole slow parse itself
     monkeypatch.setattr(bounded_parse, "_check_in_child", lambda *a: None)
-    source = b"package x\nvar s = " + b"`" * 12_000
+    source = b"a=(" * 3_000  # the Bash grammar parses it in a few tenths of a second
     reads = RoundReads(_ReadRepo(), "o", "code-ns")
     ticks = 0
 
     async def run() -> None:
         nonlocal ticks
-        prefetch = asyncio.ensure_future(reads.prefetch({"slow.go": source}))
+        prefetch = asyncio.ensure_future(reads.prefetch({"slow.sh": source}))
         while not prefetch.done():
             await asyncio.sleep(0.01)
             ticks += 1
@@ -398,7 +402,7 @@ def test_the_event_loop_runs_while_an_ingest_round_parses(
 
     asyncio.run(run())
     assert ticks >= 3  # a parse on the event loop would let it tick once
-    assert reads.parsed["slow.go"][1] == ""
+    assert reads.parsed["slow.sh"][1] == ""
 
 
 def test_the_round_does_not_parse_a_timed_out_host_shell_again(
@@ -531,13 +535,13 @@ def test_a_parse_in_the_server_past_twice_the_deadline_stops(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import tree_sitter
-    import tree_sitter_go
+    import tree_sitter_cpp
 
     from server.code.domain.extract import bounded_parse
 
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.05)
     monkeypatch.setattr(bounded_parse, "_check_in_child", lambda *a: None)
-    parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_go.language()))
+    parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_cpp.language()))
     with pytest.raises(bounded_parse.ParseTimeout, match="in the server"):
         bounded_parse.parse(parser, _SLOW[0][1])
 
@@ -627,10 +631,9 @@ def test_a_parse_whose_child_the_kernel_killed_runs_again(
 
     monkeypatch.setattr(bounded_parse, "_start", start)
     monkeypatch.setattr(settings, "code_parse_timeout_s", 10.0)
-    # parses in over a second; the kill lands while the child starts or parses, and either
-    # way the parse sees it end by SIGKILL
-    source = b"package x\nvar s = " + b"`" * 16_000
-    pf, err = parse_for_ingest("a.go", source)
+    # the kill lands while the child starts or parses, and either way the parse sees it
+    # end by SIGKILL
+    pf, err = parse_for_ingest("a.sh", _SECONDS)
     assert err == "" and pf is not None and len(started) == 2
     assert started[0].returncode == -signal.SIGKILL
 
@@ -734,8 +737,7 @@ def test_a_parse_whose_children_the_kernel_killed_twice_is_refused(
 
     monkeypatch.setattr(bounded_parse, "_start", start)
     monkeypatch.setattr(settings, "code_parse_timeout_s", 10.0)
-    source = b"package x\nvar s = " + b"`" * 16_000  # parses in over a second
-    pf, err = parse_for_ingest("a.go", source)
+    pf, err = parse_for_ingest("a.sh", _SECONDS)
     assert "ParseTimeout" in err and len(started) == 2
 
 
