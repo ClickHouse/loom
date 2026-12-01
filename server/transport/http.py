@@ -576,6 +576,13 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     )
 
 
+async def _grant_capture_level(call: _HttpCall) -> None:
+    """Grant the namespace's capture consent; after the replay gate, so a replay
+    makes no lookup."""
+    level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
+    genai.set_capture_level(level)
+
+
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int]:
     """The handler call. A failure leaves its ledger row and the failure tick,
     and answers with its status: the handler's own
@@ -813,10 +820,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         if replay.hit is not None:
             return replay.hit.body
 
-        capture_level = await capture_consent.resolve_or_off(
-            call.identity["org"], call.identity["namespace"]
-        )
-        genai.set_capture_level(capture_level)
+        await _grant_capture_level(call)
 
         with required_call_exit(
             op_name=op.name,

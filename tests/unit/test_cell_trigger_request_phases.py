@@ -131,17 +131,19 @@ def test_installed_http_boundaries_are_exact_and_restored(keeper_config_case):
         "_read_body",
         "_authorize",
         "_bind_context_and_policy",
-        "_idempotency_gate",
         "_stamp_admitted_tenant",
+        "_idempotency_gate",
+        "_grant_capture_level",
         "_run_handler",
         "_finish_success",
     )
-    originals = {name: begin if name == "_begin_request" else phase for name in names}
+    sync = {"_begin_request", "_stamp_admitted_tenant"}
+    originals = {name: begin if name in sync else phase for name in names}
     http = SimpleNamespace(**originals)
     restore = native._observe_http_phases(http, sample, 0, lambda row: None, lambda: "")
     for name in names:
         assert getattr(http, name) is not originals[name]
-        assert inspect.iscoroutinefunction(getattr(http, name)) == (name != "_begin_request")
+        assert inspect.iscoroutinefunction(getattr(http, name)) == (name not in sync)
     restore()
     assert vars(http) == originals
 
@@ -177,15 +179,15 @@ def test_native_phase_installation_restores_after_server_startup_error(request_c
     assert state["calls"] == 0 and state["rows"][-1] == [3, 0, 0, 0, 0]
 
 
-def test_native_api_records_all_nine_boundaries_only_for_existing_samples(request_cost_api_case):
+def test_native_api_records_all_ten_boundaries_only_for_existing_samples(request_cost_api_case):
     state = request_cost_api_case("phases")
     assert state["error"] is None
     rows = state["rows"]
     phases = [row for row in rows if row[0] == 1 and row[2] >= 10]
-    assert len(phases) == 54
+    assert len(phases) == 60
     for ordinal, digest in state["tags"].items():
         selected = [row for row in phases if row[1] == ordinal]
-        assert [row[2] for row in selected] == list(range(10, 19))
+        assert [row[2] for row in selected] == list(range(10, 20))
         assert all(row[6] == digest and row[8:] == [0, 0, 0] for row in selected)
-    assert rows[-1] == [3, 18432, 72, 0, 0]
+    assert rows[-1] == [3, 18432, 78, 0, 0]
     assert state["calls"] == 18432 and state["sends"] == 2 * 18432
