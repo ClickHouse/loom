@@ -337,7 +337,7 @@ from loom.integrations.openai_agents import loom_tools
 
 
 async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) -> RunResult:
-    if not user_id or user_id == "-" or user_id != user_id.strip():
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
         raise ValueError("An authenticated user ID is required")
 
     assistant = OpenAIAgent(
@@ -386,7 +386,7 @@ may return; follow-up pages, hydration and batch writes stop. Explicit pop, clea
 and model-selected tools remain available, with reply observation retained for the
 session's manual deletions.
 
-In your async application code, pass the `LoomSession` to your configured `assistant`:
+In your async application code, pass the `LoomSession` as `session=` to `Runner.run`:
 
 ```python
 from loom.integrations.openai_agents import LoomSession
