@@ -144,14 +144,14 @@ async def test_a_stop_cancelled_while_joining_the_watcher_kills_the_child(
     workers = child.ChildWorkers(_Lease(remaining=30.0), retire_child=AsyncMock())
     watching = workers._keep_running
     joining = asyncio.Event()
-    release_watch = asyncio.Event()
 
     async def slow_watch() -> None:
         try:
             await watching()
         except asyncio.CancelledError:
             joining.set()
-            await release_watch.wait()
+            # Held until the stop is cancelled: gather then cancels this wait.
+            await asyncio.Event().wait()
 
     monkeypatch.setattr(workers, "_keep_running", slow_watch)
     stopping: asyncio.Task[None] | None = None
@@ -171,17 +171,14 @@ async def test_a_stop_cancelled_while_joining_the_watcher_kills_the_child(
         assert workers.status()[0]["last_exit"] == -signal.SIGKILL
         assert workers._write_fd is None
     finally:
-        release_watch.set()
-        try:
-            if stopping is not None:
-                stopping.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await stopping
-        finally:
-            # A child still ignoring SIGTERM here would hold stop_all for STOP_TIMEOUT_S.
-            if workers._proc is not None and workers._proc.returncode is None:
-                workers._proc.kill()
-            await workers.stop_all()
+        if stopping is not None:
+            stopping.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await stopping
+        # A child still ignoring SIGTERM here would hold stop_all for STOP_TIMEOUT_S.
+        if workers._proc is not None and workers._proc.returncode is None:
+            workers._proc.kill()
+        await workers.stop_all()
 
 
 @pytest.mark.asyncio
