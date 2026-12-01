@@ -545,6 +545,7 @@ describe("SourcesList", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
     const menu = await screen.findByRole("menu", { name: "Actions for own-selection" });
     expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByText("Refresh sources to load the current items.")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     // A read that succeeds offers it again.
     await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
