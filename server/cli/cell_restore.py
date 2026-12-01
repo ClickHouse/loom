@@ -241,10 +241,18 @@ class Restore:
     async def open(self) -> None:
         if self.conn is not None or self.budget.closed:
             raise cell_control.refused("a restore attempt cannot open another session")
-        # Budget.call, its only caller, closes the session on any failure.
-        await pg.connect_dedicated(
-            statement_timeout_ms=settings.pg_statement_timeout_ms, bind=self._bind
-        )
+        try:
+            await pg.connect_dedicated(
+                statement_timeout_ms=settings.pg_statement_timeout_ms, bind=self._bind
+            )
+        except BaseException:
+            # A raw connection the driver returns after the wait ended is bound only now,
+            # after Budget.call's own close ran; close it here too.
+            try:
+                await self.budget.close()
+            except BaseException:  # noqa: BLE001 — cleanup preserves the opening failure.
+                pass
+            raise
 
     async def check_stores(self) -> None:
         async def read_state() -> tuple[str, str]:
