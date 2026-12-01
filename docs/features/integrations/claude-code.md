@@ -232,19 +232,25 @@ block takes the file's line endings, and no server is called. The block applies 
 next session. Commit the file: teammates get the block from the repository.
 
 Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
-it finds no `CLAUDE.md`. In a repository that has `AGENTS.md` and no `CLAUDE.md`, setup
-therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a `CLAUDE.md`
-holding only the block would replace the repository's own instructions in every session.
-Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of its own, the
-session-start line and `/loom:loom-status` say that `AGENTS.md` is not read, and the next
-`/loom:loom-setup` deletes that `CLAUDE.md` and puts the block in `AGENTS.md`. A
-`CLAUDE.md` with a line of your own stays, and so does the rule that it replaces
-`AGENTS.md`: import `AGENTS.md` from it to have both read.
+it finds no `CLAUDE.md` that holds text. The rule was checked on Claude Code 2.1.333; in
+a session, `/context` lists the instruction files it loaded. In a repository that has
+`AGENTS.md` and no `CLAUDE.md`, or an empty one, setup therefore writes the block into
+`AGENTS.md` and creates no `CLAUDE.md`: a `CLAUDE.md` holding only the block would replace
+the repository's own instructions in every session. Where a `CLAUDE.md` holds only the
+block beside an `AGENTS.md` with text of its own, the session-start line and
+`/loom:loom-status` say that `AGENTS.md` is not read, and the next `/loom:loom-setup`
+deletes that `CLAUDE.md` and puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of
+your own stays, and so does the rule that it replaces `AGENTS.md`: import `AGENTS.md` from
+it to have both read.
 
-The block in `AGENTS.md` reaches a session only while Claude Code reads that file. A
-`CLAUDE.local.md` in the repository, a `CLAUDE.md` in a folder above it, or a client set
-to leave `AGENTS.md` out stops that for the repository's instructions and for the block
-alike; import `AGENTS.md` from the file your client does read.
+A file of your own ends the reading of `AGENTS.md` in the same way: a `CLAUDE.local.md` in
+the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder
+above it. For a checkout under your home folder, `~/.claude/CLAUDE.md` is such a file.
+Where one holds text, a block in `AGENTS.md` would reach no session: setup writes the
+block into `CLAUDE.md`, as in a repository without `AGENTS.md`, and leaves a `CLAUDE.md`
+that holds only the block in place. On a machine without such a file, that `CLAUDE.md`
+replaces `AGENTS.md`. Before you commit it, add the line `@AGENTS.md` to it: every machine
+then reads both files.
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->

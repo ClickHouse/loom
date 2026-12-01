@@ -110,11 +110,15 @@ Zed reads only the first instruction file it finds (`.rules`, `.cursorrules` and
 before `AGENTS.md`), so the block goes in that one, or in `AGENTS.md` when the repository
 has none.
 
-Claude Code reads `AGENTS.md` only where it finds no `CLAUDE.md`. In a repository with
-`AGENTS.md` and no `CLAUDE.md`, put the block in `AGENTS.md` and add no `CLAUDE.md`: one
-holding only the block would replace the repository's own instructions. In a repository
-with both, the block goes in `CLAUDE.md`, or in `AGENTS.md` where `CLAUDE.md` imports it
-with the line `@AGENTS.md`.
+Claude Code reads `AGENTS.md` only where it finds no `CLAUDE.md` with text, in the
+repository or in a folder above it (checked on Claude Code 2.1.333; `/context` lists the
+files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, put the
+block in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
+repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`,
+or in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a
+`CLAUDE.md` of your own above the repository (`~/.claude/CLAUDE.md` for a checkout under
+your home folder) or a `CLAUDE.local.md` keeps `AGENTS.md` unread, add a `CLAUDE.md` that
+imports it.
 
 Kiro includes a steering file with no front matter in every interaction, and a custom
 agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`

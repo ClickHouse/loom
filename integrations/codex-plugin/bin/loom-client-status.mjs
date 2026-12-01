@@ -172,7 +172,7 @@ export async function clientStatus({
   if (instructions) {
     const { file, state, client } = instructions;
     // The PASS line names the rule that makes Claude Code read an AGENTS.md,
-    // for a person whose own files or settings keep it from doing so.
+    // for a person whose client follows another one.
     const rule =
       client === "claude-code" && file.endsWith("AGENTS.md")
         ? "; Claude Code reads AGENTS.md where it finds no CLAUDE.md, or through one that imports it"

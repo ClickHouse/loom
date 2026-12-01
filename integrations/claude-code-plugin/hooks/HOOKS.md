@@ -404,7 +404,7 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   collection, or when the server does not answer.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
-  where CLAUDE.md imports it, or where the repository has no CLAUDE.md)
+  where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
   lacks the block the `loom-setup` skill writes
   for the install's setting of the prompt's code pointers (`prompt_pack`,
   whatever `prompt_context` says), or holds the one

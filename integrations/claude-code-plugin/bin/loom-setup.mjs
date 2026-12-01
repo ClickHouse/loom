@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Sets Loom up in the repository it is run from: writes the instruction block
-// into CLAUDE.md (AGENTS.md under Codex, and where the repository has that
-// file and no CLAUDE.md), between markers, creating the file when there is
-// none. A second run changes nothing; a run after the block's wording changed
-// replaces the block in place; nothing outside the markers is touched. A
-// CLAUDE.md that holds only the block beside the repository's AGENTS.md is
-// deleted and the block goes into the AGENTS.md: Claude Code reads AGENTS.md
-// only where it finds no CLAUDE.md.
+// into CLAUDE.md (AGENTS.md under Codex, and where Claude Code reads that
+// file for want of a CLAUDE.md), between markers, creating the file when
+// there is none. A second run changes nothing; a run after the block's
+// wording changed replaces the block in place; nothing outside the markers is
+// touched. A CLAUDE.md that holds only the block beside the repository's
+// AGENTS.md is deleted and the block goes into the AGENTS.md, where Claude
+// Code then reads it: it reads AGENTS.md only where it finds no CLAUDE.md.
 //
 //   node loom-setup.mjs            write or update the block
 //   node loom-setup.mjs --remove   take the block out again

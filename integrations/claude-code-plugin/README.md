@@ -335,8 +335,8 @@ environment variable ([where the token is read](#where-the-token-is-read)).
 
 Then set Loom up in each repository: run `/loom:loom-setup` in a session
 there. It writes a short block into the repository's `CLAUDE.md` (`AGENTS.md`
-where `CLAUDE.md` imports it, and where the repository has `AGENTS.md` and no
-`CLAUDE.md`, which Claude Code would read in its place): `loom_code_search` is for a task that does not
+where `CLAUDE.md` imports it, and where Claude Code finds no `CLAUDE.md` and
+reads `AGENTS.md` in its place): `loom_code_search` is for a task that does not
 say where its code is. With `prompt_pack` on the block says instead that Loom's
 pointers arrive with a prompt and the search is for a task they do not cover;
 run setup again after changing the option (`prompt_context` does not change
