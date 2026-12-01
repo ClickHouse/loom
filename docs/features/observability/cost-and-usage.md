@@ -110,8 +110,9 @@ Each namespace has a rolling 24-hour spend cap: its own `daily_cost_cap_usd` (se
 0 on both tiers disables user caps. `memory.ask`, `code.ask`, `knowledge.synthesize` and
 the expansion and pick calls of `code.search` check both ceilings; `memory.ask` uses their
 largest spend fraction for budget-pressure routing, including whole-document synthesis.
-Workers and operations that record cost without a named user remain namespace-only. Deferred extraction records each
-request's user, so its spend counts toward that user's allowance and the namespace's.
+Workers and operations that record cost without a named user remain namespace-only.
+Deferred extraction records each request's user, so its spend counts toward that user's
+allowance and the namespace's.
 These are soft spend controls:
 concurrent calls can overshoot, and the logical user is the request's cost attribution,
 not the authenticated account or a billing identity.

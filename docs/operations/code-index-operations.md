@@ -200,15 +200,14 @@ configured restricted namespace, so a private repository is set up in this order
    finish step 3 before handing out `*` tokens of the org.
 3. The maintainer restricts it with `code.repo.set_access` (`classification: "restricted"`
    and `join_policy: "approval"` or `"closed"`; both are required); then set
-   `classification: "restricted"` on the entry as well to align the configured default
-   with the stored policy. A stored access decision takes precedence over the
-   configured classification and join policy. Wait the number of seconds
-   `code.repo.set_access` returns in `effective_within_s` for the change to reach all
-   serving processes. Check
-   `code.repos` with the maintainer's token and with a same-org token outside the
-   restricted scope. The maintainer's row has `readable: true`; the other token must
-   not get a readable row. If the check fails, do not index the repository. Once
-   both checks pass, run `loom code backfill`. Mirrors and compiler-tier checkouts are
+   `classification: "restricted"` on the entry as well, so the index stays restricted
+   before the registry is read and if the directory row is lost. A stored access
+   decision takes precedence over the configured classification and join policy. Wait
+   the number of seconds `code.repo.set_access` returns in `effective_within_s` for the
+   change to reach all serving processes. Check `code.repos` with the maintainer's
+   token and with a same-org token outside the restricted scope. The maintainer's row
+   has `readable: true`; the other token must not get a readable row. If either check
+   fails, do not index the repository. Once both checks pass, run `loom code backfill`. Mirrors and compiler-tier checkouts are
    created at mode 2770 when they belong to `code_repos_shared_gid`, open to the server's
    user and that group only, and 0700 otherwise (see "Writable git mirrors"); one an
    older build created, or whose mode was changed by hand, is set to that mode at once
