@@ -464,7 +464,7 @@ def test_a_named_5xx_over_mcp_is_retryable_only_for_an_idempotent_op(
     assert data["op"] == "memory.set" and "memory.set" in rpc["message"]
     assert code in rpc["message"] and "request_id=rid" in rpc["message"]
     wait = data.get("retry_after_s")
-    hint = "Retry later." if wait is None else f"Retry after {wait} s."
+    hint = " (retry later)" if wait is None else f" (retry after {wait} s)"
     assert (hint in rpc["message"]) is retryable
     if code == "BACKEND_UNAVAILABLE":
         assert data["operation"] == "probe"
