@@ -33,6 +33,17 @@ def index_roots(roots):
     return tuple(str(PurePosixPath(root)) for root in roots)
 
 
+def indexed_files(files, roots):
+    """Select the ordinary text files under the index roots, as source_files exports them."""
+    return {
+        name: text
+        for name, text in files.items()
+        if ordinary(name)
+        and "\0" not in text
+        and any(root == "." or name == root or name.startswith(root + "/") for root in roots)
+    }
+
+
 def git(repo, *args, data=None):
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-C", str(repo), *args],
@@ -47,7 +58,7 @@ def source_files(repo, commit, roots):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise PermissionError("Pin the public commit and index roots")
     roots = index_roots(roots)
-    # Roots name concrete paths; Git must not expand pattern characters.
+    # Roots are plain paths; Git must not read ':' pathspec magic in them.
     paths = () if "." in roots else roots
     if git(repo, "rev-parse", commit + "^{commit}").decode().strip() != commit:
         raise PermissionError("Git source commit differs")

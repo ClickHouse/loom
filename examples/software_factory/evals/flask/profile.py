@@ -11,7 +11,7 @@ from pathlib import Path
 from examples.software_factory.evals.flask.historical import FrozenSource, HistoricalGrader, git
 from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor.runtime import read, write
-from examples.software_factory.harbor.source_tree import index_roots, ordinary
+from examples.software_factory.harbor.source_tree import index_roots, indexed_files
 
 from .full_suite import regressions as full_suite_regressions
 from .grading import validate_candidate
@@ -112,14 +112,7 @@ def _verify_task_source(task, binding, roots):
         raise PermissionError("Task source requires a complete certified scope")
     roots = index_roots(roots)
     # The index covers declared roots, including read-only public files.
-    files = {**task.read_only_files, **task.files}
-    indexed = {
-        name: text
-        for name, text in files.items()
-        if ordinary(name)
-        and "\0" not in text
-        and any(root == "." or name == root or name.startswith(root + "/") for root in roots)
-    }
+    indexed = indexed_files({**task.read_only_files, **task.files}, roots)
     expected = {
         "base_commit": task.base_commit,
         "source_sha256": digest(indexed),
@@ -190,6 +183,8 @@ def stage_task(plan, task_id, output, build_image):
             git(workspace, "init", "--quiet")
             git(workspace, "fetch", "--quiet", "--depth=1", str(source.mirror), task.base_commit)
             git(workspace, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+            # FETCH_HEAD names the host mirror path; the agent image must not carry it.
+            (workspace / ".git/FETCH_HEAD").unlink(missing_ok=True)
             git(workspace, "remote", "add", "origin", "https://github.com/pallets/flask.git")
             if git(workspace, "rev-parse", "HEAD").decode().strip() != task.base_commit:
                 raise PermissionError("Native checkout differs from the frozen task base")

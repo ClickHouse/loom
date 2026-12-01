@@ -32,6 +32,7 @@ def controller_hashes() -> dict[str, str]:
     }
 
 
+# The staged verifier grader runs without the harbor package, so it keeps this copy.
 def ordinary(name: str) -> bool:
     path = PurePosixPath(name)
     return (

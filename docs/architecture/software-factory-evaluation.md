@@ -84,9 +84,8 @@ cost; infrastructure and invoice reconciliation are outside that measure.
 
 The profile contains three issues, three repeats and five arms: 45 primary
 attempts. Six baseline A/A attempts measure variability separately. Each round
-runs the five arms of one issue in a fixed order, serially and without Harbor
-retries, so arm position is not randomized. Every failure
-remains included. Repeats do not create independent issues, and three issues do
+runs the five arms for each issue in a fixed order, serially and without Harbor
+retries, so arm position is not randomized. Every failure remains included. Repeats do not create independent issues, and three issues do
 not establish a general result across repositories.
 
 Native results stay immutable. Derived Harbor views align matching issue/repeat

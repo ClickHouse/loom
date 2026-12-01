@@ -9,7 +9,6 @@ from unittest.mock import Mock, patch
 
 from examples.software_factory.evals.flask import bootstrap
 from examples.software_factory.factory.model import digest
-from examples.software_factory.harbor.source import server_identity
 
 
 class BootstrapTests(unittest.TestCase):
@@ -180,22 +179,6 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue(receipt[0]["tag"].startswith("loom-factory-deps:"))
             self.assertEqual(receipt[0]["status"], "started")
             self.assertFalse((assets / "images.json").exists())
-
-    def test_runtime_source_manifest_must_match_container_bytes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            (source / "server").mkdir()
-            p = source / "server/a.py"
-            p.write_text("x=1\n")
-            with patch(
-                "examples.software_factory.harbor.source.command",
-                return_value=b'{"server/a.py":"wrong"}',
-            ) as command:
-                with self.assertRaisesRegex(
-                    PermissionError, "Host runtime source differs from the serving container"
-                ):
-                    server_identity(source, "owned-server", "/app")
-                command.assert_called_once()
 
     def test_scip_tier_requires_real_python_rows_and_exact_watermark(self):
         status = {

@@ -67,8 +67,10 @@ class SourceIdentity(unittest.TestCase):
         self.assertEqual(set(payload["paths"]), set(expected))
         self.assertNotIn("PRIVATE_ENV_SENTINEL", run.call_args.kwargs["data"].decode())
         with (
-            patch.object(source, "command", return_value=b"{}"),
-            self.assertRaises(PermissionError),
+            patch.object(source, "command", return_value=b'{"server/app.py":"wrong"}'),
+            self.assertRaisesRegex(
+                PermissionError, "Host runtime source differs from the serving container"
+            ),
         ):
             source.server_identity(self.root, "owned", "/runtime")
 
