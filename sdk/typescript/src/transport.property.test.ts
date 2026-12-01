@@ -132,6 +132,8 @@ describe("Transport properties", () => {
         expect(calls).toHaveLength(1);
         const credentials = Object.entries(calls[0].headers).filter(([name]) => name.toLowerCase() === "authorization");
         expect(credentials).toEqual([["Authorization", `Bearer ${secret}`]]);
+        // The redacted credential header must reach the log, or the privacy check proves nothing.
+        expect(logs.some((line) => /authorization/i.test(line))).toBe(true);
         const outputs = [JSON.stringify(transport), inspect(transport), ...logs];
         expectPrivateOutput(outputs, secret);
         expectPrivateOutput(outputs, "caller-supplied");
