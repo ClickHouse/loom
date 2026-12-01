@@ -133,7 +133,7 @@ namespace. See [tokens and grants](guides/tokens-and-grants.md).
 ### Why is an operation missing from my MCP tool list?
 
 The MCP listing depends on the toolset (`?toolset=` or `LOOM_MCP_TOOLSET`, default
-`core`). The `coding` and `tracker` toolsets always list the code tools; other
+`core`). `coding` always lists the code tools and `tracker` its three code ops; other
 toolsets list them only with `LOOM_MCP_CODE_TOOLS=true`. Under `all`, an
 op that neither the core nor the atomic roster lists and that is marked `experimental` is
 left out. Every op is still callable by name through `loom_op` (reads only on

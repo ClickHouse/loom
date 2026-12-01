@@ -662,7 +662,7 @@ Model jobs can change the content that reaches storage. Extraction produces fact
 the optional durability verifier filters coding-capture facts using model votes before
 persistence. If the primary verifier fails, the batch is kept. If a secondary verifier
 fails, it blocks non-durable rejection, but a successful primary can still drop a
-fact in favor of a retained representative. The conflict resolver judges after a
+fact that restates a stored memory, or drop one in favor of a retained representative. The conflict resolver judges after a
 write, on the leader, and can revise stored content. These model judgments do not
 replace authorization or the direct write's admission checks. Answers, summaries and
 titles also use models; each feature's failure behavior is listed below.

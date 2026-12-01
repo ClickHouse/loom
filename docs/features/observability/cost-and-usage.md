@@ -137,8 +137,9 @@ callers skip their paid step. Examples include:
 
 Embeddings in direct `memory.set` and search requests do not check these caps.
 The guard defaults to **fail-open**: a failed spend read counts as under the cap.
-Conflict judgments and knowledge gap embeddings instead fail closed: a failed
-spend read skips that model work.
+Background spenders that pass `fail_open=False`, such as conflict judgments, knowledge
+gap embeddings, query history, document source sync and definition drafts, instead
+fail closed: a failed spend read skips that model work.
 
 `cost.budget_status` reports the same computation:
 

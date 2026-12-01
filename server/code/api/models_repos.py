@@ -20,7 +20,7 @@ _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 
 
 class CodeReposInput(_CodeIdentity):
-    """List readable repositories and permitted access-request metadata.
+    """List readable repositories and permitted access-request or adoption metadata.
 
     Each row names its organization. Rows with readable=False expose namespace
     metadata without populated index counts or watermarks; other inaccessible

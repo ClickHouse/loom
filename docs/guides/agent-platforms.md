@@ -1,7 +1,7 @@
 # Offer Loom in an agent platform or factory
 
 An agent platform or factory can offer Loom as an optional shared memory and code
-retrieval service through MCP, HTTP, or the Python and TypeScript SDKs. Start with a
+retrieval service through MCP, HTTP or the SDKs. Start with a
 running [Loom deployment](../operations/deployment.md), credentials for the intended
 namespaces, and an explicit choice of which application stages call it.
 

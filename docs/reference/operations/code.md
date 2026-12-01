@@ -1402,7 +1402,7 @@ A maintainer sets the trackers this repository reads (records of issues, PRs, te
 
 ## `code.repos`
 
-List readable repositories and permitted access-request metadata.
+List readable repositories and permitted access-request or adoption metadata.
 
 `POST /v1/code.repos` · MCP `loom_code_repos` · role `viewer` · read
 

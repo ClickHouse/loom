@@ -7607,7 +7607,7 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
 
 
 class CodeReposInput(TypedDict, total=False):
-    "List readable repositories and permitted access-request metadata."
+    "List readable repositories and permitted access-request or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7620,7 +7620,7 @@ class CodeReposInput(TypedDict, total=False):
 
 
 class CodeReposBody(TypedDict, total=False):
-    "List readable repositories and permitted access-request metadata."
+    "List readable repositories and permitted access-request or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -52,16 +52,10 @@ curl --fail-with-body -X POST "$LOOM_BASE_URL/v1/code.ask" \
   --data '{"org":"example","namespace":"code-example","question":"Where are incoming requests authorized?","synthesize":true}'
 ```
 
-To verify a model call, first enable tracing and verify that your exporter receives
-spans. Add `--include` to show the `X-Trace-Id` response header and `"no_cache":true`
-to the JSON body. In that trace, look for a successful generation span with
-`loom.llm.stage=code_answer` and the intended provider and model. An abstention can
-skip synthesis, and a successful generation at another stage is not proof of answer
-synthesis. With `LOOM_READS_LLM_FREE=true`, the request returns HTTP 409
-`READS_LLM_FREE` without calling the synthesis model. A
-[spend cap](../features/observability/cost-and-usage.md#daily-spend-caps) can skip synthesis
-while still returning retrieval results. Check those policies before diagnosing a
-missing span as a provider failure. This probe can incur model charges.
+To confirm that the model actually drafted an answer, follow the `code.ask` probe in
+[diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures).
+It covers the trace span to look for and the policies, such as `LOOM_READS_LLM_FREE`
+and spend caps, that skip synthesis without a provider failure.
 
 A grounded answer returns `answer`. Its `citations` contain indexed file ranges, so
 an answer based only on pull-request or issue history can have no file citations. Use
@@ -219,12 +213,7 @@ for discovery, permissions, repository scope, hooks and copyable code and memory
 policies. Application code can call Loom at defined stages when recall or validation
 must happen; model instructions guide discretionary investigation.
 
-For issue-resolution comparisons, give both arms the same public issue, historical
-base, tools for local work, test access and execution budgets. Keep reference fixes
-and hidden tests out of the checkout and out of retrievable evidence. Apply the same
-task cutoff to Loom's indexed source and Git, pull-request and tracker history, shared
-memory, and cached answers. Mark any pair where either arm may have seen the reference
-fix as contaminated. Report it separately and rerun both arms with isolated evidence
-before using that task in a comparison. Count test-gate overhead, backend model usage
-and failed or unused tools. Zero tool use is a tool-adoption result and must remain in
-the report. See [benchmark methodology](../benchmarks/methodology.md).
+For issue-resolution comparisons, follow the
+[paired evaluation](agent-platforms.md#evaluate-loom-on-your-own-tasks): the same
+tasks, cutoffs and budgets for both arms, contaminated pairs reported separately, and
+zero tool use kept in the report. See [benchmark methodology](../benchmarks/methodology.md).
