@@ -51,6 +51,9 @@ mod routes;
 #[path = "retry_scope/mod.rs"]
 mod retry_scope;
 
+#[path = "auth_renewal/mod.rs"]
+mod auth_renewal;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;
@@ -72,8 +75,13 @@ struct Server {
 
 impl Server {
     fn new(responses: Vec<String>) -> Self {
+        Self::respond_with(|_| responses)
+    }
+
+    fn respond_with(make: impl FnOnce(&str) -> Vec<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let responses = make(&url);
         listener.set_nonblocking(true).unwrap();
         let (sender, requests) = mpsc::unbounded_channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -126,6 +134,12 @@ impl Server {
                     // Neither request completes until both connections arrive.
                     paired = Some(stream);
                 } else {
+                    let response = if let Some(response) = response.strip_prefix("delayed:") {
+                        thread::park_timeout(Duration::from_millis(250));
+                        response
+                    } else {
+                        &response
+                    };
                     stream.write_all(response.as_bytes()).unwrap();
                     if let Some(mut first) = paired.take() {
                         first.write_all(response.as_bytes()).unwrap();
@@ -969,11 +983,10 @@ async fn environment_configuration_is_tested_in_a_private_process() {
         server.request().await.headers["authorization"],
         "Bearer environment-token"
     );
-    assert!(!explicit
-        .request()
-        .await
-        .headers
-        .contains_key("authorization"));
+    assert_eq!(
+        explicit.request().await.headers["authorization"],
+        "Bearer environment-token"
+    );
 }
 
 #[tokio::test]

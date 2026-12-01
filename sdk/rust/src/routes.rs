@@ -177,7 +177,13 @@ impl Client {
         let started = Instant::now();
         let mut attempts = 0_u64;
         let mut paced = Duration::ZERO;
+        let mut refreshed = false;
+        let mut replacement = None;
         loop {
+            let token = match replacement.take() {
+                Some(token) => token,
+                None => self.auth.token().await?,
+            };
             attempts += 1;
             let builder = self.http.request(method.clone(), url.clone());
             let builder = match &body {
@@ -195,7 +201,7 @@ impl Client {
                     );
                 }
             };
-            let request = self.identified(builder, &request_id, options.timeout);
+            let request = self.identified(builder, &request_id, options.timeout, &token);
             let mut metadata = CallMetadata::new(&request_id, attempts);
             log::debug!(target: "clickhouse_loom", "{route} attempt={attempts} rid={request_id}");
             let transport = |error: reqwest::Error, metadata: CallMetadata| {
@@ -212,6 +218,22 @@ impl Client {
                 },
                 Err(error) => return Err(transport(error, metadata)),
             };
+            if status.as_u16() == 401 && !refreshed {
+                refreshed = true;
+                match self.auth.refresh(&token).await {
+                    Ok(Some(token)) => {
+                        replacement = Some(token);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return Err(CallFailure {
+                            error,
+                            metadata: Some(Box::new(metadata)),
+                        })
+                    }
+                }
+            }
             if status.as_u16() < 400 {
                 log::info!(target: "clickhouse_loom", "{route} status={} elapsed_ms={} attempts={attempts} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                 return Ok(CallResult {

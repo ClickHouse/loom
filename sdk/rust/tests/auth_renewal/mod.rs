@@ -1,0 +1,1021 @@
+use super::*;
+use clickhouse_loom::StoredLogin;
+
+fn credentials(server: &Server, expires: u64) -> (tempfile::TempDir, StoredLogin) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials");
+    std::fs::write(&path, json!({
+        "extra": "keep",
+        "profiles": {
+            "test": {"server": server.url, "access_token": "old", "refresh_token": "refresh-old",
+                     "expires_at": expires, "session": "session", "marked": true, "custom": 7},
+            "other": {"server": "https://other.example", "custom": 8}
+        }
+    }).to_string()).unwrap();
+    (dir, StoredLogin::from_file(path, "test").unwrap())
+}
+
+fn discovery(url: &str) -> String {
+    response(
+        200,
+        json!({
+            "device_authorization_endpoint": format!("{url}/oauth/device"),
+            "token_endpoint": format!("{url}/oauth/token")
+        }),
+        "",
+    )
+}
+
+fn tokens() -> String {
+    response(
+        200,
+        r#"{"access_token":"new","refresh_token":"refresh-new","expires_in":3600}"#,
+        "Loom-Sessions: 1\r\n",
+    )
+}
+
+fn ok() -> String {
+    response(200, json!({"found":false, "version":VERSION}), "")
+}
+
+fn client(server: &Server, login: StoredLogin) -> Client {
+    Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(login)
+        .build()
+        .unwrap()
+}
+
+fn expiring_soon() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 30
+}
+
+#[tokio::test]
+async fn early_refresh_temporary_failure_uses_live_access_then_rotates() {
+    for failure in [
+        response(429, "{}", "Loom-Sessions: 1\r\n"),
+        response(503, r#"{"error":"temporarily_unavailable"}"#, ""),
+        response(400, r#"{"error":"invalid_grant"}"#, ""),
+    ] {
+        let server = Server::respond_with(|url| {
+            vec![
+                discovery(url),
+                failure,
+                ok(),
+                discovery(url),
+                tokens(),
+                ok(),
+            ]
+        });
+        let (dir, login) = credentials(&server, expiring_soon());
+        let client = client(&server, login);
+        client.get("first").await.unwrap();
+        assert!(server.request().await.line.contains("/.well-known"));
+        assert!(server.request().await.line.contains("/oauth/token"));
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer old"
+        );
+        assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "old");
+        assert_eq!(
+            saved(&dir)["profiles"]["test"]["refresh_token"],
+            "refresh-old"
+        );
+        client.get("second").await.unwrap();
+        assert!(server.request().await.line.contains("/.well-known"));
+        assert!(server.request().await.line.contains("/oauth/token"));
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer new"
+        );
+        assert_eq!(
+            saved(&dir)["profiles"]["test"]["refresh_token"],
+            "refresh-new"
+        );
+    }
+}
+
+#[tokio::test]
+async fn early_refresh_discovery_failure_uses_live_access() {
+    for failure in ["close".into(), response(503, "{}", "")] {
+        let server = Server::new(vec![failure, ok()]);
+        let (dir, login) = credentials(&server, expiring_soon());
+        client(&server, login).get("key").await.unwrap();
+        assert!(server.request().await.line.contains("/.well-known"));
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer old"
+        );
+        assert_eq!(
+            saved(&dir)["profiles"]["test"]["refresh_token"],
+            "refresh-old"
+        );
+    }
+}
+
+#[tokio::test]
+async fn early_refresh_connect_failure_keeps_live_access() {
+    use clickhouse_loom::CredentialProvider;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = Server::new(vec![]);
+    let (dir, _) = credentials(&server, expiring_soon());
+    let mut data = saved(&dir);
+    data["profiles"]["test"]["server"] = url.clone().into();
+    std::fs::write(dir.path().join("credentials"), data.to_string()).unwrap();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        // Close the listener before publishing discovery: the exchange cannot connect.
+        drop(listener);
+        stream.write_all(discovery(&url).as_bytes()).unwrap();
+    });
+    let login = StoredLogin::from_file(dir.path().join("credentials"), "test").unwrap();
+    let result = login.token().await;
+    worker.join().unwrap();
+    assert_eq!(result.unwrap(), "old");
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+}
+
+#[tokio::test]
+async fn temporary_failure_after_business_401_never_reuses_rejected_access() {
+    let server = Server::respond_with(|url| {
+        vec![
+            discovery(url),
+            response(429, "{}", "Loom-Sessions: 1\r\n"),
+            response(401, "{}", ""),
+            discovery(url),
+            response(503, r#"{"error":"temporarily_unavailable"}"#, ""),
+            ok(),
+        ]
+    });
+    let (dir, login) = credentials(&server, expiring_soon());
+    assert!(matches!(
+        client(&server, login).get("key").await,
+        Err(Error::Credentials {
+            retryable: true,
+            ..
+        })
+    ));
+    assert!(server.request().await.line.contains("/.well-known"));
+    assert!(server.request().await.line.contains("/oauth/token"));
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        "Bearer old"
+    );
+    assert!(server.request().await.line.contains("/.well-known"));
+    assert!(server.request().await.line.contains("/oauth/token"));
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+}
+
+#[tokio::test]
+async fn access_expiring_during_refresh_is_not_used_after_failure() {
+    let server = Server::respond_with(|url| {
+        vec![
+            discovery(url),
+            format!("delayed:{}", response(429, "{}", "Loom-Sessions: 1\r\n")),
+            ok(),
+        ]
+    });
+    let (dir, login) = credentials(&server, expiring_soon());
+    let mut data = saved(&dir);
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        + 0.1;
+    data["profiles"]["test"]["expires_at"] = json!(expires);
+    std::fs::write(dir.path().join("credentials"), data.to_string()).unwrap();
+    assert!(client(&server, login).get("key").await.is_err());
+    assert!(server.request().await.line.contains("/.well-known"));
+    assert!(server.request().await.line.contains("/oauth/token"));
+    assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "old");
+}
+
+#[tokio::test]
+async fn valid_profile_sends_access_without_refresh() {
+    let server = Server::new(vec![ok()]);
+    let (_dir, login) = credentials(&server, u64::MAX);
+    client(&server, login).get("key").await.unwrap();
+    let request = server.request().await;
+    assert!(request.line.contains("/v1/memory.get"));
+    assert_eq!(request.headers["authorization"], "Bearer old");
+}
+
+#[tokio::test]
+async fn expired_profile_rotates_before_business_and_preserves_metadata() {
+    let server = Server::respond_with(|url| vec![discovery(url), tokens(), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    client(&server, login).get("key").await.unwrap();
+    assert!(server
+        .request()
+        .await
+        .line
+        .contains("/.well-known/oauth-authorization-server"));
+    let exchange = server.request().await;
+    assert!(exchange.line.contains("/oauth/token"));
+    assert!(String::from_utf8(exchange.raw)
+        .unwrap()
+        .contains("refresh_token=refresh-old"));
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        "Bearer new"
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("credentials")).unwrap()).unwrap();
+    assert_eq!(saved["profiles"]["test"]["refresh_token"], "refresh-new");
+    assert_eq!(saved["profiles"]["test"]["custom"], 7);
+    assert_eq!(saved["profiles"]["other"]["custom"], 8);
+    assert_eq!(saved["extra"], "keep");
+}
+
+#[tokio::test]
+async fn provider_refreshes_401_once_with_stable_request_identity() {
+    use clickhouse_loom::{CredentialFuture, CredentialProvider};
+    struct Provider;
+    impl CredentialProvider for Provider {
+        fn token(&self) -> CredentialFuture<'_> {
+            Box::pin(async { Ok("old".into()) })
+        }
+        fn refresh<'a>(&'a self, _: &'a str) -> CredentialFuture<'a> {
+            Box::pin(async { Ok("new".into()) })
+        }
+    }
+    let server = Server::new(vec![response(401, "{}", ""), ok()]);
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(Provider)
+        .build()
+        .unwrap();
+    client.set(SetRequest::new("key", "value")).await.unwrap();
+    let first = server.request().await;
+    let second = server.request().await;
+    assert_eq!(first.headers["authorization"], "Bearer old");
+    assert_eq!(second.headers["authorization"], "Bearer new");
+    assert_eq!(
+        first.headers["x-request-id"],
+        second.headers["x-request-id"]
+    );
+    assert_eq!(
+        first.headers["idempotency-key"],
+        second.headers["idempotency-key"]
+    );
+    assert_eq!(second.headers["x-loom-retry-count"], "1");
+}
+
+#[tokio::test]
+async fn stale_401_reads_authoritative_provider_instead_of_changed_cache() {
+    use clickhouse_loom::{CredentialFuture, CredentialProvider};
+    use std::sync::atomic::AtomicU8;
+    struct Provider {
+        phase: Arc<AtomicU8>,
+        acquired: Arc<tokio::sync::Notify>,
+    }
+    impl CredentialProvider for Provider {
+        fn token(&self) -> CredentialFuture<'_> {
+            Box::pin(async move {
+                let phase = self.phase.load(Ordering::SeqCst);
+                if phase == 1 {
+                    self.acquired.notify_one();
+                }
+                Ok(["A", "B", "C"][phase as usize].into())
+            })
+        }
+    }
+    let server = Server::new(vec![
+        format!("delayed:{}", response(401, "{}", "")),
+        ok(),
+        ok(),
+    ]);
+    let phase = Arc::new(AtomicU8::new(0));
+    let acquired = Arc::new(tokio::sync::Notify::new());
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(Provider {
+            phase: phase.clone(),
+            acquired: acquired.clone(),
+        })
+        .build()
+        .unwrap();
+    let first = client.clone();
+    let first = tokio::spawn(async move { first.get("first").await });
+    assert_eq!(server.request().await.headers["authorization"], "Bearer A");
+    phase.store(1, Ordering::SeqCst);
+    let second = client.clone();
+    let second = tokio::spawn(async move { second.get("second").await });
+    acquired.notified().await;
+    phase.store(2, Ordering::SeqCst);
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    let requests = [server.request().await, server.request().await];
+    let replay = requests
+        .iter()
+        .find(|r| r.body["memory_key"] == "first")
+        .unwrap();
+    assert_eq!(replay.headers["authorization"], "Bearer C");
+}
+
+#[tokio::test]
+async fn cancelling_dynamic_acquisition_does_not_drop_provider_result() {
+    use base64::Engine;
+    use clickhouse_loom::{CredentialFuture, CredentialProvider};
+    struct Provider {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        finished: Arc<tokio::sync::Notify>,
+    }
+    impl CredentialProvider for Provider {
+        fn token(&self) -> CredentialFuture<'_> {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.release.notified().await;
+                let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(json!({"roles":["writer"]}).to_string());
+                self.finished.notify_one();
+                Ok(format!("h.{payload}.s"))
+            })
+        }
+    }
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let finished = Arc::new(tokio::sync::Notify::new());
+    let server = Server::new(vec![]);
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(Provider {
+            started: started.clone(),
+            release: release.clone(),
+            finished: finished.clone(),
+        })
+        .build()
+        .unwrap();
+    let caller = client.clone();
+    let job = tokio::spawn(async move { caller.get("cancelled").await });
+    started.notified().await;
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), finished.notified())
+        .await
+        .unwrap();
+    assert_eq!(client.token_claims().unwrap().roles, vec!["writer"]);
+}
+
+fn saved(dir: &tempfile::TempDir) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.path().join("credentials")).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn clones_and_independent_clients_share_one_refresh() {
+    let server = Server::respond_with(|url| {
+        let mut replies = vec![discovery(url), tokens()];
+        replies.extend((0..8).map(|_| ok()));
+        replies
+    });
+    let (_dir, login) = credentials(&server, 0);
+    let first = client(&server, login.clone());
+    let second = client(&server, login);
+    let mut jobs = Vec::new();
+    for i in 0..8 {
+        let client = if i % 2 == 0 {
+            first.clone()
+        } else {
+            second.clone()
+        };
+        jobs.push(tokio::spawn(async move { client.get("key").await }));
+    }
+    for job in jobs {
+        job.await.unwrap().unwrap();
+    }
+    assert!(server.request().await.line.contains("/.well-known"));
+    assert!(server.request().await.line.contains("/oauth/token"));
+    for _ in 0..8 {
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer new"
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_refresh_keeps_old_pair_until_server_refuses_the_session() {
+    for failure in [
+        "close".to_owned(),
+        response(200, "{", ""),
+        response(200, "[]", ""),
+        response(200, r#"{"access_token":"new"}"#, ""),
+        response(500, "{}", "Loom-Sessions: 1\r\n"),
+    ] {
+        let server = Server::respond_with(|url| {
+            vec![
+                discovery(url),
+                failure,
+                discovery(url),
+                response(400, r#"{"error":"invalid_grant"}"#, "Loom-Sessions: 1\r\n"),
+            ]
+        });
+        let (dir, login) = credentials(&server, 0);
+        let before = std::fs::read(dir.path().join("credentials")).unwrap();
+        let client = client(&server, login);
+        assert!(client.get("first").await.is_err());
+        assert_eq!(
+            std::fs::read(dir.path().join("credentials")).unwrap(),
+            before
+        );
+        assert!(client.get("second").await.is_err());
+        assert!(saved(&dir)["profiles"].get("test").is_none());
+        assert_eq!(saved(&dir)["profiles"]["other"]["custom"], 8);
+        for _ in 0..2 {
+            assert!(server.request().await.line.contains("/.well-known"));
+            let exchange = server.request().await;
+            assert!(exchange.line.contains("/oauth/token"));
+            assert!(String::from_utf8(exchange.raw)
+                .unwrap()
+                .contains("refresh_token=refresh-old"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_response_with_live_access_falls_back_then_refreshes() {
+    for failure in [
+        "close".to_owned(),
+        response(200, "{", ""),
+        response(200, "[]", ""),
+        response(500, "{}", ""),
+    ] {
+        let server = Server::respond_with(|url| {
+            vec![
+                discovery(url),
+                failure,
+                ok(),
+                discovery(url),
+                tokens(),
+                ok(),
+            ]
+        });
+        let (dir, login) = credentials(&server, expiring_soon());
+        let before = std::fs::read(dir.path().join("credentials")).unwrap();
+        let client = client(&server, login);
+        client.get("first").await.unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("credentials")).unwrap(),
+            before
+        );
+        client.get("second").await.unwrap();
+        assert_eq!(
+            saved(&dir)["profiles"]["test"]["refresh_token"],
+            "refresh-new"
+        );
+        for token in ["old", "new"] {
+            assert!(server.request().await.line.contains("/.well-known"));
+            assert!(server.request().await.line.contains("/oauth/token"));
+            assert_eq!(
+                server.request().await.headers["authorization"],
+                format!("Bearer {token}")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_success_response_does_not_replace_old_pair() {
+    for answer in [
+        json!({"access_token":"new"}),
+        json!({"access_token":"new", "refresh_token":"refresh-new", "expires_in":0}),
+        json!({"access_token":"bad\nheader", "refresh_token":"refresh-new"}),
+    ] {
+        let server =
+            Server::respond_with(|url| vec![discovery(url), response(200, &answer, ""), ok()]);
+        let (dir, login) = credentials(&server, expiring_soon());
+        let before = std::fs::read(dir.path().join("credentials")).unwrap();
+        assert!(client(&server, login).get("key").await.is_err());
+        assert_eq!(
+            std::fs::read(dir.path().join("credentials")).unwrap(),
+            before
+        );
+    }
+}
+
+#[tokio::test]
+async fn temporary_failures_keep_token_and_allow_next_refresh() {
+    for failure in [
+        response(429, "{}", "Loom-Sessions: 1\r\n"),
+        response(503, r#"{"error":"temporarily_unavailable"}"#, ""),
+        response(400, r#"{"error":"invalid_grant"}"#, ""),
+    ] {
+        let server = Server::respond_with(|url| {
+            vec![discovery(url), failure, discovery(url), tokens(), ok()]
+        });
+        let (dir, login) = credentials(&server, 0);
+        let client = client(&server, login);
+        assert!(client.get("key").await.is_err());
+        assert_eq!(
+            saved(&dir)["profiles"]["test"]["refresh_token"],
+            "refresh-old"
+        );
+        client.get("key").await.unwrap();
+        assert_eq!(
+            saved(&dir)["profiles"]["test"]["refresh_token"],
+            "refresh-new"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_grant_drops_only_the_rejected_profile() {
+    let server = Server::respond_with(|url| {
+        vec![
+            discovery(url),
+            response(
+                400,
+                r#"{"error":"invalid_grant","error_description":"secret"}"#,
+                "Loom-Sessions: 1\r\n",
+            ),
+            ok(),
+        ]
+    });
+    let (dir, login) = credentials(&server, expiring_soon());
+    let error = client(&server, login).get("key").await.unwrap_err();
+    assert!(!format!("{error:?}").contains("secret"));
+    assert!(saved(&dir)["profiles"].get("test").is_none());
+    assert_eq!(saved(&dir)["profiles"]["other"]["custom"], 8);
+}
+
+#[tokio::test]
+async fn changed_profile_server_and_cross_origin_discovery_refuse_before_exchange() {
+    let server = Server::new(vec![]);
+    let (dir, login) = credentials(&server, expiring_soon());
+    let client = client(&server, login);
+    let mut data = saved(&dir);
+    data["profiles"]["test"]["server"] = "https://other.example".into();
+    std::fs::write(dir.path().join("credentials"), data.to_string()).unwrap();
+    assert!(client.get("key").await.is_err());
+
+    let server = Server::new(vec![response(
+        200,
+        json!({
+            "device_authorization_endpoint": "https://other.example/oauth/device",
+            "token_endpoint": "https://other.example/oauth/token"
+        }),
+        "",
+    )]);
+    let (dir, login) = credentials(&server, expiring_soon());
+    assert!(self::client(&server, login).get("key").await.is_err());
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+}
+
+#[tokio::test]
+async fn rejected_profile_refreshes_once_and_routes_use_new_token() {
+    let server = Server::respond_with(|url| {
+        vec![
+            response(401, "{}", ""),
+            discovery(url),
+            tokens(),
+            response(401, "{}", ""),
+        ]
+    });
+    let (_dir, login) = credentials(&server, u64::MAX);
+    let client = client(&server, login);
+    let error = client
+        .request_with_options(
+            clickhouse_loom::RouteRequest::post("/v1/example")
+                .bytes("application/octet-stream", b"raw".to_vec()),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.metadata.unwrap().attempts, 2);
+    let first = server.request().await;
+    server.request().await;
+    server.request().await;
+    let last = server.request().await;
+    assert_eq!(first.raw, last.raw);
+    assert_eq!(first.headers["x-request-id"], last.headers["x-request-id"]);
+    assert_eq!(last.headers["authorization"], "Bearer new");
+}
+
+#[tokio::test]
+async fn server_binding_is_used_by_default_and_conflicts_are_rejected() {
+    let server = Server::new(vec![ok()]);
+    let (_dir, login) = credentials(&server, u64::MAX);
+    assert!(Client::builder("org", "ns", "bot")
+        .api_key("explicit")
+        .credential_provider(login.clone())
+        .build()
+        .is_err());
+    assert!(Client::builder("org", "ns", "bot")
+        .base_url("https://other.example")
+        .credential_provider(login.clone())
+        .build()
+        .is_err());
+    assert!(Client::builder("org", "ns", "bot")
+        .base_url(server.url.replacen("http:", "HTTP:", 1))
+        .credential_provider(login.clone())
+        .build()
+        .is_ok());
+    Client::builder("org", "ns", "bot")
+        .api_key("")
+        .credential_provider(login)
+        .build()
+        .unwrap()
+        .get("key")
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        "Bearer old"
+    );
+}
+
+#[tokio::test]
+async fn independent_processes_share_the_rotated_profile() {
+    let server = Server::respond_with(|url| vec![discovery(url), tokens(), ok(), ok()]);
+    let (dir, _login) = credentials(&server, 0);
+    let child = || {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "auth_renewal::process_child"])
+            .env("LOOM_AUTH_CHILD_FILE", dir.path().join("credentials"));
+        command
+    };
+    let (first, second) = tokio::join!(child().output(), child().output());
+    for result in [first, second] {
+        let result = result.unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-new"
+    );
+    server.request().await;
+    server.request().await;
+    for _ in 0..2 {
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer new"
+        );
+    }
+}
+
+#[tokio::test]
+async fn process_child() {
+    let Some(path) = std::env::var_os("LOOM_AUTH_CHILD_FILE") else {
+        return;
+    };
+    let login = StoredLogin::from_file(path, "test").unwrap();
+    Client::builder("org", "ns", "bot")
+        .credential_provider(login)
+        .build()
+        .unwrap()
+        .get("key")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn killed_refresh_process_keeps_old_pair_for_the_next_attempt() {
+    let server = Server::respond_with(|url| {
+        vec![
+            discovery(url),
+            "hold".into(),
+            discovery(url),
+            response(400, r#"{"error":"invalid_grant"}"#, "Loom-Sessions: 1\r\n"),
+        ]
+    });
+    let (dir, _login) = credentials(&server, 0);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "auth_renewal::process_child"])
+        .env("LOOM_AUTH_CHILD_FILE", dir.path().join("credentials"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    server.request().await;
+    assert!(server.request().await.line.contains("/oauth/token"));
+    child.kill().await.unwrap();
+    child.wait().await.unwrap();
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+    assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "old");
+    // Advance the dead holder's silence without waiting for two heartbeats.
+    let silent = if cfg!(unix) { 21 } else { 61 };
+    #[allow(deprecated)]
+    filetime::set_file_mtime(
+        dir.path().join(".credentials.lock.d"),
+        filetime::FileTime::from_system_time(
+            std::time::SystemTime::now() - Duration::from_secs(silent),
+        ),
+    )
+    .unwrap();
+    let login = StoredLogin::from_file(dir.path().join("credentials"), "test").unwrap();
+    let error = client(&server, login).get("next").await.unwrap_err();
+    assert_eq!(error.category(), ErrorCategory::Auth);
+    assert!(!error.retryable());
+    assert!(saved(&dir)["profiles"].get("test").is_none());
+    assert!(server.request().await.line.contains("/.well-known"));
+    let exchange = server.request().await;
+    assert!(exchange.line.contains("/oauth/token"));
+    assert!(String::from_utf8(exchange.raw)
+        .unwrap()
+        .contains("refresh_token=refresh-old"));
+}
+
+#[tokio::test]
+async fn local_discovery_and_explicit_priority_use_private_home() {
+    for (case, expected) in [
+        ("profile", Some("old")),
+        ("default", Some("old")),
+        ("environment", Some("environment")),
+        ("empty", Some("old")),
+        ("fallback", Some("fallback")),
+        ("cross_server", Some("fallback")),
+        ("equivalent", Some("old")),
+    ] {
+        discovery_case(case, expected, false).await;
+    }
+}
+
+#[tokio::test]
+async fn empty_api_key_uses_environment_credentials() {
+    discovery_case("empty_environment", Some("environment"), false).await;
+}
+
+#[tokio::test]
+async fn empty_api_key_uses_profile_or_legacy_credentials() {
+    for (case, expected) in [
+        ("empty", Some("old")),
+        ("empty_profile", Some("old")),
+        ("empty_fallback", Some("fallback")),
+        ("empty_no_credentials", None),
+        ("explicit_environment", Some("explicit")),
+    ] {
+        discovery_case(case, expected, false).await;
+    }
+}
+
+#[cfg(feature = "blocking")]
+#[tokio::test]
+async fn blocking_empty_api_key_follows_credential_discovery() {
+    for (case, expected) in [
+        ("empty_environment", Some("environment")),
+        ("empty", Some("old")),
+        ("empty_profile", Some("old")),
+        ("empty_fallback", Some("fallback")),
+        ("empty_no_credentials", None),
+        ("explicit_environment", Some("explicit")),
+    ] {
+        discovery_case(case, expected, true).await;
+    }
+}
+
+async fn discovery_case(case: &str, expected: Option<&str>, blocking: bool) {
+    let server = Server::new(vec![ok()]);
+    let (dir, _login) = credentials(&server, u64::MAX);
+    std::fs::create_dir(dir.path().join(".loom")).unwrap();
+    let mut data = saved(&dir);
+    if case == "cross_server" {
+        data["profiles"]["test"]["server"] = "https://other.example".into();
+    }
+    if case == "equivalent" {
+        data["profiles"]["test"]["server"] = server.url.replacen("http:", "HTTP:", 1).into();
+    }
+    std::fs::write(dir.path().join(".loom/credentials"), data.to_string()).unwrap();
+    std::fs::write(dir.path().join(".loom/token"), "fallback\n").unwrap();
+    if case == "empty_no_credentials" {
+        std::fs::remove_file(dir.path().join(".loom/credentials")).unwrap();
+        std::fs::remove_file(dir.path().join(".loom/token")).unwrap();
+    }
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "auth_renewal::discovery_child"])
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("LOOM_BASE_URL", &server.url)
+        .env(
+            "LOOM_PROFILE",
+            if matches!(case, "fallback" | "empty_fallback") {
+                "missing"
+            } else {
+                "test"
+            },
+        )
+        .env_remove("LOOM_API_KEY")
+        .env("LOOM_AUTH_DISCOVERY_CASE", case)
+        .env("LOOM_AUTH_TEST_URL", &server.url)
+        .env("LOOM_AUTH_DISCOVERY_BLOCKING", blocking.to_string())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{case}: {}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let request = server.request().await;
+    assert_eq!(
+        request.headers.get("authorization").cloned(),
+        expected.map(|s| format!("Bearer {s}")),
+        "{case}"
+    );
+}
+
+#[tokio::test]
+async fn discovery_child() {
+    let Ok(case) = std::env::var("LOOM_AUTH_DISCOVERY_CASE") else {
+        return;
+    };
+    if matches!(
+        case.as_str(),
+        "environment" | "empty_environment" | "explicit_environment"
+    ) {
+        std::env::set_var("LOOM_API_KEY", "environment");
+    }
+    #[cfg(feature = "blocking")]
+    if std::env::var("LOOM_AUTH_DISCOVERY_BLOCKING").as_deref() == Ok("true") {
+        std::thread::spawn(move || {
+            let builder = clickhouse_loom::blocking::Client::builder("org", "ns", "bot");
+            let builder = if case == "explicit_environment" {
+                builder.api_key("explicit")
+            } else if case == "empty_profile" {
+                builder.api_key("").profile("test")
+            } else {
+                builder.api_key("")
+            };
+            builder.build().unwrap().get("key").unwrap();
+        })
+        .join()
+        .unwrap();
+        return;
+    }
+    let builder = Client::builder("org", "ns", "bot");
+    let builder = match case.as_str() {
+        "profile" => builder.profile("test"),
+        "empty_profile" => builder.api_key("").profile("test"),
+        "explicit_environment" => builder.api_key("explicit"),
+        case if case.starts_with("empty") => builder.api_key(""),
+        _ => builder,
+    };
+    builder.build().unwrap().get("key").await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_the_waiter_still_saves_the_rotated_pair() {
+    let server =
+        Server::respond_with(|url| vec![discovery(url), format!("delayed:{}", tokens()), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    let client = client(&server, login);
+    let caller = client.clone();
+    let job = tokio::spawn(async move { caller.get("cancelled").await });
+    server.request().await;
+    assert!(server.request().await.line.contains("/oauth/token"));
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    // This call waits for the detached refresh, then reads its persisted pair.
+    client.get("next").await.unwrap();
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-new"
+    );
+    let business = server.request().await;
+    assert_eq!(business.body["memory_key"], "next");
+    assert_eq!(business.headers["authorization"], "Bearer new");
+}
+
+#[tokio::test]
+async fn failed_save_does_not_report_refresh_success() {
+    let server = Server::respond_with(|url| vec![discovery(url), format!("delayed:{}", tokens())]);
+    let (dir, login) = credentials(&server, 0);
+    let client = client(&server, login);
+    let job = tokio::spawn(async move { client.get("key").await });
+    server.request().await;
+    server.request().await;
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+    let path = dir.path().join("credentials");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let error = job.await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("cannot save login credentials"));
+}
+
+#[tokio::test]
+async fn permission_cache_and_claims_follow_changed_credentials() {
+    use base64::Engine;
+    use clickhouse_loom::{CredentialFuture, CredentialProvider};
+    struct Provider(Arc<AtomicBool>);
+    impl CredentialProvider for Provider {
+        fn token(&self) -> CredentialFuture<'_> {
+            let role = if self.0.load(Ordering::SeqCst) {
+                "writer"
+            } else {
+                "viewer"
+            };
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(json!({"org":"org", "namespaces":["ns"], "roles":[role]}).to_string());
+            Box::pin(async move { Ok(format!("h.{payload}.s")) })
+        }
+    }
+    let caps = json!({"build_commit":"build", "schema_version":"schema", "ops":[
+        {"name":"memory.set", "path":"/v1/memory.set", "mcp_tool":"loom_memory_set",
+         "mcp_tier":"core", "required_role":"writer", "budget_p99_ms":1000,
+         "idempotent":true, "audit":true, "request_fields":[]}
+    ]});
+    let server = Server::new(vec![response(200, &caps, ""), response(200, &caps, "")]);
+    let role = Arc::new(AtomicBool::new(false));
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(Provider(role.clone()))
+        .build()
+        .unwrap();
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(false));
+    let first = server.request().await;
+    role.store(true, Ordering::SeqCst);
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(true));
+    let second = server.request().await;
+    assert_ne!(
+        first.headers["authorization"],
+        second.headers["authorization"]
+    );
+    assert_eq!(client.token_claims().unwrap().roles, vec!["writer"]);
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_early_refresh_temporary_failure_uses_live_access_then_rotates() {
+    let server = Server::respond_with(|url| {
+        vec![
+            discovery(url),
+            response(429, "{}", "Loom-Sessions: 1\r\n"),
+            ok(),
+            discovery(url),
+            tokens(),
+            ok(),
+        ]
+    });
+    let (dir, login) = credentials(&server, expiring_soon());
+    let client = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+        .credential_provider(login)
+        .build()
+        .unwrap();
+    client.get("first").unwrap();
+    assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "old");
+    client.get("second").unwrap();
+    assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "new");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        assert!(server.request().await.line.contains("/.well-known"));
+        assert!(server.request().await.line.contains("/oauth/token"));
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer old"
+        );
+        assert!(server.request().await.line.contains("/.well-known"));
+        assert!(server.request().await.line.contains("/oauth/token"));
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            "Bearer new"
+        );
+    });
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_client_uses_and_saves_renewed_credentials() {
+    let server = Server::respond_with(|url| vec![discovery(url), tokens(), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+        .credential_provider(login)
+        .build()
+        .unwrap()
+        .get("key")
+        .unwrap();
+    assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "new");
+}
