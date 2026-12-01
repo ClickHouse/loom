@@ -699,6 +699,25 @@ async def slowest_refresh_s(*, ch: _CHClient) -> float | None:
     return float(row["s"]) if row and row["s"] else None
 
 
+async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
+    """Why a key activating in `activate_in_s` could sign before every process
+    loaded it, or None: it must wait twice the slowest refresh interval a serving
+    process recorded, else twice this host's. The recorded intervals are
+    advisory: when they cannot be read, this host's interval stands in."""
+    try:
+        refresh_s, whose = await slowest_refresh_s(ch=ch), "the servers' slowest"
+    except Exception:  # noqa: BLE001 — the table is advisory; this host's interval stands in
+        refresh_s = None
+    if refresh_s is None:
+        refresh_s, whose = float(settings.jwt_keyring_refresh_seconds), "this host's"
+    if activate_in_s >= 2 * refresh_s:
+        return None
+    return (
+        f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "
+        "LOOM_JWT_KEYRING_REFRESH_SECONDS)"
+    )
+
+
 def start_refresh_loop() -> asyncio.Task[None]:
     async def _run() -> None:
         from server.core.ch import set_query_tag

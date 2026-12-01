@@ -61,9 +61,8 @@ async def signing_keys_rotate(input: CellSigningKeysRotateInput) -> dict[str, An
     if settings.jwt_secret_is_dev_default():
         raise ValueError("LOOM_JWT_SECRET here is the dev default")
     ch = get_client()
-    refresh = await keyring.slowest_refresh_s(ch=ch) or settings.jwt_keyring_refresh_seconds
-    if input.activate_in < 2 * refresh:
-        raise ValueError(f"activate_in must be at least {2 * refresh:g} s")
+    if problem := await keyring.too_soon(input.activate_in, ch=ch):
+        raise ValueError(problem)
     key = await keyring.rotate(input.algorithm, activate_in_s=input.activate_in, ch=ch)
     return {"kid": key.kid, "algorithm": key.algorithm, "activate_at": key.activate_at.isoformat()}
 
