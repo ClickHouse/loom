@@ -3,7 +3,7 @@
 `ingest_file` reads, per file, the path's live edges (`live_edges_for_path`) and the
 name table its call sites resolve against (`name_candidates`). Those two dominate an
 ingest pass's reads — one statement per file each, over a walk that already moves in
-batches of 200 files.
+batches of 25 to 200 files.
 
 `RoundReads` wraps the repository for one round of files: `prefetch` parses the round's
 sources (the parse `ingest_file` would do; it is handed over so no file is parsed

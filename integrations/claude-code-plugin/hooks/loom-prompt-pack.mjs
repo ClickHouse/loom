@@ -1,8 +1,17 @@
 #!/usr/bin/env node
-// loom-prompt-pack — UserPromptSubmit. Off by default: LOOM_PROMPT_PACK=on or
-// the install option `prompt_pack` turns it on, and LOOM_PROMPT_CONTEXT=off
-// (the option `prompt_context`) keeps it off. Off, it sends no request, not
-// the repository lookup either.
+// loom-prompt-pack — UserPromptSubmit. LOOM_PROMPT_PACK, else the install
+// option `prompt_pack`, says `auto`, `on` or `off`, and LOOM_PROMPT_CONTEXT=off
+// (the option `prompt_context`) keeps it off. `auto`, when nothing is set:
+// the prompt is searched only in the index of the checkout's own repository,
+// the one at its `origin` remote, on the server and with the token this
+// session uses (lib/repo-scope.mjs: the entry SessionStart writes, and the
+// hooks around a read, a search or an edit renew once it has lapsed). An
+// index matched through `upstream`, another remote, a fork's parent or the
+// configured `code_repo`, and one whose name matches on another host, is
+// another repository's: the prompt is not sent to it. Where no lookup has
+// answered in the last ten minutes the hook asks itself (`code.repos`, which
+// names the checkout's remotes and no prompt text). `on`: the prompt is searched in
+// whatever index the lookup matched to the checkout. `off`: no request.
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
@@ -31,7 +40,7 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
-//   LOOM_PROMPT_PACK=on             enable
+//   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
 //                                   0.7 by default). A search with no semantic leg
@@ -55,20 +64,29 @@ import {
   gitToplevel,
   planeEnabled,
   postBounded,
-  promptPointersOn,
+  promptPointersMode,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import { checkPointer, codeLookup, lookupBody, packPayload, pointerBlock, renderPack } from "../lib/prompt-pack.mjs";
+import { CACHE_TTL_MS, lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import {
+  checkPointer,
+  codeLookup,
+  lookupBody,
+  packPayload,
+  pickAsked,
+  pointerBlock,
+  renderPack,
+} from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
-const ENABLED = planeEnabled("code") && promptPointersOn();
+// `auto`, `on` or `off`; off too in a mode without the code plane.
+const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
 // The user's prompt waits on this lookup; pointers that arrive later help no one.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
 // Unset, the gate is the index's own low-risk label.
@@ -81,10 +99,32 @@ const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS",
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
 
-/** The checkout's indexed repository: the resolver every hook shares
- *  (lib/repo-scope.mjs — its cache, its candidates). */
-function indexedRepo(root) {
-  return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs: TIMEOUT_MS });
+const CONSUMER = "claude-code-prompt-pack";
+// The lookups a session makes as it starts: SessionStart's, and the MCP headers helper's.
+const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-headers"]);
+
+/** The index the prompt is searched in: the resolver every hook shares
+ *  (lib/repo-scope.mjs — its cache, its candidates), which names the
+ *  checkout's remotes to the server and nothing of the prompt.
+ *
+ *  `on`: whatever index that resolver matched to the checkout.
+ *
+ *  `auto`: only the index of the checkout's own repository (`ownIndexed`).
+ *  The last lookup's answer stands for ten minutes, whatever it says and
+ *  also when the server gave none: within them the hook asks nothing where
+ *  the answer is not that index. A server that is away, or one that refuses
+ *  the lookup, so costs the prompts of that time no second bound. The hook
+ *  asks itself where there is no such answer, and once where the lookup the
+ *  session made as it started went unanswered, so the one prompt of a
+ *  headless run is not left without pointers. A lookup that fails leaves the
+ *  prompt unsent. */
+async function indexedRepo(root) {
+  const lookup = { consumer: CONSUMER, timeoutMs: TIMEOUT_MS };
+  if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
+  const last = lastLookup(root);
+  const stands = last && Date.now() - last.ts < CACHE_TTL_MS && !(last.unresolved && START_LOOKUPS.has(last.by));
+  const entry = stands ? last : (await lookupIndexedRepo(root, lookup)).entry;
+  return ownIndexed(entry) ? entry : { indexed: false };
 }
 
 function requestLookup(op, body, options) {
@@ -133,7 +173,7 @@ function renderLookup(lookup, body, response, repo) {
  *  such a file, and the test is noted so the gate does not name it again. */
 async function testLine(pointers, body, prompt, root, payload, started) {
   const rel = checkPointer(pointers, prompt);
-  const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
   const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
@@ -143,7 +183,7 @@ async function testLine(pointers, body, prompt, root, payload, started) {
 }
 
 async function main() {
-  if (!ENABLED) {
+  if (POINTERS === "off") {
     scheduleExit(0);
     return;
   }
@@ -175,7 +215,7 @@ async function main() {
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
-  const left = started + (body?.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);

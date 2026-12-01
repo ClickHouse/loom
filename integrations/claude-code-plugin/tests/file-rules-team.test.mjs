@@ -122,7 +122,7 @@ test("resolveIndexedRepo caches the repository's primary namespace", async () =>
     token: "t",
   });
   assert.equal(out.primaryNamespace, "code-clickhouse");
-  assert.equal(readCache(root, Date.now(), tmp).primaryNamespace, "code-clickhouse");
+  assert.equal(readCache(root, Date.now(), tmp, { token: "t" }).primaryNamespace, "code-clickhouse");
   assert.equal(primaryNamespaceOf({}), "");
 });
 
@@ -149,17 +149,6 @@ async function runFileContextHook(rendered, { event, call, cached = {}, env = {}
   g("init", "-q");
   g("add", ".");
   g("commit", "-qm", "c");
-  fs.writeFileSync(
-    cachePathFor(dir, tmp),
-    JSON.stringify({
-      ts: Date.now(),
-      indexed: true,
-      org: "o",
-      namespace: "code-x-1",
-      primaryNamespace: "code-x",
-      ...cached,
-    }),
-  );
   const seen = [];
   const srv = http.createServer((req, res) => {
     let raw = "";
@@ -172,6 +161,18 @@ async function runFileContextHook(rendered, { event, call, cached = {}, env = {}
     });
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  // The entry a lookup of this server left for the session's token.
+  fs.writeFileSync(
+    cachePathFor(dir, tmp, { serverUrl: `http://127.0.0.1:${srv.address().port}`, token: "t" }),
+    JSON.stringify({
+      ts: Date.now(),
+      indexed: true,
+      org: "o",
+      namespace: "code-x-1",
+      primaryNamespace: "code-x",
+      ...cached,
+    }),
+  );
   try {
     const out = await new Promise((resolve) => {
       const child = spawn(process.execPath, event ? [hook, event] : [hook], {

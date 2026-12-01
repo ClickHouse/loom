@@ -19,7 +19,7 @@ import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
 import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -112,6 +112,7 @@ function sandbox() {
 }
 
 function env(box, url, extra = {}) {
+  placeCache(box.tmp, url, extra.LOOM_API_KEY ?? TOKEN);
   return hostEnv({
     PATH: process.env.PATH,
     HOME: box.home,
@@ -527,10 +528,14 @@ const PROMPT = { prompt: "where are merges scheduled? Include our saved decision
 /** Mark the sandbox's checkout as an indexed repository, as SessionStart's lookup does. */
 function indexed(box) {
   const top = fs.realpathSync(box.cwd);
-  fs.writeFileSync(
-    cachePathFor(top, box.tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "acme", namespace: "code-x", repo: "x/y", prefixes: [] }),
-  );
+  seedCache(top, box.tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "acme",
+    namespace: "code-x",
+    repo: "x/y",
+    prefixes: [],
+  });
 }
 
 test("mergedAnswer: the scripts' context as one answer, in their order; none without any", () => {

@@ -100,6 +100,7 @@
  "code_ask_memory_org": "",
  "code_ask_negative_cache_ttl_s": 3600,
  "code_ask_token_budget": 4000,
+ "code_backfill_workers": 0,
  "code_backport_gaps_budget_s": 1800.0,
  "code_backport_gaps_days": 90,
  "code_backport_gaps_enabled": true,

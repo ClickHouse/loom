@@ -97,7 +97,7 @@ async def handle_code_review_brief(input: Any) -> Any:
                 # for other readers.
                 store = False
             else:
-                head_sha, overlay_note = await _open_head(org, ns, pr_number)
+                head_sha, overlay_note = await _open_head(repo, org, ns, pr_number)
             span_attrs(sp, results=int(bool(head_sha)))
 
     payload, source = await _payload_for(
@@ -391,9 +391,9 @@ def _overlay_added(payload: dict[str, Any] | None) -> int:
     return sum(1 for r in rows if str(r.get("via") or "") == "added")
 
 
-async def _open_head(org: str, ns: str, pr_number: int) -> tuple[str, str]:
-    """(head sha, reason) for an open PR: the mirror's `refs/pull/N/head` tip, or '' with why."""
-    from server.code.app.index import gitrepo
+async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple[str, str]:
+    """(head sha, reason) for an open PR: the mirror's `refs/pull/N/head` tip, or '' with
+    why. A PR merged after the indexed head has no head here (`history_bound.pull_head`)."""
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
@@ -403,9 +403,9 @@ async def _open_head(org: str, ns: str, pr_number: int) -> tuple[str, str]:
     if gap:
         return "", gap
     try:
-        head = await gitrepo.pull_head_sha(git_dir, pr_number)
-    except Exception as e:  # noqa: BLE001 — a mirror that cannot answer is a missing head
-        logger.info("code.review_brief: head of open PR %s unknown: %s", pr_number, e)
+        head = await history_bound.pull_head(repo, org, ns, git_dir, cfg.git_branch, pr_number)
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
+        logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
         head = ""
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
@@ -419,8 +419,9 @@ async def _build_open(
     head_sha: str,
     store: bool,
 ) -> dict[str, Any] | None:
-    """The brief of an open PR's head against its merge-base, title from the items ledger
-    when it has the number."""
+    """The brief of an open PR's head against its merge-base, title and author from the
+    items ledger when it has the number and does not record it as merged after the indexed
+    head (`gh_pr_head`), whether the head is the mirror's or a posted post-image."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 

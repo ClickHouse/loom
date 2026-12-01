@@ -268,9 +268,22 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
   `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample.
+  indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
+  `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
+  does not have, once its index phase has ended and before the edge pass and the
+  watermark, and keeps a file outside the entry's `path_prefixes` that the commit has.
+- With a local embedding model, `--embed` embeds one text per inference, each inference
+  on one thread. The command's own process embeds only when the run starts no worker,
+  and then runs as many inferences side by side as the CPUs it may use (its affinity,
+  lowered by a CPU quota). In a run with workers, each worker runs that count divided by
+  the workers started, at least one. The files in flight (`--concurrency`) feed those
+  streams, so a file of many chunks is embedded across all
+  of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
+  model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
+  `--phase embed` and a hosted model embed as before: one batched call at a time for
+  each file or page.
 - One process parses and extracts at about one core. `--workers N` runs the index
-  phase's batches of 200 files and the edge pass in N more processes. Each worker is the
+  phase's batches and the edge pass in N more processes. Each worker is the
   same command, started with the same arguments, so it runs as the command does: as
   `background` traffic, under the command's query tag and operation, enrolled and
   admitted for model work, with its own connection and `--concurrency`, its own
@@ -293,12 +306,51 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   group) or killing it stops every worker inside its batch before the worker retires,
   and a worker that fails, its retirement included, fails the command with its batch
   named, after the command has written its own end of the run.
+- Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
+  default) the command sizes it: one worker for every two CPUs it may use, one per GiB
+  of memory still free on the host and under the container's limit, at most 8, and one
+  per 50 files. With `--embed` and a local model, a namespace's first backfill and a
+  run under a twin label (`--embedding-model-suffix`) have one worker for every eight
+  CPUs, so they stay in the command's own process below 16 CPUs: embedding is then
+  nearly all of the work, one process already runs it on every CPU, and workers divide
+  those streams into shares that idle whenever a worker's batch has less to embed than
+  another's. Only the count on 8 CPUs is measured; above that the rule gives each
+  worker eight CPUs (2 workers on 16, 4 on 32). A run that embeds few of its chunks
+  keeps one worker for every two CPUs, as does a run without `--embed`: a later
+  backfill of a namespace already indexed, which embeds only the chunks with no row
+  yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
+  holds. Where such a run still embeds most of its chunks (that namespace holds few of
+  them, or the embedding model changed since the namespace was indexed), pass
+  `--workers 1` below 16 CPUs.
+  It stays at one where free memory cannot be read (no `/proc/meminfo` and
+  no cgroup memory limit, as on a host that is not Linux): nothing there says a second
+  worker fits, so `--workers N` or the setting names the count. It stays at one when a
+  hosted embedder embeds inline: each worker sends
+  its own provider calls, and nothing bounds them across processes. It also stays at one
+  for a run that would not run the edge pass in one process, because batches written
+  side by side owe that pass: a run with `--no-edges-second-pass`, a `--paths-file`
+  repair without `--edges-second-pass`, and a resumed run with no pass recorded. For
+  those, `--workers N` or the setting starts the workers and the run then owes the
+  pass. A pass recorded by an earlier side-by-side run, whether that run's count was
+  sized or set, is owed until a run finishes it: a later run runs it even with
+  `--no-edges-second-pass`, and is sized from the host because it runs the pass
+  anyway. `--workers 1` keeps any run in the command's
+  own process; on a host the backfill shares with a busy server, set the flag or the
+  setting. The run cuts its files into about four batches per worker, from 25 to 200
+  files each, so no worker waits while another finishes the heaviest batch. The cursor
+  is an index into the file list, so a run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
-  it). The run records that it owes the pass before its first batch and clears the record
-  once the pass is done, so a resumed run, or a rerun after an interrupted pass, still
-  runs it. `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect
-  their directory agrees on.
+  it, unless batches were written side by side by this run or by an earlier run that
+  left the pass owed).
+  The run records that it owes the pass before its first batch and clears the record
+  once the pass has run to its end with every write landed, so a resumed run, or a rerun
+  after an interrupted pass, still runs it. A file that fails in the pass is named on
+  stderr and counted in `errors`, and does not keep the pass owed, whatever made it fail
+  (its own content, or a read that timed out) and also when the errors make the command
+  exit 1. A full rerun runs the pass again, as `--edges-second-pass` does on any run; a
+  rerun with `--no-edges-second-pass` skips it. `--dialect-folder-pass` lets SQL files
+  of undecided dialect take the dialect their directory agrees on.
 - A failed insert of rows the index phase buffered, for example one that ran past
   `LOOM_CH_TIMEOUT_WRITE_S`, stops the run. The round of files that write belongs to
   finishes, no later round or batch starts (under `--workers`, the batches already
