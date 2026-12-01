@@ -198,6 +198,24 @@ describe("Connected accounts", () => {
     expect(api.startConnection).toHaveBeenCalledWith("gdrive", { signal: expect.any(AbortSignal) });
   });
 
+  it("confirms before replacing a stored connection the server cannot use", async () => {
+    vi.mocked(api.listConnections).mockResolvedValue({
+      connections: [
+        {
+          kind: "gdrive",
+          connected: false,
+          stored: true,
+          account_email: null,
+          scopes: [],
+          connect_url: "/settings/connected-accounts?kind=gdrive",
+        },
+      ],
+    });
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect Google Drive" }));
+    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: "Reconnect" }));
+  });
+
   it("starts no consent when the reconnect is not confirmed", async () => {
     vi.mocked(confirmAction).mockResolvedValue(false);
     render(<ConnectedAccounts />);

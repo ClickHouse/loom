@@ -40,6 +40,7 @@ async def handle_connection_list(input: ConnectionListInput) -> ConnectionListOu
                 kind=cast(Literal["gdrive", "notion", "linear"], kind),
                 connected=connected,
                 connect_available=_connect_available(kind),
+                stored=account is not None and account.active,
                 account_email=(unseal(EMAIL_PURPOSE, account.account_email_enc, warn=False) or None)
                 if connected and account is not None
                 else None,

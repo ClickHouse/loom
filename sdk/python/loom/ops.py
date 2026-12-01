@@ -8700,6 +8700,7 @@ class ConnectionEntry(TypedDict, total=False):
     kind: Required[Literal["gdrive", "notion", "linear"]]
     connected: Required[bool]
     connect_available: NotRequired[bool]
+    stored: NotRequired[bool]
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]

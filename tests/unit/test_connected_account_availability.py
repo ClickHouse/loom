@@ -74,6 +74,7 @@ async def test_list_reports_configuration_separately_from_own_connection_status(
     wire = result.model_dump_json()
     assert "private-client-id" not in wire and "private-secret" not in wire
     assert all(entry.account_email is None and entry.scopes == [] for entry in result.connections)
+    assert not any(entry.stored for entry in result.connections)
 
 
 @pytest.mark.parametrize("denied", ["identity", "organization"])

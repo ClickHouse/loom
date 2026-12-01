@@ -136,8 +136,9 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
         }
         setReload((n) => n + 1);
       } else {
-        // The server replaces a connection on reconnect and retires the sources that use it.
-        if (entry.connected) {
+        // The server replaces a stored connection on reconnect, usable or not, and retires the
+        // sources that use it.
+        if (entry.connected || entry.stored) {
           const confirmed = await confirmAction({
             title: `Reconnect ${PROVIDER_LABELS[entry.kind]}?`,
             message:

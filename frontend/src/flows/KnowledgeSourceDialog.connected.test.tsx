@@ -404,6 +404,9 @@ describe("connected account to document source", () => {
     await userEvent.click(refresh);
     expect(refresh).toHaveFocus();
     expect(refresh).toHaveAttribute("aria-busy", "true");
+    // A connected account under refresh says nothing about connecting.
+    expect(screen.queryByText(/After connecting, return to this tab/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Connect Google Drive/ })).not.toBeInTheDocument();
     await userEvent.click(refresh);
     expect(listConnections).toHaveBeenCalledTimes(2);
     await act(async () => resolve(connections()));

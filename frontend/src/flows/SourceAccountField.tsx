@@ -113,7 +113,7 @@ export function SourceAccountField({
               : `Connect your ${label} account to continue.`}
         </p>
       )}
-      {account.entry?.connect_available !== false && (
+      {!account.reading && account.entry?.connect_available !== false && (
         <div>
           <ExternalLink href={`/settings/connected-accounts?kind=${kind}`}>
             {account.entry?.connected ? `Manage ${label} connection` : `Connect ${label}`}

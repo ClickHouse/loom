@@ -2295,6 +2295,8 @@ export interface ConnectionEntry {
   connected: boolean;
   /** Whether this deployment is configured to start consent for the provider; an older server omits it, which reads as available. */
   connect_available?: boolean;
+  /** Whether an active connection is stored, usable or not: connecting again replaces it and retires the sources that use it. */
+  stored?: boolean;
   account_email?: string | null;
   scopes?: string[];
   connect_url: string;

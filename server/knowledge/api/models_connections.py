@@ -21,6 +21,13 @@ class ConnectionEntry(BaseModel):
             "an older server omits it, which reads as available."
         ),
     )
+    stored: bool = Field(
+        default=False,
+        description=(
+            "Whether an active connection is stored, usable or not: connecting again replaces "
+            "it and retires the sources that use it."
+        ),
+    )
     account_email: str | None = None
     scopes: list[str] = Field(default_factory=list)
     connect_url: str
