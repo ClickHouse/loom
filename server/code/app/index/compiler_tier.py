@@ -682,15 +682,40 @@ async def git(
         return
 
 
+# The shortest forwarded value `forwarded_values` gives to mask. A shorter one (a flag
+# such as `1` or `true`, a port) would mask the same characters wherever the output has
+# them, and no registry token is that short.
+_FORWARDED_MIN_CHARS = 8
+
+
+def _passthrough_names() -> set[str]:
+    return {n.strip() for n in settings.code_tier_env_passthrough.split(",")} - {""}
+
+
 def passthrough_env(cfg: RepoConfig) -> dict[str, str]:
     """The worker's own values of the variables `code_tier_env_passthrough` names, for
     an operator's entry; unset ones left out. Any other entry gets none: a self-registered
     repository is chosen by an org member, and its files would read them. A tier spreads
-    it first, so a variable the tier sets keeps the tier's value."""
+    it first, so a variable the tier sets keeps the tier's value. `run_job` masks these
+    values in the job's output (`forwarded_values`)."""
     if cfg.source != "config":
         return {}
-    names = {n.strip() for n in settings.code_tier_env_passthrough.split(",")} - {""}
-    return {n: os.environ[n] for n in sorted(names) if n in os.environ}
+    return {n: os.environ[n] for n in sorted(_passthrough_names()) if n in os.environ}
+
+
+def forwarded_values(env: Mapping[str, str]) -> tuple[bytes, ...]:
+    """The values in a job's `env` of the variables `code_tier_env_passthrough` names
+    that are the worker's own (`passthrough_env` forwarded them; a value the tier set
+    itself is not one) and at least `_FORWARDED_MIN_CHARS` long, for `run_job` to mask.
+    Longest first, so no value is cut by a shorter one."""
+    values = {
+        env[name]
+        for name in _passthrough_names()
+        if name in env
+        and env[name] == os.environ.get(name)
+        and len(env[name]) >= _FORWARDED_MIN_CHARS
+    }
+    return tuple(sorted((v.encode() for v in values), key=len, reverse=True))
 
 
 async def run_harness(

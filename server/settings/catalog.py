@@ -1047,7 +1047,8 @@ class CodeSettings(BaseModel):
     # environment into the harness and dependency install of an operator entry
     # (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A
     # self-registered repository gets none. A name the tier sets itself keeps the tier's
-    # value. Empty = none.
+    # value. A forwarded value of 8 or more characters is masked in the job's output.
+    # Empty = none.
     code_tier_env_passthrough: str = ""
     # Resource limits (rlimits) for each process of a sandboxed repository job
     # (clone, fetch, dependency install, compiler-tier harness;

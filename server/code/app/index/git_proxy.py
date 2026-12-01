@@ -90,10 +90,10 @@ async def job_env(
     return out, _secret_forms(identity, token)
 
 
-def redact(output: bytes, secrets: Sequence[bytes]) -> bytes:
-    """`output` with every spelling in `secrets` replaced."""
+def redact(output: bytes, secrets: Sequence[bytes], mask: bytes = REDACTED) -> bytes:
+    """`output` with every spelling in `secrets` replaced by `mask`."""
     for secret in secrets:
-        output = output.replace(secret, REDACTED)
+        output = output.replace(secret, mask)
     return output
 
 

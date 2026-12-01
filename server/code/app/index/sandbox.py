@@ -44,6 +44,8 @@ _HOME_INSIDE = "/tmp/home"
 _STDOUT_LIMIT = 64 * 1024 * 1024  # not a setting: the parent's memory bound against a hostile job
 _TAIL_BYTES = 1024 * 1024
 _READ_CHUNK = 64 * 1024
+# What a forwarded value (`compiler_tier.forwarded_values`) reads as in a job's output.
+FORWARDED_MASK = b"<forwarded-value>"
 # How long a killed job's pipes may stay open. Outside the sandbox a process that
 # left the job's session (setsid) can hold them for as long as it runs.
 _REAP_GRACE_S = 5.0
@@ -715,9 +717,22 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     Network git (`network_git`) under LOOM_CODE_GIT_PROXY_URL runs here, as a plain
     process, with the proxy and its credentials in a copy of the environment
     (`git_proxy.job_env`) and the password taken out of what git says; GitProxyRefused
-    when it cannot go through the proxy."""
+    when it cannot go through the proxy.
+
+    On either path the values the job's environment forwards from the worker
+    (`compiler_tier.forwarded_values`) are masked in its output, before a tier logs it
+    or keeps it in the entry's tier-health record."""
+    from server.code.app.index.compiler_tier import forwarded_values
+
     if sandbox_available():
-        return await run_sandboxed(argv, **job)
+        done = await run_sandboxed(argv, **job)
+    else:
+        done = await _run_plain(argv, **job)
+    return _masked(done, job, forwarded_values(job["env"]), FORWARDED_MASK)
+
+
+async def _run_plain(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
+    """`run_job` without the sandbox, unless LOOM_CODE_SANDBOX_REQUIRED refuses it."""
     if settings.code_sandbox_required:
         raise SandboxRequiredError(SANDBOX_REQUIRED_REFUSAL)
     env = dict(job["env"])
@@ -725,17 +740,22 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     if "network_git" in job and git_proxy.configured():
         env, secrets = await git_proxy.job_env(env, job["network_git"])
     proc = await asyncio.create_subprocess_exec(*argv, env=env, cwd=job.get("cwd"), **_pipes(job))
-    done = await _result(proc, job)
+    return _masked(await _result(proc, job), job, secrets, git_proxy.REDACTED)
+
+
+def _masked(done: JobResult, job: JobOptions, secrets: Sequence[bytes], mask: bytes) -> JobResult:
+    """`done` with every spelling in `secrets` replaced by `mask`."""
     if not secrets:
         return done
     # Stdout the caller parses is the remote's refs, which git never mixes its own
-    # words into: masking a ref that happens to spell the password would corrupt it.
+    # words into: masking a ref that happens to spell a secret would corrupt it.
     parsed = job.get("keep_stdout", False) and not job.get("merge_stderr", False)
-    stdout = done.stdout if parsed else git_proxy.redact(done.stdout, secrets)
-    return JobResult(done.returncode, stdout, git_proxy.redact(done.stderr, secrets))
+    stdout = done.stdout if parsed else git_proxy.redact(done.stdout, secrets, mask)
+    return JobResult(done.returncode, stdout, git_proxy.redact(done.stderr, secrets, mask))
 
 
 __all__ = [
+    "FORWARDED_MASK",
     "RELAY_URL",
     "JobOptions",
     "JobResult",

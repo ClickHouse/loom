@@ -669,11 +669,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   own value of each named variable that is set. A self-registered repository gets none:
   any signed-in org member can add one. A name the tier sets itself keeps the tier's
   value, and the sandbox then replaces `HOME`, `TMPDIR` and, in a network job, the proxy
-  variables. Empty by default: nothing is forwarded. A repository's `.npmrc`
-  or `.yarnrc.yml` decides which host receives a named token, and its build files can
-  print a named value into the tier's recorded error, so a named variable is as readable
-  as the repository's own files are writable: name only a credential scoped to the
-  registries those repositories need. In the sandbox the registry must resolve to a
+  variables. Empty by default: nothing is forwarded. A forwarded value of 8 or more
+  characters that the job prints reads `<forwarded-value>` in the server log, the
+  tier-health record and `code.index_status`; a shorter one is left as printed, since
+  masking it would mask the same characters anywhere in the output. A repository's
+  `.npmrc` or `.yarnrc.yml` decides which host receives a named token, and its build
+  files can read a named value and send it on in any form, so a named variable is as
+  readable as the repository's own files are writable: name only a credential scoped to
+  the registries those repositories need. In the sandbox the registry must resolve to a
   public address (egress rules below).
 - **Repository files are size-checked before they are read.** The ingest asks the mirror
   for a file's size first: a file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is not read, and
