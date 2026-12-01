@@ -261,9 +261,7 @@ def _json(value: Any, maximum: int) -> None:
     """Refuse a value that is not JSON or whose UTF-8 encoding exceeds `maximum` bytes."""
     try:
         size = len(
-            json.dumps(
-                value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
-            ).encode()
+            json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
         )
     except (ValueError, TypeError, RecursionError):
         raise MCPSourceError("schema") from None
@@ -726,10 +724,13 @@ class MCPSourceClient:
         self._tool_dispatch_lock = asyncio.Lock()
         self._tool_dispatch_generation: int | None = None
         self._pages, self._results = 0, 0
-        self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
-        self._used_cursors: set[tuple[tuple[str, str], str]] = set()
+        # Each listing or search from its first page is a run. A cursor continues the
+        # run that issued it last and can be used once; a run that issues one cursor
+        # twice is looping. A new run may get the same cursors a server issued before.
+        self._cursor_runs: dict[tuple[tuple[str, str], str], int] = {}
+        self._run_cursors: list[set[str]] = []
+        self._partial_runs: set[int] = set()
         self._resource_titles: dict[str, str] = {}
-        self._partial_cursors: set[str] = set()
         self._config_sha256 = fingerprint
 
     def __repr__(self) -> str:
@@ -1037,22 +1038,28 @@ class MCPSourceClient:
 
         return await self._run(action, pins_tools=bool(self._config.approved_tools))
 
-    def _page_start(self, cursor: str | None, scope: tuple[str, str]) -> None:
-        if cursor is not None:
+    def _page_start(self, cursor: str | None, scope: tuple[str, str]) -> int:
+        """The run this page belongs to."""
+        if cursor is None:
+            run = len(self._run_cursors)
+            self._run_cursors.append(set())
+        else:
             _string(cursor)
-            key = scope, cursor
-            if key not in self._issued_cursors or key in self._used_cursors:
+            found = self._cursor_runs.pop((scope, cursor), None)
+            if found is None:
                 raise MCPSourceError("denied")
-            self._used_cursors.add(key)
+            run = found
         self._pages += 1
         if self._pages > self._config.limits.max_pages:
             raise MCPSourceError("limit")
+        return run
 
     def _page(
         self,
         items: list[MCPEvidence],
         cursor: str | None,
         scope: tuple[str, str],
+        run: int,
         *,
         complete: bool,
     ) -> MCPPage:
@@ -1061,17 +1068,19 @@ class MCPSourceClient:
             raise MCPSourceError("limit")
         if cursor is not None:
             _string(cursor)
-            key = scope, cursor
-            if key in self._issued_cursors:
+            if cursor in self._run_cursors[run]:
                 raise MCPSourceError("protocol")
-            self._issued_cursors.add(key)
-        return MCPPage(tuple(items), cursor, complete and cursor is None)
+            self._run_cursors[run].add(cursor)
+            self._cursor_runs[scope, cursor] = run
+        return MCPPage(
+            tuple(items), cursor, complete and run not in self._partial_runs and cursor is None
+        )
 
     async def list_resources(self, cursor: str | None = None) -> MCPPage:
         async def action(session: ClientSession) -> MCPPage:
             if self._discovery is None or not self._discovery.resources:
                 raise MCPSourceError("unsupported")
-            self._page_start(cursor, ("resources", ""))
+            run = self._page_start(cursor, ("resources", ""))
             result = await session.send_request(
                 types.ClientRequest(
                     types.ListResourcesRequest(params=types.PaginatedRequestParams(cursor=cursor))
@@ -1084,12 +1093,10 @@ class MCPSourceClient:
                 title = _string(resource.title or resource.name)
                 items.append(MCPEvidence(identity, identity, title))
                 self._resource_titles[identity] = title
-            # A row left out of any page of a listing leaves the rest of that listing
-            # partial: the state follows the cursor that continues it.
-            partial = result.skipped_resources > 0 or cursor in self._partial_cursors
-            if partial and result.nextCursor is not None:
-                self._partial_cursors.add(result.nextCursor)
-            return self._page(items, result.nextCursor, ("resources", ""), complete=not partial)
+            # A row left out of any page of a listing leaves the rest of that run partial.
+            if result.skipped_resources:
+                self._partial_runs.add(run)
+            return self._page(items, result.nextCursor, ("resources", ""), run, complete=True)
 
         return await self._run(action)
 
@@ -1169,7 +1176,7 @@ class MCPSourceClient:
             mapping = self._config.search
             if mapping is None:
                 raise MCPSourceError("unsupported")
-            self._page_start(cursor, ("search", query))
+            run = self._page_start(cursor, ("search", query))
             result = await self._tool(session, mapping, query, cursor)
             rows = _path(result, mapping.items_path)
             if not isinstance(rows, list):
@@ -1180,6 +1187,7 @@ class MCPSourceClient:
                 items,
                 None if next_cursor is _MISSING_CURSOR else _string(next_cursor),
                 ("search", query),
+                run,
                 # Without a cursor mapping a page cannot show that it is the last.
                 complete=mapping.next_cursor_path is not None,
             )

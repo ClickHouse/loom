@@ -1656,6 +1656,39 @@ async def test_close_drains_outstanding_dispatch_before_session_delete(
 
 
 @pytest.mark.asyncio
+async def test_a_listing_can_restart_against_stable_cursors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(source, "pinned_target", pin)
+    pages = {None: ([IDENTITY], "page-2"), "page-2": (["doc://workspace/two"], None)}
+
+    class StableCursors(HTTPFixture):
+        async def reply(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                payload = json.loads(await request.aread())
+                if payload["method"] == "resources/list":
+                    uris, cursor = pages[(payload.get("params") or {}).get("cursor")]
+                    result: dict[str, Any] = {"resources": [{"uri": u, "name": u} for u in uris]}
+                    if cursor:
+                        result["nextCursor"] = cursor
+                    return httpx.Response(
+                        200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result}
+                    )
+            return await super().reply(request)
+
+    fixture = StableCursors("resources", block=False)
+    async with source.MCPSourceClient(
+        fixture.config(), None, validate_access=access, _transport=FixtureTransport(fixture)
+    ) as remote:
+        for _ in range(2):
+            first = await remote.list_resources()
+            last = await remote.list_resources(first.next_cursor)
+            assert last.complete and last.next_cursor is None
+        with pytest.raises(source.MCPSourceError, match="denied"):
+            await remote.list_resources("page-2")
+
+
+@pytest.mark.asyncio
 async def test_a_row_left_out_of_an_early_page_leaves_the_listing_partial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

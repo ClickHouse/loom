@@ -109,8 +109,11 @@ than upstream content, endpoints or credentials.
 
 Only an omitted optional mapped cursor ends that listing. Every present mapped cursor
 must be a nonempty bounded string; an explicit null is refused. Issued cursors are bound
-to their operation and query, so a cursor from one query cannot authorize another. Reusing a
-cursor in the same listing is refused even when another listing uses the same text.
+to their operation and query, so a cursor from one query cannot authorize another. Each
+listing or search from its first page is a run: a cursor continues the run that last
+issued it and can be used once, and a run that issues the same cursor twice ends the
+session with `protocol`. A restarted listing may receive the cursors a server issued
+before, as servers with offset cursors do.
 A successful final page closes that listing operation. It does not establish a deletion
 history, complete reader permissions, revision support or a subscription contract.
 Partial pages, errors, refused access and notifications are never deletion evidence.

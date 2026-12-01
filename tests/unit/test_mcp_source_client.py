@@ -1104,7 +1104,7 @@ async def test_state_guard_same_cursor_text_is_independent_across_scopes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["replay", "cross-scope", "reissue"])
+@pytest.mark.parametrize("mode", ["replay", "cross-scope"])
 async def test_state_guard_scoped_cursor_still_refuses_replay_or_unissued_scope(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -1117,11 +1117,26 @@ async def test_state_guard_scoped_cursor_still_refuses_replay_or_unissued_scope(
         if mode == "replay":
             assert (await remote.search("alpha", first.next_cursor)).complete
         query = "beta" if mode == "cross-scope" else "alpha"
-        cursor = None if mode == "reissue" else first.next_cursor
-        with pytest.raises(
-            source.MCPSourceError, match="protocol" if mode == "reissue" else "denied"
-        ):
-            await remote.search(query, cursor)
+        with pytest.raises(source.MCPSourceError, match="denied"):
+            await remote.search(query, first.next_cursor)
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_search_may_receive_the_same_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with (
+        synthetic_server(monkeypatch, tools=True) as state,
+        client(paginated_config()) as remote,
+    ):
+        state["paginate"] = True
+        first = await remote.search("alpha")
+        again = await remote.search("alpha")
+        assert again.next_cursor == first.next_cursor
+        # The cursor continues the run that issued it last, once.
+        assert (await remote.search("alpha", again.next_cursor)).complete
+        with pytest.raises(source.MCPSourceError, match="denied"):
+            await remote.search("alpha", first.next_cursor)
 
 
 @pytest.mark.asyncio
