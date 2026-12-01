@@ -2134,7 +2134,8 @@
           "namespace",
           "top_k",
           "checkout_prefix",
-          "org"
+          "org",
+          "server_defaults"
         ],
         "pr_check": [
           "title",

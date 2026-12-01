@@ -13,6 +13,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { batchKind } from "../lib/shunt-ledger.mjs";
 import { readSessionState, sessionStatePath, tmpStatePath, writeSessionState } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -48,24 +49,22 @@ function checkout(files) {
  *  written. */
 function seed(root, { asOf = FAR_BEHIND } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-tmp-")));
-  fs.writeFileSync(
-    cachePathFor(root, tmp),
-    JSON.stringify({
-      ts: Date.now(),
-      indexed: true,
-      org: "o",
-      namespace: "code-x",
-      repo: "x/y",
-      branch: "main",
-      prefixes: [],
-      asOf,
-      fetchedAt: "",
-    }),
-  );
+  seedCache(root, tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "o",
+    namespace: "code-x",
+    repo: "x/y",
+    branch: "main",
+    prefixes: [],
+    asOf,
+    fetchedAt: "",
+  });
   return tmp;
 }
 
 function runHook(payload, { tmp, url = "http://127.0.0.1:9", env = {} }) {
+  placeCache(tmp, url, "t");
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "PreToolUse"], {
       env: hostEnv({
@@ -343,8 +342,6 @@ test("a shell command with nothing to judge starts no git while the checkout's e
   const { dir } = checkout({ "src/a.cpp": BIG });
   execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
   const tmp = seed(dir);
-  const cache = cachePathFor(dir, tmp);
-  const fresh = fs.readFileSync(cache, "utf8");
   const bin = path.join(tmp, "bin");
   const calls = path.join(tmp, "git-calls");
   fs.mkdirSync(bin);
@@ -353,18 +350,6 @@ test("a shell command with nothing to judge starts no git while the checkout's e
   });
   // A git first on PATH that notes each call and runs the real one.
   const noted = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH, GIT_CALLS: calls };
-  const shell = (command, { env = noted, url } = {}) =>
-    runHook({ tool_name: "Bash", tool_input: { command }, cwd: dir, session_id: "idle" }, { tmp, env, url });
-  for (const command of ["python3 -m pytest tests/test_a.py -q", "git status --short", "make test", "ls src"]) {
-    const r = await shell(command);
-    assert.equal(r.deny, null, command);
-    assert.equal(r.log, "", command);
-  }
-  assert.equal(fs.existsSync(calls), false, "no git call");
-  assert.equal(fs.readFileSync(cache, "utf8"), fresh, "no repository lookup");
-  // The entry lapses during shell-only work. The file context reads it before
-  // an edit and never looks it up, so the next command renews it.
-  fs.writeFileSync(cache, JSON.stringify({ ...JSON.parse(fresh), ts: Date.now() - 11 * 60 * 1000 }));
   const answers = {
     "/v1/code.repos": {
       repos: [
@@ -374,7 +359,22 @@ test("a shell command with nothing to judge starts no git while the checkout's e
     "/v1/code.index_status": { repo: "x/y", git_head: FAR_BEHIND, path_prefixes: [] },
   };
   await withServer(answers, async (url, seen) => {
-    const r = await shell("make test", { env: {}, url });
+    // The entry is the one this server's lookup left for the session's token.
+    const cache = cachePathFor(dir, tmp, { serverUrl: url, token: "t" });
+    const shell = (command, { env = noted } = {}) =>
+      runHook({ tool_name: "Bash", tool_input: { command }, cwd: dir, session_id: "idle" }, { tmp, env, url });
+    for (const command of ["python3 -m pytest tests/test_a.py -q", "git status --short", "make test", "ls src"]) {
+      const r = await shell(command);
+      assert.equal(r.deny, null, command);
+      assert.equal(r.log, "", command);
+    }
+    assert.equal(fs.existsSync(calls), false, "no git call");
+    assert.deepEqual(seen, [], "no repository lookup");
+    const fresh = fs.readFileSync(cache, "utf8");
+    // The entry lapses during shell-only work. The file context reads it before
+    // an edit and never looks it up, so the next command renews it.
+    fs.writeFileSync(cache, JSON.stringify({ ...JSON.parse(fresh), ts: Date.now() - 11 * 60 * 1000 }));
+    const r = await shell("make test", { env: {} });
     assert.equal(r.deny, null);
     assert.deepEqual(
       seen.map((s) => s.url),
@@ -384,12 +384,12 @@ test("a shell command with nothing to judge starts no git while the checkout's e
     assert.ok(Date.now() - renewed.ts < 60 * 1000, "the entry is current again");
     assert.equal(renewed.primaryNamespace, "team");
     // Current again, the next command asks nothing.
-    await shell("make test", { env: {}, url });
+    await shell("make test", { env: {} });
     assert.equal(seen.length, 2);
+    // A read is still judged: the checkout is looked up for it.
+    await shell("cat src/a.cpp");
+    assert.match(fs.readFileSync(calls, "utf8"), /rev-parse --show-toplevel/);
   });
-  // A read is still judged: the checkout is looked up for it.
-  await shell("cat src/a.cpp");
-  assert.match(fs.readFileSync(calls, "utf8"), /rev-parse --show-toplevel/);
 });
 
 test("a Bash command of several parts is never refused: its reads are counted, the index is not asked", async () => {
@@ -650,7 +650,7 @@ test("a flush also posts the batch another session left behind", async () => {
   fs.appendFileSync(path.join(dir, "src/a.cpp"), "// mine\n");
   const { dir: other } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
-  fs.writeFileSync(cachePathFor(other, tmp), fs.readFileSync(cachePathFor(dir, tmp)));
+  seedCache(other, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
   await withServer(OUTLINE, async (url, seen) => {
     const a = await runHook({ ...readOf(dir, "src/a.cpp"), session_id: "A" }, { tmp, url, env: reporting });
     assert.equal(a.deny, null, "a modified file passes; nothing is flushed yet");

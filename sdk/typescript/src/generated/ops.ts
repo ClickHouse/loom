@@ -1623,6 +1623,7 @@ export interface CodeRepoSummary {
   org: string;
   namespace: string;
   repo: string;
+  repo_key?: string;
   branch: string;
   git_head?: string;
   clone_head?: string;

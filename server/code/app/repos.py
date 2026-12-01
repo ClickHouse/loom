@@ -13,7 +13,7 @@ from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRe
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
-from server.code.domain.index.remote import PUBLIC_HOST, stated_repo_key
+from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.grant_sql import LIVE_GRANT
@@ -189,6 +189,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     org=st.org,
                     namespace=st.namespace,
                     repo=st.repo,
+                    repo_key=repo_key(cfg.repo, cfg.git_remote),
                     branch=st.branch,
                     git_head=st.git_head,
                     clone_head=st.clone_head,

@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -546,12 +546,11 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
         )
         for row in map(json.loads, report["domain_accounts"])
     }
-    # Reports without a window count give their peak daily users in the window.
-    long_running = ("2026-11-26", 11, 62, 2, "1.1.0", "2026-08-19", "2026-11-26")
+    # No report carries a window count, so every installation's users stay unknown.
+    long_running = (None, None, 62, 2, "1.1.0", "2026-08-19", "2026-11-26")
     names_only = (None, None, 20, 1, "1.1.0", "2026-11-24", "2026-11-26")
-    # Its only reported user count is from an idle day, so its users stay unknown.
     quiet = (None, None, 8, 1, "1.1.0", "2026-11-20", "2026-11-20")
-    personal = ("2026-11-26", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21")
+    personal = (None, None, 63, 1, "1.1.0", "2026-11-21", "2026-11-21")
     assert {key: value for key, value in company_metrics.items() if key[0] != 365} == {
         (30, "long-running.example"): long_running,
         (90, "long-running.example"): long_running,
@@ -563,7 +562,7 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
         (90, "gmail.com"): personal,
         (30, "-"): (None, None, 102, 2, "1.0.0", "2026-10-07", "2026-11-23"),
         (90, "-"): (None, None, 102, 2, "1.0.0", "2026-11-18", "2026-11-23"),
-        (90, "previous.example"): ("2026-11-26", 2, 50, 1, "1.1.0", "2026-10-07", "2026-10-07"),
+        (90, "previous.example"): (None, None, 50, 1, "1.1.0", "2026-10-07", "2026-10-07"),
     }
     version_only_rows = [
         row
@@ -949,17 +948,20 @@ def test_public_directory_assigns_each_installation_to_one_company_or_unassigned
             INSERT INTO loom_product_analytics.adoption_reports
                 (installation_id, window_start, window_end, day, schema_version, loom_version,
                  clickhouse_version, auth_required, requests, successful_requests, user_domains,
-                 active_accounts, daily_successful_requests)
+                 active_accounts, daily_successful_requests,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
             VALUES
                 ('company', '{yesterday} 12:00:00', '{today} 00:00:00', '{yesterday}',
                  3, '1.3.0', '26.1.0', true, 15, 15,
-                 [('company.example', 1, 20), ('gmail.com', 1, 2)], 3, 100),
+                 [('company.example', 1, 20), ('gmail.com', 1, 2)], 2, 100, 3, 3, 3),
                 ('company', '{today} 00:00:00', '{today} 12:00:00', '{yesterday}',
-                 2, '1.3.0', '26.1.0', true, 20, 20, [('company.example', 1, 7)], NULL, NULL),
+                 2, '1.3.0', '26.1.0', true, 20, 20, [('company.example', 1, 7)], NULL, NULL,
+                 NULL, NULL, NULL),
                 ('mixed', '{yesterday} 00:00:00', '{yesterday} 12:00:00', '{yesterday}',
-                 2, '1.3.0', '26.1.0', NULL, 11, 11, [('mixed.example', 1, 1)], NULL, NULL),
+                 2, '1.3.0', '26.1.0', NULL, 11, 11, [('mixed.example', 1, 1)], NULL, NULL,
+                 NULL, NULL, NULL),
                 ('mixed', '{earlier} 00:00:00', '{earlier} 12:00:00', '{earlier}',
-                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL)
+                 1, '1.3.0', '26.1.0', NULL, 100, 100, [], NULL, NULL, NULL, NULL, NULL)
             """,
             f"""
             INSERT INTO loom_product_analytics.adoption_domain_snapshots
@@ -1142,23 +1144,26 @@ def test_public_directory_counts_window_users_and_reports_coverage() -> None:
     assert shared["postgres_versions"] == [["", "16.8"], ["oss", "18.1"]]
 
 
-def test_directory_users_take_the_larger_of_a_stale_window_count_and_a_recent_daily_peak() -> None:
-    """A build whose window count read hit its limit still sends daily users; an older,
-    smaller window count must not hide them, and a longer window never shows fewer."""
+def test_directory_users_are_the_latest_window_count_from_the_last_two_complete_days() -> None:
+    """Each installation's users are its window count, never its daily users. A later
+    report without window counts leaves the day before's counts standing."""
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
-    old, recent = today - timedelta(days=41), today - timedelta(days=2)
+    earlier, yesterday = today - timedelta(days=2), today - timedelta(days=1)
     clock = f"toDateTime('{today} 01:30:00', 'UTC')"
     warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
-
-    def complete(day: date, users: int, window: tuple[str, str, str]) -> str:
-        return (
-            f"('limited', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
-            f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, true, {users},"
-            f" [('limited.example', {users}, 9)], [('limited.example', {users}, 9, 1)],"
-            f" {', '.join(window)})"
-        )
-
+    rows = ", ".join(
+        f"('{installation}', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+        f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, true, {users},"
+        f" [('{installation}.example', {users}, 9)],"
+        f" [('{installation}.example', {users}, 9, 1)], {window})"
+        for installation, day, users, window in [
+            ("recent", earlier, 3, "4, 4, 4"),
+            ("recent", yesterday, 30, "5, 8, 12"),
+            ("late", earlier, 3, "6, 7, 9"),
+            ("late", yesterday, 30, "NULL, NULL, NULL"),
+        ]
+    )
     [report] = run(
         [
             warehouse.replace("now('UTC')", clock),
@@ -1169,23 +1174,26 @@ def test_directory_users_take_the_larger_of_a_stale_window_count_and_a_recent_da
                  requests, successful_requests,
                  daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
                  active_accounts_30d, active_accounts_90d, active_accounts_365d)
-            VALUES {complete(old, 12, ("NULL", "20", "20"))}, {complete(recent, 30, ("NULL", "NULL", "NULL"))}
+            VALUES {rows}
             """,
         ],
         (telemetry / "public-adoption.sql").read_text(),
     )
     users = {
-        (row["range_days"], row["domain"]): row["active_accounts"]
+        (row["range_days"], row["domain"]): (
+            row["active_accounts"],
+            row["account_reporting_installations"],
+        )
         for row in map(json.loads, report["domain_accounts"])
     }
-    assert users[30, "limited.example"] == 30
-    assert users[90, "limited.example"] == 30
-    assert users[365, "limited.example"] == 30
+    for range_days, recent, late in [(30, 5, 6), (90, 8, 7), (365, 12, 9)]:
+        assert users[range_days, "recent.example"] == (recent, 1)
+        assert users[range_days, "late.example"] == (late, 1)
 
 
 def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
-    """A window count reported weeks ago covers a window that ended then, so a larger
-    one must not stand for the current window: the recent daily peak does."""
+    """A window count reported weeks ago covers a window that ended then, so an
+    installation without a window count on the last two complete days has no users."""
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
     old, recent = today - timedelta(days=29), today - timedelta(days=2)
@@ -1213,9 +1221,106 @@ def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
         (telemetry / "public-adoption.sql").read_text(),
     )
     users = {
-        (row["range_days"], row["domain"]): row["active_accounts"]
+        (row["range_days"], row["domain"]): (
+            row["active_accounts"],
+            row["account_reporting_installations"],
+        )
         for row in map(json.loads, report["domain_accounts"])
     }
-    # The old day's own daily users (40) are still in every window, so they are the floor.
-    assert users[30, "limited.example"] == 40
-    assert users[90, "limited.example"] == 40
+    for range_days in (30, 90, 365):
+        assert users[range_days, "limited.example"] == (None, 0)
+
+
+def test_directory_attributes_reports_that_do_not_say_whether_auth_is_required() -> None:
+    """A build from before `auth_required` reports NULL; its reported domain still names it.
+    An installation that says auth is off stays in the unassigned row."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    day = today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+
+    def complete(installation: str, auth: str, domain: str) -> str:
+        return (
+            f"('{installation}', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+            f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, {auth}, 2,"
+            f" [('{domain}', 2, 9)], [('{domain}', 2, 9, 1)], NULL, NULL, NULL)"
+        )
+
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES {complete("legacy", "NULL", "legacy.example")},
+                   {complete("open", "false", "open.example")}
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES (4, 'legacy', '{day}', '{day} 23:50:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                    NULL, NULL, NULL, [('legacy.example', 2, 9, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    domains = {
+        (row["range_days"], row["domain"]): row["active_installations"]
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    for range_days in (30, 90, 365):
+        assert domains[range_days, "legacy.example"] == 1
+        assert domains[range_days, "-"] == 1
+        assert (range_days, "open.example") not in domains
+
+
+def test_reapplying_the_warehouse_replaces_the_unassigned_snapshot_rule() -> None:
+    """A warehouse built with the earlier rule (a NULL auth snapshot is unassigned) takes the
+    current one when `warehouse.sql` is applied again, so a legacy snapshot is attributed."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    day = today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    rule = "if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)"
+    assert warehouse.count(rule) == 2
+    earlier = warehouse.replace(
+        rule, "(NOT ifNull(auth_required, false) OR successful_requests IS NULL)"
+    )
+    [report] = run(
+        [
+            earlier.replace("now('UTC')", clock),
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES ('legacy', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',
+                    3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, NULL, 2,
+                    [('legacy.example', 2, 9)], [('legacy.example', 2, 9, 1)], NULL, NULL, NULL)
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES (4, 'legacy', '{day}', '{day} 23:50:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                    NULL, NULL, NULL, [('legacy.example', 2, 9, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    domains = {
+        (row["range_days"], row["domain"]) for row in map(json.loads, report["domain_accounts"])
+    }
+    assert (30, "legacy.example") in domains

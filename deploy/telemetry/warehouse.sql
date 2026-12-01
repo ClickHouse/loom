@@ -107,18 +107,22 @@ PARTITION BY toYYYYMM(day)
 ORDER BY (installation_id, day)
 TTL day + INTERVAL 410 DAY;
 
+-- Recreated on every apply so a changed rule replaces the running view; the backfill below
+-- records any snapshot that arrives in between.
+DROP VIEW IF EXISTS loom_product_analytics.loom_adoption_record_unassigned_snapshot_day;
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom_product_analytics.loom_adoption_record_unassigned_snapshot_day
 TO loom_product_analytics.adoption_unassigned_snapshot_days
 SQL SECURITY DEFINER AS
 SELECT installation_id, day
 FROM loom_product_analytics.adoption_domain_snapshots
-WHERE (NOT ifNull(auth_required, false) OR successful_requests IS NULL)
+WHERE if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)
     AND loom_version != '0.0.0-smoke' AND clickhouse_version != '0.0.0-smoke';
 
 INSERT INTO loom_product_analytics.adoption_unassigned_snapshot_days (installation_id, day)
 SELECT DISTINCT installation_id, day
 FROM loom_product_analytics.adoption_domain_snapshots
-WHERE (NOT ifNull(auth_required, false) OR successful_requests IS NULL)
+WHERE if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)
     AND loom_version != '0.0.0-smoke' AND clickhouse_version != '0.0.0-smoke';
 
 CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_enrollments
@@ -180,7 +184,7 @@ SELECT
     argMax(postgres_hosting, window_start) AS postgres_hosting,
     argMax(postgres_version, window_start) AS postgres_version,
     argMaxOrNull(auth_required, window_start) AS auth_required,
-    countIf((NOT ifNull(report.auth_required, false) OR schema_version = 1)
+    countIf((ifNull(NOT report.auth_required, false) OR schema_version = 1)
         AND (report.successful_requests > 0 OR ifNull(daily_successful_requests, 0) > 0)) = 0 AS installation_scope,
     max(window_end) AS reported_at,
     sum(report.requests) + toUInt64(daily_successes - window_successes) AS requests,
@@ -378,7 +382,7 @@ FROM (
                ifNull(snapshot.successful_requests, arraySum(item -> item.successful_requests, domain_activity)),
                active_accounts, auth_required, loom_version, clickhouse_version, clickhouse_hosting,
                postgres_version, postgres_hosting, observed_at, false,
-               ifNull(auth_required, false) AND isNotNull(snapshot.successful_requests)
+               if(isNull(auth_required), true, auth_required AND isNotNull(snapshot.successful_requests))
         FROM loom_product_analytics.adoption_domain_snapshots AS snapshot FINAL
         WHERE day BETWEEN toDate(now('UTC')) - 1 AND toDate(now('UTC'))
             AND observed_at BETWEEN now('UTC') - INTERVAL 2 HOUR AND now('UTC')
@@ -393,6 +397,8 @@ GROUP BY installation_id, day;
 
 -- Each installation contributes to one row in each directory window.
 -- Keep installations with activity reported under the earlier notice unassigned.
+-- A report or snapshot that does not say whether auth is required (a build from before the
+-- field) is attributed by its reported domain; only one that says auth is off stays unassigned.
 CREATE OR REPLACE VIEW loom_product_analytics.loom_adoption_installation_domains AS
 WITH
     toDate(now('UTC')) AS today_utc,
@@ -402,7 +408,7 @@ WITH
      'hey.com', 'yandex.com', 'yandex.ru', 'qq.com', '163.com', '126.com'] AS personal_domains
 SELECT
     activity.* EXCEPT (last_auth_required, unassigned_activity),
-    if(ifNull(activity.last_auth_required, false) AND NOT activity.unassigned_activity,
+    if(ifNull(activity.last_auth_required, true) AND NOT activity.unassigned_activity,
         coalesce(nullIf(candidate.domain, ''), '-'), '-') AS domain
 FROM (
     SELECT *, range_days,
@@ -430,7 +436,7 @@ LEFT JOIN (
 ) AS candidate USING (installation_id, range_days);
 
 -- Sum each installation's users in the window (`measured`) on its last active day.
--- `day` is the last complete UTC day the counts run through.
+-- `day` is the last complete UTC day of the window.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
 WITH
@@ -442,26 +448,20 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
-    -- Each installation's users in the window: the larger of its window count, taken from
-    -- one of the last two complete days so that it covers this window, and its peak daily
-    -- users on days with successful requests. A build that sends no window count, or whose
-    -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many. One with neither stays unknown.
+    -- Each installation's distinct users in the window: its window count from the later of
+    -- the last two complete days, which tolerates a late final report. Without one the
+    -- count is unknown.
     measured AS (
         SELECT installation_id, range_days,
-               argMaxOrNullIf(window_accounts, day,
-                              isNotNull(window_accounts) AND day >= today_utc - 2) AS window_count,
-               maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
-               if(isNull(window_count), daily_peak,
-                  if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts
+               argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)) AS period_accounts
         FROM (
-            SELECT installation_id, day, active_accounts, successful_requests, range_days,
+            SELECT installation_id, day, range_days,
                    multiIf(range_days = 30, active_accounts_30d,
                            range_days = 90, active_accounts_90d,
                            active_accounts_365d) AS window_accounts
             FROM loom_product_analytics.loom_external_adoption_daily
             ARRAY JOIN [30, 90, 365] AS range_days
-            WHERE day >= today_utc - range_days AND day < today_utc
+            WHERE day >= today_utc - 2 AND day < today_utc
         )
         GROUP BY installation_id, range_days
     )

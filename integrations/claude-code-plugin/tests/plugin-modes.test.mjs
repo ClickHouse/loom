@@ -13,12 +13,12 @@ import {
   PLANES,
   planeEnabled,
   pluginMode,
-  promptPointersAsked,
-  promptPointersOn,
+  promptPointersMode,
+  promptPointersSetting,
   promptRecallMode,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
-import { runSession } from "./mode-session.mjs";
+import { LISTED, runSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hookScripts = fs
@@ -67,7 +67,8 @@ test("every hook script names its plane, and HOOKS.md lists the same planes for 
 });
 
 // What the scripted session sends, by plane. The prompt's search is the code
-// pointers', which an install turns on (`prompt_pack`).
+// pointers' (`prompt_pack`): sent in an indexed checkout unless the install
+// turns them off.
 const CODE = ["code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
 const POINTERS = ["code.search"];
 const LEDGER = ["cost.record_turns", "run.begin", "run.complete"];
@@ -89,10 +90,10 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   const [both, unset, memory, code] = await Promise.all(
     ["both", undefined, "memory", "code"].map((mode) => runSession({ mode })),
   );
-  assert.deepEqual(both.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(unset.ops, both.ops, "the default is both");
   // Index only: nothing of the session is captured, and nothing is handed to the server to extract.
-  assert.deepEqual(code.ops, [...CODE, ...LEDGER].sort());
+  assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
   // Memory only: no code request.
   assert.deepEqual(memory.ops, [...LEDGER, ...MEMORY].sort());
   // What the hooks add to the first request of a session with nothing to recall.
@@ -105,21 +106,41 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   assert.equal(memory.promptContext, "");
 });
 
-test("the pointers switch is prompt_pack; prompt_context stops the lookup and leaves the switch as it is", () => {
-  const PACK = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
-  for (const env of [{}, { LOOM_PROMPT_CONTEXT: "off" }, { ...PACK, LOOM_PROMPT_PACK: "off" }]) {
-    assert.equal(promptPointersAsked(env), false, JSON.stringify(env));
-    assert.equal(promptPointersOn(env), false, JSON.stringify(env));
+test("the pointers setting is prompt_pack, auto unless set; prompt_context stops the lookup and leaves the setting as it is", () => {
+  const option = (v) => ({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: v });
+  // Nothing set, the option's default, a blank variable: auto.
+  for (const env of [{}, option("auto"), option(" Auto "), { LOOM_PROMPT_PACK: "auto" }, { LOOM_PROMPT_PACK: " " }]) {
+    assert.equal(promptPointersSetting(env), "auto", JSON.stringify(env));
+    assert.equal(promptPointersMode(env), "auto", JSON.stringify(env));
   }
-  for (const env of [PACK, { LOOM_PROMPT_PACK: "on" }, { ...PACK, LOOM_PROMPT_CONTEXT: "on" }]) {
-    assert.equal(promptPointersAsked(env), true, JSON.stringify(env));
-    assert.equal(promptPointersOn(env), true, JSON.stringify(env));
+  // `true` and `false`, as a switch is set, read as `on` and `off`: Claude
+  // Code exports `true` and `false`, and every on-word reads as on.
+  for (const v of ["on", "ON", "true", "True", "1", "yes"]) {
+    assert.equal(promptPointersSetting(option(v)), "on", v);
+    assert.equal(promptPointersMode({ LOOM_PROMPT_PACK: v }), "on", v);
   }
-  // Asked for and silenced: no lookup runs, and what the instruction block follows is unchanged.
+  // Every other value is off: an off-word, and a word that names no setting.
+  for (const v of ["off", "false", "0", "no", "No", "never", "atuo"]) {
+    assert.equal(promptPointersSetting(option(v)), "off", v);
+    assert.equal(promptPointersMode({ LOOM_PROMPT_PACK: v }), "off", v);
+  }
+  // The variable outranks the option; a blank one leaves the option in force.
+  assert.equal(promptPointersSetting({ ...option("true"), LOOM_PROMPT_PACK: "off" }), "off");
+  assert.equal(promptPointersSetting({ ...option("false"), LOOM_PROMPT_PACK: "auto" }), "auto");
+  assert.equal(promptPointersSetting({ ...option("false"), LOOM_PROMPT_PACK: "on" }), "on");
+  assert.equal(promptPointersSetting({ ...option("true"), LOOM_PROMPT_PACK: "" }), "on");
+  // Silenced: no lookup runs, and what the instruction block follows is unchanged.
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
-    assert.equal(promptPointersAsked({ ...PACK, ...silenced }), true);
-    assert.equal(promptPointersOn({ ...PACK, ...silenced }), false);
+    for (const [env, setting] of [
+      [{}, "auto"],
+      [option("true"), "on"],
+      [option("false"), "off"],
+    ]) {
+      assert.equal(promptPointersSetting({ ...env, ...silenced }), setting);
+      assert.equal(promptPointersMode({ ...env, ...silenced }), "off");
+    }
   }
+  assert.equal(promptPointersMode({ ...option("true"), LOOM_PROMPT_CONTEXT: "on" }), "on");
 });
 
 test("the recall's mode: first unless set, on for every on-word, off for the rest, which the status check names", () => {
@@ -159,22 +180,117 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
 });
 
-test("the prompt's text goes to the code index only where the install turns the pointers on", async () => {
-  const [both, code, memory, silenced] = await Promise.all([
-    runSession({ pointers: true }),
-    runSession({ mode: "code", pointers: true }),
-    runSession({ mode: "memory", pointers: true }),
-    runSession({ pointers: true, env: { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" } }),
+test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out", async () => {
+  const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([
+    runSession({ pointers: "on" }),
+    runSession({ mode: "code", pointers: "auto" }),
+    runSession({ mode: "memory" }),
+    runSession({ mode: "memory", pointers: "on" }),
+    runSession({ env: { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" } }),
+    runSession({ pointers: "off" }),
+    runSession({ mode: "code", pointers: "false" }),
   ]);
-  assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(on.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
   // Memory mode sends no code request, whatever the option says.
   assert.deepEqual(memory.ops, [...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(memoryOn.ops, memory.ops);
   // The option that turns off everything a prompt gets outranks it.
   assert.deepEqual(silenced.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
+  // Off: the session keeps its other code requests and sends no search for the prompt.
+  assert.deepEqual(off.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
+  assert.deepEqual(codeOff.ops, [...CODE, ...LEDGER].sort());
+});
+
+/** The session's code-plane requests in the order sent, each with its body. */
+const codeRequests = (s) => s.requests.filter((r) => r.op.startsWith("code."));
+/** The ops the prompt hook sends a prompt, or a name out of it, with. */
+const PROMPT_OPS = ["code.search", "code.symbol", "code.callers", "code.impact"];
+/** The requests to the code index that hold any of the scripted prompt's text. */
+const withPromptText = (s) => codeRequests(s).filter((r) => /returns its index|public behaviour|Fix f1/.test(r.raw));
+
+test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off", async () => {
+  const [auto, off, on, memory] = await Promise.all([
+    runSession({ indexed: false }),
+    runSession({ indexed: false, pointers: "off" }),
+    runSession({ indexed: false, pointers: "on" }),
+    runSession({ indexed: false, mode: "memory" }),
+  ]);
+  // The repository lookup, and nothing the prompt, a read, an edit or a test run asks an index.
+  assert.deepEqual([...new Set(codeRequests(off).map((r) => r.op))], ["code.repos"]);
+  // The default adds no request to those: the same ops, as many times, in the same order.
+  assert.deepEqual(
+    codeRequests(auto).map((r) => r.op),
+    codeRequests(off).map((r) => r.op),
+  );
+  // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
+  for (const { raw } of codeRequests(auto)) {
+    const { consumer, repos, ...rest } = JSON.parse(raw);
+    assert.match(consumer, /^claude-code-/);
+    assert.deepEqual(repos, ["github.com/example/app"]);
+    assert.deepEqual(rest, {});
+  }
+  for (const s of [auto, off, on]) assert.equal(s.promptContext, "");
+  // Zero requests to the code index carry the prompt's text, at any setting.
+  for (const s of [auto, off, on]) {
+    assert.deepEqual(withPromptText(s), []);
+    assert.deepEqual(
+      codeRequests(s).filter((r) => PROMPT_OPS.includes(r.op)),
+      [],
+    );
+  }
+  // `on` sends no search there either: its hook reads the same answer.
+  assert.deepEqual(
+    codeRequests(on).map((r) => r.op),
+    codeRequests(off).map((r) => r.op),
+  );
+  // Memory mode asks the code index nothing, not the lookup either.
+  assert.deepEqual(codeRequests(memory), []);
+});
+
+test("at the default a session sends no prompt text to an index that is not its checkout's own repository", async () => {
+  // The server lists example/app for a checkout whose origin is another
+  // repository: one of the same owner and name on another host, and a fork.
+  const otherHost = { origin: "https://git.example.com/example/app.git", own: false };
+  const fork = {
+    origin: "https://github.com/me/app.git",
+    listed: { ...LISTED, matched_via: "fork_of", checkout_slug: "me/app" },
+    own: false,
+  };
+  const [hostAuto, forkAuto, hostOn, forkOn, own] = await Promise.all([
+    runSession(otherHost),
+    runSession(fork),
+    runSession({ ...otherHost, pointers: "on" }),
+    runSession({ ...fork, pointers: "on" }),
+    runSession(),
+  ]);
+  for (const s of [hostAuto, forkAuto]) {
+    // The index still answers the session's reads, edits and test runs;
+    // the prompt, and nothing out of it, goes to it.
+    assert.deepEqual(s.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
+    assert.deepEqual(withPromptText(s), []);
+    assert.equal(s.promptContext, "");
+  }
+  // `on` searches whatever index the lookup matched to the checkout.
+  for (const s of [hostOn, forkOn]) {
+    assert.deepEqual(s.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
+    assert.deepEqual(
+      withPromptText(s).map((r) => r.op),
+      ["code.search"],
+    );
+  }
+  // The checkout's own repository: the one request with the prompt is the search,
+  // and it names no reranker and no model-backed leg.
+  const searches = withPromptText(own);
+  assert.deepEqual(
+    searches.map((r) => r.op),
+    ["code.search"],
+  );
+  const body = JSON.parse(searches[0].raw);
+  assert.deepEqual([body.namespace, body.rerank, body.llm_legs], ["code-app", "none", "none"]);
 });
 
 test("the other wirings name their mode in LOOM_MODE", async () => {
   const code = await runSession({ env: { LOOM_MODE: "code" } });
-  assert.deepEqual(code.ops, [...CODE, ...LEDGER].sort());
+  assert.deepEqual(code.ops, [...CODE, ...POINTERS, ...LEDGER].sort());
 });

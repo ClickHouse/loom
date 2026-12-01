@@ -81,10 +81,11 @@ signup. Active users include service identities. Loom counts each authenticated 
 once per organization and installation in the reported window using its retained
 request history. The public totals add
 these counts across installations, so an identity shared by multiple installations
-can count more than once. Each installation adds the larger of its window count from one of
-its last two complete days and its highest daily user count on a day with successful requests. The daily count stands
-in where a server reports no window count, or its count read hit a limit: it is the lowest the
-window count can be. An installation with neither adds none.
+can count more than once.
+Each installation adds its window count from the later of its last two complete days that
+reports one. An
+installation with no window count on those days adds none, and the directory says for how
+many installations it has counts.
 Serving process counts include web workers and can include more than one process when a
 server restarts during the day. A reporting installation with zero successful requests is idle
 for that window. A missing report leaves its activity unknown.
@@ -121,9 +122,10 @@ pagination only affect the directory rows on screen.
 The directory assigns an installation to its sole reported email domain,
 including personal email providers. When several domains are reported, it uses
 the sole company domain if one is present. The `—` row collects installations
-with authentication off or without an unambiguous domain. The active-domain
-count excludes this row. An installation stays unassigned in a window that includes reports
-from before installation-wide attribution. Those requests still contribute to
+with authentication off or without an unambiguous domain. A report from a build
+that does not say whether authentication is required is assigned by its domain.
+The active-domain count excludes this row. An installation stays unassigned in a
+window that includes reports from before the domain-sharing notice. Those requests still contribute to
 the usage totals. The warehouse retains the installation identifier and date
 of an unassigned snapshot for 410 days to preserve the day's attribution when
 a snapshot is replaced. Attribution uses reported domains as labels.
