@@ -1153,6 +1153,11 @@
           "type": "number",
           "description": "Seconds a repository's known fork upstreams are cached."
         },
+        "code_fork_upstream_lookup_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "code.repos asks GitHub whether a remote the request names on github.com is a fork, to answer with its parent's index. False: it asks about no remote."
+        },
         "code_fork_upstream_miss_ttl_s": {
           "default": 600.0,
           "exclusiveMinimum": 0,
@@ -1451,6 +1456,12 @@
           "default": "",
           "type": "string",
           "description": "The code-link `revise` judge: does a memory's claim still hold for its code's new text."
+        },
+        "code_map_render_attempts": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,

@@ -179,6 +179,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         org,
         ns,
         query=input.query,
+        report=input.report,
         extra_terms=extra_terms,
         top_k=input.top_k,
         token_budget=remaining_token_budget(token_budget, reserve),
