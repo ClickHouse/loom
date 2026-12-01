@@ -27,6 +27,8 @@ async def search(
     ns: str,
     *,
     query: str,
+    # the text `query` opens, for the definition leg; "" = the query
+    report: str = "",
     top_k: int = 5,
     token_budget: int = 0,
     path_prefix: str = "",
@@ -107,6 +109,7 @@ async def search(
         ns,
         st,
         query=query,
+        report=report,
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,

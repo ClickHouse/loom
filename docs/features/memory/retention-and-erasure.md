@@ -27,11 +27,20 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`
-and `loom.memory_exposures` 180 days; `loom.erasure_requests` and
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
+`loom.memory_exposures`, `loom.code_search_trace` and `loom.code_search_outcome` 180 days;
+`loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
 [schema reference](../../reference/schema.md) lists every table's TTL.
+
+A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
+query a code read op was sent, the ids and paths it returned and the `user_id` the request
+named (`-` when it named none), under the repository's code namespace. A coding-agent
+plugin with its prompt pointers on sends a prompt's text as that query. A restricted
+namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
+namespace's rows and a `user_id` erasure the rows that carry the user id;
+`LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
 
 One worker removes data on a timer: `namespace_gc` purges namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with

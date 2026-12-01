@@ -669,22 +669,29 @@ no GitHub call; a title alone never reads as a duplicate.
 
 ## Status and administration
 
-| Op                      | Role   | Returns                                                                                                                                                |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a GitHub fork resolves to its parent's index) |
-| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                  |
-| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                         |
-| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                            |
-| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                              |
-| `code.context_packs`    | viewer | stored PR packs                                                                                                                                        |
-| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                      |
-| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                 |
-| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                  |
-| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                           |
-| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                    |
-| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                  |
-| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                  |
-| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                |
+| Op                      | Role   | Returns                                                                                                                                                                       |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index) |
+| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                                         |
+| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                                                |
+| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                   |
+| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                     |
+| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                               |
+| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                             |
+| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                        |
+| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                         |
+| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
+| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                           |
+| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
+| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                                         |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
+
+`code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.
+It asks only about a candidate the request names on GitHub (a `github.com` URL or
+`github.com/<owner>/<name>`). A bare `<owner>/<name>` states no host and could be a
+repository on another one, so its name is sent to no outside service, and
+`LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` stops the lookup for every candidate. The
+parent's index is answered only to a caller who can read it.
 
 Adding, branching, restricting and removing repositories (`code.repo.add`,
 `code.repo.remote_branches`, `code.repo.add_branch`, `code.repo.set_access`,

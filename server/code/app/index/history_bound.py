@@ -13,6 +13,10 @@ among the head's first-parent commits. A forge records a merge a second or more 
 the merge commit's committer time, and tens of minutes after it under a merge queue, so
 the head's committer time would leave out changes the head contains; it is used only
 when the ledger names none of those commits.
+
+A read that names a commit asks the mirror the same question directly (`contains`): the
+namespace answers about a commit only when its indexed head contains it, and a commit
+outside it reads as one the mirror does not hold.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.code.app.index import gitrepo
+from server.code.app.index import commit_coverage, gitrepo
 from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core.ch import sequential_reads
 
@@ -29,6 +33,20 @@ logger = logging.getLogger("loom.code_index.history_bound")
 # First-parent commits of the head searched for a change the ledger holds. A head
 # further than this past the newest such change is bounded by its committer time.
 CHAIN_COMMITS = 200
+
+
+async def contains(git_dir: str, head: str, sha: str) -> bool:
+    """Whether the indexed head `head` contains the commit `sha` (equal to it, or an
+    ancestor of it on the mirror at `git_dir`): the bound for a read that names a
+    commit, as `_head_bound` is for a read of the ledger. A namespace with no head
+    indexes nothing and bounds nothing. A commit the mirror cannot place under the
+    head (it lacks one of the two, or this host has no mirror) is not contained."""
+    return not head or bool(await commit_coverage.covered(git_dir, sha, head))
+
+
+async def holds(repo: Any, org: str, ns: str, git_dir: str, sha: str) -> bool:
+    """`contains` against the namespace's indexed head, read now."""
+    return await contains(git_dir, await repo.get_state(org, ns, "git_head"), sha)
 
 
 async def resolve(cfg: Any, repo: Any, head: str) -> int:

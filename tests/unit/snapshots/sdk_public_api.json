@@ -2129,6 +2129,13 @@
           "token_budget",
           "include_lessons"
         ],
+        "pointer_block": [
+          "prompt",
+          "namespace",
+          "top_k",
+          "checkout_prefix",
+          "org"
+        ],
         "pr_check": [
           "title",
           "body",

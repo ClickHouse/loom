@@ -794,7 +794,7 @@ def test_context_pack_traces_precomputed_and_orientation(
             return None
 
     async def _map(repo, org, ns, prefix, budget):
-        return "# Repo map\n- **src/** (included by 3)"
+        return hc._MapArtifact("# Repo map\n- **src/** (included by 3)", "abc")
 
     monkeypatch.setattr(hc, "_render_map", _map)
     with patch.object(hc, "CodeRepo", return_value=_Repo()):

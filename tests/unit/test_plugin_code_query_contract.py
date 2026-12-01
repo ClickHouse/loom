@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from server.code.api.models_search import CodeSearchOutput
+from server.code.api.models_search import QUERY_MAX_CHARS, CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
     CodeCallersInput,
     CodeCallersOutput,
@@ -16,6 +16,7 @@ from server.code.api.models_symbol import (
 )
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, shape
+from server.code.app.search.definitions import _traces
 from server.code.app.symbol import neighbours
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
@@ -109,6 +110,18 @@ def test_prompt_pack_reads_a_bug_report_as_the_search_does():
     for case in wire["issue"]:
         read = shape.classify_query_shape(case["query"]) == "issue"
         assert read == case["issue"], case["query"]
+
+
+def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():
+    """The hook searches with one line cut at 2,000 characters. The frame lookup reads a
+    frame from the start of a line and the innermost one last, so it reads none from that
+    query: the hook sends the request with its lines as `report`, to the same bound."""
+    case = _intent()["report"]
+    request = CodeSearchInput(query=case["query"], report=case["prompt"])
+    assert _traces(request.query)[0] == []
+    frames = [frame["function"] for frame in _traces(request.report)[0][0]]
+    assert frames == case["frames"]
+    assert case["max_chars"] == QUERY_MAX_CHARS
 
 
 def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():

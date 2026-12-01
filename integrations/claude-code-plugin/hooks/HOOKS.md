@@ -251,7 +251,8 @@ record: the run and its usage counters.
 
 Two lookups can answer a prompt before the model reads it. Each sends the
 first 2,000 characters of the prompt, secrets redacted, to the server and
-adds what comes back to the request. Three install options decide which run;
+adds what comes back to the request; the code pointers' search also sends a
+prompt of more lines or characters with its lines, to 20,000 characters. Three install options decide which run;
 a variable of the same meaning outranks its option, and a wiring with no
 install option (Codex, a hand-wired client) sets the variable.
 
@@ -403,13 +404,21 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   words, so the list sits inside the recalled-data block. Silent with no
   collection, or when the server does not answer.
 - **loom-session-start, setup line.** In a checkout whose instruction file
-  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
-  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes
+  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
+  where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
+  lacks the block the `loom-setup` skill writes
   for the install's setting of the prompt's code pointers (`prompt_pack`,
   whatever `prompt_context` says), or holds the one
   for the other setting, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). The block names a code tool, so the line is printed only
+  sweep removes). Under the same limit the line names a CLAUDE.md that holds
+  only the block beside an AGENTS.md with text of its own: Claude Code reads
+  AGENTS.md only where it finds no CLAUDE.md, so the repository's own
+  instructions reach no session until setup moves the block into AGENTS.md.
+  It also names a current block in an AGENTS.md that Claude Code leaves
+  unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
+  checkout: setup adds the CLAUDE.md that imports it.
+  The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
@@ -622,16 +631,24 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   sends no request. On, it sends a prompt of an indexed checkout to the index
   and a prompt of a checkout no hook has looked up in the last ten minutes to
   the repository lookup first (`code.repos`, which carries the remotes' owner
-  and name and no prompt text). They are opt-in because the hook has only the
-  prompt's text to search with: no rule it can apply tells a list that names
-  the code a task changes from one that does not.
+  and name, the host of one on github.com, and no prompt text). They are
+  opt-in because the hook has only the prompt's text to search with: no rule
+  it can apply tells a list that names the code a task changes from one that
+  does not.
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. Under either gate each unit of the answer is held to the
+  value instead. The search reads the request as one line, cut at 2,000
+  characters. A request the line does not hold whole goes beside it with its
+  lines, redacted the same way and cut at 20,000 characters (`report`): the
+  index reads the definitions a request names from that text, the innermost
+  frames of a pasted Python traceback, which are printed last and one to a
+  line, and the names spelled as code. A server that does not know the field
+  reads the query alone and names the field in `ignored_args`. Under either
+  gate each unit of the answer is held to the
   place test on its own, and only the units that pass, the answer's places to
   edit, are sent, one pointer per place, because the model re-reads the
   pointers on every later request: a unit that is not a place is not carried

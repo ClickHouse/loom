@@ -261,7 +261,7 @@ test("checkoutScope: cache miss → one bounded lookup that also fills the cache
   assert.equal(entry.indexed, true);
   assert.equal(entry.namespace, "code-example-private");
   assert.equal(calls[0][0], "code.repos");
-  assert.deepEqual(calls[0][1].repos, ["clickhouse/example-private"]);
+  assert.deepEqual(calls[0][1].repos, ["github.com/clickhouse/example-private"]);
   assert.equal(calls[0][1].consumer, "claude-code-mcp-headers");
   assert.equal(JSON.parse(fs.readFileSync(cachePathFor(repo, tmp), "utf8")).namespace, "code-example-private");
   // a lookup that does not answer: unresolved, no header, retried later
