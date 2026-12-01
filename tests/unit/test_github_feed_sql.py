@@ -1,5 +1,6 @@
 """Feed publication timestamps keep late comments in incremental tracker reads."""
 
+import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -353,3 +354,22 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
     ordinary = object.__new__(SourceBase)
     ordinary.cfg = SimpleNamespace(restricted=False)
     assert run(setup, select + f"WHERE {ordinary._privacy()}1") == []
+
+    class Restricted(EmbedReads):
+        def __init__(self):
+            self.db = "loom"
+
+        def repos(self):
+            return ["acme/ENG"]
+
+        def _privacy(self):
+            return ""
+
+        async def _rows(self, name, sql, params, **kwargs):
+            return _read(setup, sql, params)
+
+    # A duplicate check's candidate carries the record's own link.
+    (found,) = asyncio.run(
+        Restricted().embed_items_by_number("team", "eng", kind="issue", numbers=[7], body_chars=600)
+    )
+    assert found["url"] == "https://linear.app/acme/issue/ENG-7"
