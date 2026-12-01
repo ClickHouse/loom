@@ -46,8 +46,12 @@ async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypa
     (timeouts, timeout_args), (lock, lock_args) = conn.statements
     assert "lock_timeout" in timeouts and "statement_timeout" in timeouts
     # Keepalives let Postgres drop the lock of a vanished host within about a minute.
-    for setting in ("idle', '30'", "interval', '10'", "count', '3'"):
-        assert f"tcp_keepalives_{setting}" in timeouts
+    for call in (
+        "set_config('tcp_keepalives_idle', '30', false)",
+        "set_config('tcp_keepalives_interval', '10', false)",
+        "set_config('tcp_keepalives_count', '3', false)",
+    ):
+        assert call in timeouts
     # The statement timeout outlasts the lock wait, so lock_timeout decides.
     assert timeout_args == ("2500ms", "3500ms")
     assert "pg_advisory_lock(" in lock and lock_args == ("org", "docs")
@@ -104,3 +108,35 @@ async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
         assert inside
     # The lock gets only what the lease wait left of the 5 s.
     assert held == [pytest.approx(4.8)] and not inside
+
+
+class _LostConn:
+    async def fetch(self, *args: Any) -> list[Any]:
+        raise asyncpg.ConnectionDoesNotExistError("connection lost")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["approval", "account", "link"])
+async def test_plain_worker_authority_reads_answer_an_outage_with_503(monkeypatch, read):
+    from uuid import UUID
+
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+    @asynccontextmanager
+    async def connection():
+        yield _LostConn()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "connection", connection)
+    worker, digest = UUID(int=1), "a" * 64
+    calls = {
+        "approval": lambda: approvals.current_generation(
+            "org", "docs", worker, digest, "live", False
+        ),
+        "account": lambda: accounts.current_reader_account("org", "alice", worker, UUID(int=2)),
+        "link": lambda: readers.current(readers.LinkKey("org", "docs", UUID(int=3), "alice")),
+    }
+    with pytest.raises(pg.PostgresUnavailableError):
+        await calls[read]()

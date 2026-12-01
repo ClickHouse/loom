@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from server.core import pg
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
@@ -11,7 +11,7 @@ from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 if TYPE_CHECKING:
     from uuid import UUID
 
-    from asyncpg import Connection
+    from asyncpg import Connection, Record
 
 
 @dataclass(frozen=True, repr=False)
@@ -67,7 +67,6 @@ RETURNING link_generation
 async def current(key: LinkKey) -> Link | None:
     if not pg.enabled():
         return None
-    # pg.fetchrow maps an outage to 503, which a bare pooled connection does not.
     return _link(await pg.fetchrow(_GET, *key.parameters()))
 
 
@@ -80,7 +79,7 @@ async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> L
     return _link(await conn.fetchrow(query, *key.parameters()))
 
 
-def _link(row: Any) -> Link | None:
+def _link(row: Record | None) -> Link | None:
     if row is None:
         return None
     return Link(

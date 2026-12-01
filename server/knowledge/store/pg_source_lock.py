@@ -19,11 +19,11 @@ from server.core.errors import OverloadedError
 
 @asynccontextmanager
 async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[None]:
-    """Hold the lock on one pooled connection for the block. Releasing the connection
-    ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout`,
-    `statement_timeout` and the `tcp_keepalives_*` settings, so a cancelled block leaves
-    nothing held. Getting a pooled
-    connection can wait up to the pool's own timeout on top of `wait_s`."""
+    """Hold the lock on one pooled connection for the block. Releasing the connection ends
+    it: the pool's reset unlocks every advisory lock and resets `lock_timeout`,
+    `statement_timeout` and the `tcp_keepalives_*` settings, so a cancelled block
+    leaves nothing held. Getting a pooled connection can wait up to the pool's own
+    timeout on top of `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
     async with pg.connection() as conn:
         try:

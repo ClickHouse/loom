@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from server.core import pg
 
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from uuid import UUID
 
-    from asyncpg import Connection
+    from asyncpg import Connection, Record
 
 
 @dataclass(frozen=True, repr=False)
@@ -216,7 +216,6 @@ async def current_reader_account(
 ) -> tuple[str, AccountState] | None:
     if not pg.enabled():
         return None
-    # pg.fetchrow maps an outage to 503, which a bare pooled connection does not.
     return _reader_account(await pg.fetchrow(_CURRENT_READER, org, owner, worker_id, connection_id))
 
 
@@ -237,7 +236,7 @@ async def reader_account_on(
     return _reader_account(await conn.fetchrow(query, org, owner, worker_id, connection_id))
 
 
-def _reader_account(row: Any) -> tuple[str, AccountState] | None:
+def _reader_account(row: Record | None) -> tuple[str, AccountState] | None:
     if row is None:
         return None
     return row["profile_digest"], AccountState(

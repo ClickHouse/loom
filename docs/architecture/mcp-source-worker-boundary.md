@@ -78,12 +78,14 @@ frames already running. No upstream call happens while these locks are held. A f
 holds one pooled Postgres connection while it waits for the shared lock and sends, and
 a source write holds one for as long as its source lease, so a burst of live reads
 behind a write can use up to the replica's pool for at most the frame deadline. If a
-holder's host disappears, Postgres drops its session over TCP keepalives, so source
-writes of that collection answer `overloaded` for about a minute; the keepalives apply
-only to TCP sessions, not to a Unix socket. A Postgres outage in the authority lookups
-or the lock answers 503. A build without the lock takes only the source lease when it
-writes, so during a rolling upgrade a retirement from such a replica can let the one
-frame already past its reread through; the next frame's reread stops the response.
+holder's host disappears, Postgres drops its session over TCP keepalives, so for about
+a minute source writes of that collection answer `overloaded` and its live reads wait
+out their frame deadline and are refused; the keepalives apply only to TCP sessions,
+not to a Unix socket. A Postgres outage in the lookups before the response, or in a
+source write's lock, answers 503; one during a frame's handoff withholds the response.
+A build without the lock takes only the source lease when it writes, so during a
+rolling upgrade a retirement from such a replica can let the one frame already past
+its reread through; the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It

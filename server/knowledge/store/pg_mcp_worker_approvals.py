@@ -94,7 +94,6 @@ async def current_generation(
 ) -> int | None:
     if not pg.enabled():
         return None
-    # pg.fetchrow maps an outage to 503, which a bare pooled connection does not.
     key = ApprovalKey(org, namespace, worker_id, digest)
     approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
     required = {"live": LIVE, "snapshot": SNAPSHOT, "selected_refresh": REFRESH}.get(mode, 0)
