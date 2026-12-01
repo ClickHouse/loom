@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 
 from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
     ErasureRunningError,
     NotFoundError,
     OverloadedError,
@@ -29,6 +31,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
 )
 from server.knowledge.app import reports as reports_app
+from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
 from server.operations.base import Role
@@ -96,7 +99,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def same(org: str, subject: str) -> str:
         return subject
 
-    monkeypatch.setattr(reports_app, "one_person", same)
+    monkeypatch.setattr(reports_app, "folded_person", same)
     _erasures(monkeypatch, [])
     return s
 
@@ -524,6 +527,51 @@ def test_a_whitespace_only_problem_is_refused(
     with pytest.raises(ValidationError, match="what is wrong or missing"):
         _submit(problem=" \n\t ")
     assert store.inserts == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "refusal"),
+    [
+        (PersonUnresolved("the directory could not be read"), BackendUnavailableError),
+        (PersonUnresolved("tied", tied=True), AuthInsufficientError),
+    ],
+)
+def test_a_reporter_the_directory_cannot_fold_is_refused(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, failure: Exception, refusal: type
+) -> None:
+    _as(monkeypatch, "Alice@Example.test")
+    _target(monkeypatch, (3, "a" * 64))
+
+    async def folded(org: str, subject: str) -> str:
+        return subject.lower()
+
+    monkeypatch.setattr(reports_app, "folded_person", folded)
+    rid = _submit().report_id
+
+    async def unfolded(org: str, subject: str) -> str:
+        raise failure
+
+    monkeypatch.setattr(reports_app, "folded_person", unfolded)
+    # Never filed or matched under the token's raw spelling.
+    with pytest.raises(refusal):
+        _submit(problem="Another problem.")
+    assert len(store.inserts) == 1
+    # A report that exists and one that does not are refused alike.
+    for report_id in (rid, "0" * 32):
+        with pytest.raises(refusal):
+            _get(report_id)
+        with pytest.raises(refusal):
+            asyncio.run(
+                reports_app.handle_knowledge_reports_evidence(
+                    KnowledgeReportsEvidenceInput(
+                        org=ORG, namespace=NS, report_id=report_id, evidence=["run:r2"]
+                    )
+                )
+            )
+    monkeypatch.setattr(reports_app, "folded_person", folded)
+    out = _get(rid)
+    assert out.found and out.report.reporter == "alice@example.test"
+    assert _submit().report_id == rid and len(store.inserts) == 1
 
 
 def test_evidence_repeated_from_the_report_does_not_count_toward_the_cap(

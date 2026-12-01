@@ -21,6 +21,8 @@ from typing import Any
 from server.core import leases
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
     ErasureRunningError,
     NotFoundError,
     OverloadedError,
@@ -41,7 +43,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
 )
-from server.knowledge.app.people import one_person, token_person
+from server.knowledge.app.people import PersonUnresolved, folded_person, token_person
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
 from server.memory.app.provenance import writer_actor
@@ -87,14 +89,24 @@ def _refusal(e: rules.ReportRefused) -> ValidationError:
     return ValidationError(str(e))
 
 
-async def _caller(org: str, agent: str) -> str:
+async def _person(org: str) -> str:
     """The person the token stands for, folded onto one spelling; the token's own principal
-    when no person stands behind it (an agent's own account); the identity's agent with
-    auth off."""
+    when no person stands behind it (an agent's own account); '' with auth off. An unfolded
+    person is refused, never stored under a spelling that stops matching once it folds."""
     person, _ = token_person()
     if not person:
-        return agent
-    return await one_person(org, person) or person
+        return ""
+    try:
+        return await folded_person(org, person) or person
+    except PersonUnresolved as e:
+        if e.tied:
+            raise AuthInsufficientError(f"{e}; a report needs one person behind it") from e
+        raise BackendUnavailableError(f"{e}; retry") from e
+
+
+async def _caller(org: str, agent: str) -> str:
+    """`_person`, or the identity's agent with auth off."""
+    return await _person(org) or agent
 
 
 def _maintainer(org: str, namespace: str) -> bool:
@@ -305,10 +317,12 @@ async def handle_knowledge_reports_get(
 ) -> KnowledgeReportsGetOutput:
     """One report for its reporter or a maintainer; anyone else is answered not found. A
     maintainer who cannot read the target now sees the report without its words."""
+    # Resolved before the read, so a refusal never says whether the report exists.
+    person = await _person(input.org)
     row = await reports_store.latest(input.org, input.namespace, input.report_id)
     if row is None:
         return KnowledgeReportsGetOutput(found=False)
-    mine = row["reporter"] == await _caller(input.org, row["agent"])
+    mine = row["reporter"] == (person or row["agent"])
     if not mine and not _maintainer(input.org, input.namespace):
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row)
@@ -409,11 +423,13 @@ async def handle_knowledge_reports_evidence(
     found. A report waiting for evidence goes back to its maintainer, or to the queue."""
     _require_rollout()
     started_s = int(time.time())
+    # Resolved before the read, so a refusal never says whether the report exists.
+    person = await _person(input.org)
     async with _claim(input.org, input.namespace, input.report_id) as held:
         if not held:
             raise _busy()
         row = await reports_store.latest(input.org, input.namespace, input.report_id)
-        if row is None or row["reporter"] != await _caller(input.org, row["agent"]):
+        if row is None or row["reporter"] != (person or row["agent"]):
             raise NotFoundError(f"report {input.report_id!r} was not found")
         try:
             evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)

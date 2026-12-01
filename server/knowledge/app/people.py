@@ -32,11 +32,28 @@ def token_person() -> tuple[str, str]:
     return root or "", ""
 
 
+class PersonUnresolved(Exception):
+    """The directory could not be read, or ties the subject to two accounts."""
+
+    def __init__(self, message: str, *, tied: bool = False) -> None:
+        super().__init__(message)
+        self.tied = tied
+
+
 async def one_person(org: str, subject: str) -> str:
     """`subject` folded onto one spelling per person: a service account's creator, and a
     human's spelling as the directory ties it (the login handle for a contact email), so
     one person's two spellings count once and a user erasure finds them. '' when either
     cannot be read."""
+    try:
+        return await folded_person(org, subject)
+    except PersonUnresolved:
+        return ""
+
+
+async def folded_person(org: str, subject: str) -> str:
+    """`one_person`, raising `PersonUnresolved` where the directory fails or ties the
+    subject to two accounts. '' only when no person stands behind the subject."""
     from server.auth.aliases import login_handle
 
     subject = await _registered_creator(org, subject)
@@ -44,12 +61,12 @@ async def one_person(org: str, subject: str) -> str:
         return ""
     try:
         folded = await login_handle(org, subject)
-        if folded is None:  # tied to two accounts: not one person
-            return ""
-        return folded
-    except Exception as e:  # noqa: BLE001 — an unreadable tie resolves to no one, never a guess
+    except Exception as e:
         log.warning("token person not resolved: %s", type(e).__name__)
-        return ""
+        raise PersonUnresolved("the directory could not be read") from e
+    if folded is None:
+        raise PersonUnresolved("the directory ties the token to two accounts", tied=True)
+    return folded
 
 
 async def _registered_creator(org: str, subject: str) -> str:

@@ -32,10 +32,14 @@ distinct ones, never copied text. Related reports name other report ids of the n
 exist. The rules are in `server/knowledge/domain/reports.py`; a broken report is a 422.
 
 The reporter is the person the token stands for, as knowledge gaps count askers
-(`token_person` and `one_person` in `server/knowledge/app/people.py`): the token's end
+(`token_person` and `folded_person` in `server/knowledge/app/people.py`): the token's end
 user, else its creator, folded onto one spelling per person. A token no person stands
-behind, such as an agent's own account, reports under its own principal. The body's
-`user_id` and `agent` are the identity tuple of the row, not the reporter.
+behind, such as an agent's own account, reports under its own principal. When the
+directory cannot be read the request is a 503 to retry, and a token tied to two accounts
+is a 403; neither is filed or matched under another spelling, since the report id and the
+reporter checks would stop matching once the person folds. Reads and evidence resolve the
+caller before the report, so neither answer says whether it exists. The body's `user_id`
+and `agent` are the identity tuple of the row, not the reporter.
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the report's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
