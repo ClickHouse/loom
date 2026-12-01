@@ -61,13 +61,13 @@ def test_each_help_never_imports_the_server_cli(entrypoint: str, tmp_path: Path)
 
 
 def test_direct_app_call_hands_off_before_dotenv_or_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.cli import app
+    from server.cli import app, dispatch
 
     def forbidden() -> None:
         raise AssertionError("each must hand off before dotenv and native wiring")
 
     monkeypatch.setattr(app, "_load_dotenv_like_the_container", forbidden)
-    monkeypatch.setattr(app, "wire", forbidden)
+    monkeypatch.setattr(dispatch, "wire", forbidden)
     try:
         assert app.main(["cell", "each", "--help"]) == 0
     except SystemExit as exited:
