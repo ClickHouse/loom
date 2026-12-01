@@ -642,6 +642,62 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
 _T = TypeVar("_T")
 
 
+def _checked_configuration(
+    config: MCPSourceConfig, credential: MCPBearer | None
+) -> tuple[frozenset[str], str]:
+    """The selected ids and configuration fingerprint, or `config` for any refusal: a
+    refusal here is the operator's configuration, never the remote server."""
+    try:
+        origin = _origin(config.endpoint)
+        if credential is None:
+            if config.bearer_audience is not None:
+                raise MCPSourceError("config")
+        elif (
+            config.bearer_audience is None
+            or origin != _origin(config.bearer_audience)
+            or credential.audience != config.bearer_audience
+            or not isinstance(credential.token, str)
+            or not 0 < len(credential.token) <= 8192
+            or any(not 33 <= ord(c) <= 126 for c in credential.token)
+        ):
+            raise MCPSourceError("config")
+        if len(config.approved_tools) > 2 or len(set(config.approved_tools)) != len(
+            config.approved_tools
+        ):
+            raise MCPSourceError("config")
+        mappings = [m for m in (config.search, config.read) if m is not None]
+        if set(config.approved_tools) != {m.name for m in mappings}:
+            raise MCPSourceError("config")
+        read = config.read
+        # A read makes one call and keeps its whole response, so it takes no cursor.
+        if (
+            read is not None
+            and (
+                not read.text_path
+                or read.cursor_argument is not None
+                or read.next_cursor_path is not None
+            )
+        ) or (config.search is not None and not config.search.items_path):
+            raise MCPSourceError("config")
+        for mapping in mappings:
+            _validate_tool_mapping(mapping)
+        if len(config.approved_resource_ids) > config.limits.max_results:
+            raise MCPSourceError("config")
+        selected = frozenset(_string(identity) for identity in config.approved_resource_ids)
+        if config.read is None:
+            # Resource reads send each selected id as a URI, so it must keep its spelling.
+            for identity in selected:
+                try:
+                    _resource_uri(identity)
+                except (MCPSourceError, ValueError):
+                    raise MCPSourceError("config") from None
+        # Every part of the configuration is bounded above, so its hash needs no cap.
+        fingerprint = hashlib.sha256(_canonical_json(asdict(config))).hexdigest()
+    except MCPSourceError:
+        raise MCPSourceError("config") from None
+    return selected, fingerprint
+
+
 class MCPSourceClient:
     """One owner-authorized, bounded session; resources and tools yield evidence."""
 
@@ -657,57 +713,7 @@ class MCPSourceClient:
         self._test_transport = _transport
         self.credential = credential
         self.validate_access = validate_access
-        # Any refusal here is the operator's configuration, never the remote server.
-        try:
-            origin = _origin(self._config.endpoint)
-            if credential is None:
-                if self._config.bearer_audience is not None:
-                    raise MCPSourceError("config")
-            elif (
-                self._config.bearer_audience is None
-                or origin != _origin(self._config.bearer_audience)
-                or credential.audience != self._config.bearer_audience
-                or not isinstance(credential.token, str)
-                or not 0 < len(credential.token) <= 8192
-                or any(not 33 <= ord(c) <= 126 for c in credential.token)
-            ):
-                raise MCPSourceError("config")
-            if len(self._config.approved_tools) > 2 or len(set(self._config.approved_tools)) != len(
-                self._config.approved_tools
-            ):
-                raise MCPSourceError("config")
-            mappings = [m for m in (self._config.search, self._config.read) if m is not None]
-            if set(self._config.approved_tools) != {m.name for m in mappings}:
-                raise MCPSourceError("config")
-            read = self._config.read
-            # A read makes one call and keeps its whole response, so it takes no cursor.
-            if (
-                read is not None
-                and (
-                    not read.text_path
-                    or read.cursor_argument is not None
-                    or read.next_cursor_path is not None
-                )
-            ) or (self._config.search is not None and not self._config.search.items_path):
-                raise MCPSourceError("config")
-            for mapping in mappings:
-                _validate_tool_mapping(mapping)
-            if len(self._config.approved_resource_ids) > self._config.limits.max_results:
-                raise MCPSourceError("config")
-            self._selected_ids = frozenset(
-                _string(identity) for identity in self._config.approved_resource_ids
-            )
-            if self._config.read is None:
-                # Resource reads send each selected id as a URI, so it must keep its spelling.
-                for identity in self._selected_ids:
-                    try:
-                        _resource_uri(identity)
-                    except (MCPSourceError, ValueError):
-                        raise MCPSourceError("config") from None
-            # Every part of the configuration is bounded above, so its hash needs no cap.
-            fingerprint = hashlib.sha256(_canonical_json(asdict(self._config))).hexdigest()
-        except MCPSourceError:
-            raise MCPSourceError("config") from None
+        self._selected_ids, fingerprint = _checked_configuration(self._config, credential)
         self._privacy: ExitStack | None = None
         self._owner_task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[None] | None = None
