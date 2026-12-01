@@ -31,10 +31,11 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
   [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
-  one. Create one in the dashboard at `<server>/settings` → **Tokens**, or ask an operator to
-  run `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`.
-  On a server with self-signup open, the Claude Code plugin can sign the machine up by
-  itself on the first session. See [what happens with no credential](#no-token-yet).
+  one. Create one in the dashboard at `<server>/settings` → **Tokens**, or ask an operator
+  to run
+  `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`. On
+  a server with self-signup open, the Claude Code plugin can sign the machine up by itself
+  on the first session. See [what happens with no credential](#no-token-yet).
 
 <a id="claude-code"></a>
 
