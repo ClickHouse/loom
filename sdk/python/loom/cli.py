@@ -1,6 +1,6 @@
-"""`loom login | logout | whoami | call | token`: everything the dashboard does,
+"""`loom login | logout | whoami | call | token | connect | pointers`: use the dashboard's API
 from a terminal or an agent's shell. `python -m loom …` runs it with only the SDK
-installed; the server's `loom` command hands these five to it.
+installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
@@ -11,6 +11,9 @@ installed; the server's `loom` command hands these five to it.
   loom call /v1/me/service_accounts.create --data '{"name": "ci", "namespaces": ["support"]}'
 
 `loom token` makes, lists and revokes your own tokens (`loom token --help`).
+
+`loom pointers` reads a task prompt on standard input and prints the code pointer
+block to put above it (`loom pointers --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
@@ -27,14 +30,17 @@ import math
 import os
 import sys
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
 from loom import credentials
-from loom.errors import LoomError
+from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 
-COMMANDS = ("login", "logout", "whoami", "call", "token")
+COMMANDS = ("login", "logout", "whoami", "call", "token", "connect", "pointers")
+
+_CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
 
 
 def _field(pair: str) -> tuple[str, Any]:
@@ -122,6 +128,122 @@ async def _token(args: argparse.Namespace) -> Any:
         )
     finally:
         await agent.close()
+
+
+async def _connect(args: argparse.Namespace) -> str:
+    """Read the server's dashboard link; consent starts in the browser so its
+    callback receives the binding cookie set by the authenticated start route."""
+    from loom.agent import Agent
+
+    agent = Agent("", "", "loom-cli", base_url=_server(args), profile=args.profile)
+    try:
+        answer = await agent.client.connection.list()
+        kind = _CONNECT_KINDS[args.provider]
+        if not isinstance(answer, dict):
+            raise BackendUnavailable("invalid connected-account response")
+        entries = answer.get("connections")
+        if not isinstance(entries, list):
+            raise BackendUnavailable("invalid connected-account response")
+        matches = [
+            entry for entry in entries if isinstance(entry, dict) and entry.get("kind") == kind
+        ]
+        if len(matches) != 1:
+            raise BackendUnavailable("invalid connected-account response")
+        return _connect_url(matches[0].get("connect_url"), kind)
+    finally:
+        await agent.close()
+
+
+def _connect_url(value: Any, kind: str) -> str:
+    """Only print a provider dashboard link, never consent or credential material."""
+    refused = BackendUnavailable("invalid connected-account dashboard link")
+    if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+        raise refused
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+            or url.fragment
+            or "\\" in value
+            or not url.path.endswith("/settings/connected-accounts")
+            or parse_qsl(url.query, keep_blank_values=True) != [("kind", kind)]
+        ):
+            raise refused
+        _ = url.port
+    except ValueError:
+        raise refused from None
+    return value
+
+
+_POINTERS_HELP = """Read a task prompt on standard input and print the code pointer block to
+put above it, built by the coding-agent plugins' rule: the same query, gate and text.
+
+  loom pointers --namespace code-myrepo < task.md
+
+Prints nothing when the index does not stand behind its answer, when the answer
+holds no place to edit, and for a prompt that is not a task (a short reply, a
+slash command, a question about one named definition). A request that fails
+prints nothing on standard output, says why on standard error and exits 1.
+
+Sends one code.search with no reranker and no model-backed leg. Of the prompt it
+sends at most 2,000 characters of the request inside it, with common credential
+shapes replaced by [redacted]; the server keeps that text in its search trace.
+"""
+
+
+async def _pointers(args: argparse.Namespace) -> str:
+    """`loom pointers`: the block for the prompt on standard input, or ""."""
+    from loom.agent import Agent
+
+    prompt = sys.stdin.read()
+    agent = Agent(
+        args.org or "", args.namespace, "loom-cli", base_url=_server(args), profile=args.profile
+    )
+    try:
+        if not args.org:
+            # The org, from the token unless given, as `loom call` reads it.
+            claims = agent.transport.token_claims()
+            agent.org = (claims.org if claims else None) or "dev"
+        return await agent.code.pointer_block(
+            prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
+        )
+    finally:
+        await agent.close()
+
+
+def _pointers_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "pointers",
+        help="print the code pointer block for the task prompt on standard input",
+        description=_POINTERS_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--namespace", required=True, help="the code namespace to search")
+    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument("--top-k", type=int, default=3, choices=range(1, 6), help="most pointers listed")
+    p.add_argument(
+        "--checkout-prefix",
+        default="",
+        help="written before each path: the checkout's directory under the agent's "
+        "working directory, such as repo/",
+    )
+    p.add_argument("--server", help="server URL (default: LOOM_BASE_URL or localhost)")
+    p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
+
+
+def _connect_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "connect",
+        help="print the dashboard link to connect your own provider account",
+        description="Open the printed link, sign in to the dashboard as the intended account "
+        "owner, and choose Connect or Reconnect. Consent completes in that browser.",
+    )
+    p.add_argument("provider", choices=tuple(_CONNECT_KINDS))
+    p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
+    p.add_argument("--server", help="server URL (default: the one `loom login` signed in to)")
 
 
 def _token_target(entries: list[Any], saves_to: str | None) -> tuple[Any, str | None]:
@@ -238,6 +360,13 @@ def run(args: argparse.Namespace) -> int:
             print(json.dumps(credentials.whoami(args.profile), indent=2))
         elif args.cmd == "token":
             print(json.dumps(asyncio.run(_token(args)), indent=2, default=str))
+        elif args.cmd == "connect":
+            url = asyncio.run(_connect(args))
+            print(f"To connect {args.provider}, open:\n{url}")
+            print("Sign in as the intended account owner and choose Connect or Reconnect.")
+        elif args.cmd == "pointers":
+            if block := asyncio.run(_pointers(args)):
+                print(block)
         elif args.list:
             _list_ops()
         else:
@@ -251,6 +380,13 @@ def run(args: argparse.Namespace) -> int:
             if result is not None:
                 print(json.dumps(result, indent=2, default=str))
     except (LoomError, httpx.HTTPError, ValueError, OSError) as e:
+        if args.cmd == "connect":
+            print(
+                "loom connect: could not read your provider dashboard link. "
+                "Check your server and sign-in with `loom login`.",
+                file=sys.stderr,
+            )
+            return 1
         print(f"loom {args.cmd}: {e}", file=sys.stderr)
         for err in getattr(e, "detail", {}).get("errors") or []:
             where = ".".join(str(part) for part in err.get("loc", []))
@@ -297,6 +433,8 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
             p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
             p.add_argument("--list", action="store_true", help="list every op and its role")
     _token_parser(sub)
+    _connect_parser(sub)
+    _pointers_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)

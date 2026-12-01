@@ -39,6 +39,7 @@ from typing import Any
 
 from server.core.background import TaskSet
 from server.core.errors import BackendUnavailableError
+from server.core.shielded import finish_cleanup
 
 log = logging.getLogger("loom.leases")
 
@@ -191,8 +192,9 @@ class Lease:
 
     @asynccontextmanager
     async def renewed(self) -> AsyncIterator[Lease]:
-        """Run the block with the lease renewed, and release it after. Once the lease
-        is lost the block is cancelled and LeaseLost raised."""
+        """Run the block with the lease renewed, and release it after, to the end even
+        when the block's task is cancelled meanwhile. Once the lease is lost the block
+        is cancelled and LeaseLost raised."""
         body = asyncio.current_task()
         self.keep_renewed(on_lost=body.cancel if body is not None else None)
         try:
@@ -202,7 +204,11 @@ class Lease:
                 raise LeaseLost(self.name) from None
             raise
         finally:
-            await self.release()
+            # stopped here, not in the release's task: no loss cancels a block that ended
+            if self._renewer is not None:
+                self._renewer.cancel()
+            # a deadline that lands on the release would hold the name until its TTL
+            await release_shielded(self)
 
     async def _renew_loop(self, on_lost: Callable[[], Any] | None) -> None:
         pause = self.ttl_s / 6
@@ -358,7 +364,9 @@ async def take(
             won = await lease.attempt()
     except BaseException as e:
         if lease is not None:
-            await lease.release()  # a failed or cancelled statement may have landed
+            # A failed statement may have landed; caller cancellation must wait
+            # for this release even when the backend failed before the caller.
+            await finish_cleanup(lease.release(), name="lease.take.release")
         if isinstance(e, Exception):
             raise LeaseUnavailable("the lease store did not answer", operation=name) from e
         raise

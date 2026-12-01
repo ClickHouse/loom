@@ -150,6 +150,32 @@ fewer rows there is a warning once a merge has run, and a failure otherwise. It 
 The dump is per table, not a snapshot across tables. Use it to move data between
 clusters, not for disaster recovery.
 
+## Connected-account authority after a restore
+
+Stop every server and worker before restoring a deployment. Under the Postgres authority,
+`loom reconcile --apply` clears restored connection authority before publishing held
+documents, for either restored store; a cleanup failure leaves publication held. Its
+live override does not skip the connected-account offline check.
+
+For a ClickHouse-only deployment, restore the configured stores and run:
+
+```bash
+python dev/restore_connected_accounts.py
+python dev/restore_connected_accounts.py --apply
+```
+
+Use the deployment's normal configuration. This maintenance entry accepts no arbitrary
+host or database remapping: a generic loader's scratch restore must not clear another
+deployment's accounts. Dry run validates the bounded history inventory without changing
+it. Apply fences historical connection keys, queues owned source ids, clears credentials
+and verifies deletion of historical account and source rows. Failure refuses completion;
+keep the deployment stopped and rerun after resolving the cause. Owners establish their
+connections again. Remote revocation is bounded and best effort after all local cleanup.
+
+This step does not certify erasure of every mirror document, chunk, head or original.
+The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
+remains required before serving mirrored content.
+
 ## Verifying the audit log after a restore
 
 `python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
@@ -170,7 +196,7 @@ Repairs tab, where a namespace admin downloads a snapshot, restores one and roll
 
 | Operation            | Role                                                   | Does                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.restore`     | `WRITER`                                               | brings one tombstoned key back                                                                                                                                                                                                                                                                                                                                            |
+| `memory.restore`     | `WRITER`                                               | reverses one automatic tombstone when no refusal exists                                                                                                                                                                                                                                                                                                                   |
 | `namespace.snapshot` | `ADMIN`                                                | freezes a namespace's memories, types, grants and an audit tail (`include_audit_tail_n`, default 1000) as a JSON payload; `include_embeddings=false` (the default) lets the target re-embed under its own model                                                                                                                                                           |
 | `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422. A collection is refused: its snapshot restores into a plain namespace |
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                            |
@@ -356,17 +382,17 @@ again whole before the deployment starts; deliveries it held are listed as parke
 
 ## What is and is not recoverable
 
-| Situation                                                  | Recoverable?   | How                                                                                                                                                                                      |
-| ---------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear`   | yes            | `memory.restore`, or `namespace.rollback` to before the delete                                                                                                                           |
-| A memory overwritten by a later version                    | yes            | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                 |
-| An erasure with `purge: true`, or a purged bench namespace | no             | purge hard-deletes; there is no restore window. Only a backup taken before it                                                                                                            |
-| An erasure that tombstoned (no `purge`)                    | treat as final | the saga's census verified the scope is gone from every read path; bringing it back would undo a deletion request, so restore from a backup only when the erasure itself was the mistake |
-| A newer build's schema, after rolling back the image       | not needed     | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                                                                                  |
-| An earlier schema                                          | from a backup  | there are no down-migrations; restore a backup taken before the upgrade                                                                                                                  |
-| A single-node ClickHouse OSS server's disk                 | from a backup  | no replication and no point-in-time recovery: the node is durable only to its own disk                                                                                                   |
-| Code index tables                                          | rebuildable    | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                               |
-| Rows removed by an opt-in retention TTL                    | no             | TTL deletes are final; only a backup taken before them                                                                                                                                   |
+| Situation                                                  | Recoverable?   | How                                                                                                                        |
+| ---------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| A memory tombstoned by `memory.delete` or `memory.clear`   | no             | refusal blocks restoration and reimport                                                                                    |
+| A memory overwritten by a later version                    | yes            | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                   |
+| An erasure with `purge: true`, or a purged bench namespace | no             | purge removes stored content; permanent refusal also blocks logical restoration                                            |
+| An erasure that tombstoned (no `purge`)                    | treat as final | the saga's census verified the scope is gone from every read path; permanent refusal remains in force during restoration   |
+| A newer build's schema, after rolling back the image       | not needed     | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                    |
+| An earlier schema                                          | from a backup  | there are no down-migrations; restore a backup taken before the upgrade                                                    |
+| A single-node ClickHouse OSS server's disk                 | from a backup  | no replication and no point-in-time recovery: the node is durable only to its own disk                                     |
+| Code index tables                                          | rebuildable    | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index)) |
+| Rows removed by an opt-in retention TTL                    | no             | TTL deletes are final; only a backup taken before them                                                                     |
 
 On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
 to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so

@@ -20,6 +20,7 @@ either:
         "include_contrib": false, "ignore_file": ".loomignore",
         "github_token": "", "org_readable": true,
         "git_extra_branches": "release/*",
+        "git_proxy_identity": "",
         "classification": "standard"}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
@@ -41,7 +42,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.settings import settings
+from server.settings import Settings, settings
+from server.settings.catalog import GIT_PROXY_IDENTITY
 
 logger = logging.getLogger("loom.code_index.repos")
 
@@ -85,6 +87,9 @@ class RepoConfig:
     # built-in rules are on; the repo-local ignore file honoured at the
     # indexed commit ('' disables).
     exclude: tuple[str, ...] = ()
+    # Globs indexed but never described or embedded (tests reached through the test
+    # map and the lexical leg rather than the vector leg).
+    embed_exclude: tuple[str, ...] = ()
     include_contrib: bool = False
     # Refuse files whose CONTENT says they are generated (Go's `// Code generated … DO
     # NOT EDIT.` header, the `@generated` marker). Off unless the entry says so: a
@@ -128,6 +133,11 @@ class RepoConfig:
     # A registry entry's `row_kind` (migration 089): "page" a branch added from the
     # page, "access" an operator entry's access row, "" a row from before the column.
     row_kind: str = ""
+    # The user name this entry's network git presents to an operator's forward proxy
+    # (settings.code_git_proxy_url, code/app/index/git_proxy.py), which decides by it
+    # what the fetch may reach and with which credential. '' = the deployment's
+    # settings.code_git_proxy_identity. Not a secret.
+    git_proxy_identity: str = ""
 
     @property
     def label(self) -> str:
@@ -179,27 +189,28 @@ def derived_git_dir(repo: str, root: str = CLONE_ROOT, *, fallback: str = "") ->
     return os.path.join(root, f"{name}.git") if name else ""
 
 
-def _scalar_repo() -> RepoConfig:
+def _scalar_repo(config: Settings) -> RepoConfig:
     """The scalar settings as one entry. The git dir and remote, when unset, are derived
     from `code_repo`; with no repository they stay empty (`configured_repos()` then
     lists no scalar entry)."""
-    repo = str(settings.code_repo).strip()
+    repo = str(config.code_repo).strip()
     return RepoConfig(
-        org=settings.code_org,
-        namespace=settings.code_namespace,
+        org=config.code_org,
+        namespace=config.code_namespace,
         repo=repo,
-        git_dir=settings.code_git_dir or derived_git_dir(repo),
-        git_remote=settings.code_git_remote or derived_git_remote(repo),
-        git_branch=settings.code_git_branch,
-        path_prefixes=_prefixes(settings.code_path_prefixes) or WHOLE_TREE,
-        github_token=settings.code_github_token,
-        org_readable=bool(settings.code_org_readable),
-        public=bool(settings.code_repo_public),
-        scip_checkout_dir=settings.code_scip_checkout_dir,
-        git_extra_branches=str(settings.code_git_extra_branches),
-        git_fetch_pr_heads=bool(settings.code_git_fetch_pr_heads),
-        exclude=_prefixes(settings.code_ingest_exclude),
-        ignore_file=str(settings.code_ingest_ignore_file),
+        git_dir=config.code_git_dir or derived_git_dir(repo),
+        git_remote=config.code_git_remote or derived_git_remote(repo),
+        git_branch=config.code_git_branch,
+        path_prefixes=_prefixes(config.code_path_prefixes) or WHOLE_TREE,
+        github_token=config.code_github_token,
+        org_readable=bool(config.code_org_readable),
+        public=bool(config.code_repo_public),
+        scip_checkout_dir=config.code_scip_checkout_dir,
+        git_extra_branches=str(config.code_git_extra_branches),
+        git_fetch_pr_heads=bool(config.code_git_fetch_pr_heads),
+        exclude=_prefixes(config.code_ingest_exclude),
+        embed_exclude=_prefixes(config.code_embed_exclude),
+        ignore_file=str(config.code_ingest_ignore_file),
     )
 
 
@@ -208,7 +219,7 @@ def default_git_dir() -> str:
     no scalar repository is configured or `configured_repos()` does not list it (a
     namespace added from the page skips it). The fallback of a read whose namespace has
     no entry."""
-    base = _scalar_repo()
+    base = _scalar_repo(settings)
     listed = (
         c
         for c in configured_repos()
@@ -226,6 +237,11 @@ def checkout_for(cfg: RepoConfig, producer: str) -> str:
     base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
     if producer == (cfg.scip_producer or "clang"):
         return base
+    return sibling_checkout(base, producer)
+
+
+def sibling_checkout(base: str, producer: str) -> str:
+    """The tree a tier other than the entry's primary one indexes, beside `base`."""
     return f"{base.rstrip('/')}.{producer}"
 
 
@@ -360,7 +376,15 @@ def configured_repos() -> list[RepoConfig]:
     degrades to the scalar single-repo config with a loud log (a typo must not
     silently stop all indexing) — loud once, then a gauge."""
     require_registry_read()
-    return _with_registry(_configured_from_env())
+    return _with_registry(_operator_entries())
+
+
+def known_repo_count() -> int:
+    """How many entries this process knows are configured (no store read; a `realpath`
+    and a stat of each entry's clone dir): the operator's, and the self-service
+    registry's once it is read. Zero means no repository job is owed
+    (`sandbox.job_owed`)."""
+    return len(_operator_entries() if registry_unread() else configured_repos())
 
 
 def require_registry_read() -> None:
@@ -392,7 +416,12 @@ def operator_orgs() -> set[str]:
     """The orgs the operator's entries name (`LOOM_CODE_REPOS_JSON`, else the scalar
     repository), without the self-service registry's: a cell's configured orgs
     (`server.core.cell`)."""
-    return {c.org for c in _configured_from_env() if c.org}
+    return {c.org for c in _operator_entries() if c.org}
+
+
+def operator_orgs_for(config: Settings) -> set[str]:
+    """Configured orgs without changing registry state or the running diagnostics."""
+    return {c.org for c in _configured_from_env(config, {}) if c.org}
 
 
 def config_entries() -> list[RepoConfig]:
@@ -403,7 +432,7 @@ def config_entries() -> list[RepoConfig]:
     restricted through an access row reads as its configuration says until then. Never
     for reading, fetching or indexing a repository:
     `tests/unit/test_repo_snapshot_contract.py` pins its callers."""
-    return _with_registry(_configured_from_env()) if registry_unread() else configured_repos()
+    return _with_registry(_operator_entries()) if registry_unread() else configured_repos()
 
 
 def config_entry(org: str, namespace: str) -> RepoConfig | None:
@@ -461,10 +490,10 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     return out + extra
 
 
-def _scalar_entries(errors: dict[str, str]) -> list[RepoConfig]:
+def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
     """The scalar entry, or none: an empty `code_repo` configures no repository, and a
     repository without its org or namespace is a configuration error, not an entry."""
-    base = _scalar_repo()
+    base = _scalar_repo(config)
     if not base.repo:
         return []
     missing = [
@@ -481,12 +510,18 @@ def _scalar_entries(errors: dict[str, str]) -> list[RepoConfig]:
     return [base]
 
 
-def _configured_from_env() -> list[RepoConfig]:
-    raw = settings.code_repos_json.strip()
+def _operator_entries() -> list[RepoConfig]:
     errors: dict[str, str] = {}
+    result = _configured_from_env(settings, errors)
+    _publish_config_errors(errors)
+    return result
+
+
+def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
+    """Parse explicit operator settings, collecting diagnostics without publishing them."""
+    raw = config.code_repos_json.strip()
     if not raw:
-        scalar = _scalar_entries(errors)
-        _publish_config_errors(errors)
+        scalar = _scalar_entries(config, errors)
         return scalar
     try:
         entries = json.loads(raw)
@@ -497,12 +532,14 @@ def _configured_from_env() -> list[RepoConfig]:
             "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
             "scalar single-repo config"
         )
-        scalar = _scalar_entries(errors)
-        _publish_config_errors(errors)
+        scalar = _scalar_entries(config, errors)
         return scalar
-    base = _scalar_repo()
+    base = _scalar_repo(config)
     repos: list[RepoConfig] = []
     seen: set[str] = set()
+    # A fork and its upstream derive the same clone dir; in one clone each fetch would
+    # move the other's branch refs.
+    clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
             errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
@@ -543,6 +580,11 @@ def _configured_from_env() -> list[RepoConfig]:
                 )
             org_readable = False
         git_dir, git_remote = _entry_clone_fields(e, ns, repo_name, base)
+        proxy_identity = _entry_git_proxy_identity(e, ns, errors)
+        if proxy_identity is None:
+            continue
+        if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+            continue
         repos.append(
             RepoConfig(
                 org=org,
@@ -577,6 +619,7 @@ def _configured_from_env() -> list[RepoConfig]:
                     else base.git_fetch_pr_heads
                 ),
                 exclude=_globs(e.get("exclude")) or base.exclude,
+                embed_exclude=_globs(e.get("embed_exclude")) or base.embed_exclude,
                 include_contrib=bool(e.get("include_contrib", False)),
                 exclude_generated=bool(e.get("exclude_generated", False)),
                 include_contrib_paths=_globs(e.get("include_contrib_paths")),
@@ -584,12 +627,52 @@ def _configured_from_env() -> list[RepoConfig]:
                     str(x).strip() for x in (e.get("depends_on") or []) if str(x).strip()
                 ),
                 ignore_file=(str(e["ignore_file"]) if "ignore_file" in e else base.ignore_file),
+                git_proxy_identity=proxy_identity,
             )
         )
     if not repos:
-        repos = _scalar_entries(errors)
-    _publish_config_errors(errors)
+        repos = _scalar_entries(config, errors)
     return repos
+
+
+def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
+    """The keys one clone dir is held under: its canonical path, and its
+    `(st_dev, st_ino)` once it exists, so two spellings of one directory (a case alias
+    on a case-insensitive volume, a symlink, a bind mount) share a key. A directory
+    that cannot be read keeps the path key alone."""
+    keys: list[str | tuple[int, int]] = [os.path.realpath(git_dir)]
+    try:
+        st = os.stat(git_dir)
+    except OSError:
+        return keys
+    keys.append((st.st_dev, st.st_ino))
+    return keys
+
+
+def _clone_taken(
+    holders: dict[str | tuple[int, int], tuple[str, str]],
+    git_dir: str,
+    git_remote: str,
+    ns: str,
+    errors: dict[str, str],
+) -> bool:
+    """Whether an earlier entry holds `git_dir` with another `git_remote` (both after
+    `_entry_clone_fields` applies the defaults); records the entry's config error when
+    one does. The first entry claims a clone; branches share it by spelling the remote
+    the same way. Only this check treats two spellings of a directory as one (the same
+    canonical path, or the same directory by identity once it exists); the mirror
+    sweep, its lock files and `trunk_entry` compare `git_dir` as written."""
+    keys = _clone_keys(git_dir)
+    held_remote, held_ns = next((holders[k] for k in keys if k in holders), (git_remote, ns))
+    if held_remote == git_remote:
+        for k in keys:
+            holders.setdefault(k, (held_remote, held_ns))
+        return False
+    errors[f"git_dir:{ns}"] = (
+        f"code repo {ns} skipped: its clone {git_dir} is held by {held_ns} with another "
+        "git_remote; use one spelling of the remote, or set a separate git_dir"
+    )
+    return True
 
 
 def _entry_clone_fields(
@@ -617,6 +700,22 @@ def _entry_clone_fields(
         root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
+
+
+def _entry_git_proxy_identity(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | None:
+    """An entry's `git_proxy_identity` ('' when it names none), or None with the
+    reason in `errors` for a value that is not an identity: the entry is skipped, since
+    fetching it under the deployment's default identity would be a guess."""
+    raw = e.get("git_proxy_identity")
+    if raw is None or raw == "":
+        return ""
+    if isinstance(raw, str) and GIT_PROXY_IDENTITY.fullmatch(raw):
+        return raw
+    errors[f"git_proxy_identity:{ns}"] = (
+        f"code repo {ns} skipped: git_proxy_identity takes letters, digits and "
+        ". _ ~ @ - only, at most 128 characters"
+    )
+    return None
 
 
 def _globs(raw: Any) -> tuple[str, ...]:

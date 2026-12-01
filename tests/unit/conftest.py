@@ -61,6 +61,37 @@ from server.settings import settings  # noqa: E402
 _REPO = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture
+def no_blacklisted_values(monkeypatch):
+    """Lifecycle field/ordering cases have no refusal policy. The guard's real cache,
+    encoded values and commit generations are covered in test_blacklist_restore_paths."""
+    from server.memory.app import blacklist_guard
+
+    async def allow(rows, *, policy=None):
+        return {}
+
+    async def capture(org):
+        return {}
+
+    monkeypatch.setattr(blacklist_guard, "capture_policy", capture)
+    monkeypatch.setattr(blacklist_guard, "enforce_rows", allow)
+    monkeypatch.setattr(blacklist_guard, "find_match", unittest.mock.AsyncMock(return_value=None))
+
+    async def no_refusal(ch, rows):
+        return None
+
+    monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
+
+
+@pytest.fixture(autouse=True)
+def auth_account_lifecycle(monkeypatch):
+    """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
+    from server.auth import account_lifecycle
+    from server.knowledge.app.connected_accounts import stop_subjects
+
+    monkeypatch.setattr(account_lifecycle, "_stopper", stop_subjects)
+
+
 @pytest.fixture(autouse=True)
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
@@ -570,6 +601,23 @@ def _not_draining() -> Iterator[None]:
     readiness._draining = False
     yield
     readiness._draining = False
+
+
+@pytest.fixture(autouse=True)
+def _no_session_tool_observations() -> Iterator[None]:
+    """A session capture reads its session's tool observations before it is extracted
+    (`fix_records.session_steps`), and the unit fakes hold none: every test starts with
+    a session that made no tool call. test_fix_record.py sets the steps itself. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.memory.app import fix_records
+
+    async def _none(state: object) -> list[dict[str, Any]]:
+        return []
+
+    before = fix_records.session_steps
+    fix_records.session_steps = _none
+    yield
+    fix_records.session_steps = before
 
 
 @pytest.fixture(autouse=True)
@@ -1171,8 +1219,47 @@ def no_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_code_erasure_running() -> Iterator[None]:
+    """No erasure reaches a code namespace and no work holds one, for every test that
+    does not say otherwise: unit fakes answer statements by shape, so the ledger read and
+    the purge's in-use check would read rows nobody wrote. Not through `monkeypatch`, so a
+    test's own monkeypatch is undone before the settings check."""
+    from server.code.app.index import erasing
+
+    async def _not_erased(org: str, namespace: str) -> bool:
+        return False
+
+    async def _free(*_a: object, **_k: object) -> str:
+        return ""
+
+    before = erasing.being_erased, erasing._holder
+    erasing.being_erased, erasing._holder = _not_erased, _free  # type: ignore[assignment]
+    yield
+    erasing.being_erased, erasing._holder = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def isolated_retirement_gate(monkeypatch):
     """Each test models a fresh process; permanent shutdown cannot leak between them."""
     from server.core import retirement
 
     monkeypatch.setattr(retirement, "_gate", retirement.RetirementGate())
+
+
+@pytest.fixture(autouse=True)
+def memory_insert_keeper(monkeypatch):
+    """Memory inserts use real lease logic against a private control-plane fake.
+
+    Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
+    contention and failure can change this store or replace the fence explicitly.
+    """
+    from server.memory.store import refusals, write_fence
+    from tests.unit.claims_fake import FakeLockTable
+
+    keeper = FakeLockTable()
+    monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
+    monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
+    monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)
+    # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
+    monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
+    return keeper

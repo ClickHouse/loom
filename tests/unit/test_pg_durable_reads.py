@@ -78,6 +78,8 @@ _CALLERS = {
     "(a carry, an approval) projects only its own commit",
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
     "the worker's sends are its durable claims",
+    "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
+    "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
     "server/memory/app/bulk_set.py": "decides a write, which commits; a dedup against "
     "an undelivered keeper answers the caller, and its usage event may name an id a "
@@ -110,6 +112,11 @@ _CALLERS = {
     "server/memory/store/records.py": "a retirement reads its writers durably; "
     "`live_writer_record` filters a request's read, which commits through `memory.set`",
     "server/memory/store/redaction.py": "decides a redaction, which commits",
+    "server/memory/store/refusals.py": "reads durable sources before publication, then "
+    "rechecks their heads on the admission transaction's connection",
+    "server/memory/store/shared.py": "qualifies a durable source before its fenced promotion",
+    "server/memory/store/summary_sources.py": "reads durable source proofs before publication, "
+    "then rechecks them under the same transaction's admission locks",
     "server/memory/workers/pg_payload_clear.py": "clears through its own commit, and only "
     "revisions delivered a horizon ago that ClickHouse holds",
 }

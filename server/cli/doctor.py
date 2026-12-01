@@ -65,6 +65,8 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
         if settings.llm_provider_inferred()
         else "set by LOOM_LLM_PROVIDER"
     )
+    if provider == "vertex":
+        how += ", uses Google Application Default Credentials"
     if provider_key_missing(provider):
         key_env = KEY_ENV_BY_PROVIDER.get(provider, "its API key")
         return (
@@ -258,17 +260,25 @@ _PROXY_MIN_ATTEMPTS = 20
 _LOOPBACK = ("127.0.0.1", "::1")
 
 
-def _doctor_scim_token_check(settings: Any) -> tuple[str, str, str]:
+def _doctor_scim_token_check(
+    settings: Any, first: tuple[bool, str] | None = None
+) -> tuple[str, str, str]:
     """The `scim_token` line: FAIL when the server would refuse to start with it."""
     from server.auth.scim import tokens
     from server.auth.scim_routes import scim_settings_problem
 
     problem = scim_settings_problem(
-        settings.scim_token, settings.oauth_login_provider, settings.auth_actually_required()
+        settings.scim_token,
+        settings.oauth_login_provider,
+        settings.auth_actually_required(),
+        cell_name=settings.cell,
+        first=first,
     )
     if problem:
         return ("scim_token", FAIL, problem)
     count = len(tokens(settings.scim_token))
+    if settings.cell and count and first is None:
+        return ("scim_token", FAIL, "cell first identity not read; SCIM token policy not checked")
     return ("scim_token", PASS, f"{count} token(s) set" if count else "SCIM off")
 
 
@@ -535,16 +545,21 @@ def _doctor_problems() -> list[Any]:
     problem is graded as the server grades it; otherwise the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
-        from server.code.app.index.sandbox import layout_refusal, sandbox_available
+        from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
+        from server.code.domain.index.repos import known_repo_count
         from server.observability.problems import HealthState, Problem, collect_problems
         from server.settings import settings
 
         tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
         status, detail = _doctor_reader_probe(settings)
+        # Probed on every host: the probe's warning, printed above the checks, is where a
+        # refused add sends the operator. A problem only where a repository job is owed.
+        sandboxed = sandbox_available()
         problems = collect_problems(
             settings,
             HealthState(
-                repo_sandbox=sandbox_available(),
+                repo_sandbox=sandboxed if job_owed() else None,
+                code_repos=known_repo_count(),
                 repo_sandbox_refusal=layout_refusal(),
                 ch_reader_ok={"ok": True, "failing": False}.get(status),
                 ch_reader_error=detail if status == "failing" else "",
@@ -655,7 +670,7 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     else:
         jwt_grade, jwt_detail = PASS, "set"
     checks.append(("jwt_secret", jwt_grade, jwt_detail))
-    if settings_ok:
+    if settings_ok and (not settings.cell or not ch_host):
         checks.append(_doctor_scim_token_check(settings))
 
     # 4. ClickHouse reachability. HTTP probe avoids spinning up asyncio.
@@ -664,6 +679,8 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     else:
         ch_ok, ch_detail = _doctor_ch_reachable(settings, ch_host)
     checks.append(("clickhouse_reachable", _grade(ch_ok), ch_detail))
+    if settings_ok and settings.cell and ch_host and not ch_ok:
+        checks.append(_doctor_scim_token_check(settings))
 
     # 4a. The checks boot runs before it migrates: version, database, grants.
     checks.append(

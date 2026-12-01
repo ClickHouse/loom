@@ -167,13 +167,17 @@ async def record(
                 progress["recorded"] = True
             revocation.remember_row(current, **({} if deadline is None else {"bounded": True}))
             return current, True
-        row = await revocation.revoke(
-            subject,
-            reason=reason,
-            revoked_by=by,
-            **bounded,
-            **({} if deadline is None else {"progress": progress}),
-        )
+        if deadline is None:
+            row = await revocation.revoke(subject, reason=reason, revoked_by=by)
+        else:
+            row = await revocation.revoke(
+                subject,
+                reason=reason,
+                revoked_by=by,
+                deadline=deadline,
+                ch=ch,
+                progress=progress,
+            )
         if progress is not None:
             progress["recorded"] = True
         return row, False
@@ -196,6 +200,7 @@ async def finish(
     revocation in force all the same, when marking the tokens did not finish;
     run again, it finishes and answers the same counts."""
     from server.auth import oauth_store, service_accounts
+    from server.auth.account_lifecycle import stop_connections
 
     subject = subject.strip()
     outright, in_force, sessions, tokens = False, None, 0, 0
@@ -205,6 +210,7 @@ async def finish(
             if deadline is None
             else await revocation.cutoffs_bounded([subject], deadline=deadline, ch=ch)
         )
+        await stop_connections([subject], respect_cutoff=True)
         if subject in revoked:
             at = revoked[subject]
             outright = at is None
@@ -234,17 +240,29 @@ async def finish(
             )
     finally:  # a revocation that landed is recorded, even if the marking did not finish
         end_user_org = org_of_end_user_revocation(subject)
-        await audit_revocation(
-            row,
-            token_id=subject,
-            kind="subject",
-            by=by,
-            org=end_user_org or org,
-            sessions=sessions,
-            tokens=tokens,
-            kept=kept,
-            **({} if deadline is None else {"deadline": deadline}),
-        )
+        if deadline is None:
+            await audit_revocation(
+                row,
+                token_id=subject,
+                kind="subject",
+                by=by,
+                org=end_user_org or org,
+                sessions=sessions,
+                tokens=tokens,
+                kept=kept,
+            )
+        else:
+            await audit_revocation(
+                row,
+                token_id=subject,
+                kind="subject",
+                by=by,
+                org=end_user_org or org,
+                sessions=sessions,
+                tokens=tokens,
+                kept=kept,
+                deadline=deadline,
+            )
     return Revoked(
         row=row, kept=kept, outright=outright, cutoff=in_force, sessions=sessions, tokens=tokens
     )

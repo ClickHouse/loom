@@ -380,11 +380,32 @@ def test_base_namespaces_are_read_only_when_the_caller_may_read_them() -> None:
             assert asyncio.run(h._readable_namespaces("o", "n", "")) == ["n"]
 
 
-def _run_git(repo: _Repo, text: str, *, resolve: Any, show: Any, diff: str = "", **kw: Any) -> Any:
+def _run_git(
+    repo: _Repo,
+    text: str,
+    *,
+    resolve: Any,
+    show: Any,
+    diff: str = "",
+    held_by: set[str] | None = None,
+    namespaces: list[str] | None = None,
+    **kw: Any,
+) -> Any:
+    """`held_by`: the indexed heads that contain the commit `resolve` returns; None =
+    every head does. `namespaces`: the namespaces the request reads, the addressed one
+    first."""
     from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.code.app import citations as h
+    from server.code.app.index import commit_coverage
 
     calls: list[tuple[str, ...]] = []
+    commit_coverage.reset()  # the ancestry answers are remembered per (mirror, commit, head)
+
+    async def fake_is_ancestor(git_dir: str, ancestor: str, descendant: str, **_k: Any) -> bool:
+        return held_by is None or descendant in held_by
+
+    async def fake_namespaces(org: str, ns: str, base: str) -> list[str]:
+        return namespaces or [ns]
 
     async def fake_resolve(git_dir: str, rev: str) -> str:
         calls.append(("rev-parse", rev))
@@ -405,7 +426,10 @@ def _run_git(repo: _Repo, text: str, *, resolve: Any, show: Any, diff: str = "",
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.repo_for_namespace", return_value=None),
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
+            patch.object(h, "default_git_dir", return_value="/nonexistent/mirror.git"),
+            patch.object(h, "_readable_namespaces", new=fake_namespaces),
             patch.object(h.gitrepo, "resolve_commit", new=fake_resolve),
+            patch.object(h.gitrepo, "is_ancestor", new=fake_is_ancestor),
             patch.object(h.gitrepo, "run", new=fake_run),
             patch.object(h.gitrepo, "show_file", new=fake_show),
         ):
@@ -480,6 +504,56 @@ def test_at_commit_line_beyond_eof_at_commit_and_unknown_commit() -> None:
     )
     assert "not a commit the mirror knows" in out.note
     assert calls == [("rev-parse", "nope")]
+
+
+def test_at_commit_outside_the_index_head_is_an_unknown_commit() -> None:
+    """The mirror holds commits the index has not reached. One of them answers as a commit
+    the mirror does not know: no file of it is read, and nothing says it exists."""
+    repo = _repo()
+
+    def unknown(rev: str) -> str:
+        raise ValueError("not a commit")
+
+    known, _ = _run_git(repo, f"{WH}:130", at_commit="later", resolve=unknown, show=lambda p: None)
+    out, calls = _run_git(
+        repo,
+        f"{WH}:130",
+        at_commit="later",
+        resolve=lambda rev: "e" * 40,
+        show=lambda p: b"x\n" * 100,
+        held_by=set(),
+    )
+    assert calls == [("rev-parse", "later")], "no diff against the head, no file read"
+    assert out.at_commit["known"] is False and out.at_commit["sha"] == ""
+    assert out.at_commit["error"] == "unknown_commit"
+    assert {k: v for k, v in out.at_commit.items() if k != "ms"} == {
+        k: v for k, v in known.at_commit.items() if k != "ms"
+    }
+    assert out.citations == known.citations and out.note == known.note
+
+
+def test_at_commit_inside_a_base_namespaces_head_is_checked() -> None:
+    """A release-branch request also reads its trunk namespace, whose ledger names the
+    merge commit of the PR under review: a commit the trunk's head contains is checked
+    though the release branch's head does not contain it."""
+    repo = _repo()
+    heads = {"n": "head0000", "trunk": "t" * 40}
+
+    async def get_state(org: str, ns: str, key: str) -> str:
+        return heads[ns]
+
+    repo.get_state = get_state  # type: ignore[attr-defined]
+    out, calls = _run_git(
+        repo,
+        f"{WH}:130",
+        at_commit="merge",
+        resolve=lambda rev: "e" * 40,
+        show=lambda p: b"x\n" * 200,
+        held_by={"t" * 40},
+        namespaces=["n", "trunk"],
+    )
+    assert out.at_commit["known"] is True and out.at_commit["sha"] == "e" * 40
+    assert ("show", WH) in calls
 
 
 def test_at_commit_leg_is_capped_at_twenty_calls() -> None:

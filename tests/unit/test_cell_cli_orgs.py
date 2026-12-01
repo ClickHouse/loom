@@ -19,6 +19,7 @@ from server.settings import settings
 ROOT = Path(__file__).resolve().parents[2]
 _CONNECTS = {
     "run_connected",
+    "run_control_connected",
     "connect_checked",
     "connect_declared",
     "check_acceptance",
@@ -536,18 +537,36 @@ def test_an_org_free_connect_runs_its_gate(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_no_cli_command_connects_outside_the_one_module() -> None:
     stray = []
+    native = []
+    native_owners = {
+        ("server/cli/cell_control.py", "Owner._open", "self.connect"),
+        ("server/cli/cell_place.py", "place.opening", "owner.connect"),
+    }
     for path in sorted((ROOT / "server" / "cli").glob("*.py")):
         if path.name == "_ch.py":
             continue
-        for call in _calls(ast.parse(path.read_text())):
+        tree = ast.parse(path.read_text())
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        for call in _calls(tree):
             f = call.func
             if not (isinstance(f, ast.Attribute) and f.attr == "connect"):
                 continue
             receiver = f.value
             if isinstance(receiver, ast.Name) and receiver.id in _OTHER_CLIENTS:
                 continue
+            scope = []
+            ancestor = parents.get(call)
+            while ancestor is not None:
+                if isinstance(ancestor, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope.append(ancestor.name)
+                ancestor = parents.get(ancestor)
+            callsite = (str(path.relative_to(ROOT)), ".".join(reversed(scope)), ast.unparse(f))
+            if callsite in native_owners:
+                native.append(callsite)
+                continue
             stray.append(f"{path.relative_to(ROOT)}:{call.lineno}")
     assert not stray, f"connect through server/cli/_ch.py instead: {stray}"
+    assert sorted(native) == sorted(native_owners)
 
 
 def test_a_code_command_that_addresses_an_org_connects_for_it() -> None:
@@ -1299,12 +1318,13 @@ def test_reconcile_records_its_org_on_a_recording_cell_only_when_it_heals(
 
 
 @pytest.mark.parametrize("pending", [False, True])
-def test_the_embed_phase_declares_its_org_only_once_it_has_chunks_to_embed(
+def test_the_embed_phase_declares_its_org_only_once_it_has_work(
     monkeypatch: pytest.MonkeyPatch, pending: bool
 ) -> None:
-    """`loom code backfill --phase embed` reads its first page before it declares its
-    org: a mistyped --org has nothing pending, so a `recording` cell records nothing,
-    and the pass's status row, keyed by namespace, still lands."""
+    """`loom code backfill --phase embed` reads its first page, and whether the
+    published chunk counts trail the table, before it declares its org: a mistyped
+    --org has neither, so a `recording` cell records nothing, and the pass's status
+    row, keyed by namespace, still lands."""
     import argparse
 
     from server.cli import code_backfill
@@ -1322,6 +1342,9 @@ def test_the_embed_phase_declares_its_org_only_once_it_has_chunks_to_embed(
     class _Repo:
         async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
             return [{"org": "acme", "namespace": "code-x", "content": "x"}] if pending else []
+
+        async def published_chunks_behind(self, *_a: Any) -> bool:
+            return False  # a mistyped --org has no chunks to be behind
 
     class _Embedder:
         model_name = "m"

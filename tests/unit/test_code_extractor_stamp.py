@@ -85,9 +85,21 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "protobuf scanner: messages, enums, services, rpcs, type sites and "
         "import candidates; applied by a targeted backfill over a namespace's .proto files"
     ),
+    "lang_thrift.py": (
+        "Thrift IDL scanner: structs, enums, typedefs, services, functions, type sites "
+        "and include candidates — a lane module outside the stamp like lang_proto.py"
+    ),
     "lang_jsonnet.py": (
         "jsonnet bindings, members and imports — a lane module outside the "
         "stamp like lang_proto.py; rows arrive by a targeted backfill"
+    ),
+    "lang_lua.py": (
+        "lua functions, call sites and require candidates — a lane module outside the "
+        "stamp like lang_proto.py; rows arrive by a targeted backfill"
+    ),
+    "lang_graphql.py": (
+        "GraphQL schema types, root fields and type sites, a lane module outside "
+        "the stamp like lang_proto.py; rows arrive by a targeted backfill"
     ),
     "lang_k8s.py": (
         "plain Kubernetes manifests (documents, references, facets) — a lane "
@@ -271,7 +283,13 @@ def test_every_code_index_module_is_in_exactly_one_stage_or_declared_not_an_extr
 def test_stage_partition_is_pinned() -> None:
     assert STAGES == ("chunk", "symbol", "edge", "guard")
     assert STAGE_MODULES == {
-        "chunk": ("chunker.py", "context_text.py", "tokenize.py", "callee_outline.py"),
+        "chunk": (
+            "chunker.py",
+            "context_text.py",
+            "tokenize.py",
+            "callee_outline.py",
+            "py_decorated_chunks.py",
+        ),
         "symbol": (
             "treesitter.py",
             "lang_python.py",
@@ -285,6 +303,7 @@ def test_stage_partition_is_pinned() -> None:
             "registration.py",
             "ts_receivers.py",
             "py_receivers.py",
+            "py_member_reads.py",
             "py_library_methods.py",
             "ts_config.py",
             "ts_reexports.py",
@@ -314,8 +333,10 @@ def test_stage_partition_is_pinned() -> None:
         "edges_treesitter.py",
         "lang_bash.py",
         "lang_python.py",
+        "py_decorated_chunks.py",
         "py_layouts.py",
         "py_library_methods.py",
+        "py_member_reads.py",
         "py_members.py",
         "py_receivers.py",
         "registration.py",
@@ -342,6 +363,7 @@ def test_stage_partition_is_pinned() -> None:
         "lang_python.py",
         "py_layouts.py",  # The manifest roots an import resolves under
         "py_library_methods.py",
+        "py_member_reads.py",
         "py_members.py",
         "py_receivers.py",
         "registration.py",
@@ -361,6 +383,7 @@ def test_stage_partition_is_pinned() -> None:
         "lang_python.py",
         "py_layouts.py",
         "py_library_methods.py",
+        "py_member_reads.py",
         "py_members.py",
         "py_receivers.py",
         "registration.py",

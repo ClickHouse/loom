@@ -11,6 +11,8 @@ import pytest
 
 from server.memory.api.models_admin import MemoryConsolidateInput
 
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+
 
 def test_consolidation_candidates_are_live_vectors_of_plain_rows() -> None:
     from server.memory.app.consolidate import _CONSOLIDATION_CANDIDATES_SQL as sql
@@ -31,6 +33,9 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
     fenced: list[tuple[Any, int]] = []
 
     class _CH:
+        async def query_all(self, *args, **kwargs):
+            return []
+
         async def insert(self, table: str, rows: Any, **_: Any) -> None:
             inserted.append(table)
 

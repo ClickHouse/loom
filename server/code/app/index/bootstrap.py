@@ -254,6 +254,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     clone got there first), else why not. The processes of one host share the
     mirror directory, so one clones while the others wait on its lock file. With
     `pin`, a clone this call made then pins the ledger merges it lacks."""
+    from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import auth_env, remote_access, upload_pack_args
     from server.code.app.index.sandbox import SandboxRequiredError, run_job
 
@@ -276,17 +277,25 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         # The clone runs as a repository job: the empty target its one writable path.
         done = await run_job(
             ["git", "clone", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
-            + ["--bare", "--quiet", *upload_pack_args(cfg.git_remote), cfg.git_remote, tmp],
+            # `--no-local`: a clone from a local path copies its loose objects as they
+            # are, and a checkout shares only the mirror's packs.
+            + ["--bare", "--quiet", "--no-local", *upload_pack_args(cfg.git_remote)]
+            + [cfg.git_remote, tmp],
             env=auth_env(cfg.github_token, cfg.git_remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
-            **remote_access(cfg.git_remote),
+            **remote_access(cfg.git_remote, cfg.git_proxy_identity),
         )
         if done.returncode != 0:
             # The reason reaches `/v1/health?include=mirrors` without a token: git's
             # stderr can name host paths and the remote's URL, so it is logged only.
-            stderr = done.stderr.decode(errors="replace").strip()[-600:]
-            logger.warning("mirror clone exited %s: %s", done.returncode, stderr)
+            stderr = done.stderr.decode(errors="replace").strip()
+            logger.warning("mirror clone exited %s: %s", done.returncode, stderr[-600:])
+            # A clone is an entry's first network job: a refusal by the operator's git
+            # proxy is named, by its status alone, so the fetch tier reads as it does
+            # for a refused fetch.
+            if refused := refused_by_proxy(stderr):
+                return f"git clone failed: {refused}"
             return f"git clone failed (exit {done.returncode})"
         # Whatever mode the clone left on the directory, the mirror gets `repo_dir_mode`:
         # closed to other users.
@@ -299,6 +308,8 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         return CLONE_TIMED_OUT
     except SandboxRequiredError:
         return SANDBOX_REQUIRED_REFUSAL
+    except GitProxyRefused as e:
+        return e.reason  # a fixed sentence: it names settings, no path and no remote
     except OSError as e:
         # The reason reaches `code.repos` and `/v1/health?include=mirrors`: the kind; the
         # mirror's path is logged.
@@ -316,7 +327,13 @@ async def fetch_mirror(cfg: Any) -> str:
 
     try:
         async with fetch_lock(cfg.git_dir):
-            await gitrepo.fetch(cfg.git_dir, cfg.git_remote, cfg.git_branch, token=cfg.github_token)
+            await gitrepo.fetch(
+                cfg.git_dir,
+                cfg.git_remote,
+                cfg.git_branch,
+                token=cfg.github_token,
+                proxy_identity=cfg.git_proxy_identity,
+            )
     except gitrepo.GitError as e:
         # As for a clone: git's message is logged, the reason is fixed.
         logger.warning("mirror fetch failed: %s", e)
@@ -456,11 +473,12 @@ async def mirror_job(name: str, run: Any, cfg: Any, wait_s: float) -> bool:
 
 def network_refusal(cfg: Any) -> str:
     """Why this host must not clone or fetch `cfg` for a read, '' when it may: the
-    worker's rule (`compiler_tier.unsandboxed_skip`), so a viewer-added remote is
-    never reached by a plain process without the egress proxy."""
+    ingest pass's rule (`compiler_tier.unsandboxed_skip` for a `git_only` caller), so
+    a self-registered remote is reached by a plain process without the egress proxy
+    only where LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED says so."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
 
-    return unsandboxed_skip(cfg, "history_read")
+    return unsandboxed_skip(cfg, "history_read", git_only=True)
 
 
 async def mirror_ready(
@@ -622,6 +640,9 @@ async def index_slice(
         stop_after=stop_after,
     )
     done = start + attempted
+    await _repair_slice_bindings(
+        cfg, repo, head, slice_paths[:attempted], model_name, denylist, stop_after
+    )
     await repo.set_state(org, ns, CURSOR_KEY, str(done))
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
@@ -641,10 +662,57 @@ async def index_slice(
         embedded=counters["embedded"],
         embed_stubs=counters["embed_stubs"],
     )
-    progress: dict[str, Any] = {"done": done, "total": total, "stage": "indexing"}
-    if partial:
-        progress["partial"] = True
-    return progress
+    return {
+        "done": done,
+        "total": total,
+        "stage": "indexing",
+        **({"partial": True} if partial else {}),
+    }
+
+
+async def _repair_slice_bindings(
+    cfg: Any,
+    repo: Any,
+    head: str,
+    paths: list[str],
+    embedding_model: str,
+    denylist: Any,
+    stop_after: float | None,
+) -> None:
+    """A provider indexed in this slice can resolve readers from earlier slices."""
+    if not settings.code_ingest_dependents_enabled:
+        return
+    from server.code.app.index import gitrepo
+    from server.code.app.index.dependents import CommitDelta, run_for_commit
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.round_reads import rounds
+
+    python_paths = [path for path in paths if path.endswith((".py", ".pyi"))]
+    remaining = settings.code_ingest_dependents_max_files
+    for batch in rounds(python_paths, 1000):
+        if stop_after is not None and time.monotonic() >= stop_after:
+            remaining = 0
+        _, repaired = await run_for_commit(
+            repo,
+            cfg.org,
+            cfg.namespace,
+            delta=CommitDelta(touched_paths=set(batch)),
+            commit_sha=head,
+            git_dir=cfg.git_dir,
+            show_file=gitrepo.show_file,
+            ingest_file=ingest_file,
+            embedding_model=embedding_model,
+            dependents_enabled=True,
+            closure_enabled=False,
+            max_files=remaining,
+            pending_max=settings.code_ingest_dependents_pending_max,
+            closure_max_names=settings.code_closure_repair_max_names,
+            closure_max_sites=settings.code_closure_repair_max_sites,
+            denylist=denylist,
+            stop_after=stop_after,
+        )
+        if repaired is not None:
+            remaining = max(0, remaining - repaired.candidates)
 
 
 async def _slice_rounds(

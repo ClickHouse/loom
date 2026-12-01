@@ -22,17 +22,19 @@ from collections.abc import Mapping
 from typing import Any
 
 from server.auth.context import current_caller
+from server.code.app.index import erasing, history_bound
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
     RepoPass,
+    cut_key,
     cut_points,
     git_text_source,
     pass_budget,
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import ingest_oldest_first
+from server.code.app.index.pass_stream import ingest_round_robin
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -155,7 +157,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
     if not (org and namespace):
-        repos = rotate_to(repos, starts.get("commits", ""))
+        repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
     await prefetch_mirrors(repos, result)  # One fetch per mirror
     plans: list[RepoPass] = []
@@ -178,6 +180,8 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             # watermark unmoved, until the org's model calls are back on.
             continue
         try:
+            if await erasing.being_erased(cfg.org, cfg.namespace):
+                continue  # no work on it starts: its purge waits for the work already on it
             # Its model calls are the namespace's, and when code.refresh runs the pass,
             # the caller's (its token's subject), as for any request.
             with customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]):
@@ -192,14 +196,14 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             continue
         if plan is not None:
             plans.append(plan)
-    await ingest_oldest_first(plans, result, commit_budget)
+    await ingest_round_robin(plans, result, commit_budget)
     await _run_leg(
         result,
         budget,
         rotate_to(
             [p for p in plans if p.bootstrap],
             starts.get("bootstrap", ""),
-            key=lambda p: p.cfg.namespace,
+            key=lambda p: cut_key(p.cfg),
         ),
         "bootstrap",
         _bootstrap_leg,
@@ -208,7 +212,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         result,
         budget,
         rotate_to(
-            [p for p in plans if p.walk], starts.get("walk", ""), key=lambda p: p.cfg.namespace
+            [p for p in plans if p.walk], starts.get("walk", ""), key=lambda p: cut_key(p.cfg)
         ),
         "walk",
         _walk_leg,
@@ -291,8 +295,9 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
     """Seconds per entry, after every cursor of the pass is written so a cut
     pass never loses them: the change-driven table counts for an entry whose
-    commits moved rows this pass, and the `embedding` → `ready` flip for a
-    self-service entry whose first index exists."""
+    commits moved rows this pass, where the head now sits in the merged-PR ledger
+    (`history_bound`), and the `embedding` → `ready` flip for a self-service entry
+    whose first index exists."""
     if plan.commits:
         # The pass that moved the rows publishes their counts,
         # so the Repositories page reads a point instead of seven FINAL scans.
@@ -307,6 +312,7 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
             await plan.repo.refresh_coverage(plan.cfg.org, plan.cfg.namespace)
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
+    await history_bound.publish(plan.cfg, plan.repo)
     if not (plan.self_service and plan.walk):
         return
     from server.code.app.index.bootstrap import maybe_finish_embedding
@@ -323,12 +329,13 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:
     """`repos` less the self-registered entries a host without the sandbox must
     not clone or fetch (`compiler_tier.unsandboxed_skip`); each one skipped is
-    named on the pass note."""
+    named on the pass note. The pass runs git and the parser on an entry, never
+    its build or a dependency install, so it asks as a `git_only` caller."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
 
     kept: list[Any] = []
     for cfg in repos:
-        if reason := unsandboxed_skip(cfg, "code_ingest"):
+        if reason := unsandboxed_skip(cfg, "code_ingest", git_only=True):
             result.note = f"{cfg.namespace}: {reason}"
         else:
             kept.append(cfg)
@@ -444,7 +451,7 @@ async def _run_repo(
         await repo.set_state(org, ns, "git_head", head, detail="watermark reset")
         result.note = "watermark reset (non-ancestor)"
         return plan
-    plan.pending = commits  # Ingested oldest-first across entries
+    plan.pending = commits  # Ingested round-robin across entries
     return plan
 
 
@@ -575,6 +582,7 @@ async def _maybe_reconcile(
                 head,
                 budget=heal_budget,
                 embedding_model=get_embedder().model_name,
+                stop_after=budget.stop_after if budget is not None else None,
             )
             heal_budget = max(0, heal_budget - drained.files)
             result.dependents_drained += drained.files

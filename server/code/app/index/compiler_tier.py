@@ -12,26 +12,30 @@ conversion run in subprocesses; the tiers consume the JSON delta.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from server.code.app.index import tier_health
+from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
+from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
-from server.code.app.index.sandbox import run_job, sandbox_available
+from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index.repos import checkout_for
+from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
 
 if TYPE_CHECKING:
-    from server.code.app.index.delta_file import DeltaFile
+    from server.code.app.index.delta_file import DeltaCaps, DeltaFile
     from server.code.domain.index.repos import RepoConfig
     from server.code.store.index import CodeRepo
 
@@ -123,7 +127,12 @@ async def run_tier[R: TierResult](
             if not await worker_owns(repo, cfg, producer):
                 await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
                 continue
-            if skip := unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code):
+            erased = await erasing.being_erased(cfg.org, cfg.namespace)
+            if (
+                skip := "being erased"
+                if erased
+                else unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
+            ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
             result.repos_checked += 1
@@ -155,9 +164,10 @@ async def _gc_checkout(cfg: RepoConfig, producer: str) -> None:
 
     from server.code.app.index.mirrors import gc_if_due
 
-    git_dir = Path(checkout_for(cfg, producer)) / ".git"
+    checkout = Path(checkout_for(cfg, producer))
+    git_dir = checkout / ".git"
     try:
-        if await asyncio.to_thread(git_dir.is_dir):
+        if await asyncio.to_thread(_checkout_metadata_error, checkout) is None:
             await gc_if_due(str(git_dir))
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
@@ -170,20 +180,30 @@ UNSANDBOXED_NETWORK_SKIP = (
     "self-registered repository with a network remote, no clone, fetch or tier "
     "without the sandbox (nothing would vet the hosts it connects to)"
 )
+UNSANDBOXED_TIER_SKIP = (
+    "self-registered repository with a network remote, no compiler tier without the "
+    "sandbox (LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED covers its clone and fetch only)"
+)
 SANDBOX_REQUIRED_SKIP = (
     "LOOM_CODE_SANDBOX_REQUIRED is set and the sandbox cannot run here: no clone, fetch or tier"
 )
 _unsandboxed_logged: set[tuple[str, str, str]] = set()
 
 
-def unsandboxed_skip(cfg: RepoConfig, worker: str, *, runs_repo_code: bool = False) -> str:
+def unsandboxed_skip(
+    cfg: RepoConfig, worker: str, *, runs_repo_code: bool = False, git_only: bool = False
+) -> str:
     """Why `worker` must not run this entry's repository jobs, '' when it may.
-    Only a host without the sandbox refuses, and only an entry a viewer added
-    from the Repositories page (`source == "registry"`): a job running its own
-    build, or any job of an entry whose remote is reached over the network,
-    since the plain-process fallback has no egress proxy. An operator's entry,
-    and a self-registered local mirror's non-build jobs, run either way, unless
-    LOOM_CODE_SANDBOX_REQUIRED says every entry waits for the sandbox.
+    Only a host without the sandbox refuses, and only an entry added through
+    `code.repo.add` or `code.repo.add_branch` (`source == "registry"`): a job
+    running its own build, or any job of an entry whose remote is reached over
+    the network, since the plain-process fallback has no egress proxy. An
+    operator's entry, and a self-registered local mirror's non-build jobs, run
+    either way, unless LOOM_CODE_SANDBOX_REQUIRED says every entry waits for the
+    sandbox. `git_only` marks a caller that only clones or fetches the entry:
+    with LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED those jobs reach a network remote
+    as plain processes. Every other caller keeps the skip, so no compiler tier of
+    that entry (dependency installs, module downloads, submodules) runs.
     Logged once per entry and worker."""
     required = settings.code_sandbox_required
     if (cfg.source != "registry" and not required) or sandbox_available():
@@ -192,10 +212,14 @@ def unsandboxed_skip(cfg: RepoConfig, worker: str, *, runs_repo_code: bool = Fal
         reason = SANDBOX_REQUIRED_SKIP
     elif runs_repo_code:
         reason = UNSANDBOXED_SKIP
-    elif not is_local_remote(cfg.git_remote):
-        reason = UNSANDBOXED_NETWORK_SKIP
-    else:
+    elif is_local_remote(cfg.git_remote):
         return ""
+    elif not settings.code_self_service_git_unsandboxed:
+        reason = UNSANDBOXED_NETWORK_SKIP
+    elif git_only:
+        return ""
+    else:
+        reason = UNSANDBOXED_TIER_SKIP
     key = (worker, cfg.org, cfg.namespace)
     if key not in _unsandboxed_logged:
         _unsandboxed_logged.add(key)
@@ -225,37 +249,199 @@ def tier_outcome(result: TierResult, **extra: Any) -> dict[str, Any]:
     }
 
 
-def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | None]:
-    """(checkout, bare clone, missing) for `producer` on this entry. Sync: callers run
-    it in a thread, the worker convention that keeps the event loop free of filesystem
-    calls. The checkout is absolute because a harness hands it to the converter after
-    `cd`-ing into it; the bare clone is shared by every branch of the repository."""
-    checkout = Path(checkout_for(cfg, producer)).absolute()
-    bare = Path(cfg.git_dir)
-    if not bare.exists():
-        return checkout, bare, f"bare clone missing at {bare}"
-    if not checkout.exists():
-        # The checkout follows the lease: a new leader (or a new pod) starts from an
-        # empty repository, and the tier fetches the target from the mirror. The C++
-        # harness configures its build tree on the first run.
-        from server.code.app.index.gitrepo import auth_env
+def _checkout_git_path(checkout: Path, flag: str) -> Path | None:
+    """Resolve Git's path without inherited repository or worktree overrides."""
+    from server.code.app.index.gitrepo import auth_env
 
-        # Made before `git init`, which keeps its mode, so an entry restricted later
-        # needs no window closed.
+    probe = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", flag],
+        capture_output=True,
+        text=True,
+        env=auth_env(),
+        timeout=settings.code_git_timeout_s,
+    )
+    return Path(probe.stdout.removesuffix("\n")).resolve() if probe.returncode == 0 else None
+
+
+def _checkout_metadata_error(checkout: Path) -> str | None:
+    """Validate local Git metadata without creating or changing any directory."""
+    metadata = checkout / ".git"
+    if metadata.is_symlink() or not metadata.is_dir() or (metadata / "commondir").exists():
+        return "compiler checkout needs a standalone .git directory; use a separate empty path"
+    if _checkout_git_path(checkout, "--absolute-git-dir") != metadata.resolve():
+        return "Git metadata does not match the checkout's local .git directory"
+    if _checkout_git_path(checkout, "--show-toplevel") != checkout.resolve():
+        return "not the root of its Git working tree"
+    return None
+
+
+# The `.keep` beside a pack a checkout shares with its mirror by hard link: no gc in the
+# checkout rewrites a kept pack, and the text tells it from an operator's own `.keep`.
+SHARED_PACK_KEEP = "loom: a hard link of the entry's mirror pack\n"
+_LINKED = (".pack", ".rev", ".idx")  # in this order: git uses a pack once its .idx is there
+_unshared_logged: set[str] = set()
+
+
+def _shared_stems(pack_dir: Path) -> set[str]:
+    stems = set()
+    for keep in pack_dir.glob("pack-*.keep"):
+        try:
+            if keep.read_text() == SHARED_PACK_KEEP:
+                stems.add(keep.stem)
+        except OSError:
+            continue
+    return stems
+
+
+def shared_packs(checkout: Path) -> list[Path]:
+    """The checkout's pack files that another directory holds too, by hard link: the
+    mirror's packs. Chosen by link count, which a job cannot forge as it can a `.keep`;
+    a git job in the checkout mounts them read-only, so it cannot change the mirror's
+    packs. An older version's git jobs mount none of them."""
+    pack_dir = checkout / ".git" / "objects" / "pack"
+    return sorted(p for p in pack_dir.glob("pack-*") if p.suffix in _LINKED and _linked(p))
+
+
+def _linked(path: Path) -> bool:
+    try:
+        return path.stat().st_nlink > 1
+    except FileNotFoundError:
+        return False  # gone since the listing: nothing to mount
+
+
+def _drop_partial_links(pack_dir: Path) -> None:
+    """Remove what a killed pass left: a link temporary, and a shared pack (our `.keep`,
+    written before any file is renamed into place) with no `.idx`. Git never uses such
+    a pack and no gc removes it, so it would hold a dead mirror pack's blocks for good.
+    A pack without our `.keep` is not ours: git may be writing it (`.idx` comes last)."""
+    for tmp in pack_dir.glob(".loom-link-*"):
+        tmp.unlink()
+    for stem in _shared_stems(pack_dir):
+        if not (pack_dir / f"{stem}.idx").exists():
+            for ext in (".pack", ".rev", ".keep"):
+                (pack_dir / f"{stem}{ext}").unlink(missing_ok=True)
+
+
+def _link_pack(mirror_dir: Path, pack_dir: Path, stem: str) -> bool:
+    """Hard-link one mirror pack into the checkout, kept by our `.keep`, replacing a copy
+    of the same name (pack names are content hashes); False when it is linked already.
+    Every file is linked to a temporary name before any is renamed into place, so a
+    failed link leaves nothing behind."""
+    files = [
+        (src, pack_dir / src.name)
+        for src in (mirror_dir / f"{stem}{ext}" for ext in _LINKED)
+        if src.suffix != ".rev" or src.exists()
+    ]
+    keep = pack_dir / f"{stem}.keep"
+    if all(dst.exists() and os.path.samefile(src, dst) for src, dst in files):
+        if not keep.exists():  # a marker that went missing comes back
+            keep.write_text(SHARED_PACK_KEEP)
+        return False
+    tmps = [pack_dir / f".loom-link-{dst.name}" for _src, dst in files]
+    try:
+        for (src, _dst), tmp in zip(files, tmps, strict=True):
+            os.link(src, tmp)
+        if not keep.exists():  # an operator's own `.keep` stays theirs
+            keep.write_text(SHARED_PACK_KEEP)
+    except OSError:
+        for tmp in tmps:
+            tmp.unlink(missing_ok=True)
+        raise
+    for (_src, dst), tmp in zip(files, tmps, strict=True):
+        os.replace(tmp, dst)
+    return True
+
+
+def _share_mirror_packs(checkout: Path, bare: Path) -> None:
+    """Make the checkout's packs the mirror's files: hard-link each mirror pack it lacks,
+    then drop the `.keep` of a shared pack the mirror's gc or a new clone removed. When
+    the checkout may now hold objects twice (its own packs, a copy an older version
+    fetched, or a pack the mirror dropped), its gc mark goes, so `_gc_checkout`'s
+    `gc_if_due` runs after this pass and keeps only what the shared packs lack. The
+    checkout stays a standalone repository, so an older version's jobs, which mount
+    only the checkout, still read it. Where no pack can be linked (another filesystem,
+    a link the kernel refuses under `fs.protected_hardlinks`, a mirror with no pack),
+    nothing is marked and the checkout keeps its own copy, gc'd as on every interval.
+    Housekeeping: a failure is logged, never returned."""
+    from server.code.app.index.mirrors import _GC_MARK
+
+    pack_dir = checkout / ".git" / "objects" / "pack"
+    mirror_dir = bare / "objects" / "pack"
+    try:
+        _drop_partial_links(pack_dir)
+        shared = _shared_stems(pack_dir)
+        mirror = sorted(p.stem for p in mirror_dir.glob("pack-*.idx"))
+        own = {p.stem for p in pack_dir.glob("pack-*.pack")} - shared - set(mirror)
+        linked, missed = [], False
+        for stem in mirror:
+            try:
+                if _link_pack(mirror_dir, pack_dir, stem):
+                    linked.append(stem)
+            except FileNotFoundError:
+                missed = True  # the mirror's gc removed it a moment ago; the next pass sees why
+        # With a mirror pack unlinked, a stale pack may hold what only that one holds now.
+        stale = set() if missed else shared.difference(mirror)
+        for stem in stale:
+            (pack_dir / f"{stem}.keep").unlink(missing_ok=True)
+        if stale or (linked and own):
+            (checkout / ".git" / _GC_MARK).unlink(missing_ok=True)
+    except OSError as e:
+        if str(checkout) not in _unshared_logged:
+            _unshared_logged.add(str(checkout))
+            logger.warning("compiler tier: %s keeps its own objects: %s", checkout, e)
+
+
+def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
+    """Initialize only empty directories; an existing tree must own its Git root. With
+    `code_compiler_share_mirror_packs`, a valid checkout shares the mirror `bare`'s
+    packs (`_share_mirror_packs`)."""
+    from server.code.app.index.gitrepo import auth_env
+
+    if not checkout.exists():
         try:
             os.makedirs(checkout, mode=PRIVATE_DIR_MODE, exist_ok=True)
             set_repo_dir_mode(str(checkout))
         except OSError as e:
             logger.warning("compiler tier: could not create %s: %s", checkout, e)
-            return checkout, bare, f"checkout missing at {checkout} (mkdir failed)"
-        init = subprocess.run(
-            ["git", "init", "-q", str(checkout)], capture_output=True, text=True, env=auth_env()
-        )
-        if init.returncode:
-            reason = init.stderr.strip()
-            return checkout, bare, f"checkout missing at {checkout} (git init: {reason})"
-    if not checkout.exists():
-        return checkout, bare, f"checkout missing at {checkout}"
+            return "mkdir failed"
+    try:
+        if not checkout.is_dir():
+            return "not a directory"
+        if not any(checkout.iterdir()):
+            set_repo_dir_mode(str(checkout))
+            init = subprocess.run(
+                ["git", "init", "-q", str(checkout)],
+                capture_output=True,
+                text=True,
+                env=auth_env(),
+                timeout=settings.code_git_timeout_s,
+            )
+            if init.returncode:
+                return f"git init: {init.stderr.strip()}"
+        if error := _checkout_metadata_error(checkout):
+            return error
+    except OSError as e:
+        logger.warning("compiler tier: checkout %s unavailable: %s", checkout, e)
+        return f"checkout unavailable: {caller_text(e)}"
+    except subprocess.TimeoutExpired:
+        return "checkout Git command timed out"
+    if settings.code_compiler_share_mirror_packs:
+        _share_mirror_packs(checkout, bare)
+    return None
+
+
+def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | None]:
+    """Resolve the producer's checkout and mirror, or explain why they are unusable.
+
+    Callers run this in a thread. The checkout is absolute because a harness changes
+    into it before consuming the converter's paths; every branch shares the mirror.
+    """
+    checkout = Path(checkout_for(cfg, producer)).absolute()
+    bare = Path(cfg.git_dir)
+    if not bare.exists():
+        return checkout, bare, f"bare clone missing at {bare}"
+    if reason := _prepare_checkout(checkout, bare.resolve()):
+        return checkout, bare, f"checkout missing at {checkout} ({reason})"
     return checkout, bare.resolve(), None
 
 
@@ -282,6 +468,73 @@ async def restart_full(
         cfg.namespace,
         watermark_key,
     )
+
+
+def _refusal_hold(base: str, target: str, caps: DeltaCaps, shape: Mapping[str, object]) -> str:
+    """What a refused delta holds: the inputs of the run that wrote it, as they read in
+    `code_index_state`. That is its window (the watermark `base` to `target`), the caps
+    its open read, the entry fields and settings the tier's harness read (`shape`), and
+    Loom's version."""
+    from server import __version__
+
+    return json.dumps(
+        {"base": base, "target": target, "caps": list(caps), "inputs": shape, "loom": __version__},
+        sort_keys=True,
+    )
+
+
+async def refusal_held(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    watermark: str,
+    base: str,
+    target: str,
+    result: TierResult,
+    shape: Mapping[str, object],
+) -> bool:
+    """Whether the tier's delta from `base` to `target` was refused (`open_tier_delta`)
+    under the caps and `shape` in effect now: the same run would write the same delta,
+    so the harness is not run and the entry is a skip, which leaves its failing record
+    and its fix. Any other input releases the hold: a new target, a watermark another
+    writer moved, a raised cap (a live setting), a changed entry field or Loom release.
+    The pass reads `shape` once and runs its harness under that same snapshot."""
+    from server.code.app.index.delta_file import delta_caps
+
+    held = await repo.get_state(cfg.org, cfg.namespace, f"{watermark}_refused")
+    if held != _refusal_hold(base, target, delta_caps(), shape):
+        return False
+    result.skipped.append(
+        f"{cfg.namespace}: delta refused at {target[:12]}; held until its inputs change"
+    )
+    return True
+
+
+async def open_tier_delta(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    watermark: str,
+    base: str,
+    target: str,
+    path: Path,
+    shape: Mapping[str, object],
+) -> DeltaFile:
+    """`open_delta` for the tier's run from `base` to `target` under `shape`. A refusal
+    the same run would meet again (over a cap, a link, not a regular file) holds the
+    tier (`refusal_held`) under the caps that open read, not the ones in effect once it
+    failed; a delta that changed while it was read holds nothing."""
+    import asyncio
+
+    from server.code.app.index.delta_file import delta_caps, open_delta
+
+    caps = delta_caps()
+    try:
+        return await asyncio.to_thread(open_delta, path, caps)
+    except FileRefused as e:
+        if not e.changed:
+            check_held()
+            hold = _refusal_hold(base, target, caps, shape)
+            await repo.set_state(cfg.org, cfg.namespace, f"{watermark}_refused", hold)
+        raise
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:
@@ -364,13 +617,18 @@ async def git(
     network: bool = False,
     token: str = "",
     remote: str = "",
+    proxy_identity: str = "",
 ) -> None:
     """Run one git command in a checkout, as a repository job: the checkout writable,
-    `local_remote` (the bare clone a fetch reads) read-only, the network only with
-    `network`. `token` authenticates to the owner of `remote` (the repository's own
-    https remote), so a private submodule of that owner can be fetched. On timeout,
-    name the command (a bare TimeoutError says nothing) and retry `retries` times — a
-    stall is usually transient contention on the shared bare clone."""
+    `local_remote` (the bare clone a fetch reads) and the packs the checkout shares with
+    it read-only, the network only with `network`. `token` authenticates to the owner of
+    `remote` (the repository's own https remote), so a private submodule of that owner
+    can be fetched; with an operator's git proxy the network job goes through it as
+    `proxy_identity` (the entry's git_proxy_identity). On timeout, name the command (a
+    bare TimeoutError says nothing) and retry `retries` times — a stall is usually
+    transient contention on the shared bare clone."""
+    import asyncio
+
     from server.code.app.index.gitrepo import auth_env
 
     # The file transport follows the bare clone alone, never the entry's remote.
@@ -378,6 +636,20 @@ async def git(
         env = auth_env(token, remote)
     else:
         env = auth_env(remote=str(local_remote or ""))
+    job: JobOptions = {
+        "env": env,
+        "timeout_s": timeout_s,
+        "writable": [cwd],
+        "readonly": [
+            *([local_remote] if local_remote else []),
+            *await asyncio.to_thread(shared_packs, cwd),
+        ],
+        "network": network,
+        "merge_stderr": True,
+    }
+    if network:
+        # It follows the URLs .gitmodules names, not the entry's remote: no remote to name.
+        job["network_git"] = NetworkGit(identity=proxy_identity)
 
     attempt = 0
     while True:
@@ -385,13 +657,10 @@ async def git(
             done = await run_job(
                 # never a repack inside a fetch: the tier's own gc does it (`gc_checkout`)
                 ["git", "-C", str(cwd), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
-                env=env,
-                timeout_s=timeout_s,
-                writable=[cwd],
-                readonly=[local_remote] if local_remote else [],
-                network=network,
-                merge_stderr=True,
+                **job,
             )
+        except GitProxyRefused as e:
+            raise tier_health.ToolOutputError(e.reason) from None
         except TimeoutError:
             attempt += 1
             if attempt > retries:

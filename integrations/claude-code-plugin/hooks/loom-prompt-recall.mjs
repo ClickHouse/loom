@@ -4,38 +4,60 @@
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the plane-tagged blocks the session has not seen, only when
-// memory is not abstaining and its retrieval_confidence clears the bar.
+// memory is not abstaining and its retrieval_confidence clears the bar. Whole
+// records (one is cut, at a sentence and with its key, only when it is the one
+// record there is to give), and none that states code as it was before a
+// change the checkout's HEAD already holds (lib/prompt-recall.mjs).
 //
-//   LOOM_PROMPT_RECALL=first           (default) the first qualifying prompt only
+//   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
+//                                      (the install option `prompt_recall` does the same;
+//                                      true, yes and 1 read as on, any other value as off)
+//   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above (the install
+//                                      option `prompt_context`)
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
-//   LOOM_PROMPT_RECALL_MAX_CHARS=1200  injected text cap
+//   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
+//                                      out, and the first is cut to the cap, at a sentence,
+//                                      when none fits
 
 import fs from "node:fs";
 import {
   envNumber,
+  planeEnabled,
   postBounded,
+  promptRecallMode,
   readStdinJson,
+  requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { shouldAsk } from "../lib/prompt-pack.mjs";
-import { acceptPack, recallBody, recallPayload, renderRecall } from "../lib/prompt-recall.mjs";
+import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
+import {
+  acceptPack,
+  DEFAULT_MAX_CHARS,
+  heldCommits,
+  recallBody,
+  recallPayload,
+  renderRecall,
+} from "../lib/prompt-recall.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
 // the model: one bounded call per session.
-const MODE = (process.env.LOOM_PROMPT_RECALL || "first").toLowerCase();
-const ENABLED = MODE === "on" || MODE === "first";
+const MODE = promptRecallMode();
+const ENABLED = planeEnabled("memory") && MODE !== "off";
 const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
-const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", 1200, { min: 200 }));
+const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200 }));
+
+// context.pack's `deadline_ms` takes no more than a minute.
+const MAX_DEADLINE_MS = 60000;
 
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
 
@@ -59,7 +81,16 @@ async function main() {
   }
   const payload = await readStdinJson();
   const prompt = String(payload.prompt || "");
-  if (!shouldAsk(prompt)) {
+  // A prompt that names a definition is the code index's to answer, where the code
+  // plane runs: by the pointers when they are on, else by the agent's own lookup.
+  const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
+  const asksMemory =
+    memoryRequested(prompt) ||
+    /\b(?:remember|recall|memory|memories|decisions?|conventions?|lessons?|preferences?|constraints?)\b/i.test(
+      searchQuery(prompt),
+    );
+  const namedCodeOnly = lookup?.name && !asksMemory;
+  if (!shouldRecall(prompt, asksMemory) || namedCodeOnly) {
     scheduleExit(0);
     return;
   }
@@ -67,27 +98,31 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  if (MODE === "first") markFirstPromptDone(payload.session_id);
 
   const scope = resolveScope(payload.cwd || process.cwd());
-  const res = await postBounded("context.pack", recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K }), {
-    token,
-    serverUrl: resolveServerUrl(),
-  });
+  // One number for both ends: the hook stops waiting at `bound`, and the server
+  // answers with the sections that finished by three quarters of it (`deadline_ms`).
+  const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
+  const res = await postBounded(
+    "context.pack",
+    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound }),
+    { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
+  );
   if (!acceptPack(res, MIN_CONF)) {
     scheduleExit(0);
     return;
   }
 
   const sp = sessionStatePath("prompt-recall", payload.session_id);
-  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS });
+  // The commits the pack lists that HEAD has, asked of git together and beside
+  // the event's other scripts: the prompt waits a second for them at most.
+  const held = await heldCommits(res, payload.cwd || process.cwd());
+  const holds = (commit) => held.has(commit);
+  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS, holds });
   writeJsonFile(sp, nextSeen);
-  if (MODE === "first") {
-    // One recall per session: the next prompt finds the marker and exits
-    // before any request (see firstPromptDone / markFirstPromptDone).
-    markFirstPromptDone(payload.session_id);
-  }
-  if (text) process.stdout.write(JSON.stringify(recallPayload(text)));
   scheduleExit(0);
+  return text ? recallPayload(text) : undefined;
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") runHookMain(main);

@@ -15,11 +15,21 @@
 *.key
 secrets.json
 
+# Qualification state and results can contain credentials.
+/integrations/librechat/qualification/.state.json
+/integrations/librechat/qualification/results.json
+/integrations/librechat/qualification/results-*.json
+
 # ============================================================
 # Frontend (React/Vite dashboard served at /) — node deps + build output
 # ============================================================
 frontend/node_modules/
 /node_modules/
+docs/node_modules/
+docs/.blume/
+docs/.blume-content/
+docs/.vercel/
+docs/public/docs-media/
 frontend/dist/
 frontend/.vite/
 frontend/*.log
@@ -61,6 +71,9 @@ htmlcov/
 nosetests.xml
 coverage.xml
 coverage.json
+/frontend/coverage/
+/sdk/ruby/coverage/
+/sdk/typescript/coverage/
 *.cover
 *.py,cover
 .tox/

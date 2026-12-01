@@ -59,4 +59,122 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "`LOOM_KNOWLEDGE_INGEST_IDLE_INTERVAL_SECONDS`."
         ),
     ),
+    DefaultChange(
+        version="1.3.1",
+        name="mcp_always_load_tools",
+        old="code.search,code.symbol",
+        new="search.query,code.search,code.symbol,loom_op",
+        why=(
+            "Expose search and operation discovery without a preliminary tool lookup; "
+            "other schemas stay under client discovery. An explicit list selects entrypoints, "
+            "and an empty value leaves loading to the host."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="code_ask_token_budget",
+        old=4000,
+        new=0,
+        why=(
+            "Return selected retrieval context without an implicit token cap; "
+            "positive values opt in to a cap."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="code_result_lessons_tokens",
+        old=250,
+        new=0,
+        why=(
+            "Return selected retrieval context without an implicit token cap; "
+            "positive values opt in to a cap."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="memory_ask_code_symbol_token_budget",
+        old=400,
+        new=0,
+        why=(
+            "Return selected retrieval context without an implicit token cap; "
+            "positive values opt in to a cap."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="memory_ask_code_search_token_budget",
+        old=1400,
+        new=0,
+        why=(
+            "Return selected retrieval context without an implicit token cap; "
+            "positive values opt in to a cap."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="code_review_brief_rationale_tokens",
+        old=250,
+        new=0,
+        why="Return selected review rationale without an implicit token cap.",
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="mcp_always_load_tools",
+        old="search.query,code.search,code.symbol,loom_op",
+        new="search.query,code.search,code.symbol,code.grep,loom_op",
+        why=(
+            "Make literal code search callable without a preliminary tool lookup. "
+            "An explicit list still replaces the defaults; an empty value leaves "
+            "loading to the host."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="mcp_always_load_tools",
+        old="search.query,code.search,code.symbol,code.grep,loom_op",
+        new="auto",
+        why=(
+            "Keep source lookups upfront on the coding toolset. General search and the "
+            "dispatcher are available through discovery. Other toolsets retain their "
+            "entrypoints. Explicit lists and empty values retain their meaning."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="code_ingest_enabled",
+        old=False,
+        new=True,
+        why=(
+            "A configured repository is fetched and indexed after every push without a "
+            "setting: a deployment that never set the variable starts polling its "
+            "repositories and embedding what changed. A deployment that indexes only "
+            "when CI calls `code.refresh` sets it to false."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="code_search_medium_risk_from",
+        old=0.4,
+        new=0.35,
+        why=(
+            "code.search's `retrieval_confidence` is computed on a new scale: the vector "
+            "leg's best cosine read between the embedder's calibrated abstain threshold "
+            "and its cosine of a confident hit. On it about half of the measured prompts "
+            "sent to another repository's index scored under 0.35. A deployment that set "
+            "the variable for the old scale should unset it."
+        ),
+    ),
+    DefaultChange(
+        version="1.3.1",
+        name="code_search_low_risk_from",
+        old=0.55,
+        new=0.7,
+        why=(
+            "On the new `retrieval_confidence` scale low risk starts close to the cosine "
+            "of a confident hit. A prompt about other code usually scores lower; about "
+            "one in five sent to another repository's index still read low. A deployment "
+            "that set the variable for the old scale should unset it, and one that set "
+            "the plugins' `LOOM_PROMPT_PACK_MIN_CONF` should pick a value on the new scale."
+        ),
+    ),
 )

@@ -227,8 +227,14 @@ def test_reading_many_declarators_of_one_binding_is_linear() -> None:
     assert file_definitions("warm.js", b"const warm = () => 0;\n")
 
     def work(n: int) -> int:
-        src = "const " + ",\n  ".join(f"v{i} = () => {i} // c" for i in range(n)) + ";\n"
-        return steps(lambda: file_definitions("a.js", src.encode()))
+        src = "const " + ",\n  ".join(f"v{i} = () => {i} /* c */" for i in range(n)) + ";\n"
+
+        def read():
+            definitions = file_definitions("a.js", src.encode())
+            assert len(definitions) == n
+            return definitions
+
+        return steps(read)
 
     assert work(800) / work(100) < 12
 
@@ -564,7 +570,7 @@ def test_a_fingerprint_changes_only_with_its_rules(
     from server.code.domain.declaration import fingerprint_version
 
     (d,) = [d for d in file_definitions(path, src.encode()) if d.name == "value"]
-    pinned = ("8", body, shape)
+    pinned = ("9", body, shape)
     assert (fingerprint_version().split("-")[0], d.body_hash[:16], d.shape.exact[:16]) == pinned, (
         "fingerprints changed: bump _RULES (a grammar upgrade alone needs none) and re-pin"
     )

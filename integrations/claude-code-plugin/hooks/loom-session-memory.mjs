@@ -10,6 +10,7 @@
 
 import {
   envSwitch,
+  planeEnabled,
   readStdinJson,
   resolveScope,
   resolveToken,
@@ -17,9 +18,17 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
-import { sessionMemoryBody, sessionToolEchoes, transcriptTurns } from "../lib/session-memory.mjs";
+import {
+  changeCommit,
+  changedFiles,
+  sessionMemoryBody,
+  sessionToolEchoes,
+  transcriptTurns,
+} from "../lib/session-memory.mjs";
+import { sessionStart } from "../lib/test-gate.mjs";
+import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
-import { parseLines, readTail } from "../lib/transcript.mjs";
+import { fileSize, parseLines, readTail } from "../lib/transcript.mjs";
 import { removeFile } from "../lib/tmp-state.mjs";
 import { journalTurns, readJournal } from "../lib/turn-journal.mjs";
 
@@ -36,11 +45,13 @@ async function main() {
   const recalledKeys = readRecalledStash(sid);
   const journal = readJournal(sid);
   removeFile(recalledStashPath(sid));
-  if (envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) handOff(payload, journal, recalledKeys);
+  if (planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken()) {
+    await handOff(payload, journal, recalledKeys);
+  }
   scheduleExit(0);
 }
 
-function handOff(payload, journal, recalledKeys) {
+async function handOff(payload, journal, recalledKeys) {
   const transcript = payload.transcript_path || "";
   // The transcript's turns when the client names one this script can read;
   // the turn journal's otherwise.
@@ -52,6 +63,19 @@ function handOff(payload, journal, recalledKeys) {
   // Hand the extractor the keys this session recalled (the capture hook's stash).
   const body = sessionMemoryBody(resolveScope(payload.cwd), payload, turns, { recalledKeys, echoes });
   if (!body) return;
+  // What the session changed in its checkout, for its fix record: asked of git
+  // only for a session that is sent, and left out when it is not known. A
+  // transcript read from its tail shows neither when the session began nor
+  // every edit-tool call, so its session's change is not known.
+  const whole = fileSize(transcript) <= MAX_TRANSCRIPT_BYTES;
+  const began = sessionStart(objs);
+  const edited = editedFiles(objs);
+  const changed = whole ? changedFiles(payload.cwd || process.cwd(), began, edited) : null;
+  if (changed) body.changed_files = changed;
+  // The commit that holds those changes, when HEAD's history has one of the
+  // session's own that touches every file its edit tool wrote.
+  const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began, edited) : "";
+  if (commit) body.extra_tags.push(`change:${commit}`);
   // Spawn failure: nothing is lost that the next session cannot say again.
   dispatchFlush({ posts: [{ op: "memory.set_from_messages", body }] });
 }

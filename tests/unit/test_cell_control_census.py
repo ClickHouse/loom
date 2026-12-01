@@ -102,6 +102,7 @@ def test_cell_control_migrations_are_classified():
 # Entries name every sink, including nested callbacks and dynamic table expressions.
 # A new sink, including another statement in an existing owner, requires classification.
 GUARDED_WRITERS = {
+    "server/cli/cell_update_pg.py": {("write.change", "UPDATE", "loom.cell_self"): 1},
     "server/cli/cell_attach_pg.py": {("_mode_transaction", "UPDATE", "loom.tenancy_mode"): 1},
     "server/cli/cell_control.py": {
         ("backout.clear_state", "ALTER TABLE", "loom.cell_first"): 3,
@@ -114,10 +115,14 @@ GUARDED_WRITERS = {
         ("_write_rows.write", "INSERT INTO", "loom.cell_self"): 1,
     },
     "server/router/directory.py": {
+        ("update_addresses.change", "UPDATE", "loom_router.cells"): 1,
         ("set_administration.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("set_limit.change", "UPDATE", "loom_router.cells"): 1,
         ("rotate_credential.change", "UPDATE", "loom_router.cells"): 1,
         ("claim.change_locked", "UPDATE", "loom_router.cells"): 1,
+        ("_configuration_commit", "INSERT INTO", "loom_router.placements"): 1,
+        ("_configuration_commit", "INSERT INTO", "loom_router.audit"): 2,
+        ("_configuration_commit", "UPDATE", "loom_router.cells"): 1,
         ("attach_begin.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("attach_place.change_locked", "INSERT INTO", "loom_router.placements"): 1,
         ("attach_place.change_locked", "UPDATE", "loom_router.cells"): 1,
@@ -144,7 +149,7 @@ EXEMPT_WRITERS = {
         ("register", "INSERT INTO", "loom_router.audit"): 1,
         ("_place_one", "INSERT INTO", "loom_router.placements"): 1,
         ("_place_one", "UPDATE", "loom_router.cells"): 1,
-        ("_place_one", "INSERT INTO", "loom_router.audit"): 1,
+        ("place", "INSERT INTO", "loom_router.audit"): 1,
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
     },
 }
@@ -227,6 +232,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
+    # Account erasure deletes only the connected registry, not cell control rows.
+    "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {
         ("mark_message_saved", "ALTER TABLE", "{table}"): 1,
         ("unsave_message", "DELETE FROM", "{table}"): 1,
@@ -247,13 +254,15 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_builds", "DELETE FROM", "{GAPS}"): 1,
     },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
+    # The stopped owner and namespace lease scope deletion to knowledge sources.
+    "server/knowledge/store/sources.py": {("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1},
     "server/memory/app/reembed.py": {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
     "server/memory/store/code_links.py": {
         ("_purge_tombstones", "DELETE FROM", "{TABLE}"): 1,
-        ("_drop_gone", "DELETE FROM", "{TABLE}"): 1,
+        ("_drop_unlinkable", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
@@ -312,6 +321,39 @@ def function(path: str, name: str) -> ast.AST:
 @pytest.mark.parametrize(
     ("path", "name", "required"),
     [
+        (
+            "server/cli/cell_update_run.py",
+            "update",
+            ['cell_control.run("update", run.start)'],
+        ),
+        (
+            "server/cli/cell_update_run.py",
+            "Run.start",
+            [
+                "cell_control.claim(owner.conn, self.call, self.row)",
+                "local.paired(self.state, self.row)",
+            ],
+        ),
+        (
+            "server/cli/cell_update_pg.py",
+            "write",
+            ["owner.transaction(change)"],
+        ),
+        (
+            "server/cli/cell_update_pg.py",
+            "write.change",
+            ["cell_control.paired(conn, registered)", "read(conn, expected.cell)"],
+        ),
+        (
+            "server/router/directory.py",
+            "update_addresses",
+            ["_attach_change(cell_name, expected, change)"],
+        ),
+        (
+            "server/router/directory.py",
+            "configuration_placements",
+            ["_attach_change(cell_name, expected, read)"],
+        ),
         (
             "server/cli/cell_automation.py",
             "command",
@@ -454,6 +496,15 @@ def function(path: str, name: str) -> ast.AST:
             "claim",
             ["_attach_change(cell_name, expected, change_locked, claim=True)"],
         ),
+        (
+            "server/router/directory.py",
+            "update_configuration",
+            [
+                "_control_transaction(locked, seconds=CONTROL_MAX_S)",
+                "control_refusal(found, expected)",
+                "_configuration_commit(conn, found, current, pending, new, action)",
+            ],
+        ),
         *[
             (
                 "server/router/directory.py",
@@ -512,9 +563,9 @@ def test_reads_registration_and_immutable_placement_are_explicit_exceptions():
     # Operator reads may audit, but cannot bypass control guards for a state write.
     assert any(call.startswith("_audit(") for call in calls(found.functions["attach_read"]))
     assert "_rerun_refusal(held, reg)" in calls(found.functions["register"])
-    assert "_place_one(conn, org, cell_name, _cell(locked), refusal)" in calls(
-        found.functions["place"]
-    )
+    assert "_place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
+    assert "_cell(locked)" in calls(found.functions["place"])
+    assert "verify(candidate)" in calls(found.functions["place"])
     assert "refusal(candidate)" in calls(found.functions["_place_one"])
     for name in ("set_limit", "rotate_credential"):
         assert not any(call.startswith("claim(") for call in calls(found.functions[name]))

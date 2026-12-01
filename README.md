@@ -26,7 +26,7 @@
   <a href="#get-started">Get started</a> ·
   <a href="#why-loom">Capabilities</a> ·
   <a href="#integrations">Integrations</a> ·
-  <a href="https://clickhouse.github.io/loom/">Documentation</a>
+  <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
 
 <p>
@@ -37,10 +37,12 @@
 
 Loom is an open-source, self-hosted MCP server that gives your agents long-term, shared
 memory: what one agent learns in a session, the next agent or tool can find.
+In an authenticated team deployment, each agent uses a token scoped to namespaces and
+read or write roles. [Check shared memory and denied access](./docs/getting-started/connect-a-coding-agent.md#share-a-team-namespace-with-separate-credentials).
 
 Agents connect through MCP, HTTP, Python or TypeScript. Self-host with Docker or
 [on Kubernetes with the Helm chart](./docs/operations/kubernetes.md); agent context and
-index data live in [ClickHouse](./docs/use-cases/self-hosted-clickhouse.md), and a
+index data live in [ClickHouse](https://loom.clickhouse.com/docs/use-cases/self-hosted-clickhouse), and a
 deployment can choose [Postgres at first boot](./docs/operations/postgres.md) for live
 memory and knowledge state. The dashboard brings memories, repositories, tasks and runs
 into one place.
@@ -49,33 +51,50 @@ into one place.
 
 - **Long-term memory shared across your coding agents**, with plugins that load context
   at session start and capture the session as it runs.
-  [Agent memory](./docs/use-cases/agent-memory.md) ·
+  [Memory for coding agents](https://loom.clickhouse.com/docs/use-cases/agent-memory) ·
+  [Choose a memory setup](https://loom.clickhouse.com/agent-memory-selector) ·
+  [Compare memory options](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
   [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
 - **Memory for an agent application**, per user, from the Python or TypeScript
   SDK. [Your first agent](./docs/getting-started/first-agent.md)
 - **A multi-user MCP memory server** with namespaces, roles and tokens.
   [Multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode) ·
-  [Namespaces and sharing](./docs/features/namespaces-and-sharing.md)
+  [Namespaces and sharing](./docs/features/namespaces-and-sharing.md) ·
+  [MCP client setup](https://loom.clickhouse.com/docs/features/integrations/mcp-clients)
 - **A code index of your repositories** that coding agents query for definitions,
   callers and change impact. [Code index](./docs/use-cases/code-intelligence.md) ·
   [Language support and limits](./docs/features/code-index/overview.md#language-support)
 - **Memories linked to the code they are about**, which follow it through refactors, are
   flagged when it changes and appear when an agent reads or edits it.
-  [Memory linked to code](./docs/use-cases/memory-linked-to-code.md)
+  [Memory linked to code](https://loom.clickhouse.com/docs/use-cases/memory-linked-to-code)
 - **Lower model cost for coding agents**, as [measured](#measured-results) below.
   [Coding-agent cost](./docs/use-cases/coding-agent-cost.md)
 - **Document search with citations (RAG)**, including PDF, `.docx` and `.pptx` files the
   extractor service converts. [Document search](./docs/use-cases/document-search.md)
+- **A knowledge factory for AI agents** that turns runbooks and lessons from agent work
+  into answers backed by sources. [Build a knowledge factory](https://loom.clickhouse.com/docs/use-cases/knowledge-factory)
 - **Shared context for multi-agent workflows**: shared memory, task inboxes and
   decisions. [Multi-agent](./docs/use-cases/multi-agent.md)
 - **Memory, recall, audit and erasure for autonomous agents.**
-  [Autonomous agents](./docs/use-cases/autonomous-agents.md)
+  [Memory for autonomous agents](https://loom.clickhouse.com/docs/use-cases/autonomous-agents)
 - **A record of agent work**, with searchable conversations (when recording is on),
   session briefs to resume from, runs with their goals, outcomes and model costs when
   supplied, and PR and tracker history.
   [Runs and PR history](./docs/use-cases/runs-and-pr-history.md)
 
+**Memory for a software factory.** Loom gives implementation and review agents shared
+lessons, issue context and source provenance across sessions. Scope each principal's
+access with tokens, await required writes and task handoffs in your application, and
+recheck code-linked lessons against the current source before review. The same service
+supports multi-agent workflows and autonomous bots; your orchestration runs the agents,
+tests and approvals. Offering a tool does not guarantee the model uses it.
+[Software factory memory workflow](https://loom.clickhouse.com/docs/use-cases/multi-agent#memory-for-a-software-factory) ·
+[Autonomous-agent memory](https://loom.clickhouse.com/docs/use-cases/autonomous-agents)
+
 Every use case, and when another tool fits better: [use cases](./docs/use-cases/index.md).
+
+Read [Choosing memory for a software factory](https://github.com/ClickHouse/loom/discussions/939)
+for memory architecture choices, data ownership and operating responsibilities.
 
 Loom is not an in-process library for one agent's short-lived memory, nor an agent
 framework. [When Loom does not fit](./docs/getting-started/overview.md#when-it-does-not-fit)
@@ -214,9 +233,11 @@ Start a new session; the first one connects to `http://localhost:7777`. In Codex
 `codex` interactively once and approve the plugin's hooks; until then only the tools
 work. Tell the agent something worth keeping, then ask about it in the next session.
 
-For Cursor, on a Teams or Enterprise plan, a team admin can import this repository as a
-team marketplace; its [Cursor plugin](./docs/features/integrations/cursor.md#plugin),
-untested in Cursor, installs the MCP entry and Loom's skills. On the machine running a
+Cursor lists Loom as a [plugin](https://cursor.com/marketplace/clickhouse/clickhouse-loom)
+and an [MCP server](https://cursor.com/marketplace/mcp/loom).
+For a team marketplace on a Teams or Enterprise plan, a team admin can also import this
+repository; its [Cursor plugin](./docs/features/integrations/cursor.md#plugin) installs
+the MCP entry and Loom's skills. On the machine running a
 personal installation, the button below adds the [local MCP
 entry](./docs/features/integrations/cursor.md#mcp-tools), which needs no token:
 
@@ -260,7 +281,7 @@ tokens in **Settings → Tokens**. Cursor and other MCP clients, and
 | Integration                                                                                                                                                                                                                                                                                   | What it connects                                                              |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | [Claude Code](./docs/features/integrations/claude-code.md), [Codex](./docs/features/integrations/codex.md), [Cursor](./docs/features/integrations/cursor.md) and [other MCP clients](./docs/features/integrations/mcp-clients.md) ([all integrations](./docs/features/integrations/index.md)) | Memory and code intelligence in your existing agent workflow.                 |
-| [Python](./docs/reference/python-sdk.md), [TypeScript](./docs/reference/typescript-sdk.md) and [HTTP](./docs/reference/operations.md)                                                                                                                                                         | Your own agents and applications.                                             |
+| [Python](./docs/reference/python-sdk.md), [TypeScript](./docs/reference/typescript-sdk.md), [Rust](./sdk/rust/README.md), [Go](./sdk/go/README.md), [.NET](./sdk/dotnet/README.md) and [HTTP](./docs/reference/operations.md)                                                                 | Your own agents and applications.                                             |
 | [Langfuse](./docs/features/integrations/langfuse.md)                                                                                                                                                                                                                                          | Request traces, model costs, retrieval scores and prompt-version attribution. |
 | [ClickStack / HyperDX](./docs/features/integrations/clickstack.md)                                                                                                                                                                                                                            | OpenTelemetry traces, logs and metrics in ClickHouse.                         |
 
@@ -292,12 +313,12 @@ and the full protocols, models and artifacts.
 ## Documentation and contributing
 
 For shared agent context, code intelligence and permissioned retrieval, start with the
-[documentation](https://clickhouse.github.io/loom/). For deployment requirements, see the
+[documentation](https://loom.clickhouse.com/docs). For deployment requirements, see the
 [prerequisites](./docs/getting-started/overview.md#prerequisites).
 
 [Deployment](./docs/operations/deployment.md) · [FAQ](./docs/faq.md) ·
 [Contributing](./CONTRIBUTING.md) · [Security reporting](./SECURITY.md) ·
-[`llms.txt`](https://clickhouse.github.io/loom/llms.txt) ·
-[`llms-full.txt`](https://clickhouse.github.io/loom/llms-full.txt)
+[`llms.txt`](https://loom.clickhouse.com/docs/llms.txt) ·
+[`llms-full.txt`](https://loom.clickhouse.com/docs/llms-full.txt)
 
 Apache-2.0 · [License](./LICENSE) · [Notice](./NOTICE)

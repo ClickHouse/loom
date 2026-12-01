@@ -18,8 +18,11 @@ from fastapi import HTTPException
 
 from server.core import pg, pg_lease
 from server.core.datetimes import to_naive_utc
+from server.core.error_summary import error_summary
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
+from server.embedding.documents import document_vector, document_vectors
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -48,6 +51,7 @@ from server.memory.domain.memory_types import is_definition
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
+from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
     MEMORY_ROW,
@@ -271,14 +275,15 @@ class _SetWrite:
     # or access change after its check sends it back to the check, whatever round it is in.
     policy: dict[tuple[str, str], int] = field(default_factory=dict)
     peer_rows: list[dict[str, Any]] | None = None
-    # A commit whose publication is left to the delivery worker: raised once the write's
-    # follow-ups (conflict marks, supersession, audit) ran.
-    pending: pg_lease.PublicationPending | None = None
+    # A committed write's publication or receipt failure, raised after its follow-ups.
+    pending: pg_lease.PublicationPending | BackendUnavailableError | None = None
     max_distance: float = 0.0
+    # The primary row was acknowledged, before cancellable follow-ups.
+    inserted: bool = False
 
 
 async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
-    """`step`'s result, or the commit's PublicationPending once it ran: a write whose
+    """`step`'s result, or the committed write's pending error once it ran: a write whose
     publication is pending answers so, and a follow-up that fails after such a commit
     does not hide that it committed."""
     try:
@@ -293,7 +298,7 @@ async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
 
 
 async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
-    """`settled`, then the commit's PublicationPending if its publication is pending."""
+    """`settled`, then the committed write's deferred error when one is pending."""
     out = await settled(w, step)
     if w.pending is not None:
         raise w.pending
@@ -433,11 +438,61 @@ def _answers_at_commit(w: _SetWrite) -> bool:
     )
 
 
+async def _audit_set_receipt(
+    input: MemorySetInput,
+    *,
+    ch: Any,
+    memory_id: str,
+    content_sha256: str,
+    source_class: str,
+    verdict: str,
+    actor: str,
+) -> None:
+    """A committed point write's hash-only receipt, never its value."""
+    from server.observability import audit as _audit_mod
+
+    # Native commits already own a durable revision receipt and its delivery debt.
+    native = pg.enabled()
+    emit = _audit_mod.emit if native else _audit_mod.emit_strict
+    destination = {} if native else {"ch": ch}
+    try:
+        await emit(
+            event_type="memory.set",
+            org=input.org,
+            namespace=input.namespace,
+            actor=actor,
+            subject={
+                "memory_key": input.memory_key,
+                "memory_id": memory_id,
+                "content_sha256": content_sha256,
+                "source_class": source_class,
+                "verdict": verdict,
+                "pinned": bool(input.pinned),
+            },
+            **destination,
+        )
+    except Exception as e:  # Report the receipt failure without implying a rollback.
+        log.error("memory.set: audit receipt was not acknowledged: %s", error_summary(e))
+        raise BackendUnavailableError(
+            "memory was written but its audit receipt was not acknowledged; "
+            "read the current memory before retrying",
+            operation="memory.set.audit",
+            outcome_unknown=True,
+        ) from e
+
+
+async def _await_point_followups(followups: list[Awaitable[Any]]) -> None:
+    """A failed receipt must not abandon the committed row's safety follow-ups."""
+    results = await asyncio.gather(*followups, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+
 async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
     """Write the plain row and announce it, and fence a 'high' one whenever it may be in:
     under Postgres committed and handed to the publication batch, on ClickHouse inserted
     and lifted above a delete that landed meanwhile. Returns the version it landed at."""
-    import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -453,6 +508,7 @@ async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
             with traced("pg.commit.memory"):
                 committed = await commit_set_rows(w, [memory_row], MEMORY_ROW | AUDIT_ROW)
             answer.mark_committed()
+            w.inserted = True
             try:
                 wait = not _answers_at_commit(w)
                 with traced("pg.publish", wait=wait):
@@ -462,20 +518,63 @@ async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
             finally:
                 await _announce_set(w)  # committed, whatever failed after it
             return w.version
-    landed = False
+    return await _land_plain_clickhouse(w, ch, high=high)
+
+
+async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
     try:
-        with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions([memory_row], ch=ch)
-        landed = True
+        await _audit_set_receipt(
+            w.input,
+            ch=ch,
+            memory_id=w.memory_id,
+            content_sha256=w.new_sha,
+            source_class=w.source_class,
+            verdict=verdict,
+            actor=w.writer_actor or "-",
+        )
+    except BackendUnavailableError as error:
+        w.pending = w.pending or error
+
+
+async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
+    import server.memory.store as memory_repo
+    from server.observability.otel import traced
+
+    memory_row = w.memory_row
+    sent = False
+    version = int(memory_row["version"])
+
+    def mark_sent() -> None:
+        nonlocal sent
+        sent = True
+
+    def mark_inserted() -> None:
+        w.inserted = True
+
+    async def safety() -> None:
+        nonlocal version
         try:
             version = await _lift_after_insert(w, ch)
         finally:
-            await _announce_set(w)  # the row is in, whatever failed after it
+            await _announce_set(w)
         await memory_repo.tombstone_vectors_of(w.existing, version=memory_row["version"], ch=ch)
+
+    try:
+        try:
+            with traced("ch.insert.memory", table="loom.memory"):
+                await insert_memory_versions(
+                    [memory_row], ch=ch, on_send=mark_sent, on_inserted=mark_inserted
+                )
+        finally:
+            if w.inserted:
+                await finish_followups(
+                    _await_point_followups([_receipt_for_set(w, ch), safety()]),
+                    name="memory.set.followups",
+                )
         return version
-    finally:  # the row is in: a failed lift or retire must not also skip the fence
-        if landed and (fence := _fence()):
-            await fence_high(fence, ch=ch)
+    finally:
+        if high and sent:
+            await fence_high([(identity_key(memory_row), int(memory_row["version"]))], ch=ch)
 
 
 async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
@@ -508,7 +607,31 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     if not pg.enabled():  # under Postgres the commit orders the write after a delete
         await _lift_above_deletes(w, ch)
     high = memory_row.get("sensitivity") == "high"
-    version = await _land_plain_row(w, ch, high=high)
+    try:
+        version = await _land_plain_row(w, ch, high=high)
+    finally:
+        if w.inserted:
+            await finish_followups(_plain_graph_followups(w, ch), name="memory.set.graph")
+    # Non-searchable types skip the conflict check entirely, so there is no
+    # verdict to map: the insert always happened.
+    count_write(input.namespace, "updated" if had_existing_row else "created")
+    return MemorySetOutput(
+        retyped_from=retyped_from,
+        version=version,
+        pinned=input.pinned,
+        memory_id=memory_id,
+        content_sha256=new_sha,
+        namespace=input.namespace,
+        memory_key=input.memory_key,
+        degraded=_degradations.current(),
+    )
+
+
+async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
+    """A receipt failure must not leave the previous value's graph live."""
+    input, memory_id, new_sha = w.input, w.memory_id, w.new_sha
+    memory_row, had_existing_row = w.memory_row, w.had_existing_row
+    high = memory_row.get("sensitivity") == "high"
     # A high row's value is never mined into the graph; the entities its writer declared
     # still project. Fenced on its value as `_set_post_insert` projects it: a revision
     # awaits it, a first write leaves it running beside the response.
@@ -537,19 +660,6 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         op="memory.set",
         ch=ch,
     )
-    # Non-searchable types skip the conflict check entirely, so there is no
-    # verdict to map: the insert always happened.
-    count_write(input.namespace, "updated" if had_existing_row else "created")
-    return MemorySetOutput(
-        retyped_from=retyped_from,
-        version=version,
-        pinned=input.pinned,
-        memory_id=memory_id,
-        content_sha256=new_sha,
-        namespace=input.namespace,
-        memory_key=input.memory_key,
-        degraded=_degradations.current(),
-    )
 
 
 async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
@@ -572,25 +682,10 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     )
     with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
         if not key_text:
-            embedding = await embedder.embed(embed_text)
+            embedding = await document_vector(embedder, embed_text)
             key_embedding = [0.0] * embedder.dim
         else:
-            # One request for both axes when the embedder can batch. The two
-            # `embed()` calls already ran concurrently, so this is not a latency
-            # win — it halves outbound embedding requests per write, which is
-            # rate-limit headroom rather than speed. `embed_many` is not on the
-            # Embedder protocol (the local embedder lacks it), hence the probe.
-            embed_many = getattr(embedder, "embed_many", None)
-            if embed_many is not None:
-                pair = await embed_many([embed_text, key_text])
-                if len(pair) != 2:
-                    raise RuntimeError(f"embed_many returned {len(pair)} vectors for 2 inputs")
-                embedding, key_embedding = pair[0], pair[1]
-            else:
-                embedding, key_embedding = await asyncio.gather(
-                    embedder.embed(embed_text),
-                    embedder.embed(key_text),
-                )
+            embedding, key_embedding = await document_vectors(embedder, [embed_text, key_text])
     w.embedder = embedder
     w.excerpt = excerpt
     w.embedding = embedding
@@ -887,7 +982,7 @@ def _set_dry_run_answer(
 
 
 async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str, Any]) -> None:
-    """The version row and its embedding row, inserted concurrently; under the Postgres
+    """The version row, then its embedding row; under the Postgres
     authority, committed there and handed to the publication batch with the embedding
     row, the write answering at its commit or after its flush (`_answers_at_commit`)."""
     from server.observability.otel import traced
@@ -907,9 +1002,14 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
             await _announce_set(w)  # committed, whatever failed after it
         return
 
+    w.inserted = False
+
+    def mark_inserted() -> None:
+        w.inserted = True
+
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions([memory_row], ch=ch)
+            await insert_memory_versions([memory_row], ch=ch, on_inserted=mark_inserted)
 
     async def _insert_embedding() -> None:
         with traced(
@@ -921,24 +1021,19 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
             await memory_repo.insert_embedding_rows([embedding_row], ch=ch)
 
-    with traced("ch.insert.dual_write", concurrent=2):
-        memory_done, embedding_done = await asyncio.gather(
-            _insert_memory(), _insert_embedding(), return_exceptions=True
-        )
-    if isinstance(memory_done, BaseException):
-        raise memory_done
     try:
-        if isinstance(embedding_done, BaseException):
-            raise embedding_done
+        await _insert_memory()
+        await _insert_embedding()
         await _lift_after_insert(w, ch, [embedding_row])
     finally:
-        await _announce_set(w)  # the row is in, whatever failed after it
+        if w.inserted:
+            await finish_followups(_announce_set(w), name="memory.set.announce")
 
 
 async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any) -> Any:
     """Phase 12 of memory.set: the version row and its embedding row, then the peer links.
 
-    Builds the full-column embedding row, inserts both rows concurrently,
+    Builds the full-column embedding row, inserts it after the memory row,
     then flags `conflict` peers or applies a `refines` supersession — after the
     insert, so the new id exists. Returns the verdict that landed: `clear` when no
     peer was left live to flag.
@@ -982,6 +1077,11 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         # Committed: the write's own follow-ups still run, and the caller is told
         # afterwards (`settled`).
         w.pending = e
+    except BaseException:  # acknowledged rows still owe their receipt when publication is cancelled
+        if w.inserted:
+            verdict = "duplicate" if w.memory_row.get("duplicate_of") else conflict_result.verdict
+            await finish_followups(_receipt_for_set(w, ch, verdict), name="memory.set.receipt")
+        raise
     # Its version was drawn when the write began: a slow write indexes its own BM25 stats.
     after_write.index_late_rows([embedding_row], ch=ch)
 
@@ -1003,7 +1103,9 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         # A templated substitution supersedes the rows it replaces; nothing is
         # flagged, nothing is deleted.
         from server.memory.app.conflicts import apply_refines
+        from server.memory.domain.conflicts import refused_refines
 
+        refused: list[str] = []
         with traced("conflicts.apply_refines", peers=len(conflict_result.refined_peers)):
             await apply_refines(
                 org=input.org,
@@ -1013,7 +1115,9 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 refined_peers=conflict_result.refined_peers,
                 ch=ch,
                 follows=w.follows,
+                refused=refused,
             )
+        conflict_result = refused_refines(conflict_result, refused)
     return conflict_result
 
 
@@ -1033,20 +1137,14 @@ async def _set_after_write(
     from server.observability import degradations as _degradations
 
     input, retyped_from, version, memory_id = w.input, w.retyped_from, w.version, w.memory_id
-    new_sha, source_class, writer_actor = w.new_sha, w.source_class, w.writer_actor
+    new_sha = w.new_sha
     embedder, had_existing_row = w.embedder, w.had_existing_row
 
     await _set_post_insert(
-        input,
+        w,
         ch=ch,
         cfg=_cfg,
-        memory_id=memory_id,
-        content_sha256=new_sha,
-        source_class=source_class,
         verdict="duplicate" if duplicate_of_id else conflict_result.verdict,
-        actor=writer_actor or "-",
-        revised=had_existing_row,
-        follows=w.follows,
     )
     await project_stated_relations(
         w.memory_row,
@@ -1100,28 +1198,29 @@ async def _set_after_write(
 
 def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any]]:
     """The one-row batch same-key supersession takes, with the serialized value (the form
-    the row stores)."""
+    the row stores) and the write's user, so the peer read stays in that user's scope."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
-    return [{"memory_id": memory_id, "memory_key": input.memory_key, "value": stored}]
+    return [
+        {
+            "memory_id": memory_id,
+            "memory_key": input.memory_key,
+            "value": stored,
+            "user_id": input.user_id,
+        }
+    ]
 
 
 async def _set_post_insert(
-    input: MemorySetInput,
+    w: _SetWrite,
     *,
     ch: Any,
     cfg: Any,
-    memory_id: str,
-    content_sha256: str,
-    source_class: str,
     verdict: str,
-    actor: str,
-    revised: bool = False,
-    follows: list[Follow] | None = None,
 ) -> None:
     """What a committed point write does after its row is in.
 
     Same-key supersession changes which rows a read serves (its record awaited, its
-    graph follow left in `follows` for after the write's relations), and the chained
+    graph follow left in `follows` for after the write's relations), and the hash-only
     audit row is the write's receipt: both stay awaited, in ONE round trip, not two.
     The entity-graph projection is a fail-open side effect nothing on this path reads (the
     entity_extractor worker re-projects a row it missed): it is written beside the response
@@ -1130,8 +1229,9 @@ async def _set_post_insert(
     the tail: the close of what it dropped runs next, and keeps an edge open only for a
     value whose edge links are in."""
     from server.memory.app.key_supersession import supersede_same_key_rows
-    from server.observability import audit as _audit_mod
     from server.observability.otel import traced
+
+    input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
         batch = _same_key_batch(input, memory_id)
@@ -1140,41 +1240,20 @@ async def _set_post_insert(
             namespace=input.namespace,
             new_rows=batch,
             ch=ch,
-            follows=[] if follows is None else follows,
+            follows=w.follows,
             policy=cfg.policy,
             agent=input.agent,
         )
 
-    # Every point write leaves a hash in the chained audit log: key, id, content hash,
-    # writer, class, verdict — never the value.
-    async def _audit() -> None:
-        try:
-            await _audit_mod.emit(
-                event_type="memory.set",
-                org=input.org,
-                namespace=input.namespace,
-                actor=actor,
-                subject={
-                    "memory_key": input.memory_key,
-                    "memory_id": memory_id,
-                    "content_sha256": content_sha256,
-                    "source_class": source_class,
-                    "verdict": verdict,
-                    "pinned": bool(input.pinned),
-                },
-            )
-        except Exception as e:  # noqa: BLE001 — the audit row never fails the write
-            log.warning("memory.set: audit emit failed (non-fatal): %s", e)
-
     tail = [
         _supersession(),
-        _audit(),
+        _receipt_for_set(w, ch, verdict),
         *_entity_projection_tail(
-            input, memory_id=memory_id, content_sha256=content_sha256, revised=revised
+            input, memory_id=memory_id, content_sha256=w.new_sha, revised=w.had_existing_row
         ),
     ]
     with traced("memory.set.post_insert", concurrent=len(tail)):
-        await asyncio.gather(*tail)
+        await finish_followups(_await_point_followups(tail), name="memory.set.post_insert")
 
 
 def _entity_projection_tail(

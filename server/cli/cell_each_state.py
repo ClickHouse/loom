@@ -317,7 +317,8 @@ def new_state(command: Command, *, targets: list[dict[str, Any]], run_id: str) -
     }
     _validate(state)
     # Own the accepted snapshot instead of retaining a caller's mutable target list.
-    return json.loads(_json(state))
+    owned: dict[str, Any] = json.loads(_json(state))
+    return owned
 
 
 def has_uncertainty(state: dict[str, Any]) -> bool:
@@ -335,19 +336,6 @@ def resume_read(path: Path, state: dict[str, Any]) -> None:
         if outcome["status"] == "dispatching":
             outcome.update(status="known-no-action", code="READ_INCOMPLETE")
             write_state(path, state)
-
-
-def state_for_command(state: dict[str, Any]) -> Command:
-    from server.cli.cell_each import Command
-
-    _validate(state)
-    command = state["command"]
-    return Command(
-        command["action"],
-        command["mutating"],
-        _json(command["arguments"]).decode(),
-        command["digest"],
-    )
 
 
 @contextmanager
