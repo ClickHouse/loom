@@ -464,7 +464,7 @@ export function RetireSourceDialog({
     access === "mirrored"
       ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
       : access === "namespace"
-        ? "Loom stops pulling from the source and clears its stored credential. The documents it wrote stay unless you ask for them to go too."
+        ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
         : "Loom stops pulling from this source. Its stored access policy is unavailable: imported copies may be retired even if you leave the retirement request unchecked.";
   const submit = async () => {
     setBusy(true);

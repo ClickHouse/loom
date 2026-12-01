@@ -170,6 +170,18 @@ describe("SourcesList", () => {
     }
   });
 
+  it("says to sign in again on Edit items while the session has ended", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [connectedSource("own-files", "alice")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await screen.findByRole("button", { name: "Actions for own-files" });
+    act(() => useStore.setState({ sessionExpired: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Actions for own-files" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
+    expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByText("Sign in again to edit items.")).toBeInTheDocument();
+  });
+
   it("offers a writer no Add where the deployment turned self-service off", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });

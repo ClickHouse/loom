@@ -267,7 +267,11 @@ function ScopedSourcesList({
         label: "Edit items",
         icon: "pencil",
         onSelect: act("edit"),
-        reason: itemsStale ? "Refresh sources to load the current items." : null,
+        reason: expired
+          ? "Sign in again to edit items."
+          : itemsStale
+            ? "Refresh sources to load the current items."
+            : null,
       });
     if (!closed && owned)
       items.splice(items.indexOf(sync), 0, {
