@@ -21,6 +21,8 @@
   cell's at its `probe_url`) answers its deployment id, prepare's nonces and the bucket and
   prefix it stores under;
 - `GET /cells/v1/operator/cells/<cell>`: the cell's row as attach reads it;
+- `POST /cells/v1/operator/cells/<cell>/restore-read`: `loom cell restore` reads bounded,
+  audited pages of the cell's permanent placements;
 - `POST /cells/v1/operator/cells/<cell>/attach/begin`, `.../attach/place`,
   `.../attach/enforced` and `.../attach/serving`: the first cell's attach, in that order;
 - `POST /cells/v1/operator/cells/<cell>/configuration`: reserve or narrow the cell's

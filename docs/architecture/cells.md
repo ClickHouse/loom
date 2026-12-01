@@ -1561,11 +1561,11 @@ does not take the directory-wide control lock.
 Pages have fixed row and byte bounds and use the directory's `(cell, org)` index. A
 placement added during the scan restarts it; a configuration change refuses the run. Close
 the cell for the restore with `loom cell limit --cell <cell> --closed`, so new placements
-cannot restart the scan, and reopen it with `--open` after reconciliation; a cell restore
-reports as `resume_attach` reopens once attach reaches `serving`. There is no maximum number
-of orgs. Select a longer `--wait` for a larger cell. Every completed batch, including a
-no-op retry, acknowledges new WAL before success. A failure or interrupted commit can leave
-completed batches in place: repeat the same command while the cell stays stopped.
+cannot restart the scan, and reopen it with `--open` after reconciliation; when restore
+reported `resume_attach`, reopen it once attach reaches `serving`. There is no maximum
+number of orgs. Select a longer `--wait` for a larger cell. Every completed batch, including
+a no-op retry, acknowledges new WAL before success. A failure or interrupted commit can
+leave completed batches in place: repeat the same command while the cell stays stopped.
 
 Mode rises from `recording` to `enforced` when either store record requires it. The
 immutable first row must match the directory. After attach records fingerprints, the
