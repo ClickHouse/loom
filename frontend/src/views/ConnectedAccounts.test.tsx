@@ -212,7 +212,10 @@ describe("Connected accounts", () => {
       ],
     });
     render(<ConnectedAccounts />);
-    await userEvent.click(await screen.findByRole("button", { name: "Connect Google Drive" }));
+    expect(await screen.findByText("Not usable")).toBeInTheDocument();
+    // It can be removed as well as replaced.
+    expect(screen.getByRole("button", { name: "Disconnect Google Drive" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Reconnect Google Drive" }));
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: "Reconnect" }));
   });
 

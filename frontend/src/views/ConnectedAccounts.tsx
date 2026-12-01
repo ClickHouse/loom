@@ -184,6 +184,8 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
               entry?.connect_available === false
                 ? `An operator must configure ${PROVIDER_LABELS[kind]} connections before you can connect your account.`
                 : null;
+            // A stored connection the server cannot use now is still the one a connect replaces.
+            const kept = !!entry && (entry.connected || !!entry.stored);
             return (
               <li key={kind} className="flex flex-wrap items-center gap-3 py-4">
                 <div className="min-w-0 flex-1 basis-40">
@@ -192,10 +194,23 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                     <p className="m-0 break-all text-sm text-text-muted">{entry.account_email}</p>
                   )}
                   <Badge
-                    text={entry ? (entry.connected ? "Connected" : "Not connected") : "Unavailable"}
+                    text={
+                      entry
+                        ? entry.connected
+                          ? "Connected"
+                          : entry.stored
+                            ? "Not usable"
+                            : "Not connected"
+                        : "Unavailable"
+                    }
                     state={entry?.connected ? "success" : "neutral"}
                     size="sm"
                   />
+                  {kept && !entry?.connected && (
+                    <p className="m-0 mt-1 text-sm text-text-muted">
+                      This connection is stored but cannot be used now. Reconnect to replace it, or disconnect it.
+                    </p>
+                  )}
                   {unavailable && <p className="m-0 mt-1 text-sm text-text-muted">{unavailable}</p>}
                 </div>
                 {entry && (
@@ -206,13 +221,13 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                         htmlType="button"
                         disabled={reading || busy !== null}
                         loading={busy?.kind === kind && !busy.disconnect}
-                        aria-label={`${entry.connected ? "Reconnect" : "Connect"} ${PROVIDER_LABELS[kind]}`}
+                        aria-label={`${kept ? "Reconnect" : "Connect"} ${PROVIDER_LABELS[kind]}`}
                         onClick={() => void act(entry, false)}
                       >
-                        {entry.connected ? "Reconnect" : "Connect"}
+                        {kept ? "Reconnect" : "Connect"}
                       </Button>
                     </Unavailable>
-                    {entry.connected && (
+                    {kept && (
                       <Button
                         type="danger"
                         htmlType="button"

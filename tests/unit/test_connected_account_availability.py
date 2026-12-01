@@ -77,6 +77,33 @@ async def test_list_reports_configuration_separately_from_own_connection_status(
     assert not any(entry.stored for entry in result.connections)
 
 
+@pytest.mark.parametrize("active", [True, False])
+async def test_list_reports_a_stored_connection_the_server_cannot_use(
+    configured: None, monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    from types import SimpleNamespace
+
+    async def own_subject(_auth: Any) -> tuple[str, str]:
+        return "team", "person"
+
+    stored = SimpleNamespace(kind="gdrive", active=active, account_email_enc="", scopes=())
+
+    async def owned(subjects: list[str], *, org: str) -> list[Any]:
+        return [stored]
+
+    async def unusable(_account: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(accounts, "own_subject", own_subject)
+    monkeypatch.setattr(connections.store, "owned", owned)
+    monkeypatch.setattr(accounts, "available", unusable)
+    result = await connections.handle_connection_list(ConnectionListInput(org="team"))
+    (entry,) = [e for e in result.connections if e.kind == "gdrive"]
+    # An active row a connect would replace is stored even when it cannot be used now.
+    assert (entry.connected, entry.stored) == (False, active)
+    assert entry.account_email is None and entry.scopes == []
+
+
 @pytest.mark.parametrize("denied", ["identity", "organization"])
 async def test_list_authorizes_before_reading_provider_configuration(
     monkeypatch: pytest.MonkeyPatch, denied: str
