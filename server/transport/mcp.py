@@ -560,11 +560,7 @@ def attach(app: FastAPI) -> None:
                 if not session_id:
                     session_id = new_session_id(_initialize_client_name(req))
                 response.headers["Mcp-Session-Id"] = session_id
-                params = req.get("params")
-                if isinstance(params, dict):
-                    client_info = params.get("clientInfo")
-                    if isinstance(client_info, dict):
-                        _remember_client_for_session(session_id, client_info.get("name"))
+                _remember_client_for_session(session_id, _initialize_client_name(req))
             client_name = _resolve_client_name(req, session_id)
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)

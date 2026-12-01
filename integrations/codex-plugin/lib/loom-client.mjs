@@ -1416,7 +1416,8 @@ function attributeHookPayload(payload) {
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
  *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
- *  and none changes them. */
+ *  and none changes them. Also sets the attribution headers (conversation,
+ *  prompt, tool call, hook event) that this process's requests carry. */
 export function readStdinJson() {
   if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
   shared.payload ??= parsePayload(shared.raw);

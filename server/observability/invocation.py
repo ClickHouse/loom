@@ -156,19 +156,18 @@ def record_outcome(span: Any, value: str) -> None:
 
 @contextlib.contextmanager
 def mcp_call(
-    params: Mapping[str, Any],
-    *,
-    headers: Mapping[str, str] | None = None,
-    operation: str = "tools/call",
+    params: Mapping[str, Any], headers: Mapping[str, str], operation: str
 ) -> Iterator[Any]:
     meta = params.get("_meta")
     meta = meta if isinstance(meta, dict) else {}
-    values = _header_values(headers or {})
+    values = _header_values(headers)
     supplied = meta.get("loom")
     if isinstance(supplied, Mapping):
         values.update(supplied)
     with bind({**parse(values), "transport": "mcp"}):
-        with _call_span("mcp.tool", _trace_context(headers or {}, meta), operation) as span:
+        carrier = _trace_context(headers, meta)
+        tool = {"langfuse.observation.type": "tool"}
+        with _call_span("mcp.tool", carrier, operation, tool) as span:
             yield span
 
 
@@ -190,7 +189,12 @@ def _error_outcome(error: BaseException) -> str:
 
 
 @contextlib.contextmanager
-def _call_span(name: str, carrier: Mapping[str, Any], operation: str) -> Iterator[Any]:
+def _call_span(
+    name: str,
+    carrier: Mapping[str, str],
+    operation: str,
+    attributes: Mapping[str, str] | None = None,
+) -> Iterator[Any]:
     from server.core.diagnostics import codes_only
     from server.observability import genai
 
@@ -198,7 +202,7 @@ def _call_span(name: str, carrier: Mapping[str, Any], operation: str) -> Iterato
         if codes_only():
             yield None
             return
-        manager, span, outer = _start(name, carrier)
+        manager, span, outer = _start(name, carrier, attributes or {})
         try:
             if span is not None:
                 stamp(span)
@@ -232,7 +236,7 @@ def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
     return context
 
 
-def _start(name: str, carrier: Mapping[str, str]) -> tuple[Any, Any, Any]:
+def _start(name: str, carrier: Mapping[str, str], extra: Mapping[str, str]) -> tuple[Any, Any, Any]:
     """Enter a new root span linked to the caller's trace.
 
     Returns the span's context manager, the span and the enclosing request
@@ -245,11 +249,7 @@ def _start(name: str, carrier: Mapping[str, str]) -> tuple[Any, Any, Any]:
         remote = TraceContextTextMapPropagator().extract(carrier)
         upstream = trace.get_current_span(remote).get_span_context()
         outer = trace.get_current_span()
-        attributes: dict[str, str | bool] = {
-            "loom.call.root": True,
-        }
-        if name == "mcp.tool":
-            attributes["langfuse.observation.type"] = "tool"
+        attributes: dict[str, str | bool] = {"loom.call.root": True, **extra}
         if upstream.is_valid:
             attributes["langfuse.trace.metadata.loom_parent_trace_id"] = f"{upstream.trace_id:032x}"
         else:

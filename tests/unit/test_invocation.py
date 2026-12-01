@@ -46,6 +46,10 @@ def mcp_client(monkeypatch):
         yield client
 
 
+def tool_call(params):
+    return invocation.mcp_call(params, {}, "tools/call")
+
+
 def metadata(prompt="prompt-a"):
     return {
         "conversation_id": "conversation",
@@ -60,7 +64,7 @@ def test_mcp_links_supplied_context_and_stamps_provider_children(spans):
         "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
         "loom": metadata(),
     }
-    with invocation.mcp_call({"_meta": meta}) as call:
+    with tool_call({"_meta": meta}) as call:
         genai.set_identity(
             org="org", namespace="ns", operation="memory.get", session_id="stored-session"
         )
@@ -93,9 +97,7 @@ def test_call_traces_do_not_share_the_transport_trace(spans, transport):
         envelope_context = envelope.get_span_context()
         for namespace in ("first", "second"):
             opened = (
-                invocation.http_call({}, "memory.get")
-                if transport == "http"
-                else invocation.mcp_call({})
+                invocation.http_call({}, "memory.get") if transport == "http" else tool_call({})
             )
             with opened as call:
                 genai.set_identity(org="org", namespace=namespace, operation="memory.get")
@@ -113,7 +115,7 @@ def test_call_traces_do_not_share_the_transport_trace(spans, transport):
 
 def test_errors_and_retries_have_one_span_per_attempt(spans):
     for failed in (True, False):
-        with invocation.mcp_call({"_meta": {"loom": metadata()}}) as span:
+        with tool_call({"_meta": {"loom": metadata()}}) as span:
             genai.set_identity(org="org", namespace="ns")
             genai.stamp_identity(span)
             invocation.record_outcome(span, _call_outcome({"result": {"isError": failed}}))
@@ -148,7 +150,7 @@ async def test_concurrent_turns_and_unattributed_call_do_not_share_context(spans
         release.set()
 
     await asyncio.gather(first(), second())
-    with invocation.mcp_call({"_meta": {"traceparent": "malformed"}}):
+    with tool_call({"_meta": {"traceparent": "malformed"}}):
         pass
     by_name = {span.name: span for span in spans.get_finished_spans()}
     assert by_name["a"].attributes["loom.prompt.prompt_id"] == "a"
@@ -185,7 +187,7 @@ def test_broken_optional_tracer_does_not_prevent_the_call(monkeypatch):
 
     monkeypatch.setattr(trace, "get_tracer", lambda *args: BrokenTracer())
     reached = []
-    with invocation.mcp_call({"_meta": {"loom": metadata()}}) as span:
+    with tool_call({"_meta": {"loom": metadata()}}) as span:
         reached.append("handler")
         assert span is None
     assert reached == ["handler"]
@@ -205,7 +207,7 @@ def test_broken_tracer_exit_preserves_the_handler_outcome(monkeypatch, handler_f
     error = ValueError("handler failed")
 
     def call():
-        with invocation.mcp_call({}):
+        with tool_call({}):
             if handler_fails:
                 raise error
             return "result"
@@ -309,7 +311,7 @@ def test_invocation_origin_and_benchmark_ids_do_not_require_prompt_ids():
 
 
 def test_invocation_metadata_is_structured_and_does_not_copy_usage(spans):
-    with invocation.mcp_call(
+    with tool_call(
         {
             "_meta": {
                 "loom": {
@@ -398,7 +400,7 @@ def test_invocation_invalid_origin_remains_unknown(origin):
     ],
 )
 def test_invocation_outcomes_export_no_error_text(spans, response, expected):
-    with invocation.mcp_call({}) as span:
+    with tool_call({}) as span:
         invocation.record_outcome(span, _call_outcome(response))
     root = spans.get_finished_spans()[0]
     assert root.attributes["loom.call.outcome"] == expected
@@ -408,9 +410,7 @@ def test_invocation_outcomes_export_no_error_text(spans, response, expected):
 
 def test_invocation_retry_identity_is_distinct_from_received_attempts(spans):
     for _ in range(2):
-        with invocation.mcp_call(
-            {"_meta": {"loom": {"origin": "tool", "tool_call_id": "stable"}}}
-        ) as span:
+        with tool_call({"_meta": {"loom": {"origin": "tool", "tool_call_id": "stable"}}}) as span:
             invocation.record_outcome(span, _call_outcome({"result": {}}))
     first, second = spans.get_finished_spans()
     assert first.context.span_id != second.context.span_id
@@ -424,7 +424,7 @@ def test_invocation_retry_identity_is_distinct_from_received_attempts(spans):
 def test_invocation_exception_is_safe_and_identity_restores(spans):
     genai.set_identity(org="outer", namespace="outside", operation="outer.op")
     with pytest.raises(TimeoutError):
-        with invocation.mcp_call({}):
+        with tool_call({}):
             assert genai.current_operation() == ""
             raise TimeoutError("private SQL or credential")
     root = spans.get_finished_spans()[0]
@@ -448,7 +448,7 @@ def test_invocation_private_export_boundary_still_drops_call_metadata(monkeypatc
         )
     )
     monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
-    with invocation.mcp_call({"_meta": {"loom": {"origin": "tool"}}}) as span:
+    with tool_call({"_meta": {"loom": {"origin": "tool"}}}) as span:
         with private_work():
             with trace.get_tracer("test").start_as_current_span("private.child"):
                 pass
@@ -618,29 +618,35 @@ async def test_activation_names_its_operation(monkeypatch, spans):
     assert roots[0].attributes["loom.call.outcome"] == "success"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("version", ["2026-07-28", "2025-11-25"])
-async def test_unsupported_protocol_version_is_a_refusal(monkeypatch, spans, version):
-    from server.transport.mcp_config import META_PROTOCOL_VERSION, UNSUPPORTED_PROTOCOL_VERSION
+async def _unknown_tool_at(version):
+    from server.transport.mcp_config import META_PROTOCOL_VERSION
 
-    response = await handle_request(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "not-a-real-tool",
-                "_meta": {META_PROTOCOL_VERSION: version},
-            },
-        }
+    params = {"name": "not-a-real-tool", "_meta": {META_PROTOCOL_VERSION: version}}
+    return await handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     )
-    if version == "2026-07-28":
-        assert response["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
-    else:
-        assert response["result"]["isError"] is True
+
+
+def _one_refusal(spans):
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
     assert len(roots) == 1
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
+
+
+@pytest.mark.asyncio
+async def test_unsupported_protocol_version_is_a_refusal(spans):
+    from server.transport.mcp_config import UNSUPPORTED_PROTOCOL_VERSION
+
+    response = await _unknown_tool_at("2026-07-28")
+    assert response["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
+    _one_refusal(spans)
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_at_a_supported_version_is_a_refusal(spans):
+    response = await _unknown_tool_at("2025-11-25")
+    assert response["result"]["isError"] is True
+    _one_refusal(spans)
 
 
 @pytest.mark.parametrize(
@@ -676,7 +682,7 @@ def test_loom_op_label_tells_help_from_invalid_targets(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "kind, expected", [("embed", "timeout"), ("http", "timeout"), ("busy", "error")]
+    "kind, expected", [("embed", "timeout"), ("http", "timeout"), ("upstream", "error")]
 )
 async def test_http_timeouts_and_failures_keep_their_outcome(monkeypatch, spans, kind, expected):
     from contextlib import nullcontext
@@ -686,7 +692,7 @@ async def test_http_timeouts_and_failures_keep_their_outcome(monkeypatch, spans,
     from server.core.errors import EmbedTimeoutError
     from server.transport import http
 
-    code = "UPSTREAM_UNAVAILABLE" if kind == "busy" else "EMBED_TIMEOUT"
+    code = "UPSTREAM_UNAVAILABLE" if kind == "upstream" else "EMBED_TIMEOUT"
 
     async def handler(payload):
         if kind == "embed":
@@ -788,15 +794,47 @@ def test_early_refusal_carries_the_token_identity(monkeypatch, client, spans, tr
 
 
 @pytest.fixture
-def capture_lookups(monkeypatch):
-    lookups = []
+def grant_consent(monkeypatch):
+    """Grant every namespace `level`; returns the consent lookups made."""
 
-    async def resolve(org, namespace):
-        lookups.append((org, namespace))
-        return "query"
+    def grant(level):
+        lookups = []
 
-    monkeypatch.setattr("server.observability.capture_consent.resolve", resolve)
-    return lookups
+        async def resolve(org, namespace):
+            lookups.append((org, namespace))
+            return level
+
+        monkeypatch.setattr("server.observability.capture_consent.resolve", resolve)
+        return lookups
+
+    return grant
+
+
+@pytest.fixture
+def capture_lookups(grant_consent):
+    return grant_consent("query")
+
+
+def _scoped_tool(monkeypatch, wrap=None):
+    """The probe tool with a tenant-scoped input; `wrap` wraps its handler."""
+    from dataclasses import replace
+
+    from pydantic import BaseModel
+
+    from server.transport import mcp_call
+    from tests.unit.test_mcp_idempotency_replay_conflict import TOOL
+
+    class ScopedInput(BaseModel):
+        text: str
+        org: str
+        namespace: str
+        agent: str
+
+    original = mcp_call.TOOLS_BY_NAME[TOOL]
+    handler = wrap(original.handler) if wrap else original.handler
+    op = replace(original, input_model=ScopedInput, handler=handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    return TOOL
 
 
 def test_http_replay_keeps_the_tenant_identity(client, spans, capture_lookups):
@@ -822,21 +860,9 @@ def test_http_replay_keeps_the_tenant_identity(client, spans, capture_lookups):
 
 @pytest.mark.asyncio
 async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, capture_lookups):
-    from dataclasses import replace
+    from tests.unit.test_mcp_idempotency_replay_conflict import _principal
 
-    from pydantic import BaseModel
-
-    from server.transport import mcp_call
-    from tests.unit.test_mcp_idempotency_replay_conflict import TOOL, _principal
-
-    class ScopedInput(BaseModel):
-        text: str
-        org: str
-        namespace: str
-        agent: str
-
-    op = replace(mcp_call.TOOLS_BY_NAME[TOOL], input_model=ScopedInput)
-    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    tool = _scoped_tool(monkeypatch)
     results = []
     for req_id in (1, 2):
         results.append(
@@ -846,7 +872,7 @@ async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, c
                     "id": req_id,
                     "method": "tools/call",
                     "params": {
-                        "name": TOOL,
+                        "name": tool,
                         "arguments": {
                             "text": "safe fixture",
                             "org": "o",
@@ -927,7 +953,7 @@ def test_one_failure_has_the_same_outcome_on_http_and_mcp(spans, detail, status,
     with pytest.raises(HTTPException):
         with invocation.http_call({}, "memory.get"):
             raise HTTPException(status, detail=detail)
-    with invocation.mcp_call({}) as span:
+    with tool_call({}) as span:
         result = {"result": {"isError": True, "structuredContent": classified(detail, status)}}
         invocation.record_outcome(span, _call_outcome(result))
     failed = expected in ("error", "timeout")
@@ -1025,17 +1051,13 @@ def test_a_caller_cannot_claim_the_worker_origin():
 
 
 @pytest.mark.parametrize("level", ["query", "all"])
-def test_http_handler_runs_at_the_granted_capture_level(monkeypatch, client, spans, level):
+def test_http_handler_runs_at_the_granted_capture_level(
+    monkeypatch, client, spans, grant_consent, level
+):
     from server.transport import http
     from tests.unit.test_http_idempotency_after_auth import BODY
 
-    lookups = []
-
-    async def resolve(org, namespace):
-        lookups.append((org, namespace))
-        return level
-
-    monkeypatch.setattr("server.observability.capture_consent.resolve", resolve)
+    lookups = grant_consent(level)
     seen = []
     run_handler = http._run_handler
 
@@ -1054,36 +1076,22 @@ def test_http_handler_runs_at_the_granted_capture_level(monkeypatch, client, spa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("level", ["query", "all"])
-async def test_mcp_handler_runs_at_the_granted_capture_level(monkeypatch, gated, spans, level):
-    from dataclasses import replace
+async def test_mcp_handler_runs_at_the_granted_capture_level(
+    monkeypatch, gated, spans, grant_consent, level
+):
+    from tests.unit.test_mcp_idempotency_replay_conflict import _principal
 
-    from pydantic import BaseModel
-
-    from server.transport import mcp_call
-    from tests.unit.test_mcp_idempotency_replay_conflict import TOOL, _principal
-
-    class ScopedInput(BaseModel):
-        text: str
-        org: str
-        namespace: str
-        agent: str
-
-    lookups = []
-
-    async def resolve(org, namespace):
-        lookups.append((org, namespace))
-        return level
-
-    monkeypatch.setattr("server.observability.capture_consent.resolve", resolve)
-    original = mcp_call.TOOLS_BY_NAME[TOOL]
+    lookups = grant_consent(level)
     seen = []
 
-    async def recording(payload):
-        seen.append(genai.current_capture_level())
-        return await original.handler(payload)
+    def wrap(handler):
+        async def recording(payload):
+            seen.append(genai.current_capture_level())
+            return await handler(payload)
 
-    op = replace(original, input_model=ScopedInput, handler=recording)
-    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+        return recording
+
+    tool = _scoped_tool(monkeypatch, wrap)
     arguments = {"text": "t", "org": "o", "namespace": "n", "agent": "a"}
     for req_id in (1, 2):
         result = await handle_request(
@@ -1092,7 +1100,7 @@ async def test_mcp_handler_runs_at_the_granted_capture_level(monkeypatch, gated,
                 "id": req_id,
                 "method": "tools/call",
                 "params": {
-                    "name": TOOL,
+                    "name": tool,
                     "arguments": {**arguments, "_idempotency_key": f"consent-{level}"},
                 },
             },
@@ -1101,3 +1109,16 @@ async def test_mcp_handler_runs_at_the_granted_capture_level(monkeypatch, gated,
         assert not result["result"]["isError"]
     assert seen == [level]
     assert lookups == [("o", "n")]
+
+
+def test_in_open_mode_a_bad_bearer_still_records_the_mcp_call(spans, mcp_client):
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": "help"}},
+    }
+    response = mcp_client.post("/mcp", json=call, headers={"Authorization": "Bearer not-a-token"})
+    assert response.status_code == 200
+    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    assert len(roots) == 1
