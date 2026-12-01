@@ -12,6 +12,8 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
+# Loaded before `stores` replaces httpx.AsyncClient: it subclasses the real one.
+import server.clients._http  # noqa: F401
 from server.cli import cell_restore
 from server.cli import restore as reconciliation
 from server.core import ch as ch_module
