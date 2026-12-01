@@ -69,6 +69,35 @@ export function processIdentity(
   return null;
 }
 
+/** Whether the OS answers that `pid` runs no process: Linux has no /proc
+ *  entry, macOS `ps` exits 1 with no output, the Windows helper exits 2. A
+ *  query that fails any other way (a timeout, missing tooling) is no answer. */
+export function processGone(
+  pid,
+  { platform = process.platform, run = execFileSync, exists = fs.existsSync, env = process.env } = {},
+) {
+  if (!Number.isSafeInteger(pid) || pid < 2) return false;
+  if (platform === "linux") return !exists(`/proc/${pid}`);
+  const opts = { encoding: "utf8", timeout: 1000, windowsHide: true, maxBuffer: 16384, env: { ...env, LC_ALL: "C" } };
+  try {
+    if (platform === "darwin") run("ps", ["-p", String(pid), "-o", "pid="], opts);
+    else if (platform === "win32") {
+      const root = env.SystemRoot;
+      if (typeof root !== "string" || !/^[A-Za-z]:[\\/]/.test(root)) return false;
+      const helper = fileURLToPath(new URL("../assets/mcp-project-win32.js", import.meta.url));
+      run(
+        path.win32.join(root, "System32", "cscript.exe"),
+        ["//nologo", "//E:JScript", "//B", helper, String(pid)],
+        opts,
+      );
+    }
+    return false;
+  } catch (error) {
+    if (platform === "darwin") return error?.status === 1 && !String(error.stdout || "").trim();
+    return platform === "win32" && error?.status === 2;
+  }
+}
+
 function contextPath(identity, tmp) {
   const owner = typeof process.getuid === "function" ? process.getuid() : os.homedir();
   return tmpStatePath("mcp-project", `${owner}|${identity.pid}|${identity.born}`, { tmp });
@@ -88,6 +117,7 @@ export function projectReceiptKey(project, endpoint) {
 export function removeExitedProjects({
   tmp = os.tmpdir(),
   identity = processIdentity,
+  gone = processGone,
   now = Date.now(),
   limit = 3,
 } = {}) {
@@ -115,10 +145,10 @@ export function removeExitedProjects({
     }
     const answer = identity(client.pid);
     if (answer?.born === client.born) touchPrivateFile(file);
-    // A process that answers with another creation marker reused the PID; on
-    // Linux an absent /proc entry is an exit. A failed query elsewhere (a `ps`
-    // or WMI timeout) leaves the file for the next start.
-    else if (answer || (process.platform === "linux" && !fs.existsSync(`/proc/${client.pid}`))) removeFile(file);
+    // A process that answers with another creation marker reused the PID, and
+    // `processGone` is the OS saying none runs. A query that fails otherwise (a
+    // `ps` or WMI timeout) leaves the file for the next start.
+    else if (answer || gone(client.pid)) removeFile(file);
   }
 }
 

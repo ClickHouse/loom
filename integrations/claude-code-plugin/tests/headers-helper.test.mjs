@@ -203,33 +203,28 @@ test("the helper uses private session context instead of the plugin checkout", (
   assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }, box).parsed, {});
 });
 
-test("with the scope off the helper does not wait for a session context SessionStart never writes", () => {
+test("with the scope off, or under another client, the helper does not wait for a session context", () => {
   const box = sandbox();
-  const started = Date.now();
-  const { parsed } = run(
-    {
-      LOOM_API_KEY: "env.tok",
-      LOOM_MCP_CODE_SCOPE: "off",
-      CLAUDE_PLUGIN_ROOT: "/plugin",
-      CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding",
-    },
-    box,
-  );
-  assert.deepEqual(parsed, { Authorization: "Bearer env.tok" });
-  // The context wait is 1.5 s; a process start alone stays well under it.
-  assert.ok(Date.now() - started < 1200, `took ${Date.now() - started} ms`);
-  // Nor under another client name, where SessionStart publishes none either.
-  const other = Date.now();
-  run(
-    {
-      LOOM_API_KEY: "env.tok",
-      LOOM_CLIENT: "cursor",
-      CLAUDE_PLUGIN_ROOT: "/plugin",
-      CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding",
-    },
-    box,
-  );
-  assert.ok(Date.now() - other < 1200, `took ${Date.now() - other} ms`);
+  const base = {
+    LOOM_API_KEY: "env.tok",
+    CLAUDE_PLUGIN_ROOT: "/plugin",
+    CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding",
+  };
+  const timed = (env) => {
+    const started = Date.now();
+    assert.deepEqual(run(env, box).parsed, { Authorization: "Bearer env.tok" });
+    return Date.now() - started;
+  };
+  // The control waits out the 1.5 s context bound: no SessionStart published one.
+  const waited = timed(base);
+  assert.ok(waited >= 1400, `the control took ${waited} ms`);
+  for (const env of [
+    { ...base, LOOM_MCP_CODE_SCOPE: "off" },
+    { ...base, LOOM_CLIENT: "cursor" },
+  ]) {
+    const ms = timed(env);
+    assert.ok(ms < waited - 700, `took ${ms} ms against the control's ${waited} ms`);
+  }
 });
 
 test("loadingHeader defers tools for the code-enabled plugin endpoint without a checkout", () => {

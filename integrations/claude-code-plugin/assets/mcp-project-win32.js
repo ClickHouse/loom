@@ -5,7 +5,8 @@ if (!/^[0-9]+$/.test(pid) || Number(pid) < 2 || Number(pid) > 4294967295) WScrip
 var service = GetObject("winmgmts:\\\\.\\root\\cimv2");
 var query = "SELECT Name,ParentProcessId,CreationDate FROM Win32_Process WHERE ProcessId=" + pid;
 var items = new Enumerator(service.ExecQuery(query, "WQL", 48));
-if (items.atEnd()) WScript.Quit(1);
+// No such process: its own code, which the cleanup reads as an exit.
+if (items.atEnd()) WScript.Quit(2);
 var process = items.item();
 var name = String(process.Name);
 var parent = String(process.ParentProcessId);

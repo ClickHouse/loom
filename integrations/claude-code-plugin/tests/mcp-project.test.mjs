@@ -8,6 +8,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import {
+  processGone,
   processIdentity,
   projectReceiptKey,
   publishProject,
@@ -84,15 +85,35 @@ test("an exited client's old context file is removed, a live one's refreshed, a 
     queried = 0;
     removeExitedProjects({ tmp, identity: counted });
     assert.equal(queried, 0);
-    // A query that fails (null) leaves the file, unless Linux's /proc says the
-    // process is gone; this test's PID 10 is this machine's own, so it stays.
+    // A query that fails (null) leaves the file unless the OS answers that no
+    // such process runs.
     for (const name of files()) fs.utimesSync(path.join(tmp, name), dayAgo, dayAgo);
-    const kept = fs.existsSync("/proc/10") || process.platform !== "linux" ? 1 : 0;
-    removeExitedProjects({ tmp, identity: () => null });
-    assert.equal(files().length, kept);
+    removeExitedProjects({ tmp, identity: () => null, gone: () => false });
+    assert.equal(files().length, 1);
+    removeExitedProjects({ tmp, identity: () => null, gone: () => true });
+    assert.equal(files().length, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("processGone reads each platform's own answer that no such process runs", () => {
+  const failing =
+    (status, stdout = "") =>
+    () => {
+      throw Object.assign(new Error("exit"), { status, stdout });
+    };
+  const env = { SystemRoot: "C:\\Windows" };
+  assert.equal(processGone(42, { platform: "linux", exists: () => false }), true);
+  assert.equal(processGone(42, { platform: "linux", exists: () => true }), false);
+  assert.equal(processGone(42, { platform: "darwin", run: failing(1) }), true);
+  assert.equal(processGone(42, { platform: "darwin", run: failing(1, "  42\n") }), false);
+  assert.equal(processGone(42, { platform: "darwin", run: failing(null) }), false, "a timeout is no answer");
+  assert.equal(processGone(42, { platform: "darwin", run: () => "  42\n" }), false);
+  assert.equal(processGone(42, { platform: "win32", env, run: failing(2) }), true);
+  assert.equal(processGone(42, { platform: "win32", env, run: failing(1) }), false);
+  assert.equal(processGone(42, { platform: "win32", env: {}, run: failing(2) }), false);
+  assert.equal(processGone(1, { platform: "linux", exists: () => false }), false);
 });
 
 test("the native platform supplies this live process's creation identity", () => {
