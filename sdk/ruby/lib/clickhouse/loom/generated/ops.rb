@@ -1456,7 +1456,7 @@ module ClickHouse
         end
 
         # `knowledge.source.add` (writer, writes, experimental).
-        # Register a document source on a namespace: a kind, what it reads (items
+        # Register a document source on a namespace: a kind, what it reads (items and
         # Required: org, namespace, name, kind.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.add", body, fields, request_options)

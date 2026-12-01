@@ -59,6 +59,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     (source.credential_mode !== "connected" ||
       (whoami?.org === org && !!whoami?.subject && source.owned_by_caller === true && !detailsHidden(source)));
   const running = useRef(false);
+  const linksField = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const [linksText, setLinksText] = useState("");
@@ -149,7 +150,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
-      requestAnimationFrame(() => document.getElementById("source-added-links")?.focus());
+      requestAnimationFrame(() => linksField.current?.querySelector("textarea")?.focus());
     } catch (e) {
       if (current()) setError(humanizeError(e, { read: true }));
     } finally {
@@ -233,14 +234,16 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             <p className="text-xs text-text-muted">Current items are not available. You can still add links.</p>
           )}
         </fieldset>
-        <TextAreaField
-          id="source-added-links"
-          label="Content links to add (one per line)"
-          rows={4}
-          value={linksText}
-          onChange={setLinksText}
-          autoFocus
-        />
+        <div ref={linksField}>
+          <TextAreaField
+            id="source-added-links"
+            label="Content links to add (one per line)"
+            rows={4}
+            value={linksText}
+            onChange={setLinksText}
+            autoFocus
+          />
+        </div>
       </fieldset>
       {problems.length > 0 && <ErrorNote>{problems.join(" ")}</ErrorNote>}
       {review?.stamp === stamp && (

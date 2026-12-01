@@ -370,6 +370,7 @@ describe("SourcesList", () => {
     expect(within(menu).queryByRole("menuitem", { name: "Rotate credential" })).not.toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: "Push notifications" })).not.toBeInTheDocument();
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Manage connection" }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /Manage your connection/ })).toHaveFocus());
     expect(await screen.findByRole("link", { name: /Manage your connection/ })).toHaveAttribute(
       "href",
       "/settings/connected-accounts?kind=notion",

@@ -235,6 +235,8 @@ describe("EditSourceItemsDialog", () => {
     expect(updateKnowledgeSource).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "Reload current items" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled());
+    // The reload button unmounts with its note; focus moves to the links field.
+    await waitFor(() => expect(screen.getByLabelText(/^Content links to add/)).toHaveFocus());
     expect(listKnowledgeSources).toHaveBeenCalledWith(NS, { signal: expect.any(AbortSignal) });
     expect(
       screen.queryByRole("checkbox", { name: "Folder existing-folder (with subfolders)" }),

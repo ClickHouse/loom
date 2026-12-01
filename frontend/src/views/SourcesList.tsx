@@ -187,6 +187,12 @@ function ScopedSourcesList({
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
   const [connectionKind, setConnectionKind] = useState<string | null>(null);
+  const connectionNote = useRef<HTMLDivElement>(null);
+  // The note appears at the list's end, away from the menu that opened it: its link takes
+  // focus so a keyboard or screen-reader user lands on what appeared.
+  useEffect(() => {
+    if (connectionKind) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
+  }, [connectionKind]);
   // Details is a read: any reader may open it.
   const [details, setDetails] = useState<string | null>(null);
   const id = { org, namespace };
@@ -347,7 +353,7 @@ function ScopedSourcesList({
         </Suspense>
       )}
       {connectionKind && (
-        <div role="status" className="text-sm">
+        <div ref={connectionNote} className="text-sm">
           <ExternalLink href={`/settings/connected-accounts?kind=${connectionKind}`}>
             Manage your connection
           </ExternalLink>{" "}

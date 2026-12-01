@@ -118,7 +118,7 @@ export function SourceRegistrationFields({
         Destination: <strong>{label}</strong>
       </p>
       <p className="text-xs text-text-muted">
-        To change the destination, close this dialog and choose a place in the Library.
+        The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.
       </p>
       <fieldset disabled={busy} aria-label="Source details" className="space-y-4">
         <TextField

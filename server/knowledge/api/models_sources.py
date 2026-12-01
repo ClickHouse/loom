@@ -121,7 +121,7 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's config in the form that names ids per kind, or {} when an item
     # has no place in it; never a credential.
     config: dict[str, Any] = Field(default_factory=dict)
-    # Token subject of the admin who added it; '' with auth off.
+    # Token subject of whoever added it (a connected source's owner); '' with auth off.
     created_by: str = ""
     # When it was added, ISO UTC.
     created_at: str = ""
@@ -175,13 +175,14 @@ _LINKS_DESCRIPTION = (
 
 
 class KnowledgeSourceAddInput(BaseModel):
-    """Register a document source on a namespace: a kind, what it reads (items
-    and links, or a config) and a read-only credential. A namespace admin may with a
-    shared credential, and a writer with their own connected account. The
-    credential is probed (a check of every item, or of the 20 given last, and a
-    listing) before anything is stored; a probe that fails stores nothing. A name is
-    refused while documents the sync worker wrote for an earlier source of that name
-    are live. The credential is stored encrypted and never returned."""
+    """Register a document source on a namespace: a kind, what it reads (items and
+    links, or a config) and how it reads them, a read-only shared credential or the
+    caller's own connected account. A namespace admin may with a shared credential, and a
+    writer with their own connected account. Access is probed (a check of every item, or
+    of the 20 given last, and a listing) before anything is stored; a probe that fails
+    stores nothing. A name is refused while documents the sync worker wrote for an
+    earlier source of that name are live. A shared credential is stored encrypted and
+    never returned; a connected source stores none."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -396,7 +397,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The source's config in the form that names ids per kind, or {} when an item
     # has no place in it; never a credential.
     config: dict[str, Any] = Field(default_factory=dict)
-    # Token subject of the admin who added it; '' with auth off.
+    # Token subject of whoever added it (a connected source's owner); '' with auth off.
     created_by: str = ""
     # When it was added, ISO UTC.
     created_at: str = ""

@@ -5,10 +5,10 @@ Every op is addressed by the namespace the source's documents live in, so the
 transport's namespace gate decides who may call:
 readers list and inspect and parse links; writers add, update, check, remove and ask
 for a sync, which a shared source also needs the namespace's admin for and a connected
-one its owner; only an admin rotates. The credential is sealed at rest under
-its own purpose (one for a source a build without items can read, another for the
-rest, see `store`), held in memory only for a probe, and never returned or
-audited.
+one its owner, or that admin for check, sync and remove; only an admin rotates. The
+credential is sealed at rest under its own purpose (one for a source a build without
+items can read, another for the rest, see `store`), held in memory only for a probe,
+and never returned or audited.
 
 Nothing here fetches documents: the sync worker does, outside the request path
 (`server.knowledge.app.source_sync`). `sync_now` records what the worker should do

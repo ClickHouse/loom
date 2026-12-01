@@ -11987,7 +11987,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace: a kind, what it reads (items and"
 
     org: Required[str]
     namespace: Required[str]
@@ -12003,7 +12003,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace: a kind, what it reads (items and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
