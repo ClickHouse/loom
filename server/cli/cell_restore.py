@@ -48,15 +48,15 @@ class Budget:
         return max(0.0, self.end - time.monotonic() - (0 if cleanup else self.reserve))
 
     async def call[T](self, work: Awaitable[T], *, cleanup: bool = False) -> T:
-        task = asyncio.create_task(cell_control._captured(lambda: _admitted(work, cleanup)))
+        task = asyncio.create_task(cell_control.captured(lambda: _admitted(work, cleanup)))
         task.add_done_callback(pg._retrieve_task)
         try:
             done, _ = await asyncio.wait({task}, timeout=self.left(cleanup=cleanup))
             if not done:
                 raise TimeoutError("cell restore reached --wait")
             result = task.result()
-            if isinstance(result, cell_control._Fatal):
-                raise cell_control._ForwardFatal(result)
+            if isinstance(result, cell_control.Fatal):
+                raise cell_control.ForwardFatal(result)
             return result
         except protocol.SnapshotChanged:
             # Count-only directory growth restarts enumeration on the same session.
@@ -379,7 +379,10 @@ def cmd_restore(args: argparse.Namespace) -> int:
         budget = Budget(args.wait)
         ch = get_client()
         try:
-            await budget.call(connect_verified(ch))
+            try:
+                await budget.call(connect_verified(ch))
+            except Exception as error:  # nothing is written before the claim
+                raise NotRestored(str(error)) from error
             return await Restore(args, router, budget).run(ch)
         finally:
             failed = sys.exc_info()[0] is not None
@@ -392,7 +395,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     try:
         try:
             result = asyncio.run(run())
-        except cell_control._ForwardFatal as interrupted:
+        except cell_control.ForwardFatal as interrupted:
             raise interrupted.fatal.error from None
     except (asyncio.CancelledError, KeyboardInterrupt):
         print(

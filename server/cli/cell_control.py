@@ -27,7 +27,8 @@ Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 class RouterRefused(Refused):
-    """The router's own refusal: definite, the request changed nothing."""
+    """The router's own refusal: definite, the request changed nothing. A 503
+    `BACKEND_UNAVAILABLE` is not one: the change may have committed before the answer was lost."""
 
 
 def _refused(reason: str) -> Refused:
@@ -104,21 +105,21 @@ async def mutate(
 
 
 @dataclass(frozen=True)
-class _Fatal:
+class Fatal:
     error: SystemExit | KeyboardInterrupt
 
 
-class _ForwardFatal(BaseException):
-    def __init__(self, fatal: _Fatal) -> None:
+class ForwardFatal(BaseException):
+    def __init__(self, fatal: Fatal) -> None:
         self.fatal = fatal
 
 
-async def _captured[T](work: Callable[[], Awaitable[T]]) -> T | _Fatal:
+async def captured[T](work: Callable[[], Awaitable[T]]) -> T | Fatal:
     try:
         return await work()
     except (SystemExit, KeyboardInterrupt) as error:
-        return _Fatal(error)
-    except _ForwardFatal as error:
+        return Fatal(error)
+    except ForwardFatal as error:
         return error.fatal
 
 
@@ -134,12 +135,12 @@ class Owner:
         self._close_task: asyncio.Task[Any] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
-    def _start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | _Fatal]:
+    def _start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | Fatal]:
         gate = retirement.get_gate()
 
-        async def admitted() -> T | _Fatal:
+        async def admitted() -> T | Fatal:
             async with gate.admit():
-                return await _captured(work)
+                return await captured(work)
 
         task = asyncio.create_task(admitted())
         self._tasks.add(task)
@@ -178,7 +179,7 @@ class Owner:
             return
         if self._close_task is None:
             self._close_task = asyncio.create_task(
-                _captured(lambda: pg.close_owned(self.conn, end=cast(float, self.close_end)))
+                captured(lambda: pg.close_owned(self.conn, end=cast(float, self.close_end)))
             )
             self._close_task.add_done_callback(pg._retrieve_task)
         interrupted: asyncio.CancelledError | None = None
@@ -193,8 +194,8 @@ class Owner:
                     # Signals cannot abort the public cancellation already in flight.
                     interrupted = interrupted or error
             result = self._close_task.result()
-            if isinstance(result, _Fatal):
-                raise _ForwardFatal(result)
+            if isinstance(result, Fatal):
+                raise ForwardFatal(result)
         except BaseException:
             try:
                 pg._terminate(self.conn)
@@ -238,8 +239,8 @@ class Owner:
                     "cell control phase deadline expired; outcome unknown; stop and rerun"
                 )
             result = task.result()
-            if isinstance(result, _Fatal):
-                raise _ForwardFatal(result)
+            if isinstance(result, Fatal):
+                raise ForwardFatal(result)
         except BaseException:
             try:
                 await self.close()
@@ -266,20 +267,20 @@ class Owner:
         try:
             await self.call(opening, total_s=opening_s)
             result = await asyncio.shield(self._start(work))
-            if isinstance(result, _Fatal):
-                raise _ForwardFatal(result)
+            if isinstance(result, Fatal):
+                raise ForwardFatal(result)
         except BaseException as original:
             try:
                 await self.close()
             except BaseException:  # noqa: BLE001 — preserve the command's original failure.
                 pass
             await self._stop(set(self._tasks))
-            if isinstance(original, _ForwardFatal):
+            if isinstance(original, ForwardFatal):
                 raise original.fatal.error from None
             raise
         try:
             await self.close()
-        except _ForwardFatal as interrupted:
+        except ForwardFatal as interrupted:
             raise interrupted.fatal.error from None
         finally:
             await self._stop(set(self._tasks))
@@ -345,6 +346,8 @@ async def request(
     if response.status_code == 404 and answer.get("code") != "NO_SUCH_CELL":
         reason = "a router replica is not upgraded for cell control fencing"
         raise RouterRefused([Refusal("cell control", reason)])
+    if response.status_code != 200 and answer.get("code") == "BACKEND_UNAVAILABLE":
+        raise _refused(f"router reply unknown ({path or 'the read'}, 503): stop and rerun")
     if response.status_code != 200:
         code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
         reason = (

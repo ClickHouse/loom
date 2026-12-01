@@ -61,10 +61,10 @@ def nonce_probe(monkeypatch):
 
 async def outcome(state):
     try:
-        result = await cell_control._captured(lambda: stores.nonces(state.ch, state.conn))
+        result = await cell_control.captured(lambda: stores.nonces(state.ch, state.conn))
     except BaseException as error:  # noqa: BLE001 — compare every first outcome by identity.
         return error
-    return result.error if isinstance(result, cell_control._Fatal) else result
+    return result.error if isinstance(result, cell_control.Fatal) else result
 
 
 @pytest.mark.parametrize(

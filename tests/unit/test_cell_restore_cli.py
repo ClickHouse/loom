@@ -232,7 +232,7 @@ def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
     assert "outcome may be unknown" not in err
 
 
-def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None):
+def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None, connect=None):
     """Run the real restore up to its control claim against `operator`'s answers."""
     from uuid import uuid4
 
@@ -250,7 +250,7 @@ def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None
     monkeypatch.setattr(
         cell_restore.cell_cli, "operator_router", lambda args: httpx.URL("https://router.test")
     )
-    monkeypatch.setattr(cell_restore, "connect_verified", AsyncMock())
+    monkeypatch.setattr(cell_restore, "connect_verified", AsyncMock(side_effect=connect))
     monkeypatch.setattr(cell_restore, "disconnect", AsyncMock())
     monkeypatch.setattr(ch, "get_client", lambda: object())
     for name in ("open", "check_stores"):
@@ -314,6 +314,26 @@ def test_failure_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "migration failed; outcome may be unknown; rerun the same command" in err
     assert "not restored" not in err
+
+
+def test_unavailable_directory_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
+    operator = _refuse(503, "BACKEND_UNAVAILABLE", claim=True)
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert "router reply unknown (/claim, 503)" in err
+    assert "outcome may be unknown; rerun the same command" in err
+    assert "not restored" not in err
+
+
+def test_clickhouse_connect_failure_is_reported_as_definite(monkeypatch, capsys):
+    def operator(request, row):
+        raise AssertionError("the router was asked after a failed connect")
+
+    refused = OSError("connection refused")
+    assert _restore_through_control(monkeypatch, operator, connect=refused) == 1
+    err = capsys.readouterr().err
+    assert "connection refused; the cell is not restored" in err
+    assert "outcome may be unknown" not in err
 
 
 def test_directory_fingerprint_uses_full_configured_org_reader(monkeypatch):

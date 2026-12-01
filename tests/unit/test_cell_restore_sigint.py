@@ -77,7 +77,7 @@ async def test_native_child_fatal_does_not_stop_restore_loop_before_owner_close(
             budget.conn = Connection()
             try:
                 await budget.call(failure())
-            except cell_control._ForwardFatal as transported:
+            except cell_control.ForwardFatal as transported:
                 assert transported.fatal.error is fatal
                 print('LOOP_STILL_RUNNING', flush=True)
                 await asyncio.sleep(0)
@@ -127,10 +127,10 @@ async def test_native_public_close_fatal_returns_to_supervising_task() -> None:
                 print('ABORT', flush=True)
 
         async def main():
-            result = await asyncio.create_task(cell_control._captured(
+            result = await asyncio.create_task(cell_control.captured(
                 lambda: pg.close_owned(Connection(), end=time.monotonic() + 1)
             ))
-            assert isinstance(result, cell_control._Fatal)
+            assert isinstance(result, cell_control.Fatal)
             assert result.error is fatal
             print('LOOP_STILL_RUNNING', flush=True)
             raise result.error
