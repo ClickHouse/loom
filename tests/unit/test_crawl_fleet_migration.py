@@ -60,10 +60,10 @@ async def test_an_unreadable_scim_standing_refuses_a_crawl_op_as_retryable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.auth import login
-    from server.core.errors import ValidationError
+    from server.core.errors import BackendUnavailableError, error_class
 
     monkeypatch.setattr(crawl_sources.request_work, "mark_mirrored", lambda: True)
-    with pytest.raises(ValidationError) as refused:
+    with pytest.raises(BackendUnavailableError) as refused:
         async with crawl_sources.private():
             raise login.SignInUnavailable()
-    assert refused.value.extra.get("code") == "CREDENTIAL_REFUSED"
+    assert error_class(refused.value.code, refused.value.status_code)[1] is True

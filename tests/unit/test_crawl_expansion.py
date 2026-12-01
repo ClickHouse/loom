@@ -186,7 +186,7 @@ async def test_deactivated_person_is_absent_from_direct_and_all_nested_membershi
     )
 
 
-@pytest.mark.parametrize("failure", ["cycle", "customer", "selected-external", "group-bound"])
+@pytest.mark.parametrize("failure", ["cycle", "customer", "group-bound"])
 async def test_unproven_or_incomplete_expansion_never_returns_partial_readers(
     monkeypatch: pytest.MonkeyPatch,
     account: Any,
@@ -201,17 +201,45 @@ async def test_unproven_or_incomplete_expansion_never_returns_partial_readers(
         directory.members["nested"] = [{"type": "GROUP", "id": "team", "email": "team@example.com"}]
     elif failure == "customer":
         directory.members["nested"] = [{"type": "CUSTOMER", "id": "workspace"}]
-    elif failure == "selected-external":
-        directory.customer = "foreign-workspace"
-    subject = ("person", "two@example.com") if failure == "selected-external" else None
     async with _http(monkeypatch, directory.answer):
         with pytest.raises((VendorError, CredentialRefused, TooLarge)):
             await _run(
-                _options(subject or ("group", "team@example.com")),
+                _options(("group", "team@example.com")),
                 account,
                 _Standing(),
                 limits=limits,
             )
+
+
+@pytest.mark.parametrize("state", ["suspended", "external", "missing"])
+async def test_a_selected_person_the_workspace_no_longer_holds_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, account: Any, state: str
+) -> None:
+    directory = _Directory()
+    answer = directory.answer
+
+    def unavailable_two(request: httpx.Request) -> httpx.Response:
+        response = answer(request)
+        if not request.url.path.endswith("/users/two@example.com"):
+            return response
+        if state == "missing":
+            return httpx.Response(404, json={"error": {"code": 404}})
+        body = {**response.json(), "id": "two", "primaryEmail": "two@example.com"}
+        if state == "external":
+            body["customerId"] = "foreign-workspace"
+        else:
+            body["suspended"] = True
+        return httpx.Response(200, json=body)
+
+    options = _options(("person", "one@example.com"), ("person", "two@example.com"))
+    async with _http(monkeypatch, unavailable_two):
+        if state == "missing":
+            # An address the Directory does not know may be a typo: the selection refuses.
+            with pytest.raises((VendorError, CredentialRefused)):
+                await _run(options, account, _Standing())
+            return
+        result = await _run(options, account, _Standing())
+    assert [p.id for p in result.people] == ["one"]
 
 
 @pytest.mark.parametrize("state", ["suspended", "archived", "external", "missing"])

@@ -20,7 +20,7 @@ from server.clients._vendor import VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.diagnostics import private_work
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -54,13 +54,12 @@ async def private() -> AsyncIterator[None]:
     with private_work():
         try:
             yield
-        except (
-            VendorError,
-            source_registration.Refused,
-            login.SignInUnavailable,  # the SCIM standing read failed: retry, never admit
-            ValueError,
-            TimeoutError,
-        ):
+        except login.SignInUnavailable:
+            # The SCIM standing read failed: never admit, and say a retry may pass.
+            raise BackendUnavailableError(
+                "crawl source standing unavailable", operation="crawl"
+            ) from None
+        except (VendorError, source_registration.Refused, ValueError, TimeoutError):
             raise unavailable() from None
 
 
@@ -272,8 +271,8 @@ async def update(
             ),
         )
         # Credential access follows current presenter and exact source standing.
-        original = await _draft(source, source)
-        await original.validate()
+        # One draft proves the operator and the stored source before the credential opens.
+        await _draft(source, source)
         await crawl_authority.validate_indexed(source)
         credential = unseal(ops._SECRET_PURPOSE, source.secret_enc, warn=False)
         if (

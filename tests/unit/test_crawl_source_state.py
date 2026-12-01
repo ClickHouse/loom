@@ -171,3 +171,18 @@ def test_global_file_bound_applies_to_the_union_not_each_person_separately() -> 
         union.add(two, [_file(id="second")], whole=True)
     with pytest.raises(ValueError, match="incomplete"):
         union.complete()
+
+
+def test_a_crawl_row_an_older_build_wrote_maps_with_no_options() -> None:
+    # A build without crawl options writes the column's default, '{}', when it retires a
+    # crawl source; the row still maps, and crawl authority refuses it.
+    row = {
+        "org": "team",
+        "namespace": "shared-space",
+        "name": "workspace",
+        "credential_mode": "crawl",
+        "options_json": "{}",
+        "active": 0,
+        "pending_delete": 1,
+    }
+    assert sources._source(row).crawl_options == {}

@@ -11,7 +11,7 @@ from server.auth import scim
 from server.clients import gdrive
 from server.clients import google_workspace as google
 from server.clients._vendor import CredentialRefused, NotFound, TooLarge, VendorError
-from server.core.ch import set_query_tag
+from server.core.ch import query_tag
 from server.knowledge.domain.source_crawl import MAX_PEOPLE, Expansion, Options, Person
 
 log = logging.getLogger(__name__)
@@ -43,10 +43,10 @@ async def expand(
     deadline: float,
 ) -> Expansion:
     """Resolve all selected people/groups under one source observation."""
-    set_query_tag("knowledge.crawl.expand")
-    async with asyncio.timeout_at(deadline):
-        observation = _Expansion(options, account, standing, limits, deadline)
-        return await observation.run()
+    with query_tag("knowledge.crawl.expand"):
+        async with asyncio.timeout_at(deadline):
+            observation = _Expansion(options, account, standing, limits, deadline)
+            return await observation.run()
 
 
 class _Expansion:
@@ -98,12 +98,17 @@ class _Expansion:
         self.customer = principal.customer_id
         for subject in self.options.subjects:
             if subject.kind == "person":
-                await self.person(subject.email)
+                try:
+                    await self.person(subject.email)
+                except google.PersonUnavailable:
+                    # A selected person the Workspace suspended, archived or moved out is
+                    # left out, as SCIM's deactivation leaves them out; a typo still refuses.
+                    self.skipped += 1
             else:
                 await self.group(subject.email, subject.email)
         await self.guard()
         if self.skipped:
-            log.info("crawl expansion left out %d unavailable group members", self.skipped)
+            log.info("crawl expansion left out %d unavailable people", self.skipped)
         return Expansion(
             self.customer,
             tuple(self.people[k] for k in sorted(self.people)),

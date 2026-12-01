@@ -194,7 +194,12 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
-    return json_object(Options.parse(json.loads(raw)).stored())
+    try:
+        return json_object(Options.parse(json.loads(raw)).stored())
+    except ValueError:
+        # A row a build without crawl options wrote (its retirement, say) maps with none;
+        # crawl authority refuses a source whose options do not parse.
+        return {}
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:
