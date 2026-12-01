@@ -58,7 +58,7 @@ def source_files(repo, commit, roots):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise PermissionError("Pin the public commit and index roots")
     roots = index_roots(roots)
-    # Roots are plain paths; Git must not read ':' pathspec magic in them.
+    # Roots are plain paths; Git must not treat '*?[' or ':' magic in them as patterns.
     paths = () if "." in roots else roots
     if git(repo, "rev-parse", commit + "^{commit}").decode().strip() != commit:
         raise PermissionError("Git source commit differs")

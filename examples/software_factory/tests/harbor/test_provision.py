@@ -546,9 +546,20 @@ class ProvisioningContracts(unittest.TestCase):
                 source_files("repo", "a" * 40, ["src/project"])
             with self.assertRaises(PermissionError):
                 source_files("repo", "a" * 40, ["../private"])
-        with patch("examples.software_factory.harbor.source_tree.git", side_effect=oversized):
-            with self.assertRaises(ValueError):
-                source_files("repo", "a" * 40, ["src/project"])
+
+        def many(*args, **kwargs):
+            if "rev-parse" in args:
+                return ("a" * 40 + "\n").encode()
+            if "ls-tree" in args:
+                return b"".join(
+                    b"100644 blob " + b"b" * 40 + b"\tsrc/project/f%d.py\0" % n for n in range(21)
+                )
+            return b"1048576\n" if "-s" in args else b"x"
+
+        for fake_git in (oversized, many):
+            with patch("examples.software_factory.harbor.source_tree.git", side_effect=fake_git):
+                with self.assertRaises(ValueError):
+                    source_files("repo", "a" * 40, ["src/project"])
 
     def test_launcher_owned_output_is_accepted_but_foreign_launch_refused(self):
         owned = self.root / "launcher-output"

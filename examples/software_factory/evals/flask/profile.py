@@ -183,8 +183,10 @@ def stage_task(plan, task_id, output, build_image):
             git(workspace, "init", "--quiet")
             git(workspace, "fetch", "--quiet", "--depth=1", str(source.mirror), task.base_commit)
             git(workspace, "checkout", "--quiet", "--detach", "FETCH_HEAD")
-            # FETCH_HEAD names the host mirror path; the agent image must not carry it.
+            # FETCH_HEAD names the host mirror path and the reflog the host account;
+            # the agent image must carry neither.
             (workspace / ".git/FETCH_HEAD").unlink(missing_ok=True)
+            shutil.rmtree(workspace / ".git/logs", ignore_errors=True)
             git(workspace, "remote", "add", "origin", "https://github.com/pallets/flask.git")
             if git(workspace, "rev-parse", "HEAD").decode().strip() != task.base_commit:
                 raise PermissionError("Native checkout differs from the frozen task base")

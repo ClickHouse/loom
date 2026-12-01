@@ -63,6 +63,15 @@ class ProfileContracts(unittest.TestCase):
         historical = SimpleNamespace(
             base={**source_files, "tests/test_a.py": "def test_a(): pass\n"}, sha256="grader"
         )
+
+        def fake_git(repo, *args, **kwargs):
+            # A real fetch and checkout leave the mirror path and host account here.
+            if args[0] == "checkout":
+                (Path(repo) / ".git/logs").mkdir(parents=True)
+                (Path(repo) / ".git/logs/HEAD").write_text("host account")
+                (Path(repo) / ".git/FETCH_HEAD").write_text("host mirror path")
+            return (task.base_commit + "\n").encode()
+
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             with (
@@ -72,9 +81,7 @@ class ProfileContracts(unittest.TestCase):
                     return_value=(config, source, task, {"test_patch": "patch"}),
                 ),
                 patch.object(profile, "HistoricalGrader", return_value=historical),
-                patch.object(
-                    profile, "git", return_value=(task.base_commit + "\n").encode()
-                ) as run_git,
+                patch.object(profile, "git", side_effect=fake_git) as run_git,
             ):
                 spec, images = profile.stage_task(
                     {"visible_test_call_limit": None},
@@ -90,6 +97,8 @@ class ProfileContracts(unittest.TestCase):
             )
             run_git.assert_any_call(workspace, "rev-parse", "HEAD")
             self.assertTrue(workspace.is_dir())
+            self.assertFalse((workspace / ".git/FETCH_HEAD").exists())
+            self.assertFalse((workspace / ".git/logs").exists())
             self.assertFalse((workspace.parent / "factory").exists())
             files = output / "builds/public-task/verifier/factory"
             self.assertTrue((files / "lib/examples/software_factory/factory/patterns.py").is_file())
