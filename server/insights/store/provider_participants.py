@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from time import time_ns
-from typing import Any, Literal, overload
+from typing import Any
 from uuid import UUID
 
 from server.core import cell_sync, ch_names
@@ -26,6 +26,7 @@ from server.core.provider_process import (
 )
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retirement import RetirementProof, get_gate
+from server.insights.domain.cell_observations import FIELD_BYTES, PARTICIPANTS, REPLICAS
 from server.insights.domain.cell_participants import bounded_participant, latest, refused
 from server.insights.store import cell_catalog
 from server.settings import settings
@@ -250,29 +251,10 @@ class ParticipantCensus:
     engine: str
 
 
-@overload
-async def census(ch: Any, *, bounded: Literal[False] = False) -> dict[str, dict[str, Any]]: ...
-
-
-@overload
-async def census(ch: Any, *, bounded: Literal[True]) -> ParticipantCensus: ...
-
-
-async def census(
-    ch: Any, *, bounded: bool = False
-) -> dict[str, dict[str, Any]] | ParticipantCensus:
-    """Synchronize after the durable cutoff; every configured replica must answer."""
-    topology = await read_topology(ch, max_replicas=64) if bounded else await read_topology(ch)
-    if topology.cluster and not topology.entries:
-        raise refused("participant census cannot resolve the configured cluster")
-    if problems := topology.refusals():
-        raise Refused(problems)
-    names = await cell_catalog.host_names(ch, topology) if topology.multi else {}
-    if bounded and topology.cluster and not topology.multi:
-        names = await bounded_local_replica(ch, topology)
+async def _scope(ch: Any, topology: Topology, names: dict[str, str]) -> str:
+    """Check the reader's own access and return the participant table engine."""
     if problems := (await cell_catalog.own_refusals(ch, topology, names))[0]:
         raise Refused(problems)
-    database = ch_names.database()
     tables = await per_host(
         ch,
         topology,
@@ -281,66 +263,129 @@ async def census(
             "SELECT hostName() AS h, engine FROM {source:tables} WHERE database={db:String} AND "
             "name='_provider_participants'"
         ),
-        {"db": database},
+        {"db": ch_names.database()},
     )
     if not tables or any(len(rows) != 1 for rows in tables.values()):
         raise refused("participant table is missing from a configured replica")
     engines = {str(rows[0]["engine"]) for rows in tables.values()}
     if len(engines) != 1 or not next(iter(engines)).endswith("MergeTree"):
         raise refused("participant replicas have unreadable or different table engines")
-    engine = next(iter(engines))
-    if bounded and engine not in (
+    return next(iter(engines))
+
+
+async def _replicas(
+    ch: Any, topology: Topology, names: dict[str, str]
+) -> dict[str, list[dict[str, Any]]]:
+    rows = await per_host(
+        ch,
+        topology,
+        names,
+        (
+            "SELECT hostName() AS h, database, table, zookeeper_path, replica_name, "
+            "replica_is_active FROM {source:replicas} WHERE database={db:String} AND "
+            "table='_provider_participants'"
+        ),
+        {"db": ch_names.database()},
+    )
+    if any(len(value) != 1 for value in rows.values()) or cell_catalog.extra_replicas(
+        row for value in rows.values() for row in value
+    ):
+        raise refused("participant replica set includes an unverified replica")
+    return rows
+
+
+async def _sync(ch: Any, topology: Topology) -> None:
+    await cell_sync._system(
+        ch,
+        f"SYSTEM SYNC REPLICA{cell_sync._on_cluster(topology)} {_table()} LIGHTWEIGHT",
+        topology,
+        cell_sync.Budget(TRANSACTION_S),
+        "participant census",
+    )
+
+
+def _table() -> str:
+    return f"{quote(ch_names.database())}.`_provider_participants`"
+
+
+def _source(topology: Topology) -> tuple[str, dict[str, Any]]:
+    if topology.multi:
+        return f"clusterAllReplicas({{cluster:String}}, {_table()})", {"cluster": topology.cluster}
+    return _table(), {}
+
+
+async def census(ch: Any) -> dict[str, dict[str, Any]]:
+    """Synchronize after the durable cutoff; every configured replica must answer."""
+    topology = await read_topology(ch)
+    if topology.cluster and not topology.entries:
+        raise refused("participant census cannot resolve the configured cluster")
+    if problems := topology.refusals():
+        raise Refused(problems)
+    names = await cell_catalog.host_names(ch, topology) if topology.multi else {}
+    engine = await _scope(ch, topology, names)
+    if engine.startswith("Replicated"):
+        await _replicas(ch, topology, names)
+        await _sync(ch, topology)
+    source, params = _source(topology)
+    sql = f"SELECT participant_id, state, version, host_proof FROM {source} FINAL"
+    rows = await ch.query_all(complete(sql, sequential=int(engine.startswith("Shared"))), params)
+    return latest(rows)
+
+
+async def bounded_census(ch: Any) -> ParticipantCensus:
+    """The census within the process census bounds; `ch` is its bounded reader."""
+    topology = await read_topology(ch, max_replicas=REPLICAS)
+    bounded_topology(topology)
+    if topology.cluster and not topology.entries:
+        raise refused("participant census cannot resolve the configured cluster")
+    if problems := topology.refusals():
+        raise Refused(problems)
+    names: dict[str, str] = {}
+    if topology.multi:
+        names = await cell_catalog.host_names(ch, topology)
+    elif topology.cluster:
+        names = await bounded_local_replica(ch, topology)
+    engine = await _scope(ch, topology, names)
+    if engine not in (
         "ReplacingMergeTree",
         "ReplicatedReplacingMergeTree",
         "SharedReplacingMergeTree",
     ):
         raise refused("participant table has an unsupported replacement policy")
     if engine.startswith("Replicated"):
-        replica_rows = await per_host(
-            ch,
-            topology,
-            names,
-            (
-                "SELECT hostName() AS h, database, table, zookeeper_path, replica_name, "
-                "replica_is_active FROM {source:replicas} WHERE database={db:String} AND "
-                "table='_provider_participants'"
-            ),
-            {"db": database},
-        )
-        if any(len(value) != 1 for value in replica_rows.values()) or cell_catalog.extra_replicas(
-            row for value in replica_rows.values() for row in value
-        ):
-            raise refused("participant replica set includes an unverified replica")
-        if bounded:
-            bounded_replica_paths(replica_rows)
-        budget = cell_sync.Budget(TRANSACTION_S)
-        await cell_sync._system(
-            ch,
-            f"SYSTEM SYNC REPLICA{cell_sync._on_cluster(topology)} "
-            f"{quote(database)}.`_provider_participants` LIGHTWEIGHT",
-            topology,
-            budget,
-            "participant census",
-        )
-    source = f"{quote(database)}.`_provider_participants`"
-    params = {}
-    if topology.multi:
-        source = f"clusterAllReplicas({{cluster:String}}, {source})"
-        params["cluster"] = topology.cluster
-    sql = f"SELECT participant_id, state, version, host_proof FROM {source} FINAL"
-    if bounded:
-        sql = (
-            f"SELECT hostName() AS h, participant_id, state, version, "
-            "if(length(census_participant.host_proof) <= 2048, "
-            "census_participant.host_proof, '') AS host_proof, "
-            f"length(census_participant.host_proof) AS proof_bytes "
-            f"FROM {source} AS census_participant LIMIT 1025 BY h"
-        )
-    rows = await ch.query_all(complete(sql, sequential=int(engine.startswith("Shared"))), params)
-    if bounded:
-        rows = bounded_participants(rows, topology, names)
-        return ParticipantCensus(latest(rows), topology, names, engine)
-    return latest(rows)
+        bounded_replica_paths(await _replicas(ch, topology, names))
+        await _sync(ch, topology)
+    source, params = _source(topology)
+    # One row per replica and identity: its latest version, and whether any version on that
+    # replica holds two different values. FINAL would hide that conflict.
+    sql = (
+        "SELECT h, id AS participant_id, top AS version, last_state AS state, "
+        f"if(length(proof) <= {FIELD_BYTES}, proof, '') AS host_proof, "
+        "length(proof) AS proof_bytes, conflicts FROM ("
+        "SELECT hostName() AS h, census_participant.participant_id AS id, "
+        "max(census_participant.version) AS top, "
+        "argMax(census_participant.state, census_participant.version) AS last_state, "
+        "argMax(census_participant.host_proof, census_participant.version) AS proof, "
+        "uniqExact(census_participant.version, census_participant.state, "
+        "census_participant.host_proof) - uniqExact(census_participant.version) AS conflicts "
+        f"FROM {source} AS census_participant GROUP BY h, id) "
+        f"LIMIT {PARTICIPANTS + 1} BY h"
+    )
+    rows = await ch.query_all(
+        complete(sql, sequential=int(engine.startswith("Shared"))),
+        params,
+        max_rows=(PARTICIPANTS + 1) * REPLICAS,
+    )
+    rows = bounded_participants(rows, topology, names)
+    return ParticipantCensus(latest(rows), topology, names, engine)
+
+
+def bounded_topology(topology: Topology) -> None:
+    if len(topology.entries) > REPLICAS:
+        raise refused("participant census exceeds its configured replica limit")
+    for host, port in topology.entries:
+        if not host or len(host.encode()) > FIELD_BYTES or not 0 < port <= 65535:
+            raise refused("participant census has an unreadable configured replica")
 
 
 def bounded_participants(
@@ -352,17 +397,19 @@ def bounded_participants(
     out = []
     for row in rows:
         host = row.get("h")
-        if not isinstance(host, str) or not host or len(host.encode()) > 2048:
+        if not isinstance(host, str) or not host or len(host.encode()) > FIELD_BYTES:
             raise refused("participant row has an unreadable replica")
         if topology.multi and host not in names:
             raise refused("participant row came from an unconfigured replica")
         if host not in counts and len(counts) >= (len(names) if topology.multi else 1):
             raise refused("participant row came from an extra replica")
         count = counts.get(host, 0) + 1
-        if count > 1024:
+        if count > PARTICIPANTS:
             raise refused("participant replica row limit exceeded")
         counts[host] = count
-        if type(row.get("proof_bytes")) is not int or not 0 <= row["proof_bytes"] <= 2048:
+        if type(row.get("conflicts")) is not int or row["conflicts"] != 0:
+            raise refused("participant has conflicting equal versions")
+        if type(row.get("proof_bytes")) is not int or not 0 <= row["proof_bytes"] <= FIELD_BYTES:
             raise refused("participant proof exceeds its field bound")
         if (
             not isinstance(row.get("host_proof"), str)
@@ -373,7 +420,7 @@ def bounded_participants(
             {key: row[key] for key in ("participant_id", "state", "version", "host_proof")}
         )
         identity = value["participant_id"]
-        if identity not in logical and len(logical) >= 1024:
+        if identity not in logical and len(logical) >= PARTICIPANTS:
             raise refused("logical participant limit exceeded")
         logical.add(identity)
         out.append(value)
@@ -390,10 +437,10 @@ def bounded_replica_paths(rows: dict[str, list[dict[str, Any]]]) -> None:
         if (
             not isinstance(path, str)
             or not path
-            or len(path.encode()) > 2048
+            or len(path.encode()) > FIELD_BYTES
             or not isinstance(name, str)
             or not name
-            or len(name.encode()) > 2048
+            or len(name.encode()) > FIELD_BYTES
             or name in names
         ):
             raise refused("participant replica identity is unreadable or duplicated")

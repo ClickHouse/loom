@@ -1655,10 +1655,11 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 
 ## Bounded process census
 
-The shared process reader has an explicit bounded mode for complete process evidence.
-It reads permanent participants, every stored cell heartbeat and every stored web
-instance across the configured replicas, then reads participants again. Replicated
+A bounded census, separate from the ordinary participant census, reads complete process
+evidence. It reads permanent participants, every stored cell heartbeat and every stored
+web instance across the configured replicas, then reads participants again. Replicated
 participant tables synchronize before selection; shared tables use sequential reads.
+Each replica answers one row per participant, its latest version.
 Catalog, membership, privilege or conflicting-version uncertainty refuses the read.
 The ordinary update reader keeps its existing query and allowance.
 

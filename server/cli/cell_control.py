@@ -14,18 +14,15 @@ from uuid import UUID
 
 from server.cli import cell_attach_pg as apg
 from server.core import pg, retirement
-from server.core.cell_ch import TRANSACTION_S, Refusal
+from server.core.cell_ch import TRANSACTION_S
 from server.core.cell_ch import Refused as Refused
+from server.insights.domain.cell_participants import refused as _refused
 from server.router.directory import CONTROL_FIELDS, CONTROL_MAX_S
 from server.settings import settings
 
 OPEN_S = 75.0  # not a setting: connection initialization and direct-session checks
 REQUEST_S = CONTROL_MAX_S + 30.0  # not a setting: directory bound plus probes/connect/close
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
-
-
-def _refused(reason: str) -> Refused:
-    return Refused([Refusal("cell control", reason)])
 
 
 def preconditions(row: dict[str, Any], *, claim: bool = False) -> dict[str, Any]:

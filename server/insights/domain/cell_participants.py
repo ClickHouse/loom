@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell_ch import Refusal, Refused
+from server.core.provider_process import certified
 
 
 def refused(reason: str) -> Refused:
@@ -42,8 +43,6 @@ def latest(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 def bounded_participant(row: dict[str, Any]) -> dict[str, Any]:
     """The bounded mode retains the actual UUID, birth, state and integral version."""
-    from server.core.provider_process import certified
-
     try:
         identity = str(UUID(row["participant_id"]))
         proof = row["host_proof"]

@@ -10,7 +10,9 @@ import pytest
 from server.core.cell_ch import Refused
 from server.insights.domain.cell_observations import Attempt
 from server.insights.store import cell_observations as store
+from server.insights.store import provider_participants
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_cell_observation_census import context, instance, observation, participant
 from tests.unit.test_cell_scan import FakeCH
 
@@ -107,16 +109,19 @@ def _data_routes(ch, problem):
         rows = [participant(), participant(2)]
         if problem == "birth-during-join" and count >= 2:
             rows.append(participant(3))
+        conflicts = 0
         if problem == "lower-conflict":
-            rows = [
-                participant(version=2),
-                participant(version=1),
-                participant(state="drained", version=1),
+            # Versions 1 and 2, with two values at version 1, collapse to version 2.
+            rows, conflicts = [participant(version=2)], 1
+        return each(
+            [
+                {**row, "proof_bytes": len(row["host_proof"].encode()), "conflicts": conflicts}
+                for row in rows
             ]
-        return each([{**row, "proof_bytes": len(row["host_proof"].encode())} for row in rows])
+        )
 
     ch.on(
-        "proof_bytes FROM",
+        "AS proof_bytes",
         OSError("replica unavailable") if problem == "unavailable" else participants,
     )
     beats = []
@@ -161,7 +166,7 @@ async def test_complete_replica_union_reads_workers_and_rechecks_births(monkeypa
     assert result.pending == () and result.keys_fp == "a" * 64
     assert len(result.participants) == len(result.observations) == 2
     reads = ch.sql("raw_stream")
-    participant_reads = [sql for sql in reads if "proof_bytes FROM" in sql]
+    participant_reads = [sql for sql in reads if "AS proof_bytes" in sql]
     assert len(participant_reads) == 2 and all(" FINAL" not in sql for sql in participant_reads)
     beats = next(sql for sql in reads if "`cell_heartbeats`" in sql)
     assert "dateDiff('millisecond', census_observation.heartbeat_at, now64(3))" in beats
@@ -194,7 +199,7 @@ async def test_unverified_complete_census_never_returns_a_snapshot(monkeypatch, 
         await store.read_cell(ch, Attempt(), context(), deadline=time.monotonic() + 10)
     # A failed all-replica participant read is never repeated against just this server.
     if problem == "unavailable":
-        reads = [sql for sql in ch.sql("raw_stream") if "proof_bytes FROM" in sql]
+        reads = [sql for sql in ch.sql("raw_stream") if "AS proof_bytes" in sql]
         assert len(reads) == 1 and "clusterAllReplicas" in reads[0]
 
 
@@ -243,3 +248,51 @@ async def test_complete_reader_still_refuses_oversized_nonfingerprint_metadata(m
                 row["fingerprint_bytes"] = len(row["fingerprint"].encode())
     with pytest.raises(Refused, match="process metadata exceeds its field bound"):
         await store.read_cell(ch, Attempt(), configured, deadline=time.monotonic() + 10)
+
+
+def _stored(*rows):
+    values = ", ".join(
+        f"('{r['participant_id']}', '{r['state']}', {r['version']}, '{r['host_proof']}')"
+        for r in rows
+    )
+    return [
+        "CREATE TABLE loom._provider_participants (participant_id UUID, "
+        "state LowCardinality(String), version UInt64, host_proof String) "
+        "ENGINE = ReplacingMergeTree(version) ORDER BY participant_id",
+        # Unmerged versions, as separate heartbeat inserts leave them.
+        f"INSERT INTO loom._provider_participants SETTINGS optimize_on_insert = 0 VALUES {values}",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_participant_versions_collapse_per_replica_before_the_identity_cap(
+    monkeypatch, conflict
+):
+    # A heartbeat writes a version every few seconds; the cap counts identities, not versions.
+    monkeypatch.setattr(settings, "ch_cluster", "main")
+    stored = [participant(n, version=v) for n in (1, 2) for v in range(1, 2000)]
+    if conflict:
+        stored.append(participant(2, state="drained", version=7))
+    setup = _stored(*stored)
+
+    def participants(sql, params):
+        local = sql.replace(
+            "clusterAllReplicas({cluster:String}, `loom`.`_provider_participants`)",
+            "loom._provider_participants",
+        )
+        return each([{k: v for k, v in r.items() if k != "h"} for r in run(setup, local)])
+
+    ch = fixtures()
+    ch.routes = [(n, participants if n == "AS proof_bytes" else a) for n, a in ch.routes]
+    reader = store._Reads(ch, Attempt(), time.monotonic() + 30)
+    monkeypatch.setattr(provider_participants, "PARTICIPANTS", 2)
+    if conflict:
+        with pytest.raises(Refused, match="conflicting equal versions"):
+            await provider_participants.bounded_census(reader)
+        return
+    result = await provider_participants.bounded_census(reader)
+    assert {key: row["version"] for key, row in result.rows.items()} == {
+        participant(1)["participant_id"]: 1999,
+        participant(2)["participant_id"]: 1999,
+    }

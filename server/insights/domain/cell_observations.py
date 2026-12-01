@@ -109,6 +109,7 @@ class Attempt:
     participants: dict[str, dict[str, Any]] = field(default_factory=dict)
     observations: dict[str, dict[str, Any]] = field(default_factory=dict)
     _sizes: dict[tuple[str, str], int] = field(default_factory=dict)
+    _instance_of: dict[str, str] = field(default_factory=dict)
     retained_bytes: int = 0
     deadline: float | None = None
     cell_name: str | None = None
@@ -181,9 +182,8 @@ class Attempt:
                 raise refused("observation generation regressed")
             if observed["generation"] == previous["generation"] and digest != previous["digest"]:
                 raise refused("observation has conflicting equal generations")
-        for other_key, other in self.observations.items():
-            if other_key != key and other["participant_id"] == participant_id:
-                raise refused("participant reused its observation identity")
+        if self._instance_of.get(participant_id, key) != key:
+            raise refused("participant reused its observation identity")
         # Retain identity/generation evidence, not a history of fingerprint payloads.
         self._retain(
             "observation",
@@ -194,6 +194,7 @@ class Attempt:
                 "digest": digest,
             },
         )
+        self._instance_of[participant_id] = key
 
     def judge(
         self,

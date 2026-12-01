@@ -68,18 +68,16 @@ async def read_rows(
     total_bytes: int,
     max_rows: int,
     tag: str,
-    max_read_rows: int = 1_000_000,
-    max_read_bytes: int = 128 * 1024**2,
 ) -> list[dict[str, Any]]:
     """Read a caller's fixed SELECT with its explicit LIMIT and JSONEachRow format."""
     remaining = min(2.0, deadline - time.monotonic())
-    if remaining <= 0 or min(row_bytes, total_bytes, max_rows, max_read_rows, max_read_bytes) <= 0:
+    if remaining <= 0 or min(row_bytes, total_bytes, max_rows) <= 0:
         raise BoundedReadError("Read allowance exhausted")
     limits = {
         "max_execution_time": remaining,
         "max_memory_usage": 128 * 1024**2,
-        "max_rows_to_read": min(max_read_rows, 1_000_000),
-        "max_bytes_to_read": min(max_read_bytes, 128 * 1024**2),
+        "max_rows_to_read": 1_000_000,
+        "max_bytes_to_read": 128 * 1024**2,
         "max_result_rows": max_rows + 1,
         "max_result_bytes": total_bytes + 1,
         "read_overflow_mode": "throw",

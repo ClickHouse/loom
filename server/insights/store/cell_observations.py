@@ -89,17 +89,13 @@ class _Reads:
 
                 yield limited()
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        values = params or {}
-        # A JSONEachRow object needs at least three bytes: {} followed by newline.
-        max_rows = domain.METADATA_BYTES // 3
-        if "replica_limit" in values:
-            max_rows = domain.REPLICAS + 1
-        if "LIMIT 1025 BY h" in sql:
-            max_rows = (domain.PARTICIPANTS + 1) * domain.REPLICAS
+    async def query_all(
+        self, sql: str, params: Any = None, *, max_rows: int = domain.METADATA_BYTES // 3
+    ) -> list[dict[str, Any]]:
+        # The default fits the byte allowance: a JSONEachRow row needs at least three bytes.
         result = await read_rows(
             sql,
-            values,
+            params or {},
             ch=self,
             deadline=self.deadline,
             row_bytes=domain.FINGERPRINT_BYTES + 32 * domain.FIELD_BYTES,
@@ -109,8 +105,6 @@ class _Reads:
         )
         self.left()
         _metadata_fields(result)
-        if "groupArrayIf(host_name, is_local)" in sql:
-            _host_names(result)
         return result
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
@@ -163,17 +157,6 @@ def _metadata_fields(rows: list[dict[str, Any]]) -> None:
                         for name, child in item.items():
                             domain.text(name)
                             pending.append(child)
-
-
-def _host_names(rows: list[dict[str, Any]]) -> None:
-    if len(rows) > domain.REPLICAS:
-        raise refused("answering replica limit exceeded")
-    for row in rows:
-        domain.text(row.get("h"))
-        names = row.get("names")
-        if not isinstance(names, list) or len(names) != 1:
-            raise refused("answering replica has no unique configured name")
-        domain.text(names[0])
 
 
 async def _catalog(ch: _Reads, topology: Topology, names: dict[str, str]) -> None:
@@ -249,9 +232,11 @@ async def _observations(ch: _Reads, topology: Topology) -> list[dict[str, Any]]:
         "length(census_observation.fingerprint) AS fingerprint_bytes, "
         "toUnixTimestamp64Milli(census_observation.heartbeat_at) AS generation, "
         "dateDiff('millisecond', census_observation.heartbeat_at, now64(3)) AS age_ms "
-        f"FROM {source} AS census_observation LIMIT 1025 BY h"
+        f"FROM {source} AS census_observation LIMIT {domain.OBSERVATIONS + 1} BY h"
     )
-    return await ch.query_all(complete(sql, sequential=1), params)
+    return await ch.query_all(
+        complete(sql, sequential=1), params, max_rows=(domain.OBSERVATIONS + 1) * domain.REPLICAS
+    )
 
 
 async def _instances(ch: _Reads, topology: Topology) -> list[dict[str, Any]]:
@@ -264,9 +249,11 @@ async def _instances(ch: _Reads, topology: Topology) -> list[dict[str, Any]]:
         "length(census_instance.keys_fp) AS keys_fp_bytes, serving, stopped, "
         "toUnixTimestamp64Milli(census_instance.heartbeat_at) AS generation, "
         "dateDiff('millisecond', census_instance.heartbeat_at, now64(3)) AS age_ms "
-        f"FROM {source} AS census_instance LIMIT 1025 BY h"
+        f"FROM {source} AS census_instance LIMIT {domain.OBSERVATIONS + 1} BY h"
     )
-    return await ch.query_all(complete(sql, sequential=1), params)
+    return await ch.query_all(
+        complete(sql, sequential=1), params, max_rows=(domain.OBSERVATIONS + 1) * domain.REPLICAS
+    )
 
 
 def _projected_field(row: dict[str, Any], name: str) -> None:
@@ -286,11 +273,11 @@ def _replicas(rows: list[dict[str, Any]], topology: Topology, names: dict[str, s
         if host not in counts and len(counts) >= (len(names) if topology.multi else 1):
             raise refused("process row came from an extra replica")
         count = counts.get(host, 0) + 1
-        if count > 1024:
+        if count > domain.OBSERVATIONS:
             raise refused("process replica row limit exceeded")
         counts[host] = count
         identity = domain.identity(row.get("instance_id"), instance=True)
-        if identity not in identities and len(identities) >= 1024:
+        if identity not in identities and len(identities) >= domain.OBSERVATIONS:
             raise refused("logical observation identity limit exceeded")
         identities.add(identity)
 
@@ -388,14 +375,14 @@ async def read_cell(
         raise refused("census attempt cannot change its cell")
     attempt.cell_name = context.cell_name
     reader = _Reads(ch, attempt, deadline)
-    first = await provider_participants.census(reader, bounded=True)
+    first = await provider_participants.bounded_census(reader)
     attempt.capture(first.rows)
     await _catalog(reader, first.topology, first.names)
     raw_observations = await _observations(reader, first.topology)
     _replicas(raw_observations, first.topology, first.names)
     raw_instances = await _instances(reader, first.topology)
     _replicas(raw_instances, first.topology, first.names)
-    second = await provider_participants.census(reader, bounded=True)
+    second = await provider_participants.bounded_census(reader)
     if (first.topology, first.names, first.engine) != (
         second.topology,
         second.names,

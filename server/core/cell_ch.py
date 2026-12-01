@@ -144,8 +144,6 @@ async def read_topology(ch: Any, *, max_replicas: int | None = None) -> Topology
             sql += "LIMIT {replica_limit:UInt16} "
             params["replica_limit"] = max_replicas + 1
         rows = await ch.query_all(sql + WHOLE_SQL, params)
-    if max_replicas is not None:
-        bounded_topology(rows, max_replicas)
     return Topology(
         cluster,
         len({int(r["shard_num"]) for r in rows}),
@@ -191,20 +189,3 @@ def complete(sql: str, *, sequential: int = 0) -> str:
         + ", skip_unavailable_shards=0, prefer_localhost_replica=1, "
         + f"select_sequential_consistency={sequential}"
     )
-
-
-def bounded_topology(rows: list[dict[str, Any]], limit: int) -> None:
-    """Reject cap+1 and malformed topology before Topology builds sets or maps."""
-    if len(rows) > limit:
-        raise Refused([Refusal("participant census", "configured replica limit exceeded")])
-    for row in rows:
-        if (
-            not isinstance(row.get("host_name"), str)
-            or not row["host_name"]
-            or len(row["host_name"].encode()) > 2048
-            or type(row.get("port")) is not int
-            or not 0 < row["port"] <= 65535
-            or type(row.get("shard_num")) is not int
-            or row["shard_num"] <= 0
-        ):
-            raise Refused([Refusal("participant census", "unreadable configured replica")])

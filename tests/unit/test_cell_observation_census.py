@@ -265,6 +265,7 @@ def test_replica_and_logical_cap_plus_one_refuse_before_latest_selection(fault):
         {
             **participant(n),
             "proof_bytes": len(PROOF.encode()),
+            "conflicts": 0,
             "h": "outside"
             if fault == "unknown-host"
             else "a"
@@ -285,7 +286,7 @@ def test_replica_duplication_does_not_consume_the_logical_identity_allowance():
     from server.insights.store.provider_participants import bounded_participants
 
     rows = [
-        {**participant(n), "proof_bytes": len(PROOF.encode()), "h": host}
+        {**participant(n), "proof_bytes": len(PROOF.encode()), "conflicts": 0, "h": host}
         for host in ("a", "b")
         for n in range(1, 1025)
     ]
