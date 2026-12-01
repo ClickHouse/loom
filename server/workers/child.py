@@ -305,7 +305,8 @@ class ChildWorkers:
             self._kill_and_close(proc)
 
     def _kill_and_close(self, proc: asyncio.subprocess.Process | None) -> None:
-        """SIGKILL the child if it still runs (a cancelled stop), without waiting."""
+        """SIGKILL the child if it still runs (a cancelled stop), without waiting;
+        record its exit code and close its pipes."""
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
