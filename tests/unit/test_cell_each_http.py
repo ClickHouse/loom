@@ -567,3 +567,83 @@ def test_the_coordinators_envelope_mirrors_the_cells() -> None:
     assert client._ACTION_LIMIT == MAX_RESPONSE_BYTES
     assert client._ACTION_TIMEOUT_S == ACTION_TIMEOUT_S
     assert client._BODY_LIMIT == MAX_BODY_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_completion_echoing_a_newer_context_field_is_saved_and_resumed_completed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, path = _state(tmp_path)
+    _preflight(monkeypatch)
+
+    async def request(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        return 200, {
+            "version": 1,
+            "status": "completed",
+            "context": {**client._context(_target(), state), "a_newer_field": "defaulted"},
+            "action": "settings_set",
+            "started_audit": "a" * 64,
+            "completed_audit": "b" * 64,
+            "result": {"ok": True},
+        }
+
+    monkeypatch.setattr(client, "request_json", request)
+    manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
+    assert await client._cell(
+        None, _target(), state, manifest, state["router"], "unit-root", path, time.monotonic() + 60
+    )
+    outcome = history.read_state(path)["outcomes"]["alpha"]
+    assert outcome["status"] == "completed"
+    assert outcome["completion"]["context"] == client._context(_target(), state)
+
+
+def _access_answer(issued_at: int, lifetime: int) -> dict[str, Any]:
+    import jwt
+
+    claims = {"sub": "sa:automation-alpha", "iat": issued_at, "exp": issued_at + lifetime}
+    token = jwt.encode(claims, "unit-signing-secret-of-thirty-two-bytes", algorithm="HS256")
+    return {"access_token": token, "token_type": "Bearer", "expires_in": 60}
+
+
+@pytest.mark.parametrize("skew", [-5, 5])
+def test_a_token_is_judged_by_its_own_lifetime_not_the_local_clock(
+    skew: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cell_now = int(time.time())
+    answer = _access_answer(cell_now, 60)
+    monkeypatch.setattr(time, "time", lambda: cell_now + skew)
+    issued = time.monotonic()
+    token, end = client.bot_access(answer, "automation-alpha", issued)
+    assert token == answer["access_token"]
+    assert end == issued + 60
+
+
+@pytest.mark.parametrize("lifetime", [10, 120])
+def test_a_token_with_a_lifetime_outside_the_window_is_refused(lifetime: int) -> None:
+    answer = _access_answer(int(time.time()), lifetime)
+    with pytest.raises(ValueError):
+        client.bot_access(answer, "automation-alpha", time.monotonic())
+
+
+@pytest.mark.asyncio
+async def test_a_token_without_the_dispatch_margin_left_is_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, path = _state(tmp_path)
+    _preflight(monkeypatch)
+
+    async def token(*args: Any, **kwargs: Any) -> tuple[str, float]:
+        # The cell's wait would still fit, but not the request's travel to it.
+        return "unit-bearer", time.monotonic() + client._ACTION_WAIT_S + 1
+
+    async def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an action needs the dispatch margin left on its token")
+
+    monkeypatch.setattr(client, "_token", token)
+    monkeypatch.setattr(client, "request_json", forbidden)
+    manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
+    assert not await client._cell(
+        None, _target(), state, manifest, state["router"], "unit-root", path, time.monotonic() + 60
+    )
+    outcome = history.read_state(path)["outcomes"]["alpha"]
+    assert outcome["status"] == "known-no-action" and outcome["code"] == "PREFLIGHT_REFUSED"

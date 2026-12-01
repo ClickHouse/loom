@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell import normalise_host
-from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
+from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text, is_thumbprint
 from server.core.strict_json import decode_json
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
@@ -46,8 +46,8 @@ def public_pair(raw: str) -> dict[str, dict[str, str]]:
         ):
             raise InvalidAdministration("Distinct administration purposes are required")
         name = _text(entry["name"], IDENTITY_BYTES)
-        thumbprint = _text(entry["thumbprint"], 43)
-        if re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None:
+        thumbprint = entry["thumbprint"]
+        if not is_thumbprint(thumbprint):
             raise InvalidAdministration("Invalid public key thumbprint")
         answer[purpose] = {"name": name, "thumbprint": thumbprint}
     if any(answer["automation"][key] == answer["recovery"][key] for key in ("name", "thumbprint")):

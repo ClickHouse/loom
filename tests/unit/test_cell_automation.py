@@ -367,3 +367,31 @@ def test_bot_proof_accepts_a_whoami_with_fields_it_does_not_prove() -> None:
     assert cell_bot_proof._whoami(answer, "automation") == "acme"
     with pytest.raises(ValueError):
         cell_bot_proof._whoami({k: v for k, v in answer.items() if k != "kid"}, "automation")
+
+
+@pytest.mark.parametrize(
+    ("skew", "lifetime", "accepted"), [(-5, 55, True), (5, 55, True), (0, 120, False)]
+)
+def test_bot_proof_judges_a_whoami_by_the_tokens_own_lifetime(
+    skew: int, lifetime: int, accepted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    cell_now = int(time.time())
+    answer = {
+        "authenticated": True,
+        "subject": "sa:automation",
+        "org": "acme",
+        "namespaces": ["*"],
+        "roles": ["PLATFORM_ADMIN"],
+        "is_service_account": True,
+        "kid": "default",
+        "exp": cell_now + lifetime,
+        "iat": cell_now,
+    }
+    monkeypatch.setattr(time, "time", lambda: cell_now + skew)
+    if accepted:
+        assert cell_bot_proof._whoami(answer, "automation") == "acme"
+    else:
+        with pytest.raises(ValueError):
+            cell_bot_proof._whoami(answer, "automation")

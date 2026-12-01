@@ -102,7 +102,8 @@ finish is unsettled too; running `loom revoke-token` again on that cell finishes
 
 The command runs one cell at a time and stops at the first cell that does not complete,
 whether its outcome is a known no-action refusal or unsettled; `--resume` continues from
-that cell. It reads the directory before the run, again for each target, and once after all
+that cell. A run starts no new cell after one hour; it then stops and says so, and
+`--resume` continues it. It reads the directory before the run, again for each target, and once after all
 attempts. Exit zero requires every target to have a confirmed completion and the final
 identities to match. Directory drift discovered at the end fails the run while retaining the
 completed history.

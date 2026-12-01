@@ -11,6 +11,8 @@ NAME = re.compile(r"[a-z0-9-]{1,32}")
 # The most UTF-8 bytes in a bot's name and in a cell's deployment id (a uuid4 from the
 # stores' authority row; registration refuses one past this bound).
 IDENTITY_BYTES = 64
+# A bot key's public thumbprint: the unpadded base64url SHA-256 of its JWK (RFC 7638).
+THUMBPRINT = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 def is_text(
@@ -37,3 +39,7 @@ def is_identity(value: Any) -> TypeGuard[str]:
     """Whether `value` is a cell's deployment id or a bot's name, bounded as the cell
     bounds it."""
     return is_text(value, IDENTITY_BYTES)
+
+
+def is_thumbprint(value: Any) -> TypeGuard[str]:
+    return type(value) is str and THUMBPRINT.fullmatch(value) is not None

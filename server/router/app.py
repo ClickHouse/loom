@@ -20,6 +20,14 @@
   once the probe listener (the first cell's at LOOM_ROUTER_UPSTREAM_PROBE_URL, a later
   cell's at its `probe_url`) answers its deployment id, prepare's nonces and the bucket and
   prefix it stores under;
+- `GET /cells/v1/cells/<cell>/administration`: the cell's two public bot identities,
+  automation and recovery, for that cell's own credential only, rate-limited per cell;
+- `GET /cells/v1/operator/cells`: the census `loom cell each` runs over, every registered
+  cell's identity, origin, configuration fingerprints and public bot identities, refused
+  while any cell is not serving and enforced;
+- `GET /cells/v1/operator/cells/<cell>/administration`: that census row for one cell, read
+  fresh before each action; `POST` to it records the two public bot identities that
+  `loom cell automation` proved, with the claimed generation;
 - `GET /cells/v1/operator/cells/<cell>`: the cell's row as attach reads it;
 - `POST /cells/v1/operator/cells/<cell>/attach/begin`, `.../attach/place`,
   `.../attach/enforced` and `.../attach/serving`: the first cell's attach, in that order;

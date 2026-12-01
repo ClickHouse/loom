@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from server.core.cell_identity import is_cell_name, is_identity, is_text
+from server.core.cell_identity import is_cell_name, is_identity, is_text, is_thumbprint
 from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
@@ -102,8 +102,7 @@ def _bot(value: Any) -> bool:
         type(value) is dict
         and value.keys() == {"name", "thumbprint"}
         and is_identity(value["name"])
-        and type(value["thumbprint"]) is str
-        and re.fullmatch(r"[A-Za-z0-9_-]{43}", value["thumbprint"]) is not None
+        and is_thumbprint(value["thumbprint"])
     )
 
 

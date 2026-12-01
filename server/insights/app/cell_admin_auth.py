@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import re
 import ssl
 import time
 from dataclasses import dataclass
@@ -20,7 +19,7 @@ from fastapi import HTTPException, Request
 from server.auth import keyring, machines, revocation
 from server.auth.jwt import AuthInfo
 from server.core import cell
-from server.core.cell_identity import IDENTITY_BYTES, is_text
+from server.core.cell_identity import IDENTITY_BYTES, is_text, is_thumbprint
 from server.core.ch import set_query_tag
 from server.core.strict_json import StrictJSONError, decode_json
 from server.insights.api.models_cell_admin import CellTargetContext
@@ -168,11 +167,7 @@ def _pair(value: Any) -> tuple[str, str]:
     if not isinstance(value, dict) or not {"name", "thumbprint"} <= value.keys():
         raise ValueError("Invalid automation metadata")
     name, thumbprint = value["name"], value["thumbprint"]
-    if (
-        not is_text(name, IDENTITY_BYTES)
-        or not isinstance(thumbprint, str)
-        or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
-    ):
+    if not is_text(name, IDENTITY_BYTES) or not is_thumbprint(thumbprint):
         raise ValueError("Invalid automation metadata")
     return name, thumbprint
 

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from server.cli import cell_each_state as history
-from server.core.cell_identity import is_cell_name, is_identity
+from server.core.cell_identity import is_cell_name, is_identity, is_thumbprint
 from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
@@ -32,6 +32,9 @@ if TYPE_CHECKING:
 _ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: a cell reporting a larger one refuses
 _ACTION_TIMEOUT_S = 30  # not a setting: a cell reporting a larger one refuses
 _ACTION_WAIT_S = _ACTION_TIMEOUT_S + 5.0  # not a setting: the action's time and the round trip
+# The cell refuses a token with less than _ACTION_WAIT_S left when the action arrives, so
+# the coordinator dispatches only with this much more left, for the request's travel.
+_DISPATCH_MARGIN_S = 5.0  # not a setting: a fixed allowance for the request to arrive
 _BODY_LIMIT = 65536  # not a setting: a cell reporting a smaller one refuses
 _CAPABILITIES_LIMIT = 65536  # not a setting: a capabilities answer is far smaller
 # Read rows print only when they carry these fields; newer cells may add more.
@@ -348,8 +351,7 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
 
     if (
         not is_identity(name)
-        or type(thumbprint) is not str
-        or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
+        or not is_thumbprint(thumbprint)
         or type(endpoint) is not str
         or not endpoint.endswith("/oauth/token")
     ):
@@ -389,16 +391,17 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
     except jwt.PyJWTError:
         raise _refuse() from None
     # TLS and the server's normal verification supply authority, never this unverified view.
+    # The token is judged by its own lifetime, not by this machine's wall clock, which
+    # may differ from the cell's; the time left is counted on the monotonic clock.
     expires, starts = claims.get("exp"), claims.get("iat")
     if (
         type(expires) is not int
         or type(starts) is not int
-        or not 0 < expires - starts <= 60
-        or not 30 <= expires - time.time() <= 60
+        or not 30 <= expires - starts <= 60
         or claims.get("sub") != "sa:" + name
     ):
         raise _refuse()
-    end = min(issued + lifetime, time.monotonic() + expires - time.time())
+    end = issued + min(lifetime, expires - starts)
     if end - time.monotonic() < 30:
         raise _refuse()
     return token, end
@@ -531,10 +534,9 @@ def _completion(
         if type(answer[key]) is not str or re.fullmatch(r"[0-9a-f]{64}", answer[key]) is None:
             raise _refuse()
     _result(answer["action"], answer["result"], state["command"]["arguments"])
-    value = {
-        key: answer[key]
-        for key in ("version", "context", "action", "started_audit", "completed_audit")
-    }
+    value = {key: answer[key] for key in ("version", "action", "started_audit", "completed_audit")}
+    # A newer cell may echo more context fields; the state file keeps the ones sent.
+    value["context"] = _context(target, state)
     value["result_digest"] = hashlib.sha256(_encoded(answer["result"])).hexdigest()
     if len(_encoded(value)) > 2048:
         raise _refuse()
@@ -636,7 +638,7 @@ async def _cell(
             client, target, manifest["keys"][(target["cell"], target["deployment_id"])], deadline
         )
         await _capability(client, target, token, state["command"]["action"], deadline)
-        if min(token_end, deadline) - time.monotonic() < _ACTION_WAIT_S:
+        if min(token_end, deadline) - time.monotonic() < _ACTION_WAIT_S + _DISPATCH_MARGIN_S:
             raise _refuse()
         preview = _context(target, state)
         preview["attempt"] += 1
@@ -713,6 +715,10 @@ async def _execute(
             if state["outcomes"][target["cell"]]["status"] == "completed":
                 continue
             if time.monotonic() >= deadline:
+                print(
+                    "The run reached its one-hour deadline; continue it with --resume",
+                    file=sys.stderr,
+                )
                 return 1
             if not await _cell(
                 client, target, state, manifest, router, token, state_path, deadline

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,10 +57,8 @@ def read_inputs(
         raise _refuse()
     origin = transport.checked_origin("https://" + host)
     for bot in (automation, recovery):
-        if (
-            not cell_identity.is_identity(bot.name)
-            or type(bot.thumbprint) is not str
-            or re.fullmatch(r"[A-Za-z0-9_-]{43}", bot.thumbprint) is None
+        if not cell_identity.is_identity(bot.name) or not cell_identity.is_thumbprint(
+            bot.thumbprint
         ):
             raise _refuse()
     if automation.name == recovery.name or automation.thumbprint == recovery.thumbprint:
@@ -95,6 +92,7 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
     if not _WHOAMI_KEYS <= answer.keys():
         raise _refuse()
     expires, issued = answer["exp"], answer["iat"]
+    # The token is judged by its own lifetime, not by this machine's wall clock.
     if (
         answer["authenticated"] is not True
         or answer["is_service_account"] is not True
@@ -105,8 +103,7 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         or not cell_identity.is_text(answer["kid"], 256)
         or type(expires) is not int
         or type(issued) is not int
-        or not 0 < expires - issued <= 60
-        or not 35 <= expires - time.time() <= 60
+        or not 35 <= expires - issued <= 60
     ):
         raise _refuse()
     org: str = answer["org"]

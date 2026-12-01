@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from server.core.cell_identity import is_text
 from server.core.principals import revocation_refusal
 
 MAX_MULTIPLIER_BYTES = 32  # not a setting: canonical multiplier width is part of the wire grammar
@@ -21,16 +22,7 @@ def _refuse() -> ValueError:
 
 
 def _text(value: str, maximum: int, *, empty: bool = False, allow_controls: bool = False) -> str:
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeError:
-        raise _refuse() from None
-    if (
-        (not empty and not size)
-        or size > maximum
-        or "\0" in value
-        or (not allow_controls and any(ord(c) < 32 or ord(c) == 127 for c in value))
-    ):
+    if not is_text(value, maximum, empty=empty, controls=allow_controls):
         raise _refuse()
     return value
 

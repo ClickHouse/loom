@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -57,6 +58,11 @@ def _run(args: argparse.Namespace) -> int:
                 print("UNSETTLED: an earlier action has no confirmed completion", file=sys.stderr)
                 return 1
         else:
+            if os.path.lexists(args.state):
+                print(
+                    "The state file already exists; continue its run with --resume", file=sys.stderr
+                )
+                return 2
             tokens = args.command[1:] if args.command[:1] == ["--"] else args.command
             command = parse_command(tokens)
     except (OSError, ValueError):
