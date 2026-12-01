@@ -125,21 +125,20 @@ shared host, released on its own and supporting cells of build N-1 and N. It hol
 directory in its own Postgres database:
 
 - `cells`: cell, public host, the bearer-token issuers it alone accepts (its own
-  `LOOM_JWT_ISSUER`, its `LOOM_JWT_TRUSTED_ISSUERS`, its end-user issuers), its stores
-  (its deployment id and the bucket name and prefix), its state (`attaching`,
-  `serving`), when attach started (`attach_started_at`, which attach writes under the
-  directory's lock only after all its refusals have passed, before it writes any row in
-  the cell other than its probes and `--revoke-unprovisioned`'s revocations, and which a
-  resumed attach reads), its tenancy mode and when it was set (prepare writes the first,
-  and attach records each it raises or tries to raise), whether it is closed to new orgs
-  and its placement quota (`placements_max`), the SHA-256 of the credential it calls the
-  router with (`current`, and during a rotation `next`), its root-secret fingerprint
-  (`keys_fp`, which a later cell's registration and every `attach/begin` write), its
-  `probe_url` (the router's own for the first cell), the names and key thumbprints of
-  its break-glass bots, and its configuration fingerprint (`current` and,
-  during a change, `next`; the fields named under "Checked continuously"), which attach
-  and `loom cell update` write together with the cell's own copy of that fingerprint
-  (`loom.cell_self`);
+  `LOOM_JWT_ISSUER`, its `LOOM_JWT_TRUSTED_ISSUERS`, its end-user issuers), its stores (its
+  deployment id and the bucket name and prefix), its state (`attaching`, `serving`), when
+  attach started (`attach_started_at`, which attach writes under the directory's lock only
+  after all its refusals have passed, before it writes any row in the cell other than its
+  probes and `--revoke-unprovisioned`'s revocations, and which a resumed attach reads), its
+  tenancy mode and when it was set (prepare writes the first, and attach records each it
+  raises or tries to raise), whether it is closed to new orgs and its placement quota
+  (`placements_max`), the SHA-256 of the credential it calls the router with (`current`, and
+  during a rotation `next`), its root-secret fingerprint (`keys_fp`, which a later cell's
+  registration and every `attach/begin` write), its `probe_url` (the router's own for the
+  first cell), the names and key thumbprints of its break-glass bots, and its configuration
+  fingerprint (`current` and, during a change, `next`; the fields named under "Checked
+  continuously"), which attach and `loom cell update` write together with the cell's own
+  copy of that fingerprint (`loom.cell_self`);
 - `placements`: org, cell. One row per org, written once and never deleted;
 - `hosts`: every cell's host and the shared host's aliases (below).
 
@@ -187,28 +186,27 @@ included, to `attaching` and `serving` cells alike, in order:
    first cell's clients use the shared host (`loom logout` revokes at the host it signed
    in at). The shared host's discovery documents are the first cell's.
 
-The router reaches a cell at the `upstream_url` its directory row records, an address
-inside the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written
-by prepare, so registering it changes no route; a later cell's is the one prepare names
-and the router verifies, and its own host forwards there from registration on, though the
-cell holds and places no org), never at the cell's public host, which names the router
-itself; before the first cell is registered, rule 4's cell is the deployment it was put in
-front of (`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the
-first cell's own host and that cell's `hosts` aliases. It forwards each request as the
-client sent it (its raw path and query, its own `Host`) with the router's own view of the
-client's address, scheme and host in `X-Forwarded-For`, `-Proto` and `-Host`, replacing
-what the client claims there (so each cell lists the router's addresses in
-`LOOM_TRUSTED_PROXIES`, or it counts every client as the router for its sign-in limits and
-reads the scheme as the router's), drops the headers that describe one connection (and
-those `Connection` names), keeps every header line of the answer (a second `Set-Cookie`
-included), streams both bodies (a server-sent event stream included), answers 502 when the
-cell cannot be reached, and never forwards a path under `/cells/` (one it does not serve
-answers 404). A registered first cell with no upstream address answers 503, as any cell's
-does. It reads the cells, their issuers and hosts once per
-`LOOM_ROUTER_DIRECTORY_CACHE_S`, answering from the last table while a stale one is read
-again behind it, so a directory that hangs or cannot be read delays no request; before its
-first read, it answers 503. An issuer two cells list (which attach refuses) routes to
-neither.
+The router reaches a cell at the `upstream_url` its directory row records, an address inside
+the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written by
+prepare, so registering it changes no route; a later cell's is the one prepare names and the
+router verifies, and its own host forwards there from registration on, though the cell holds
+and places no org), never at the cell's public host, which names the router itself; before
+the first cell is registered, rule 4's cell is the deployment it was put in front of
+(`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the first cell's
+own host and that cell's `hosts` aliases. It forwards each request as the client sent it
+(its raw path and query, its own `Host`) with the router's own view of the client's address,
+scheme and host in `X-Forwarded-For`, `-Proto` and `-Host`, replacing what the client claims
+there (so each cell lists the router's addresses in `LOOM_TRUSTED_PROXIES`, or it counts
+every client as the router for its sign-in limits and reads the scheme as the router's),
+drops the headers that describe one connection (and those `Connection` names), keeps every
+header line of the answer (a second `Set-Cookie` included), streams both bodies (a
+server-sent event stream included), answers 502 when the cell cannot be reached, and never
+forwards a path under `/cells/` (one it does not serve answers 404). A registered first cell
+with no upstream address answers 503, as any cell's does. It reads the cells, their issuers
+and hosts once per `LOOM_ROUTER_DIRECTORY_CACHE_S`, answering from the last table while a
+stale one is read again behind it, so a directory that hangs or cannot be read delays no
+request; before its first read, it answers 503. An issuer two cells list (which attach
+refuses) routes to neither.
 
 A client finds an org's cell with `GET /cells/lookup?org=<org>`, unauthenticated and
 rate-limited; an org with no placement answers the first cell with the same body as an
@@ -447,15 +445,15 @@ into the target Postgres, under a reserved key of the target ClickHouse's
 `loom._migration_lock`, and as a probe object under the target bucket prefix. The cell's
 probe route must echo each back as it reads it from its own connection to the primary on
 that request. The nonces are then deleted; their rows hold no memory and no org and are
-classified so. A copy with the same deployment id is refused. Prepare sends the router
-the three nonces with the registration (`POST /cells/v1/operator/cells/<cell>/register`,
-with the operator credential); the router reads the probe listener itself and registers
-the cell only when it answers the cell's deployment id, those nonces, and the bucket and
-prefix the registration names (so one naming no bucket cannot pass for a cell that has
-one). The router answers a listener past its rate (429) as `PROBE_BUSY`, and one it
-cannot reach or that cannot read a store, or a cell's upstream main port it cannot
-reach yet, as `PROBE_UNREACHABLE`, both 503, and prepare waits for them within `--wait`.
-A rerun whose addresses differ from the row's is refused before the probe.
+classified so. A copy with the same deployment id is refused. Prepare sends the router the
+three nonces with the registration (`POST /cells/v1/operator/cells/<cell>/register`, with
+the operator credential); the router reads the probe listener itself and registers the cell
+only when it answers the cell's deployment id, those nonces, and the bucket and prefix the
+registration names (so one naming no bucket cannot pass for a cell that has one). The router
+answers a listener past its rate (429) as `PROBE_BUSY`, and one it cannot reach or that
+cannot read a store, or a cell's upstream main port it cannot reach yet, as
+`PROBE_UNREACHABLE`, both 503, and prepare waits for them within `--wait`. A rerun whose
+addresses differ from the row's is refused before the probe.
 
 **The probe route**, `GET /v1/health/deployment`, takes no credential and is outside the
 fingerprint gate:
@@ -487,40 +485,38 @@ fingerprint gate:
   up is unreachable a while), and attach and `loom cell update --probe-url` a 429 from
   the listener they probe, for at most `--wait` (default 10 minutes), and then name it.
 
-A later cell requires both `--probe-url`, its separate probe listener, and
-`--upstream-url`, its internal main-port HTTP(S) origin. Both use the same address
-normalization: no userinfo, query, fragment or non-root path. The router verifies the
-three-store nonce response at the probe listener, then checks that the main port reports
-the same deployment id without the listener's nonce fields. Registration records the
-verified origin in the cell's directory row before prepare writes the cell's own row.
-The first cell accepts neither an upstream nor a probe address from prepare; its
-addresses are the router's configuration.
+A later cell requires both `--probe-url`, its separate probe listener, and `--upstream-url`,
+its internal main-port HTTP(S) origin. Both use the same address normalization: no userinfo,
+query, fragment or non-root path. The router verifies the three-store nonce response at the
+probe listener, then checks that the main port reports the same deployment id without the
+listener's nonce fields. Registration records the verified origin in the cell's directory
+row before prepare writes the cell's own row. The first cell accepts neither an upstream nor
+a probe address from prepare; its addresses are the router's configuration.
 
-A router that does not know `upstream_url`, `current_fp`, `next_fp` and `keys_fp`
-refuses them as unknown, so every router replica must know them before a later cell is
-prepared. A router that knows them refuses a later registration that names none of them
-with a 400 asking for an upgraded `loom cell prepare`; prepare never retries with fewer
-fields. A response without the exact verified origin refuses. A rerun keeps the
-registered origin, refuses a later cell whose origin is blank, and never fills or moves
-that address.
+A router that does not know `upstream_url`, `current_fp`, `next_fp` and `keys_fp` refuses
+them as unknown, so every router replica must know them before a later cell is prepared. A
+router that knows them refuses a later registration that names none of them with a 400
+asking for an upgraded `loom cell prepare`; prepare never retries with fewer fields. A
+response without the exact verified origin refuses. A rerun keeps the registered origin,
+refuses a later cell whose origin is blank, and never fills or moves that address.
 
-A rerun of a later cell also refuses when its root-secret fingerprint differs from the
-one registration recorded: the cell runs with another root secret, and prepare and
-`loom cell update` refuse it until it runs with the original one again. A cell with no
-placements can instead be cleared, removed and prepared again, as below.
+A rerun of a later cell also refuses when its root-secret fingerprint differs from the one
+registration recorded: the cell runs with another root secret, and prepare and `loom cell
+update` refuse it until it runs with the original one again. A cell with no placements can
+instead be cleared, removed and prepared again, as below.
 
 A later registration refuses a pair that names configured orgs: no attach places a later
 cell's orgs, so `loom cell update` could never update that pair.
 
-A later cell whose directory row holds a blank origin and `keys_fp` and no pair cannot
-go forward: a rerun and attach refuse it, `loom cell update` changes only its local
-pair, and `loom cell remove` deletes only the directory row, so a fresh prepare is then
-refused by the cell's own `loom.cell_first`, `loom.tenancy_mode` and `loom.cell_self`
-rows. Its recovery is the
-[fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
-which deletes those rows and `loom.tenancy` and drops the org triggers, then
-`loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL`
-again, `loom cell prepare`.
+A later cell whose directory row holds a blank origin and `keys_fp` and no pair cannot go
+forward: a rerun and attach refuse it, `loom cell update` changes only its local pair, and
+`loom cell remove` deletes only the directory row, so a fresh prepare is then refused by the
+cell's own `loom.cell_first`, `loom.tenancy_mode` and `loom.cell_self` rows. Its recovery is
+the [fenced state
+cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state), which
+deletes those rows and `loom.tenancy` and drops the org triggers, then `loom cell remove
+--cell <cell>`, then, with its processes running with `LOOM_CELL` again, `loom cell
+prepare`.
 
 The replica that answers a registration drops its cached credentials and routes: its next
 request starts a fresh read, and requests are answered from the previous table until that
@@ -530,18 +526,17 @@ commit or reply stops prepare before it writes locally; a rerun reads and verifi
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
 forwards to it from registration on, but it holds and places no org.
 
-`loom cell update --probe-url` replaces a later cell's probe address under the
-directory lock once the new probe listener reports the cell's deployment id and echoes a
-fresh nonce; the router refuses an upstream change. The first cell's probe and upstream
-addresses are copied from the router's configuration at registration, and
-`loom cell update` replaces them from it, once every router replica runs the new values,
-after the same probe and a check that the new upstream reports the cell's deployment id.
-The generation/address CAS does not prove all-router agreement: an old router can read
-fresh expected values and reverse the addresses. Keep old endpoints reachable until
-every router refreshes its routing table or restarts after the directory write; config
-rollout alone does not flush the cache, which can persist indefinitely during directory
-failure. A prepare rerun never moves an address: it refuses while the router replica it
-reaches is configured with others.
+`loom cell update --probe-url` replaces a later cell's probe address under the directory
+lock once the new probe listener reports the cell's deployment id and echoes a fresh nonce;
+the router refuses an upstream change. The first cell's probe and upstream addresses are
+copied from the router's configuration at registration, and `loom cell update` replaces them
+from it, once every router replica runs the new values, after the same probe and a check
+that the new upstream reports the cell's deployment id. The generation/address CAS does not
+prove all-router agreement: an old router can read fresh expected values and reverse the
+addresses. Keep old endpoints reachable until every router refreshes its routing table or
+restarts after the directory write; config rollout alone does not flush the cache, which can
+persist indefinitely during directory failure. A prepare rerun never moves an address: it
+refuses while the router replica it reaches is configured with others.
 
 **The `first` row.** Prepare writes an explicit, immutable `first` row into every cell's
 Postgres (`loom.cell_first`: a row trigger refuses its update and delete and a statement
@@ -629,32 +624,30 @@ refuses a placement call whose fields match neither value of the directory's row
 `loom doctor` names a mismatch, a cell whose OIDC client another cell shares, and a cell
 with SCIM off beside cells with it on.
 
-`loom cell prepare` checks every live process's deployment, bucket and prefix against
-the cell's configuration. Missing heartbeats or differing configurations refuse a new
-own row; an existing own row requires every process to match its current or next value.
+`loom cell prepare` checks every live process's deployment, bucket and prefix against the
+cell's configuration. Missing heartbeats or differing configurations refuse a new own row;
+an existing own row requires every process to match its current or next value.
 
-For the first cell, the pair stays local until first attach reserves it in the
-directory. For a later cell, prepare reads the pair its processes and own row agree on
-before probing, and registration stores it in the cell's directory row. Each non-null
-value must be readable, name the registered stores and public host, fit the placement
-envelope, and avoid every other cell's current and next issuer, OIDC, pattern and
-configured-org reservations, and the cell's `keys_fp` must differ from every other
-cell's non-empty one. The bounded read admits at most 4096 registered cells including the
-new cell, 4 MiB of selected reservation JSON and `keys_fp` values, and 64 KiB per value.
-An exceeded bound or an unreadable stored reservation refuses registration rather than
-omitting a cell.
+For the first cell, the pair stays local until first attach reserves it in the directory.
+For a later cell, prepare reads the pair its processes and own row agree on before probing,
+and registration stores it in the cell's directory row. Each non-null value must be
+readable, name the registered stores and public host, fit the placement envelope, and avoid
+every other cell's current and next issuer, OIDC, pattern and configured-org reservations,
+and the cell's `keys_fp` must differ from every other cell's non-empty one. The bounded read
+admits at most 4096 registered cells including the new cell, 4 MiB of selected reservation
+JSON and `keys_fp` values, and 64 KiB per value. An exceeded bound or an unreadable stored
+reservation refuses registration rather than omitting a cell.
 
-Later prepare requires the exact stored pair in the registration response, and the full
-row its fresh control claim returns, before it writes the cell's own row. It still
-counts the live processes a second time, and writes the cell's rows only if they are
-unchanged since it read them. A rerun cannot fill a blank directory pair or change a
-reservation; it refuses and keeps state. Until first attach publishes its pair,
-first-cell updates stay local. Later registration also records the root-secret
-fingerprint (`keys_fp`) of prepare's own settings, so `loom cell update` on a prepared
-later cell takes the directory path from then on; a rerun with another one refuses
-([preparing a cell](#preparing-a-cell)). Prepare creates neither placements nor tenancy.
-A prepared later cell stays `attaching` in `enforced` mode: its reserved issuers are not
-routed and it places no org.
+Later prepare requires the exact stored pair in the registration response, and the full row
+its fresh control claim returns, before it writes the cell's own row. It still counts the
+live processes a second time, and writes the cell's rows only if they are unchanged since it
+read them. A rerun cannot fill a blank directory pair or change a reservation; it refuses
+and keeps state. Until first attach publishes its pair, first-cell updates stay local. Later
+registration also records the root-secret fingerprint (`keys_fp`) of prepare's own settings,
+so `loom cell update` on a prepared later cell takes the directory path from then on; a
+rerun with another one refuses ([preparing a cell](#preparing-a-cell)). Prepare creates
+neither placements nor tenancy. A prepared later cell stays `attaching` in `enforced` mode:
+its reserved issuers are not routed and it places no org.
 
 A change to what a cell accepts goes through `loom cell update --config <file>`
 ([operator procedure](../operations/cell-update.md)). The nonsecret settings file
@@ -806,9 +799,9 @@ boot, so its processes are gated and stand aside from the workers (its blob swee
 until prepare writes its row, and prepare refuses a later cell while any live process's
 heartbeat lacks `LOOM_CELL` or names another cell. It also refuses a later cell, before it
 registers and again before it writes local rows, while any live process reports a
-root-secret fingerprint (`keys_fp`) other than the command's: finish the root-secret
-rollout so every live process runs the command's root secret, then rerun prepare. Prepare
-does three things, in order:
+root-secret fingerprint (`keys_fp`) other than the command's: finish the root-secret rollout
+so every live process runs the command's root secret, then rerun prepare. Prepare does three
+things, in order:
 
 1. **It refuses a cell whose stores already carry another cell's identity**: a
    deployment id the directory records, or state the directory has not placed there.
@@ -818,42 +811,41 @@ does three things, in order:
    live process without its `LOOM_CELL`. A rerun counts the tenancy and state rows and
    the prefix's objects as its own; a later cell's processes run with its `LOOM_CELL` on
    every run, which prepare checks itself.
-2. **It registers the cell** in the directory as `attaching`, under the directory lock:
-   its host, the deployment id read from the cell, the SHA-256 of the credential it
-   calls the router with, and its bucket name and prefix, checked against every other
-   cell's, prepared or attached. The credential is `lcr_` and 128 lowercase hex
-   characters (512 bits), as `loom cell credential new` makes it offline, printing the
-   credential and its hash; boot and `loom doctor` refuse a `LOOM_CELL_ROUTER_TOKEN` of
-   any other form. Prepare takes the hash as an argument, 64 lowercase hex characters,
-   so no CLI needs the secret; any other value, the credential or its 128-character
-   secret included, is refused, naming `loom cell credential new`, and stored nowhere.
-   No other cell's row may hold the hash, as its current or next one. A later
-   registration also stores the verified current and next fingerprint pair in that same
-   transaction, after checking both values against every other cell's reservations;
-   the first cell's registration names no pair and leaves it NULL. A router that does
-   not know the pair's fields refuses them ([preparing a cell](#preparing-a-cell)).
+2. **It registers the cell** in the directory as `attaching`, under the directory lock: its
+   host, the deployment id read from the cell, the SHA-256 of the credential it calls the
+   router with, and its bucket name and prefix, checked against every other cell's, prepared
+   or attached. The credential is `lcr_` and 128 lowercase hex characters (512 bits), as
+   `loom cell credential new` makes it offline, printing the credential and its hash; boot
+   and `loom doctor` refuse a `LOOM_CELL_ROUTER_TOKEN` of any other form. Prepare takes the
+   hash as an argument, 64 lowercase hex characters, so no CLI needs the secret; any other
+   value, the credential or its 128-character secret included, is refused, naming `loom cell
+   credential new`, and stored nowhere. No other cell's row may hold the hash, as its
+   current or next one. A later registration also stores the verified current and next
+   fingerprint pair in that same transaction, after checking both values against every other
+   cell's reservations; the first cell's registration names no pair and leaves it NULL. A
+   router that does not know the pair's fields refuses them ([preparing a
+   cell](#preparing-a-cell)).
 3. **It writes the cell's rows**: the mode (`recording` on the first cell, `enforced` on
    a later one), the `first` row and `current`.
 
-Prepare is resumable. A rerun for the directory row of the same name, deployment id and
-host writes whichever of the `first` row and the mode row is missing, from the
-directory's state, and `loom.cell_self` as above. First-cell preparation may derive
-an absent own row from the heartbeats before attach. Later preparation requires the
-pair its live processes and own row agree on to equal the published directory pair;
-blank or changed pairs refuse without repair. Every process must match the acknowledged
-current or next value before local acceptance is written. The directory's
-state is the `first` value the unique index names and the highest mode it records for
-the cell: `recording` for the first cell or `enforced` for a later one at registration,
-in the same transaction as the row, then each mode attach raises, recorded in the
-directory before attach sets it in the cell's mode row (a refusal reports the mode row
-as attach reads it back after any return to `recording`, and never lowers the
+Prepare is resumable. A rerun for the directory row of the same name, deployment id and host
+writes whichever of the `first` row and the mode row is missing, from the directory's state,
+and `loom.cell_self` as above. First-cell preparation may derive an absent own row from the
+heartbeats before attach. Later preparation requires the pair its live processes and own row
+agree on to equal the published directory pair; blank or changed pairs refuse without
+repair. Every process must match the acknowledged current or next value before local
+acceptance is written. The directory's state is the `first` value the unique index names and
+the highest mode it records for the cell: `recording` for the first cell or `enforced` for a
+later one at registration, in the same transaction as the row, then each mode attach raises,
+recorded in the directory before attach sets it in the cell's mode row (a refusal reports
+the mode row as attach reads it back after any return to `recording`, and never lowers the
 directory's record). A rerun refuses a mode row above the directory's state and a later
-cell's `recording` row, neither being this cell's, and leaves a first cell's row below
-it for attach to finish. A rerun refuses a credential hash that is neither the row's
-`current` nor its `next` (rotation is `loom cell credential`'s), counts the tenancy rows
-placed in or recorded since its own registration as its own, and skips registration's
-checks it has already passed (the empty prefix and the prefix overlap), so it runs on a
-`serving` cell whose prefix holds data.
+cell's `recording` row, neither being this cell's, and leaves a first cell's row below it
+for attach to finish. A rerun refuses a credential hash that is neither the row's `current`
+nor its `next` (rotation is `loom cell credential`'s), counts the tenancy rows placed in or
+recorded since its own registration as its own, and skips registration's checks it has
+already passed (the empty prefix and the prefix overlap), so it runs on a `serving` cell
+whose prefix holds data.
 
 A process with `LOOM_CELL` set and no mode row does not become ready. With it set, each
 cell's Postgres holds `loom.tenancy` (org, since) and `loom.tenancy_mode` (`recording`,
@@ -1088,21 +1080,20 @@ read-only scope, lists any tenancy row the directory does not place.
   answers it once the cell's calls there are under the rate. An org the cell already
   holds needs no call, so serving it never depends on the router.
 - **Placements are bounded per cell.** Each router replica rate-limits each cell's
-  placement calls per minute (`LOOM_ROUTER_PLACEMENTS_PER_MINUTE`), which bounds their
-  pace to that rate times the replicas, and a cell's directory row can carry a placement
-  quota (`placements_max`, unset by default), which once set bounds their total, counted
-  and inserted under a lock on the cell's directory row, so concurrent calls across
-  router replicas never pass it; past the rate, every placement call of the cell answers
-  503 with `Retry-After`; past the quota, a call for an org the directory does not place
-  yet answers 503 as for a closed cell (an operator's `loom cell place` is exempt from
-  the rate, as above); and each cell's placements are reported in
-  `/v1/health?include=capacity` and by `loom doctor`, which names a cell with no quota.
-  Every org the first cell's attach places (step 2's snapshot, its configured orgs included,
-  and step 4's) is counted but never refused by quota or a closed cell, since the cell
-  already serves it and refusing it would strand its data (one past `ORG_MAX_BYTES` the
-  directory refuses, below); every other placement of an org the directory does not place
-  yet, a configured org `loom cell update` changes included, passes the gate, a closed cell
-  and `placements_max` included.
+  placement calls per minute (`LOOM_ROUTER_PLACEMENTS_PER_MINUTE`), which bounds their pace
+  to that rate times the replicas, and a cell's directory row can carry a placement quota
+  (`placements_max`, unset by default), which once set bounds their total, counted and
+  inserted under a lock on the cell's directory row, so concurrent calls across router
+  replicas never pass it; past the rate, every placement call of the cell answers 503 with
+  `Retry-After`; past the quota, a call for an org the directory does not place yet answers
+  503 as for a closed cell (an operator's `loom cell place` is exempt from the rate, as
+  above); and each cell's placements are reported in `/v1/health?include=capacity` and by
+  `loom doctor`, which names a cell with no quota. Every org the first cell's attach places
+  (step 2's snapshot, its configured orgs included, and step 4's) is counted but never
+  refused by quota or a closed cell, since the cell already serves it and refusing it would
+  strand its data (one past `ORG_MAX_BYTES` the directory refuses, below); every other
+  placement of an org the directory does not place yet, a configured org `loom cell update`
+  changes included, passes the gate, a closed cell and `placements_max` included.
 - **The first cell records until `enforced` as a single deployment does.** In `recording`,
   which lasts until step 3 writes `enforced` to the cell's mode (the mode only rises after
   it), a verified request for a new org writes a tenancy row with no placement call, so the
@@ -1362,10 +1353,10 @@ and bucket match the directory registration. It then reads the cell's mode: `enf
 done (exit 0), and any other mode refuses: the directory and the cell's Postgres disagree,
 as after a restore of one of them, and attach lowers and repairs neither.
 
-Attach refuses a directory row that is not the first cell's, so no later cell is
-attached: a prepared later cell stays `attaching` in `enforced` mode and holds and places
-no org. A cell nearing its stores' limits is closed to new orgs: its placement calls
-answer 503, so its issuers' new orgs wait for capacity rather than spill elsewhere.
+Attach refuses a directory row that is not the first cell's, so no later cell is attached: a
+prepared later cell stays `attaching` in `enforced` mode and holds and places no org. A cell
+nearing its stores' limits is closed to new orgs: its placement calls answer 503, so its
+issuers' new orgs wait for capacity rather than spill elsewhere.
 
 A resumed first attach reruns every refusal and continues by the directory row and the
 cell's mode: in `recording` from the scan, in `enforced` from the durable read; whenever
