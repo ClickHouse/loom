@@ -153,13 +153,6 @@ def _encode(value: Any, maximum: int) -> bytes:
     return raw
 
 
-def _audit_subject(subject: dict[str, Any]) -> None:
-    # audit_row uses this ASCII JSON representation, including its spaces.
-    if len(json.dumps(subject, sort_keys=True, default=str).encode()) > 2048:
-        # The same arguments give the same subject: a retry can never fit.
-        raise HTTPException(422, detail={"code": "invalid_arguments"})
-
-
 def _intent(body: CellActionInput, action: str) -> None:
     # Only what the client sent: a newer cell's defaulted argument keeps its digest.
     arguments = body.model_dump(mode="json", exclude={"context"}, exclude_unset=True)
@@ -169,7 +162,6 @@ def _intent(body: CellActionInput, action: str) -> None:
 
 
 async def _audit(event: str, actor: str, subject: dict[str, Any]) -> str:
-    _audit_subject(subject)
     row_hash = await audit.emit_strict(event, org="-", namespace="-", actor=actor, subject=subject)
     if not row_hash:
         raise CellActionError("Cell administration audit was not confirmed")
@@ -231,7 +223,6 @@ async def _perform(
                 unavailable = "cell_unavailable"
                 set_query_tag("cell.each." + action)
                 await actions.check_arguments(body)
-                _audit_subject({**subject, "started_audit": "0" * 64, "result_digest": "0" * 64})
                 started = await _audit("cell.each_started", verified.auth.subject, subject)
             except Exception as error:  # noqa: BLE001 — only this pre-business block may certify refusal
                 return _refusal(body.context, action, error, unavailable)

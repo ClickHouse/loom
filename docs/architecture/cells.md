@@ -161,7 +161,8 @@ thirty-second deadline with a time limit on each ClickHouse statement and memory
 and result ceilings on each ClickHouse read (`server.core.ch.statement_ceilings`); inserts,
 the audits included, get only the time limit. The result must fit 2 MiB. A ceiling fails the
 action; it never truncates a read. Display truncation of long reasons and setting values
-happens on the ordinary rows after they are read. Arguments no stored state can make valid
+happens on the ordinary rows after they are read. Arguments the cell can refuse before
+business work (an invalid value, a key it does not hold, a rotation the CLI would refuse)
 refuse before the started audit; every failure after it is unsettled.
 
 Correlation fields do not provide idempotency. Before a mutating request can leave the

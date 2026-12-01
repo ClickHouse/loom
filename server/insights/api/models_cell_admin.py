@@ -11,6 +11,8 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from server.core import cell
+
 # The largest request body a cell action takes (server/transport/body_limit.py), as
 # cell.capabilities reports it.
 MAX_BODY_BYTES = 65536
@@ -66,6 +68,15 @@ Name = Annotated[str, AfterValidator(lambda value: _text(value, 256))]
 ShortName = Annotated[str, AfterValidator(lambda value: _text(value, 64))]
 Prefix = Annotated[str, AfterValidator(lambda value: _text(value, 256, empty=True))]
 PatternID = Annotated[str, AfterValidator(_uuid)]
+
+
+def _cell_name(value: str) -> str:
+    if not cell.NAME.fullmatch(value):
+        raise ValueError("Expected a cell name")
+    return value
+
+
+CellName = Annotated[str, AfterValidator(_cell_name)]
 Reason = Annotated[str, AfterValidator(lambda value: _text(value, 1024, empty=True, controls=True))]
 Nonnegative = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -76,9 +87,10 @@ class CellAdminModel(BaseModel):
 
 class CellTargetContext(CellAdminModel):
     version: Literal[1]
-    expected_cell: Name
-    expected_deployment_id: Name
-    expected_bot: Name
+    # A cell's identity: bounded so its audit subject and refusal always fit.
+    expected_cell: CellName
+    expected_deployment_id: ShortName
+    expected_bot: ShortName
 
     @field_validator("version", mode="before")
     @classmethod

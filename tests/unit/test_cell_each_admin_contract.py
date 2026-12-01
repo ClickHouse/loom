@@ -284,3 +284,28 @@ def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -
     }
     body = NewerListInput.model_validate({"context": context, **arguments})
     routes._intent(body, "blacklist_global_list")
+
+
+def test_the_largest_action_context_keeps_its_audit_subject_small() -> None:
+    """Every context field is bounded, so the audit subject and a refusal always fit."""
+    import json
+    from uuid import uuid4
+
+    from server.insights.api.models_cell_admin import CellActionContext
+
+    context = CellActionContext(
+        version=1,
+        expected_cell="c" * 32,
+        expected_deployment_id="\U0001f600" * 16,
+        expected_bot="\U0001f600" * 16,  # 64 bytes of UTF-8; JSON escapes each as 12
+        run_id=str(uuid4()),
+        attempt=2**31 - 1,
+        command_digest="0" * 64,
+    )
+    subject = {
+        "context": context.model_dump(),
+        "action": "blacklist_global_add",
+        "started_audit": "0" * 64,
+        "result_digest": "0" * 64,
+    }
+    assert len(json.dumps(subject, sort_keys=True).encode()) < 2048
