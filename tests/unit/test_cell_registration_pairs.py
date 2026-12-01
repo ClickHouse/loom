@@ -129,6 +129,19 @@ def test_http_registration_names_the_upgrade_to_an_older_later_prepare(pair_rout
     assert written == []
 
 
+def test_http_registration_asks_a_later_prepare_without_addresses_for_its_probe_url(
+    pair_router,
+):
+    client, listener, written = pair_router
+    body = _later_body()
+    del body["probe_url"], body["upstream_url"]
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 400
+    assert answer.json()["error"] == "a later cell names its probe_url"
+    assert listener.asked == []
+    assert written == []
+
+
 def _registration() -> directory.Registration:
     body = _later_body()
     return directory.Registration(

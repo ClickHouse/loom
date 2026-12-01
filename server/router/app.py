@@ -1370,6 +1370,9 @@ def _registration(
         # without it), and a rerun probes and answers without it.
         upstream = routing.cell_address(settings.router_upstream_url) or ""
     else:
+        # Before the upgrade check: an older prepare always sent probe_url.
+        if not probe_address:
+            return _refused(400, "a later cell names its probe_url")
         if not _LATER_FIELDS & body.keys():
             return _refused(
                 400,
@@ -1380,8 +1383,6 @@ def _registration(
             return _refused(400, "a later cell names current_fp and next_fp explicitly")
         if _text(body, "keys_fp", needed=True) is None:
             return _refused(400, f"a later cell names keys_fp: text of 1 to {_TEXT_MAX} characters")
-        if not probe_address:
-            return _refused(400, "a later cell names its probe_url")
         proposed = _text(body, "upstream_url", needed=True)
         normalized = routing.cell_address(proposed) if proposed else None
         if not normalized:
