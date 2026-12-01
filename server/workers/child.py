@@ -294,7 +294,9 @@ class ChildWorkers:
                         proc.wait(), timeout=max(0.0, kill_at - time.monotonic())
                     )
                 except TimeoutError:
-                    log.warning("workers child %s still running at its deadline; killing", proc.pid)
+                    log.warning(
+                        "workers child %s did not exit on SIGTERM in time; killing", proc.pid
+                    )
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
                     await proc.wait()
