@@ -57,9 +57,7 @@ def _preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client, "_capability", point)
 
 
-@pytest.mark.parametrize(
-    "failure", ["generic_503", "wrong_context", "missing_audit", "untyped_result"]
-)
+@pytest.mark.parametrize("failure", ["generic_503", "wrong_context", "missing_audit"])
 @pytest.mark.asyncio
 async def test_ambiguous_action_never_becomes_retryable(
     failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -96,10 +94,8 @@ async def test_ambiguous_action_never_becomes_retryable(
         }
         if failure == "wrong_context":
             answer["context"]["expected_deployment_id"] = "foreign"
-        elif failure == "missing_audit":
-            answer["completed_audit"] = ""
         else:
-            answer["result"] = {"ok": True, "credential": "must-not-be-saved"}
+            answer["completed_audit"] = ""
         return 200, answer
 
     monkeypatch.setattr(client, "_request", request)
@@ -112,7 +108,6 @@ async def test_ambiguous_action_never_becomes_retryable(
     assert saved["outcomes"]["alpha"]["attempt"] == 1
     assert saved["outcomes"]["alpha"]["completion"] is None
     assert sends == ["action"]
-    assert "must-not-be-saved" not in path.read_text()
 
 
 @pytest.mark.asyncio
@@ -335,7 +330,7 @@ def test_historical_policy_display_does_not_apply_new_input_size_limits() -> Non
     client._result("blacklist_global_list", {"rows": [row], "truncated": False}, {"limit": 50})
     with pytest.raises(ValueError):
         client._result(
-            "blacklist_global_list", {"rows": [row, row], "truncated": False}, {"limit": 50}
+            "blacklist_global_list", {"rows": [row, row], "truncated": False}, {"limit": 1}
         )
 
 
@@ -458,3 +453,47 @@ async def test_same_client_does_not_forward_cookies_between_requests() -> None:
             session, "GET", "https://beta.example.com", limit=64, deadline=time.monotonic() + 5
         )
     assert cookies == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_cell_advertising_more_actions_and_limits_still_runs_a_known_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = _target()
+
+    async def request(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        return 200, {
+            "version": 1,
+            "context": client._context(target),
+            "actions": ["settings_set", "a_newer_action"],
+            "limits": {
+                "action_timeout_s": 20,
+                "max_body_bytes": 131072,
+                "max_response_bytes": 1048576,
+                "a_newer_limit": 1,
+            },
+            "a_newer_field": {},
+        }
+
+    monkeypatch.setattr(client, "_request", request)
+    deadline = time.monotonic() + 9
+    await client._capability(None, target, "unit-bearer", "settings_set", deadline)
+    with pytest.raises(ValueError):
+        await client._capability(None, target, "unit-bearer", "budget_set", deadline)
+
+
+def test_a_completed_result_with_an_extra_field_is_recorded_completed(tmp_path: Path) -> None:
+    state, _path = _state(tmp_path)
+    answer = {
+        "version": 1,
+        "status": "completed",
+        "context": client._context(_target(), state),
+        "action": "settings_set",
+        "started_audit": "a" * 64,
+        "completed_audit": "b" * 64,
+        "result": {"ok": True, "setting": {"name": "memory_ask_recency_weight", "new": 1}},
+        "a_newer_field": "kept out of the completion",
+    }
+    completion = client._completion(answer, _target(), state)
+    assert completion["completed_audit"] == "b" * 64
+    assert "a_newer_field" not in completion

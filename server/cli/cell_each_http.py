@@ -12,7 +12,6 @@ import ssl
 import sys
 import time
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
@@ -25,7 +24,13 @@ if TYPE_CHECKING:
     from server.cli.cell_each import Command
 
 _ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: the server contract fixes the maximum result size
-_LIMITS = {"action_timeout_s": 30, "max_body_bytes": 65536, "max_response_bytes": _ACTION_LIMIT}
+# Read rows print only when they carry these fields; newer cells may add more.
+_READ_ROWS = {
+    "settings_list": ("settings", {"name", "value", "source"}),
+    "settings_history": ("changes", {"ts", "actor", "name"}),
+    "signing_keys_list": ("keys", {"kid", "algorithm", "activate_at", "retired_at"}),
+    "blacklist_global_list": ("rows", {"pattern_id", "pattern", "pattern_type", "created_at"}),
+}
 _THUMBPRINT_MEMBERS = {
     "EC": ("crv", "kty", "x", "y"),
     "RSA": ("e", "kty", "n"),
@@ -448,13 +453,9 @@ def _context(target: dict[str, Any], state: dict[str, Any] | None = None) -> dic
 
 
 def _same_context(actual: Any, expected: dict[str, Any]) -> bool:
-    return (
-        type(actual) is dict
-        and actual.keys() == expected.keys()
-        and all(
-            type(actual[key]) is type(value) and actual[key] == value
-            for key, value in expected.items()
-        )
+    return type(actual) is dict and all(
+        key in actual and type(actual[key]) is type(value) and actual[key] == value
+        for key, value in expected.items()
     )
 
 
@@ -468,26 +469,30 @@ async def _capability(
         target["origin"] + "/v1/admin/cell.capabilities",
         bearer=token,
         body={"context": context},
-        limit=8192,
+        limit=65536,
         deadline=deadline,
     )
-    if (
-        status != 200
-        or answer.keys() != {"version", "context", "actions", "limits"}
-        or not _version(answer["version"])
-        or not _same_context(answer["context"], context)
-        or answer["limits"] != _LIMITS
-    ):
+    if status != 200 or not {"version", "context", "actions", "limits"} <= answer.keys():
         raise _refuse()
-    actions = answer["actions"]
+    limits, actions = answer["limits"], answer["actions"]
+    # A newer cell may list more actions and wider limits; the run needs only its own.
     if (
-        type(actions) is not list
-        or len(actions) > 12
-        or any(type(item) is not str or item not in history._ACTIONS for item in actions)
-        or len(set(actions)) != len(actions)
+        not _version(answer["version"])
+        or not _same_context(answer["context"], context)
+        or type(limits) is not dict
+        or not _ordered(limits.get("action_timeout_s"), 30)
+        or not _ordered(65536, limits.get("max_body_bytes"))
+        or not _ordered(limits.get("max_response_bytes"), _ACTION_LIMIT)
+        or type(actions) is not list
+        or len(actions) > 1024
         or action not in actions
     ):
         raise _refuse()
+
+
+def _ordered(low: Any, high: Any) -> bool:
+    numbers = (int, float)
+    return type(low) in numbers and type(high) in numbers and 0 < low <= high
 
 
 def _completion(
@@ -503,7 +508,7 @@ def _completion(
         "result",
     }
     if (
-        answer.keys() != required
+        not required <= answer.keys()
         or not _version(answer["version"])
         or answer["status"] != "completed"
         or not _same_context(answer["context"], _context(target, state))
@@ -524,255 +529,26 @@ def _completion(
     return value
 
 
-def _setting(row: Any) -> None:
-    keys = {"name", "env", "value", "default", "source", "live", "description"}
-    if type(row) is not dict or row.keys() != keys or len(_encoded(row)) > 16384:
-        raise _refuse()
-    if (
-        not history._text(row["name"], 256)
-        or not history._text(row["env"], 512)
-        or type(row["description"]) is not str
-        or row["live"] is not True
-        or type(row["source"]) is not str
-        or row["source"]
-        not in {"override", "dashboard", "env", "env_file", "settings_file", "inferred", "default"}
-    ):
-        raise _refuse()
-
-
-def _settings_result(action: str, value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if action == "settings_set":
-        if value.keys() != {"ok", "setting"} or value["ok"] is not True:
-            raise _refuse()
-        _setting(value["setting"])
-        if value["setting"]["name"] != arguments["name"]:
-            raise _refuse()
-        return
-    field = "settings" if action == "settings_list" else "changes"
-    maximum = 4096 if field == "settings" else arguments["limit"]
-    if value.keys() != {field} or type(value[field]) is not list or len(value[field]) > maximum:
-        raise _refuse()
-    if field == "changes" and len(_encoded(value)) > 512 * 1024:
-        raise _refuse()
-    names: set[str] = set()
-    for row in value[field]:
-        if field == "settings":
-            _setting(row)
-            if not row["name"].startswith(arguments["prefix"]) or row["name"] in names:
-                raise _refuse()
-            names.add(row["name"])
-        else:
-            keys = {"ts", "actor", "name", "value", "previous", "previous_source", "cleared"}
-            if (
-                type(row) is not dict
-                or row.keys() != keys
-                or len(_encoded(row)) > 16384
-                or row["name"] != arguments["name"]
-                or not history._text(row["actor"], 512)
-                or not history._text(row["ts"], 64)
-                or type(row["cleared"]) is not bool
-                or (
-                    row["previous_source"] is not None
-                    and not history._text(row["previous_source"], 32)
-                )
-            ):
-                raise _refuse()
-
-
-def _rate_result(value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    keys = {"ok", "scope", "key", "op_class", "capacity", "rate", "cleared"}
-    if (
-        value.keys() != keys
-        or value["ok"] is not True
-        or value["scope"] != "namespace"
-        or value["key"] != arguments["namespace"]
-        or value["op_class"] != arguments["op_class"]
-    ):
-        raise _refuse()
-    if arguments["clear"]:
-        if (
-            value["cleared"] is not True
-            or value["capacity"] is not None
-            or value["rate"] is not None
-        ):
-            raise _refuse()
-    elif value["cleared"] is not None or any(
-        type(value[key]) not in {int, float} or value[key] != arguments[key]
-        for key in ("capacity", "rate")
-    ):
-        raise _refuse()
-
-
-def _budget_result(value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    keys = {"ok", "op", "budget_ms", "cleared", "consumer", "budget"}
-    if (
-        value.keys() != keys
-        or value["ok"] is not True
-        or value["op"] != arguments["op"]
-        or value["consumer"] != arguments["consumer"]
-    ):
-        raise _refuse()
-    if arguments["clear"]:
-        if (
-            value["cleared"] is not True
-            or value["budget_ms"] is not None
-            or value["budget"] is not None
-        ):
-            raise _refuse()
-        return
-    expected = arguments["budget"] if arguments["budget"] is not None else arguments["budget_ms"]
-    if (
-        value["cleared"] is not None
-        or value["budget_ms"] != arguments["budget_ms"]
-        or type(value["budget_ms"]) is not type(arguments["budget_ms"])
-        or value["budget"] != (expected if arguments["consumer"] is not None else None)
-        or type(value["budget"])
-        is not type(expected if arguments["consumer"] is not None else None)
-    ):
-        raise _refuse()
-
-
-def _timestamp(value: Any) -> None:
-    if not history._text(value, 64) or "T" not in value:
-        raise _refuse()
-    try:
-        datetime.fromisoformat(value)
-    except ValueError:
-        raise _refuse() from None
-
-
-def _signing_result(action: str, value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if action == "signing_keys_retire":
-        if (
-            value.keys() != {"kid", "retired"}
-            or value["kid"] != arguments["kid"]
-            or type(value["retired"]) is not bool
-        ):
-            raise _refuse()
-        return
-    if action == "signing_keys_rotate":
-        if (
-            value.keys() != {"kid", "algorithm", "activate_at"}
-            or not history._text(value["kid"], 256)
-            or value["algorithm"] != arguments["algorithm"]
-        ):
-            raise _refuse()
-        _timestamp(value["activate_at"])
-        return
-    if value.keys() != {"keys"} or type(value["keys"]) is not list or len(value["keys"]) > 128:
-        raise _refuse()
-    kids: set[str] = set()
-    for row in value["keys"]:
-        if (
-            type(row) is not dict
-            or row.keys() != {"kid", "algorithm", "created_at", "activate_at", "retired_at"}
-            or not history._text(row["kid"], 256)
-            or row["kid"] in kids
-            or type(row["algorithm"]) is not str
-            or row["algorithm"] not in {"HS256", "RS256"}
-            or len(_encoded(row)) > 16384
-        ):
-            raise _refuse()
-        kids.add(row["kid"])
-        _timestamp(row["created_at"])
-        _timestamp(row["activate_at"])
-        if row["retired_at"] is not None:
-            _timestamp(row["retired_at"])
-
-
-def _policy_text(value: Any, maximum: int, *, empty: bool = False) -> bool:
-    return type(value) is str and (empty or bool(value)) and len(value.encode("utf-8")) <= maximum
-
-
-def _blacklist_result(action: str, value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if action == "blacklist_global_add":
-        if (
-            value.keys() != {"pattern_id", "created_at"}
-            or value["pattern_id"] != arguments["pattern_id"]
-        ):
-            raise _refuse()
-        _timestamp(value["created_at"])
-        return
-    if (
-        value.keys() != {"rows", "truncated"}
-        or type(value["rows"]) is not list
-        or len(value["rows"]) > arguments["limit"]
-        or type(value["truncated"]) is not bool
-    ):
-        raise _refuse()
-    identities: set[str] = set()
-    for row in value["rows"]:
-        if (
-            type(row) is not dict
-            or row.keys()
-            != {
-                "pattern_id",
-                "pattern",
-                "pattern_type",
-                "reason",
-                "created_by",
-                "hit_count",
-                "last_hit_at",
-                "created_at",
-            }
-            or not history._uuid(row["pattern_id"])
-            or row["pattern_id"] in identities
-            or not _policy_text(row["pattern"], 32768)
-            or type(row["pattern_type"]) is not str
-            or row["pattern_type"] not in {"substring", "regex"}
-            or not _policy_text(row["reason"], 32768, empty=True)
-            or not _policy_text(row["created_by"], 32768, empty=True)
-            or type(row["hit_count"]) is not int
-            or not 0 <= row["hit_count"] <= 2**64 - 1
-        ):
-            raise _refuse()
-        identities.add(row["pattern_id"])
-        _timestamp(row["created_at"])
-        if row["last_hit_at"] is not None:
-            _timestamp(row["last_hit_at"])
-
-
-def _subject_result(value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if (
-        value.keys()
-        != {"subject", "recorded", "already_revoked", "outright", "cutoff", "sessions", "tokens"}
-        or value["subject"] != arguments["subject"].strip()
-        or value["recorded"] is not True
-        or type(value["already_revoked"]) is not bool
-        or value["outright"] is not True
-        or value["cutoff"] is not None
-        or type(value["sessions"]) is not int
-        or value["sessions"] < 0
-        or type(value["tokens"]) is not int
-        or value["tokens"] < 0
-    ):
-        raise _refuse()
-
-
 def _result(action: str, value: Any, arguments: dict[str, Any]) -> None:
+    """A completed mutation is its status and audit hashes; a read must also print."""
     if type(value) is not dict or len(_encoded(value)) > _ACTION_LIMIT:
         raise _refuse()
-    if action in {"settings_list", "settings_set", "settings_history"}:
-        _settings_result(action, value, arguments)
-    elif action == "ratelimit_namespace_set":
-        _rate_result(value, arguments)
-    elif action == "budget_set":
-        _budget_result(value, arguments)
-    elif action in {"signing_keys_list", "signing_keys_rotate", "signing_keys_retire"}:
-        _signing_result(action, value, arguments)
-    elif action in {"blacklist_global_add", "blacklist_global_list"}:
-        _blacklist_result(action, value, arguments)
-    elif action == "subject_revoke":
-        _subject_result(value, arguments)
-    else:
-        # An unimplemented adapter cannot become completed through an arbitrary result.
+    if action not in _READ_ROWS:
+        return
+    field, keys = _READ_ROWS[action]
+    rows = value.get(field)
+    if (
+        type(rows) is not list
+        or len(rows) > arguments.get("limit", len(rows))
+        or any(type(row) is not dict or not keys <= row.keys() for row in rows)
+    ):
         raise _refuse()
 
 
 def _no_action(answer: dict[str, Any], target: dict[str, Any], state: dict[str, Any]) -> str | None:
     required = {"version", "status", "phase", "context", "action", "code"}
     if (
-        answer.keys() == required
+        required <= answer.keys()
         and _version(answer["version"])
         and answer["status"] == "refused"
         and _same_context(answer["context"], _context(target, state))
