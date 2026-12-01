@@ -472,3 +472,14 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
     reads.extend([[_beat("i-new", after)], [_beat("i-new", after)]])
     assert await cell_prepare.prepare(None, _args(), ROUTER) == 0
     assert posted == ["enforced"]
+
+
+def test_an_unreadable_own_next_value_is_refused_without_a_hint() -> None:
+    """A pair the router check finds unreadable is refused as such, never indexed."""
+    plain = cell.as_value(FIELDS)
+    with pytest.raises(cell_prepare.Refused) as refused:
+        cell_prepare._add_registration_pair(
+            {}, _rows(current=plain, next={"v": 1}), [FIELDS], "eu-2"
+        )
+    assert "unreadable" in str(refused.value)
+    assert "drop --probe-url" not in str(refused.value)

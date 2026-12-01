@@ -1055,12 +1055,26 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
         row, written = await directory.register(_later(later))
         assert written and (row.is_first, row.state, row.mode) == (False, "attaching", "enforced")
         stored = await conn.fetchrow(
-            "SELECT keys_fp, current_fp, next_fp FROM loom_router.cells WHERE cell = $1", later
+            "SELECT keys_fp, current_fp, next_fp, upstream_url, probe_url, host, deployment_id "
+            "FROM loom_router.cells WHERE cell = $1",
+            later,
         )
         assert (stored["keys_fp"], json.loads(stored["current_fp"]), stored["next_fp"]) == (
             f"keys-{later}",
             _fp(later),
             None,
+        )
+        registered = _later(later)
+        assert (
+            stored["upstream_url"],
+            stored["probe_url"],
+            stored["host"],
+            stored["deployment_id"],
+        ) == (
+            registered.upstream_url,
+            registered.probe_url,
+            registered.host,
+            registered.deployment_id,
         )
         # An exact rerun answers the row; one with a changed root secret is refused before
         # the probe and under the lock, and the recorded value stays.

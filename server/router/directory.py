@@ -476,6 +476,12 @@ class Registration:
     keys_fp: str = ""
 
 
+CONFIGURED_ORGS_REFUSAL = (
+    "a later cell registers no configured_orgs: remove configured_orgs from the "
+    "cell's configuration before `loom cell prepare`"
+)
+
+
 def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     """A later registration reserves one bounded, readable, store-matching pair that names
     no configured org."""
@@ -496,10 +502,7 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     # `update_configuration` refuses a later cell's configured org that no placement holds,
     # and no attach places a later cell's orgs: a pair naming one could never update.
     if any(value["fields"].get("configured_orgs") for value in (current, pending) if value):
-        return (
-            "a later cell registers no configured_orgs: remove configured_orgs from the "
-            "cell's configuration before `loom cell prepare`"
-        )
+        return CONFIGURED_ORGS_REFUSAL
     return fingerprints.registration_pair_refusal(reg, current, pending)
 
 
