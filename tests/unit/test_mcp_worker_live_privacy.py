@@ -69,7 +69,7 @@ async def test_registered_live_operation_is_read_only_and_disabled_without_a_dir
     assert operation.http_path in {route.path for route in build_router().routes}
     response = await operation.handler(
         KnowledgeSourceLiveInput(
-            org="test-org", namespace="docs", source="test", resource_id="mcp://example/test"
+            org="test-org", namespace="docs", name="test", resource_id="mcp://example/test"
         )
     )
     assert response.status == "unavailable"
@@ -99,7 +99,7 @@ async def test_live_read_scope_refuses_at_http_and_mcp_admission(monkeypatch, sc
         **claims,
     )
     body = KnowledgeSourceLiveInput(
-        org="test-org", namespace="docs", source="test", resource_id="mcp://example/test"
+        org="test-org", namespace="docs", name="test", resource_id="mcp://example/test"
     )
     target = gates.authz_target(op, org=body.org, namespace=body.namespace, auth=auth)
     policy = AsyncMock(side_effect=AssertionError("live read went past read-scope admission"))
@@ -265,7 +265,7 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
     monkeypatch.setattr(http, "_emit_event", Mock())
     monkeypatch.setattr(mcp_call, "_emit_refused", Mock())
     request = _json_request(
-        rb'{"org":"test","namespace":"docs","source":"test",'
+        rb'{"org":"test","namespace":"docs","name":"test",'
         rb'"resource_id":"mcp://example/test","\ud800":true}'
     )
     with pytest.raises(HTTPException) as refusal:

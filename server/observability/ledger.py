@@ -151,18 +151,6 @@ def _dispatch_event(event: AgentEvent) -> bool:
     return True
 
 
-def _event_payload(
-    operation: str,
-    raw_args: dict[str, Any] | None,
-    result: Any,
-    error: BaseException | str | None,
-) -> tuple[dict[str, Any] | None, Any, BaseException | str | None]:
-
-    if retains_no_payload(operation):
-        return None, None, None
-    return raw_args, result, error
-
-
 def emit_agent_event(
     *,
     op_name: str,
@@ -219,7 +207,8 @@ def emit_agent_event(
         response_tokens_of,
     )
 
-    raw_args, result, error = _event_payload(op_name, raw_args, result, error)
+    if retains_no_payload(op_name):
+        raw_args = result = error = None
     acc = cost_accumulator.current()
     run_id = run_id_of(raw_args)
     # A request addressed at a restricted namespace

@@ -20,7 +20,7 @@ async def read_source_live(
 ) -> KnowledgeSourceLiveOutput:
     with private_work():
         try:
-            target = RequestedResource(input.org, input.namespace, input.source, input.resource_id)
+            target = RequestedResource(input.org, input.namespace, input.name, input.resource_id)
             deadline = (
                 asyncio.get_running_loop().time() + settings.knowledge_source_worker_live_timeout_s
             )

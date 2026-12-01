@@ -588,7 +588,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                             KnowledgeSourceLiveInput(
                                 org="org",
                                 namespace="collection",
-                                source="documents",
+                                name="documents",
                                 resource_id=resource,
                             ),
                             directory,

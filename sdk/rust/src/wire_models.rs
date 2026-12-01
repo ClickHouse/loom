@@ -27377,7 +27377,7 @@ pub struct KnowledgeSourceLiveInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub source: String,
+    pub name: String,
     pub resource_id: String,
 }
 impl std::fmt::Debug for KnowledgeSourceLiveInput {
@@ -27385,16 +27385,16 @@ impl std::fmt::Debug for KnowledgeSourceLiveInput {
         f.debug_struct("KnowledgeSourceLiveInput")
             .field("org", &self.org)
             .field("namespace", &self.namespace)
-            .field("source", &self.source)
+            .field("name", &self.name)
             .finish_non_exhaustive()
     }
 }
 impl KnowledgeSourceLiveInput {
-    pub fn new(source: impl Into<String>, resource_id: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<String>, resource_id: impl Into<String>) -> Self {
         Self {
             org: None,
             namespace: None,
-            source: source.into(),
+            name: name.into(),
             resource_id: resource_id.into(),
         }
     }

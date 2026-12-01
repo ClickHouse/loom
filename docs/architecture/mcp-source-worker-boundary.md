@@ -82,16 +82,16 @@ and no durable payload queue. Loom checks the size of the document before
 publication. Document text is limited to 4,000,000 UTF-8 bytes, and the encoded
 document with its escaped MCP text copy to 16 MiB. A document beyond either limit
 returns `unsupported` with no document. Delivery rechecks authority for each 512 KiB
-chunk within the publication deadline; a client too slow to receive a large body
-before it passes gets a truncated response after the status line, not `timeout`. The
+chunk within the publication deadline. When that deadline passes during delivery, the
+client gets a truncated response after the status line, not `timeout`. A slow client,
+slow authority reads, another live read of the same collection holding the source
+lease, or a revocation between chunks can each cause it. The
 transports also reject echoed argument names and MCP request IDs that exceed their
 size limits or cannot be encoded as UTF-8. Loom returns ignored argument names to
 the caller without logging or caching them. Denial, reconnect, saturation,
-unavailable and timeout remain distinct outcomes. Team
-viewers without current source enrollment see the same denial for selected and
-unselected IDs. An authorized stored copy can be offered after timeout or worker
-outage with its own age and provenance. Denial never falls back to a stored result, and the live read returns the explicit
-error without a stored substitute.
+unavailable and timeout remain distinct outcomes. Team viewers without current
+source enrollment see the same denial for selected and unselected IDs. Every
+refusal returns the explicit status, never a stored copy.
 
 Each worker resolves approved profiles to its own endpoint and read mappings.
 Resource reads and validated tool reads share the same bounds. Caller input and
@@ -124,7 +124,8 @@ Worker copy writes and stored read authorization are not connected. Before they
 are, imports must use the existing original, document, chunk, extraction, indexing and
 accounting paths. The identity of a copy is its source UUID and the exact scoped
 resource identity. A display link is provenance only. The copy's stable source
-URI is never an outbound fetch target. Refresh must retain the copy identity while updating content or receipt time.
+URI is never an outbound fetch target. Refresh must retain the copy identity while
+updating content or receipt time.
 
 Team collection membership is only one requirement. A reader also needs current
 upstream permission evidence for their own connection to the exact resource.

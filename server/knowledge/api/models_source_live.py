@@ -16,7 +16,7 @@ class KnowledgeSourceLiveInput(BaseModel):
 
     org: _ScopeName = Field(description="Organization that owns the collection.")
     namespace: _ScopeName = Field(description="Collection that owns the source.")
-    source: _ScopeName = Field(description="Name of the registered source in the collection.")
+    name: _ScopeName = Field(description="Name of the registered source in the collection.")
     resource_id: _ResourceId = Field(
         repr=False, description="Exact selected resource identifier returned by source setup."
     )

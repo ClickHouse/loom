@@ -718,7 +718,7 @@ Read one selected resource through the caller's current worker connection.
 | --- | --- | --- | --- |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection that owns the source. |
-| `source` | `str` | required | Name of the registered source in the collection. |
+| `name` | `str` | required | Name of the registered source in the collection. |
 | `resource_id` | `str` | required | Exact selected resource identifier returned by source setup. |
 
 | Output field | Type | Meaning |

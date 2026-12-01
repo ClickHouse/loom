@@ -4348,7 +4348,7 @@ fn knowledge_source_sync_now() {
 }
 #[test]
 fn knowledge_source_live() {
-    let value: clickhouse_loom::KnowledgeSourceLiveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source\":\"sample\",\"resource_id\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::KnowledgeSourceLiveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"resource_id\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeSourceLiveOutput =

@@ -27,6 +27,8 @@ _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
 _ENROLLMENT_CAPACITY = 2
+# not a setting: worker and Loom clocks count whole seconds and may differ by one.
+_CLOCK_SKEW_S = 1
 _Paths: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/check-access"}
 _Statuses: dict[int, WorkerFailure] = {
     401: "denied",
@@ -139,7 +141,7 @@ def _validate_reading(
     try:
         reading = WorkerReading.model_validate_json(payload)
         if reading.request_id != issued.request_id or not (
-            issued.issued_at <= reading.fetched_at < issued.expires_at
+            issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
         ):
             raise WorkerReadRefused("denied")
         if operation == "check_access":

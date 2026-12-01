@@ -12137,7 +12137,7 @@ class KnowledgeSourceLiveInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    source: Required[str]
+    name: Required[str]
     resource_id: Required[str]
 
 
@@ -12146,7 +12146,7 @@ class KnowledgeSourceLiveBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    source: Required[str]
+    name: Required[str]
     resource_id: Required[str]
 
 

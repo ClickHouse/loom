@@ -4602,7 +4602,7 @@ export interface KnowledgeSourceLiveInput {
   /** Collection that owns the source. */
   namespace: string;
   /** Name of the registered source in the collection. */
-  source: string;
+  name: string;
   /** Exact selected resource identifier returned by source setup. */
   resource_id: string;
 }

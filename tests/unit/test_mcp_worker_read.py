@@ -213,7 +213,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         request = KnowledgeSourceLiveInput(
             org=self.scope.org,
             namespace=self.scope.namespace,
-            source="documents",
+            name="documents",
             resource_id=self.scope.resource_id,
         )
 
