@@ -434,6 +434,20 @@ async def _details_allowed(src: KnowledgeSource) -> bool:
             return False
 
 
+async def _owned_by_caller(src: KnowledgeSource) -> bool:
+    """Whether the caller is a connected source's canonical owner: the check the owner's
+    sync, check and retire rest on. Its private details may still be withheld."""
+    if src.credential_mode != "connected" or not request_work.mark_mirrored():
+        return False
+    from server.knowledge.app import connected_accounts as accounts
+
+    try:
+        org, owner = await accounts.own_subject(current_auth())
+    except Exception:  # noqa: BLE001 — an unverifiable caller owns nothing
+        return False
+    return org == src.org and owner == src.owner_subject
+
+
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
@@ -450,7 +464,7 @@ async def handle_knowledge_source_list(
                 credential_mode=s.credential_mode,
                 access=s.access,
                 owner_subject=s.owner_subject if details else "",
-                owned_by_caller=s.credential_mode == "connected" and details,
+                owned_by_caller=await _owned_by_caller(s),
                 items=s.items if details else [],
                 include=_answered_include(s) if details else [],
                 config=(domain.id_list_config(s) or {}) if details else {},
@@ -481,7 +495,7 @@ async def handle_knowledge_source_inspect(
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=src.owner_subject if details else "",
-            owned_by_caller=src.credential_mode == "connected" and details,
+            owned_by_caller=await _owned_by_caller(src),
             items=src.items if details else [],
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},

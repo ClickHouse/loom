@@ -620,3 +620,9 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami" | "authed" | 
     s.sessionExpired,
   ]);
 }
+
+/** Whether the server withheld a connected source's private details from this caller: it
+ *  then answers no items, and a connected source always holds at least one. */
+export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
+  return s.credential_mode === "connected" && !s.items?.length;
+}

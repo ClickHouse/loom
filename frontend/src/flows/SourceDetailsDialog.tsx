@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
 import {
+  detailsHidden,
   kindLabel,
   sourceConfigText,
   sourceItemText,
@@ -40,7 +41,7 @@ export function SourceDetailsDialog({
   );
   const okTurn = detail?.sync.status === "ok";
   // The server shows a connected source's details only to its verified owner.
-  const hidden = detail?.credential_mode === "connected" && detail.owned_by_caller !== true;
+  const hidden = !!detail && detailsHidden(detail);
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}

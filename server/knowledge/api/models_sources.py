@@ -126,8 +126,8 @@ class KnowledgeSourceEntry(BaseModel):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
-    # Whether the caller may read this connected source's details; false when ownership
-    # or access cannot be verified.
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
     owned_by_caller: bool = False
 
 
@@ -379,8 +379,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
-    # Whether the caller may read this connected source's details; false when ownership
-    # or access cannot be verified.
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
     owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"

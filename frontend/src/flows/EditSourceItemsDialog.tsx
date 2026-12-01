@@ -13,6 +13,7 @@ import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
 import {
   actorScope,
+  detailsHidden,
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
@@ -60,7 +61,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const allowed =
     canManage &&
     (source.credential_mode !== "connected" ||
-      (whoami?.org === org && !!whoami?.subject && source.owned_by_caller === true));
+      (whoami?.org === org && !!whoami?.subject && source.owned_by_caller === true && !detailsHidden(source)));
   const running = useRef(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -139,7 +140,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         !fresh ||
         fresh.kind !== source.kind ||
         (fresh.credential_mode ?? "shared") !== (source.credential_mode ?? "shared") ||
-        (fresh.credential_mode === "connected" && fresh.owned_by_caller !== true)
+        (fresh.credential_mode === "connected" && (fresh.owned_by_caller !== true || detailsHidden(fresh)))
       ) {
         setError("This source is no longer available to edit. Close this dialog and refresh sources.");
         return;

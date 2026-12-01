@@ -213,12 +213,14 @@ async def test_normal_source_list_never_marks_redacted_connected_details_as_owne
         KnowledgeSourceListInput(org="team", namespace="docs")
     )
     entry = result.model_dump()["sources"][0]
-    assert entry["owned_by_caller"] is False
+    # A verified owner still owns the source when its standing cannot be confirmed; only
+    # the details stay private.
+    assert entry["owned_by_caller"] is (refused in {"missing", "standing"})
     assert entry["owner_subject"] == entry["created_by"] == ""
     assert entry["items"] == entry["include"] == []
     assert entry["config"] == {}
     assert entry["sync"]["status"] == ""
-    assert canonical_reads == ([] if refused == "unmarked" else [True])
+    assert canonical_reads == ([] if refused == "unmarked" else [True, True])
     assert account_reads == (
         [("team", "canonical-person", "gdrive")] if refused in {"missing", "standing"} else []
     )
@@ -249,9 +251,14 @@ async def test_normal_source_list_shared_details_do_not_mean_a_personal_connecti
 
 @pytest.mark.parametrize(
     ("mode", "details", "owned"),
-    [("connected", True, True), ("connected", False, False), ("shared", True, False)],
+    [
+        ("connected", True, True),
+        ("connected", False, True),
+        ("connected", False, False),
+        ("shared", True, False),
+    ],
 )
-async def test_inspect_marks_only_a_verified_owners_connected_source_as_owned(
+async def test_inspect_answers_ownership_and_details_separately(
     normal_source_list: tuple[Any, SimpleNamespace],
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
@@ -274,12 +281,16 @@ async def test_inspect_marks_only_a_verified_owners_connected_source_as_owned(
     async def allowed(_source: Any) -> bool:
         return details
 
+    async def owner(_source: Any) -> bool:
+        return owned
+
     async def no_titles(*_args: Any, **_kwargs: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(sources.source_access, "prepare", prepare)
     monkeypatch.setattr(sources, "_source_or_404", found)
     monkeypatch.setattr(sources, "_details_allowed", allowed)
+    monkeypatch.setattr(sources, "_owned_by_caller", owner)
     monkeypatch.setattr(sources.source_titles, "collect", no_titles)
     result = await sources.handle_knowledge_source_inspect(
         KnowledgeSourceInspectInput(org="team", namespace="docs", name="selected")

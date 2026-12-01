@@ -680,7 +680,7 @@ One registered document source: its items, its sync state and the documents it w
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
-| `owned_by_caller` | `bool` | Whether the caller may read this connected source's details; false when ownership or access cannot be verified. |
+| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `owner_subject` | `str` | Canonical connected owner, only in the owner's permitted detail projection. |
 | `items` | `list[dict[str, Any]]` | The things the source reads; [] for a recording source. |

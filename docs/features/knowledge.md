@@ -181,25 +181,25 @@ source's kind, last sync and counts, to anyone who reads the namespace (or the
 repository). The Library's button shows once the list answers; on a place that takes no
 new source (a person's own, or an inactive one) its list offers no Add, and it shows only
 while the place still holds a source; a reader who cannot add one sees no button on a
-place that holds none, nor when the list cannot be read, where a caller who can add a source sees the error.
-The table's role is the one each op needs: a shared-credential source also needs the
-namespace's admin, and a connected one its owner, or that admin for check, sync and
-retire. A caller with it gets the verbs: Add a source, Edit items, Check, Sync now, Rotate
-credential and Retire. A writer gets them for the sources they added from their own
-connected account, without Rotate credential; a namespace admin can also check, sync and
-retire those. Add a source first chooses the account: your connected account, where you
-can use one, or a shared credential for an admin. With your account, paste content links:
-Check first shows what each one resolves to, then checks access. With a shared credential
-it takes a kind, then that kind's `config` fields as listed below (a `gdrive` folder or a
-`notion` page or database may also be given as a pasted link, a `zoom` meeting id with the
-spaces it is shown with) and its credential. Edit items adds pasted links to a source or
-removes its items. The form checks the server's rules for those ids before Check is
-offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
-form it would send is the one that passed. A refused check or add shows the server's error
-as it came back. The credential is typed into a password field, sent with the request and
-never shown again; changing the kind or the `recording` provider clears it, so it only
-goes to the store it was typed for, and changing the provider also clears the ids typed
-for the other one.
+place that holds none, nor when the list cannot be read, where a caller who can add a
+source sees the error. The table's role is the one each op needs: a shared-credential
+source also needs the namespace's admin, and a connected one its owner, or that admin for
+check, sync and retire. A caller with it gets the verbs: Add a source, Edit items, Check,
+Sync now, Rotate credential and Retire. A writer gets them for the sources they added from
+their own connected account, without Rotate credential; a namespace admin can also check,
+sync and retire those. Add a source first chooses the account: your connected account,
+where you can use one, or a shared credential for an admin. With your account, paste
+content links: Check first shows what each one resolves to, then checks access. With a
+shared credential it takes a kind, then that kind's `config` fields as listed below (a
+`gdrive` folder or a `notion` page or database may also be given as a pasted link, a
+`zoom` meeting id with the spaces it is shown with) and its credential. Edit items adds
+pasted links to a source or removes its items. The form checks the server's rules for
+those ids before Check is offered; Check sends `knowledge.source.add` with `dry_run`, and
+Add stays off until the form it would send is the one that passed. A refused check or add
+shows the server's error as it came back. The credential is typed into a password field,
+sent with the request and never shown again; changing the kind or the `recording` provider
+clears it, so it only goes to the store it was typed for, and changing the provider also
+clears the ids typed for the other one.
 
 | Operation                                                                                         | Role   | Does                                                                                                                              |
 | ------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |

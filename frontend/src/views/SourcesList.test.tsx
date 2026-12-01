@@ -61,6 +61,8 @@ function connectedSource(name: string, owner?: string): KnowledgeSource {
     credential_mode: "connected",
     owner_subject: owner,
     owned_by_caller: owner === "alice",
+    // The server answers a connected source's items only to its verified owner.
+    items: owner === "alice" ? [{ type: "folder", id: "own-folder" }] : [],
   };
 }
 
@@ -293,6 +295,22 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
     expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
     expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("keeps an owner's own actions when the server withholds the source's details", async () => {
+    writer();
+    const own = { ...connectedSource("own-files", "alice"), items: [] };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [own] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-files" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Check",
+      "Manage connection",
+      "Sync now",
+      "Retire",
+    ]);
+    expect(screen.getByText("Sync state is not available to you")).toBeVisible();
   });
 
   it("lets an admin only check, sync or retire another person's connected source", async () => {
