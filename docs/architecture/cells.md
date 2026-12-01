@@ -634,6 +634,13 @@ admits at most 4096 registered cells including the new cell, 4 MiB of selected r
 JSON and `keys_fp` values, and 64 KiB per value. An exceeded bound or an unreadable stored
 reservation refuses registration rather than omitting a cell.
 
+A later registration refuses a pair whose configured orgs name an org placed in another
+cell, as `loom cell update` does. A configured org placed nowhere stays a reservation, and
+a reservation does not hold the org: an org placed in another cell afterwards makes the
+later cell's `loom cell update` refuse, naming it. Recovery:
+[fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
+then `loom cell remove --cell <cell>`, then a fresh `loom cell prepare` without that org.
+
 Later prepare reads the registered row back and requires its origin, identity and exact
 pair, then the same full row from its fresh control claim, before it writes the cell's own
 row. It still counts the live processes a second time, and writes the cell's rows only if
@@ -658,8 +665,9 @@ commit together before local tenancy repair and acceptance of the pair.
 same-cell immutable placement winners for both reserved values, using an operator read
 fenced by the generation, exact registration and pair, locked root-secret fingerprint, audit
 and synchronous WAL acknowledgement. First-cell lookup fallback is not evidence of a
-placement. An attaching cell may still lack placements for its preexisting configured orgs,
-which attach places; other missing placements require directory metadata recovery.
+placement. An attaching first cell may still lack placements for its preexisting configured
+orgs, which its attach places; a later cell's configured orgs stay unplaced while it is
+attaching. Other missing placements require directory metadata recovery.
 
 Finalization durably narrows local acceptance while the directory keeps both
 reservations. It then takes a complete post-cutoff participant census and requires
@@ -1060,22 +1068,21 @@ read-only scope, lists any tenancy row the directory does not place.
   before it sets the cell's mode), and only with the calling process's configuration
   fingerprint, whose fields must match a value of the cell's directory row; a prepared first
   cell's row holds no issuers or org patterns until attach writes them, and a prepared later
-  cell's row holds its registered pair but the cell is not `serving`, so the call gets a
-  503 answer. A failed call, one unanswered within
-  `LOOM_CELL_ROUTER_TIMEOUT_S`, a cell not yet attached or closed to new orgs, or a
-  fingerprint that matches neither value answers 503 and writes nothing; a retry is
-  safe, since the read-back makes it idempotent. For an org the directory already
-  places, a cell's call is checked only for its credential (against the cells' hashes
-  the router caches for `LOOM_ROUTER_DIRECTORY_CACHE_S`, default 5 s) and the cell's
-  rate. An operator's `loom cell place` checks its deployment id and fingerprint against
-  the requested cell's locked row even for an org already placed there; an org placed
-  elsewhere answers that winner and the CLI refuses without inserting local tenancy.
-  Existing placements bypass closed and quota checks. Every successful call writes an
-  audit row before its synchronous commit, including a retry of an existing winner, so
-  the returned winner survives failover. A request refused past its cell's rate answers 503
-  with `Retry-After` (at most a minute), and its retry is admitted by the replica that
-  answers it once the cell's calls there are under the rate. An org the cell already
-  holds needs no call, so serving it never depends on the router.
+  cell's row holds its registered pair but the cell is not `serving`, so the call gets a 503
+  answer. A failed call, one unanswered within `LOOM_CELL_ROUTER_TIMEOUT_S`, a cell not yet
+  attached or closed to new orgs, or a fingerprint that matches neither value answers 503
+  and writes nothing; a retry is safe, since the read-back makes it idempotent. For an org
+  the directory already places, a cell's call is checked only for its credential (against
+  the cells' hashes the router caches for `LOOM_ROUTER_DIRECTORY_CACHE_S`, default 5 s) and
+  the cell's rate. An operator's `loom cell place` checks its deployment id and fingerprint
+  against the requested cell's locked row even for an org already placed there; an org
+  placed elsewhere answers that winner and the CLI refuses without inserting local tenancy.
+  Existing placements bypass closed and quota checks. Every successful call writes an audit
+  row before its synchronous commit, including a retry of an existing winner, so the
+  returned winner survives failover. A request refused past its cell's rate answers 503 with
+  `Retry-After` (at most a minute), and its retry is admitted by the replica that answers it
+  once the cell's calls there are under the rate. An org the cell already holds needs no
+  call, so serving it never depends on the router.
 - **Placements are bounded per cell.** Each router replica rate-limits each cell's placement
   calls per minute (`LOOM_ROUTER_PLACEMENTS_PER_MINUTE`), which bounds their pace to that
   rate times the replicas, and a cell's directory row can carry a placement quota
@@ -1117,7 +1124,7 @@ read-only scope, lists any tenancy row the directory does not place.
   transaction, `loom cell update` refuses a configured-org change until the cell is
   `serving`. In `enforced`, a worker writes for an org only once the cell holds it (the
   tenancy check with no principal), so a later cell indexes, imports and sweeps nothing
-  under its configured orgs before attach places them; in `recording`, workers run as
+  under its configured orgs while they stay unplaced; in `recording`, workers run as
   before, and step 2's snapshot and step 4's second read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim

@@ -96,6 +96,19 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
     assert written == []
 
 
+def test_http_registration_stores_a_later_pair_naming_an_unplaced_configured_org(pair_router):
+    """A later cell's configured org placed nowhere is a reservation: the pair registers."""
+    client, listener, written = pair_router
+    body = _later_body()
+    body["current_fp"]["fields"]["configured_orgs"] = ["acme"]
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 200 and answer.json()["registered"] is True
+    assert listener.asked == ["http://eu-2.internal:7790/v1/health/deployment"]
+    (reg,) = written
+    assert reg.current_fp == body["current_fp"] and reg.next_fp is None
+    assert reg.current_fp["fields"]["configured_orgs"] == ["acme"]
+
+
 def test_http_registration_bounds_the_pair_as_it_is_stored(pair_router):
     """The body fits its cap as UTF-8, but the pair re-encodes with escaped non-ASCII
     characters past the bound."""
@@ -184,6 +197,8 @@ class _DirectoryConnection:
             return {"cell": "first", "state": "serving", "mode": "enforced"} if self.first else None
         if "WHERE cell = $1" in sql:
             return copy.deepcopy(self.held)
+        if sql.startswith("SELECT org, cell FROM loom_router.placements "):
+            return None
         raise AssertionError("unexpected directory read")
 
     async def fetchval(self, _sql, *_args):
