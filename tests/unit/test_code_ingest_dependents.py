@@ -905,7 +905,7 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
         patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
-    assert drain_kw == {"budget": 5, "model": "m", "stop_after": None}
+    assert drain_kw == {"budget": 3, "model": "m", "stop_after": None}, "the heal keeps 2 of 5"
     assert healed_paths == ["src/0.cpp", "src/1.cpp"], "heal gets the budget the drain left"
     assert result.dependents_drained == 3
     detail = json.loads(repo.state["reconcile"]["detail"])
@@ -1049,3 +1049,73 @@ async def test_a_reconcile_that_changed_no_name_resolves_nothing(monkeypatch) ->
     ):
         await w._maybe_reconcile(_Repo(), cfg, SHA, result)
     assert called == [] and result.errors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stale", "missing", "drain_budget", "heal_budget"),
+    [
+        (300, 0, 100, 100),  # stale paths: the queue gets half, the heal the other half
+        (30, 10, 160, 40),  # fewer owed than half: the heal's floor is what it owes
+        (0, 0, 200, 0),  # nothing owed: the queue may take the whole budget
+    ],
+)
+async def test_the_dependents_queue_never_takes_the_heals_floor(
+    monkeypatch, stale: int, missing: int, drain_budget: int, heal_budget: int
+) -> None:
+    """A heal's own dependents overflow into `dependents_pending`, which the next
+    reconcile drains ahead of its heal from the same budget. A queue as long as the
+    budget would hold the heal of the stale, missing and gone paths at zero; the drain
+    takes at most half the budget while any of them is owed."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import reconcile
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 200)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    cfg = repo_config(
+        org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
+    )
+
+    class _Found:
+        def __init__(self) -> None:
+            self.stale = [f"src/{i}.cpp" for i in range(stale)]
+            self.stale_count = stale
+            self.missing = {f"new/{i}.cpp": "b" for i in range(missing)}
+            self.paths_total, self.commits_distinct, self.commits_checked = 400, 1, 1
+            self.commits_failed, self.truncated, self.took_ms = 0, False, 1
+
+    healed_paths: list[str] = []
+    backfill_left: list[int] = []
+    drain_budgets: list[int] = []
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo_, cfg_, head, paths, **k):
+        healed_paths.extend(paths)
+        return reconcile.HealResult(files=len(paths), attempted=len(paths))
+
+    async def drain(repo_, cfg_, head, *, budget, embedding_model, stop_after):
+        drain_budgets.append(budget)  # a queue of 5000 fills whatever it is given
+        return d.DrainResult(files=budget, remaining=5000 - budget)
+
+    async def backfill(repo_, cfg_, head, missing_, *, limit, **k):
+        backfill_left.append(limit)
+        return reconcile.HealResult(files=min(limit, len(missing_))), {}
+
+    class _Emb:
+        model_name = "m"
+
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch("server.code.app.index.reconcile.backfill_missing", new=backfill),
+        patch("server.code.app.index.reconcile.drain_dependents_pending", new=drain),
+        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
+    ):
+        await w._maybe_reconcile(_Repo(), cfg, SHA, ingest_budget.CodeIngestResult())
+
+    assert drain_budgets == [drain_budget]
+    assert len(healed_paths) + min(missing, max(0, backfill_left[0])) == heal_budget

@@ -517,6 +517,39 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
     return done
 
 
+async def _drain_dependents(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    found: Any,
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> tuple[Any, int]:
+    """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
+    heal budget, ahead of its heal. While paths are stale, missing or gone, the queue
+    gets at most half the budget: the heal's own dependents overflow into that queue, so
+    a drain that could take the whole budget would hold the next heals at zero for as
+    many reconciles as the queue is long. Returns the drain (None when dependents are
+    off) and the budget left for the heal, backfill and tombstones."""
+    heal_budget = int(settings.code_reconcile_heal_per_pass)
+    if not settings.code_ingest_dependents_enabled:
+        return None, heal_budget
+    from server.code.app.index.reconcile import drain_dependents_pending
+    from server.embedding.embedder import get_embedder
+
+    owed = found.stale_count + len(found.missing) + len(getattr(found, "gone", ()) or ())
+    drained = await drain_dependents_pending(
+        repo,
+        cfg,
+        head,
+        budget=heal_budget - min(owed, heal_budget // 2),
+        embedding_model=get_embedder().model_name,
+        stop_after=budget.stop_after if budget is not None else None,
+    )
+    result.dependents_drained += drained.files
+    return drained, max(0, heal_budget - drained.files)
+
+
 async def _backfill_missing(
     repo: Any,
     cfg: Any,
@@ -580,21 +613,6 @@ async def _maybe_reconcile(
         )
         from server.embedding.embedder import get_embedder
 
-        heal_budget = settings.code_reconcile_heal_per_pass
-        drained = None
-        if settings.code_ingest_dependents_enabled:
-            from server.code.app.index.reconcile import drain_dependents_pending
-
-            drained = await drain_dependents_pending(
-                repo,
-                cfg,
-                head,
-                budget=heal_budget,
-                embedding_model=get_embedder().model_name,
-                stop_after=budget.stop_after if budget is not None else None,
-            )
-            heal_budget = max(0, heal_budget - drained.files)
-            result.dependents_drained += drained.files
         unindexable = detail.get("unindexable") or {}
         found = await find_stale_paths(
             repo,
@@ -606,6 +624,7 @@ async def _maybe_reconcile(
             in_scope=await _scope_of(cfg, head),
             unindexable=unindexable,
         )
+        drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
