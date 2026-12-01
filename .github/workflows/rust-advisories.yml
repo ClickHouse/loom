@@ -14,11 +14,16 @@ on:
   schedule:
     - cron: "37 6 * * 2"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   rust-advisories:
+    name: Check Rust dependency advisories and sources
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

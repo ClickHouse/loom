@@ -259,5 +259,11 @@
     "Sources/Upload/S3Uploader.swift",
     "db/migrate/20240101120000_add_uploads.rb",
     "schemas/migrations/042_uploads.sql"
-  ]
+  ],
+  "report": {
+    "prompt": "Crash when a message is disabled on a line\n\nParsing a file with a disable comment crashes.\n\nTraceback (most recent call last):\n  File \"/venv/lib/python3.12/site-packages/pylint/lint/pylinter.py\", line 937, in _lint_file\n    check_astroid_module(module)\n  File \"/venv/lib/python3.12/site-packages/pylint/lint/pylinter.py\", line 1172, in check_astroid_module\n    retval = self._check_astroid_module(\n  File \"/venv/lib/python3.12/site-packages/pylint/lint/pylinter.py\", line 1405, in _add_one_message\n    self._get_message_state_scope(\n  File \"/venv/lib/python3.12/site-packages/pylint/lint/message_state_handler.py\", line 268, in _get_message_state_scope\n    return confidence.name\nAttributeError: 'NoneType' object has no attribute 'name'",
+    "query": "Crash when a message is disabled on a line Parsing a file with a disable comment crashes. Traceback (most recent call last): File \"/venv/lib/python3.12/site-packages/pylint/lint/pylinter.py\", line 937, in _lint_file check_astroid_module(module) File \"/venv/lib/python3.12/site-packages/pylint/lint/pylinter.py\", line 1172, in check_astroid_module retval = self._check_astroid_module( File \"/venv/lib/python3.12/site-packages/pylint/lint/pylinter.py\", line 1405, in _add_one_message self._get_message_state_scope( File \"/venv/lib/python3.12/site-packages/pylint/lint/message_state_handler.py\", line 268, in _get_message_state_scope return confidence.name AttributeError: 'NoneType' object has no attribute 'name'",
+    "frames": ["_get_message_state_scope", "_add_one_message", "check_astroid_module", "_lint_file"],
+    "max_chars": 20000
+  }
 }
