@@ -108,8 +108,8 @@ Each namespace has a rolling 24-hour spend cap: its own `daily_cost_cap_usd` (se
 `daily_user_cost_cap_usd` sets the same separate allowance for each named logical
 `user_id` in the namespace. 0 inherits `LOOM_DEFAULT_DAILY_USER_COST_CAP_USD` (default 0);
 0 on both tiers disables user caps. `memory.ask`, `code.ask`, `knowledge.synthesize`
-and `code.search` query expansion check both ceilings; `memory.ask` uses their largest spend fraction for budget-pressure
-routing, including whole-document synthesis. Workers and operations that record
+and `code.search` query expansion and its pick call check both ceilings; `memory.ask` uses
+their largest spend fraction for budget-pressure routing, including whole-document synthesis. Workers and operations that record
 cost without a named user remain namespace-only. Deferred extraction records each
 request's user, so its spend counts toward that user's allowance and the namespace's.
 These are soft spend controls:
