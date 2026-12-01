@@ -248,9 +248,9 @@ public final class ConversationWindow {
     if (s.log == null) {
       // A pointer write that never landed: the log of the newest turn this class wrote.
       for (ConversationMessage m : messages) {
-        String[] id = parse(threadId, m.msgId());
+        MessageId id = parse(threadId, m.msgId());
         if (id != null) {
-          s.log = id[0];
+          s.log = id.log();
         }
       }
     }
@@ -259,11 +259,11 @@ public final class ConversationWindow {
     Map<Long, Turn> byPosition = new HashMap<>();
     if (s.log != null) {
       for (ConversationMessage m : messages) {
-        String[] id = parse(threadId, m.msgId());
-        if (id == null || !id[0].equals(s.log)) {
+        MessageId id = parse(threadId, m.msgId());
+        if (id == null || !id.log().equals(s.log)) {
           continue;
         }
-        long position = Long.parseLong(id[1]);
+        long position = id.position();
         maxPosition = Math.max(maxPosition, position);
         byPosition.putIfAbsent(position, new Turn(m.role(), m.content(), (ObjectNode) m.metadata()));
       }
@@ -290,8 +290,8 @@ public final class ConversationWindow {
     return s;
   }
 
-  /** {@code [log, position]} of a {@code msg_id} this class wrote in the thread, else null. */
-  private static String[] parse(String threadId, String msgId) {
+  /** The log and position of a message ID this class wrote in the thread, else null. */
+  private static MessageId parse(String threadId, String msgId) {
     String prefix = threadId + ":";
     if (!msgId.startsWith(prefix)) {
       return null;
@@ -302,16 +302,19 @@ public final class ConversationWindow {
       return null;
     }
     String log = rest.substring(0, colon);
-    String position = rest.substring(colon + 1);
-    for (int i = 0; i < position.length(); i++) {
-      if (!Character.isDigit(position.charAt(i))) {
-        return null;
-      }
-    }
-    if (position.length() > 18 || log.indexOf(':') >= 0) {
+    // At most 18 digits fit without overflow and leave room for the next position.
+    if (rest.length() - colon - 1 > 18 || log.indexOf(':') >= 0) {
       return null;
     }
-    return new String[] {log, position};
+    long position = 0;
+    for (int i = colon + 1; i < rest.length(); i++) {
+      int digit = Character.digit(rest.charAt(i), 10);
+      if (digit < 0) {
+        return null;
+      }
+      position = position * 10 + digit;
+    }
+    return new MessageId(log, position);
   }
 
   private static String requireId(String threadId) {
@@ -332,6 +335,8 @@ public final class ConversationWindow {
       throw new IllegalArgumentException("metadata is not serializable as JSON", e);
     }
   }
+
+  private record MessageId(String log, long position) {}
 
   private record Stored(long position, Turn turn) {}
 

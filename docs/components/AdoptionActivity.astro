@@ -6,7 +6,7 @@ interface Props {
   rows: {
     period: string;
     operations: number;
-    active: number;
+    active: number | null;
     days_reported: number;
     complete_days_reported?: number;
     current: boolean;
@@ -53,7 +53,7 @@ const accountPoints = activityPoints(rows, "active_accounts", grain, "accounts_d
         "Authenticated users with successful requests, including service identities." +
         (firstAccountReport ? ` The first reported count in this window was on ${firstAccountReport} UTC.` : "")
       }
-      observedLabel={grain === "day" ? "Daily total" : "Peak daily total"}
+      observedLabel={grain === "day" ? "Daily active users" : "Peak daily active users"}
       rows={accountPoints}
       {grain}
       kind="gauge"

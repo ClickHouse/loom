@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_reports
     embedding_tokens UInt64,
     user_domains Array(Tuple(domain String, user_count UInt64, successful_requests UInt64)),
     active_accounts Nullable(UInt64),
+    active_accounts_30d Nullable(UInt64),
+    active_accounts_90d Nullable(UInt64),
+    active_accounts_365d Nullable(UInt64),
     serving_processes Nullable(UInt64),
     daily_successful_requests Nullable(UInt64),
     domain_activity Array(Tuple(domain String, active_accounts UInt64, successful_requests UInt64, serving_processes Nullable(UInt64))),
@@ -53,6 +56,9 @@ ALTER TABLE loom_product_analytics.adoption_reports
     ADD COLUMN IF NOT EXISTS postgres_version LowCardinality(String),
     ADD COLUMN IF NOT EXISTS auth_required Nullable(Bool),
     ADD COLUMN IF NOT EXISTS active_accounts Nullable(UInt64),
+    ADD COLUMN IF NOT EXISTS active_accounts_30d Nullable(UInt64),
+    ADD COLUMN IF NOT EXISTS active_accounts_90d Nullable(UInt64),
+    ADD COLUMN IF NOT EXISTS active_accounts_365d Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS serving_processes Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS daily_successful_requests Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS domain_activity Array(Tuple(domain String, active_accounts UInt64, successful_requests UInt64, serving_processes Nullable(UInt64)));
@@ -200,6 +206,9 @@ SELECT
     groupBitOr(toUInt8(if(window_start = toDateTime(day, 'UTC'), 1, 2))) AS report_windows,
     report_windows = 3 OR isNotNull(maxOrNullIf(daily_successful_requests, complete_day)) AS day_complete,
     maxOrNullIf(active_accounts, complete_day) AS active_accounts,
+    maxOrNullIf(active_accounts_30d, complete_day) AS active_accounts_30d,
+    maxOrNullIf(active_accounts_90d, complete_day) AS active_accounts_90d,
+    maxOrNullIf(active_accounts_365d, complete_day) AS active_accounts_365d,
     maxOrNullIf(serving_processes, complete_day) AS serving_processes
 FROM loom_product_analytics.loom_completed_adoption_windows AS report
 GROUP BY installation_id, day;
@@ -401,7 +410,8 @@ FROM (
            countIf(day >= today_utc - range_days AND successful_requests > 0 AND NOT installation_scope)
                OVER window_scope > 0 AS unassigned_activity
     FROM loom_product_analytics.loom_adoption_installation_activity
-    ARRAY JOIN [30, 90] AS range_days
+    ARRAY JOIN [30, 90, 365] AS range_days
+    WHERE day < today_utc
     WINDOW window_scope AS (PARTITION BY installation_id, range_days)
 ) AS activity
 LEFT JOIN (
@@ -413,43 +423,61 @@ LEFT JOIN (
                groupUniqArrayIf(2)(domain, domain NOT IN personal_domains) AS companies,
                groupUniqArray(2)(domain) AS reported
         FROM loom_product_analytics.loom_adoption_disclosed_domain_daily
-        ARRAY JOIN [30, 90] AS range_days
-        WHERE day >= today_utc - range_days
+        ARRAY JOIN [30, 90, 365] AS range_days
+        WHERE day >= today_utc - range_days AND day < today_utc
         GROUP BY installation_id, range_days
     )
 ) AS candidate USING (installation_id, range_days);
 
+-- Add each installation's matching window count on its last active day.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
 WITH
     toDate(now('UTC')) AS today_utc,
-    daily.day >= today_utc - daily.range_days AS in_window,
-    in_window AND daily.active_accounts IS NOT NULL AS measured
+    scoped_activity AS (
+        SELECT *,
+               day >= today_utc - range_days AS in_window,
+               max(day) OVER (PARTITION BY installation_id, range_days) AS last_active_day
+        FROM loom_product_analytics.loom_adoption_installation_domains AS activity
+        WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
+    ),
+    measured AS (
+        SELECT installation_id, active_accounts_30d, active_accounts_90d, active_accounts_365d
+        FROM loom_product_analytics.loom_external_adoption_daily
+        WHERE day = today_utc - 1
+    )
 SELECT
-    daily.domain AS domain,
-    daily.range_days AS range_days,
-    argMaxOrNullIf(daily.active_accounts, daily.day, measured) AS active_accounts,
-    maxOrNullIf(daily.day, measured) AS day,
-    sumIf(daily.successful_requests, in_window) AS successful_requests,
-    uniqExactArrayIf(daily.active_installation_ids, in_window) AS active_installations,
-    argMaxOrNullIf(daily.loom_version, daily.day, in_window) AS loom_version,
-    argMaxIf(daily.clickhouse_versions, daily.day, in_window) AS clickhouse_versions,
-    argMaxIf(daily.postgres_versions, daily.day, in_window) AS postgres_versions,
+    domain,
+    range_days,
+    sumOrNull(daily.active_accounts) AS active_accounts,
+    if(isNull(active_accounts), NULL, today_utc - 1) AS day,
+    sum(daily.account_reporting_installations) AS account_reporting_installations,
+    sumIf(daily.successful_requests, daily.in_window) AS successful_requests,
+    uniqExactArrayIf(daily.active_installation_ids, daily.in_window) AS active_installations,
+    argMaxOrNullIf(daily.loom_version, daily.day, daily.in_window) AS loom_version,
+    argMaxIf(daily.clickhouse_versions, daily.day, daily.in_window) AS clickhouse_versions,
+    argMaxIf(daily.postgres_versions, daily.day, daily.in_window) AS postgres_versions,
     min(daily.day) AS first_seen,
-    maxOrNullIf(daily.day, in_window) AS last_seen
+    maxOrNullIf(daily.day, daily.in_window) AS last_seen
 FROM (
+    WITH
+        scoped_activity.in_window AND scoped_activity.day = last_active_day AS count_installation,
+        multiIf(range_days = 30, measured.active_accounts_30d,
+                range_days = 90, measured.active_accounts_90d,
+                measured.active_accounts_365d) AS period_accounts
     SELECT
-        domain, range_days, day,
-        sumOrNull(if(auth_required = false, toUInt64(0), active_accounts)) AS active_accounts,
-        sum(successful_requests) AS successful_requests,
-        groupUniqArray(installation_id) AS active_installation_ids,
-        argMax(loom_version, tuple(reported_at, installation_id)) AS loom_version,
+        domain, range_days, scoped_activity.day AS day, in_window,
+        sumOrNullIf(period_accounts, count_installation) AS active_accounts,
+        countIf(count_installation AND isNotNull(period_accounts)) AS account_reporting_installations,
+        sum(scoped_activity.successful_requests) AS successful_requests,
+        groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
+        argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,
         arraySort(groupUniqArray((clickhouse_hosting, clickhouse_version))) AS clickhouse_versions,
         arraySort(groupUniqArrayIf((postgres_hosting, postgres_version),
             postgres_hosting != '' OR postgres_version != '')) AS postgres_versions
-    FROM loom_product_analytics.loom_adoption_installation_domains AS activity
-    WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
-    GROUP BY domain, range_days, day
+    FROM scoped_activity
+    LEFT JOIN measured USING (installation_id)
+    GROUP BY domain, range_days, scoped_activity.day, in_window
 ) AS daily
 GROUP BY domain, range_days
 HAVING successful_requests > 0;
@@ -483,7 +511,7 @@ FROM (
         SELECT groupArray((range_days, domain = '-', -toInt128(successful_requests), domain)) AS ranked
         FROM loom_product_analytics.public_adoption_domain_accounts
     )
-    ARRAY JOIN [30, 90] AS range_days
+    ARRAY JOIN [30, 90, 365] AS range_days
 ) AS directory
 LEFT JOIN (
     SELECT range_days,
@@ -498,6 +526,7 @@ CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_company_activity
 SQL SECURITY DEFINER AS
 WITH toDate(now('UTC')) AS today_utc
 SELECT
+    range_days,
     grain,
     multiIf(grain = 'day', day, grain = 'week', toStartOfWeek(day, 1), toStartOfMonth(day)) AS period,
     multiIf(grain = 'day', addDays(period, 1), grain = 'week', addWeeks(period, 1), addMonths(period, 1)) AS period_end,
@@ -505,12 +534,16 @@ SELECT
     uniqExact(day) AS days_reported,
     uniqExactIf(day, day_windows = 3) AS complete_days_reported
 FROM (
-    SELECT day, domain, disclosed_requests, groupBitOr(disclosed_windows) OVER (PARTITION BY day) AS day_windows
-    FROM loom_product_analytics.loom_adoption_domain_daily
-    WHERE disclosure_reports AND day >= today_utc - 365 AND day < today_utc
+    SELECT *, arrayJoin([30, 90, 365]) AS range_days
+    FROM (
+        SELECT day, domain, disclosed_requests, groupBitOr(disclosed_windows) OVER (PARTITION BY day) AS day_windows
+        FROM loom_product_analytics.loom_adoption_domain_daily
+        WHERE disclosure_reports AND day >= today_utc - 365 AND day < today_utc
+    )
 )
 ARRAY JOIN ['day', 'week', 'month'] AS grain
-GROUP BY grain, period;
+WHERE day >= today_utc - range_days
+GROUP BY range_days, grain, period;
 
 -- The public website reads these aggregate views with a separate read-only user.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_totals
@@ -570,16 +603,19 @@ GROUP BY range_days, comparison;
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_versions
 SQL SECURITY DEFINER AS
 -- Keep the saved Query API's sort field during a warehouse rollout.
-SELECT loom_version, clickhouse_version, count() AS active_installations, active_installations AS installations
+WITH toDate(now('UTC')) AS today_utc
+SELECT range_days, loom_version, clickhouse_version,
+       count() AS active_installations, active_installations AS installations
 FROM (
-    SELECT installation_id,
+    SELECT range_days, installation_id,
            argMax(loom_version, day) AS loom_version,
            argMax(clickhouse_version, day) AS clickhouse_version
     FROM loom_product_analytics.loom_external_adoption_daily
-    WHERE day >= toDate(now('UTC')) - 30 AND day < toDate(now('UTC')) AND successful_requests > 0
-    GROUP BY installation_id
+    ARRAY JOIN [30, 90, 365] AS range_days
+    WHERE day >= today_utc - range_days AND day < today_utc AND successful_requests > 0
+    GROUP BY range_days, installation_id
 )
-GROUP BY loom_version, clickhouse_version;
+GROUP BY range_days, loom_version, clickhouse_version;
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_first_observation
 SQL SECURITY DEFINER AS
@@ -667,6 +703,7 @@ WITH
     (SELECT minOrNull(day)
      FROM loom_product_analytics.loom_external_adoption_daily WHERE day < today_utc) AS first_report
 SELECT
+    range_days,
     grain,
     multiIf(grain = 'day', day, grain = 'week', toStartOfWeek(day, 1), toStartOfMonth(day)) AS period,
     uniqExact(installation_id) AS reporting,
@@ -704,18 +741,22 @@ SELECT
     argMaxIf(daily_process_installations, tuple(daily_serving_processes, day), daily_serving_processes IS NOT NULL)
         AS process_reporting_installations
 FROM (
-    SELECT
-        *,
-        groupBitOr(report_windows) OVER (PARTITION BY day) AS day_windows,
-        sumOrNull(active_accounts) OVER (PARTITION BY day) AS daily_active_accounts,
-        count(active_accounts) OVER (PARTITION BY day) AS daily_account_installations,
-        sumOrNull(serving_processes) OVER (PARTITION BY day) AS daily_serving_processes,
-        count(serving_processes) OVER (PARTITION BY day) AS daily_process_installations
-    FROM loom_product_analytics.loom_external_adoption_daily
-    WHERE day >= today_utc - 365 AND day < today_utc
+    SELECT *, arrayJoin([30, 90, 365]) AS range_days
+    FROM (
+        SELECT
+            *,
+            groupBitOr(report_windows) OVER (PARTITION BY day) AS day_windows,
+            sumOrNull(active_accounts) OVER (PARTITION BY day) AS daily_active_accounts,
+            count(active_accounts) OVER (PARTITION BY day) AS daily_account_installations,
+            sumOrNull(serving_processes) OVER (PARTITION BY day) AS daily_serving_processes,
+            count(serving_processes) OVER (PARTITION BY day) AS daily_process_installations
+        FROM loom_product_analytics.loom_external_adoption_daily
+        WHERE day >= today_utc - 365 AND day < today_utc
+    )
 )
 ARRAY JOIN ['day', 'week', 'month'] AS grain
-GROUP BY grain, period;
+WHERE day >= today_utc - range_days
+GROUP BY range_days, grain, period;
 
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_lifecycle
 SQL SECURITY DEFINER AS

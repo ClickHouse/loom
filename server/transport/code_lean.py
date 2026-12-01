@@ -631,14 +631,10 @@ _PLACE_KEYS: tuple[str, ...] = (
 )
 PLACE_MATCHING_LINES = 2
 PLACE_LINE_CHARS = 120
-# What the places of one reply may cost by `estimate_json_tokens`; a call's own
-# `token_budget` replaces it (0 = no limit).
-PLACES_TOKEN_BUDGET = 600
 # The first place carries its source when no other result competes with it (it is
 # the only one, or its score is this many times the second's) and the source is
 # short: a body costs its lines on every later request, a missing one a read.
 TOP_SOURCE_LEAD = 2.0
-TOP_SOURCE_MAX_LINES = 30
 _QUERY_WORD = re.compile(r"\w{3,}")
 # A three-letter word is common inside longer ones (`set` in `offset`, `for` in
 # `format`): it matches a whole word or one part of an identifier (`set_quota`,
@@ -648,8 +644,6 @@ _IDENTIFIER_PART = re.compile(r"[^\W_]+")
 # A line the chunker wrote, not source: a continued piece's header, an elided body,
 # a window's pointer to the next, after the language's comment leader if it has one.
 _CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
-# A pasted issue has thousands of words: the longest are the identifiers.
-_QUERY_WORDS_MAX = 32
 # A leg that proposes a unit neither content leg ranked.
 _VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
 # What `_compact_as_of` keeps of a fresh index.
@@ -669,7 +663,9 @@ def _source_lines(row: dict[str, Any]) -> tuple[list[str], int]:
 
 def _query_words(query: Any) -> list[str]:
     words = {word.lower() for word in _QUERY_WORD.findall(str(query or ""))}
-    return sorted(words, key=lambda word: (-len(word), word))[:_QUERY_WORDS_MAX]
+    return sorted(words, key=lambda word: (-len(word), word))[
+        : settings.code_search_places_query_max_words
+    ]
 
 
 def _matching_lines(row: dict[str, Any], words: list[str]) -> list[str]:
@@ -703,7 +699,7 @@ def _place_reason(row: dict[str, Any]) -> str:
 
 def _top_source(rows: list[dict[str, Any]]) -> bool:
     lines, first = _source_lines(rows[0])
-    if not first or len(lines) > TOP_SOURCE_MAX_LINES:
+    if not first or len(lines) > settings.code_search_places_source_max_lines:
         return False
     if len(rows) == 1:
         return True
@@ -727,7 +723,7 @@ def _places_budget(arguments: dict[str, Any]) -> int:
     try:
         return max(int(arguments["token_budget"]), 0)
     except (KeyError, TypeError, ValueError):
-        return PLACES_TOKEN_BUDGET
+        return settings.code_search_places_token_budget
 
 
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
