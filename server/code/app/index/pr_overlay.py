@@ -395,17 +395,22 @@ async def load_pr_overlay(
     diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
     """The overlay of one PR from the mirror. Never raises: a head the
-    mirror lacks, or a range with no merge-base, returns an overlay whose
+    mirror lacks, a PR merged after the indexed head (`history_bound.pull_head`: the
+    same answer), or a range with no merge-base, returns an overlay whose
     `reason` says so and whose `ok` is False. Cached for
     `code_pr_overlay_cache_ttl_s` per (mirror, PR) keyed on the head sha, so the
     brief's impact read parses once, unless it left changed files unreached."""
-    from server.code.app.index import gitrepo
+    from server.code.app.index import gitrepo, history_bound
 
     ov = PrOverlay(pr_number=int(pr_number))
     if not git_dir:
         ov.reason = NO_REPO
         return ov
-    head = await gitrepo.pull_head_sha(git_dir, pr_number)
+    try:
+        head = await history_bound.pull_head(repo, org, ns, git_dir, branch, pr_number)
+    except Exception as e:  # noqa: BLE001 — a head that cannot be placed is not read
+        logger.info("pr_overlay: head of PR %s not placed: %s", pr_number, e)
+        head = ""
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov

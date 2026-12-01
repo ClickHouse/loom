@@ -17,6 +17,10 @@ when the ledger names none of those commits.
 A read that names a commit asks the mirror the same question directly (`contains`): the
 namespace answers about a commit only when its indexed head contains it, and a commit
 outside it reads as one the mirror does not hold.
+
+A read of an unmerged pull request's head (`pull_head`) is of a change outside every
+head, read against the index. The mirror keeps that ref after the merge, so a pull
+request merged after the indexed head reads as one whose head the mirror lacks.
 """
 
 from __future__ import annotations
@@ -47,6 +51,21 @@ async def contains(git_dir: str, head: str, sha: str) -> bool:
 async def holds(repo: Any, org: str, ns: str, git_dir: str, sha: str) -> bool:
     """`contains` against the namespace's indexed head, read now."""
     return await contains(git_dir, await repo.get_state(org, ns, "git_head"), sha)
+
+
+async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int) -> str:
+    """The mirror's `refs/pull/N/head` for a read of an unmerged change; '' when the
+    mirror lacks it, and for a pull request merged after the indexed head: one whose
+    head is on the namespace's branch outside the indexed head, or one the ledger or
+    the items sync records as merged after it (a squash or a rebase leaves the head
+    off the branch). A head the indexed head contains is of a change merged inside
+    it and is returned. A state or record read that fails raises."""
+    head = await gitrepo.pull_head_sha(git_dir, pr_number)
+    if not head or await holds(repo, org, ns, git_dir, head):
+        return head
+    if branch and await gitrepo.is_ancestor(git_dir, head, f"refs/heads/{branch}"):
+        return ""
+    return "" if await repo.merged_past_head(org, ns, pr_number) else head
 
 
 async def resolve(cfg: Any, repo: Any, head: str) -> int:

@@ -1,5 +1,11 @@
 """Reads over loom.code_gh_items: the issues and pull requests the items
 sync holds, open or closed, with their heads.
+
+The sync follows the forge to now, whatever commit the index is at. A read that answers
+about a number leaves out a pull request merged after the namespace's indexed head
+(`_head_until`), as the ledger reads do: it reads as a number the mirror does not hold.
+An issue is not a change and an unmerged pull request is outside every head, so both
+are read whole.
 """
 
 from __future__ import annotations
@@ -7,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.sql import _head_until
 
 
 class GhItemsMixin(CodeRepoBase):
@@ -170,21 +177,47 @@ class GhItemsMixin(CodeRepoBase):
         """Issue / PR facts from loom.code_gh_items (any state) keyed by
         number: is_pr, state, state_reason, author, title, opened_at,
         closed_at, merged_at. The source of record for existence, kind and
-        state-as-of; code_pr_history stays the record for merged PRs' files."""
+        state-as-of; code_pr_history stays the record for merged PRs' files. A PR
+        merged after the indexed head is left out."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
         if not nums:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT number, is_pr, state, state_reason, author, title,
                    opened_at, closed_at, merged_at, updated_at
             FROM loom.code_gh_items FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND number IN {nums:Array(UInt32)}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND number IN {{nums:Array(UInt32)}}
+              AND (NOT is_pr OR merged_at IS NULL OR merged_at <= {_head_until()})
             """,
             {"org": org, "ns": ns, "nums": nums},
         )
         return {int(r["number"]): r for r in rows}
+
+    async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+        """Whether the ledger or the items sync records the PR as merged after the
+        namespace's indexed head: two point reads on the tables' sort keys. A PR
+        neither holds, an unmerged one and one merged inside the head are False."""
+        if int(pr_number) <= 0:
+            return False
+        row = await self._ch.query_one(
+            f"""
+            SELECT count() AS n FROM (
+                SELECT pr_number FROM loom.code_pr_history FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND pr_number = {{pr:UInt32}} AND tombstoned_at IS NULL
+                  AND merged_at > {_head_until()}
+                UNION ALL
+                SELECT number FROM loom.code_gh_items FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND number = {{pr:UInt32}} AND is_pr AND tombstoned_at IS NULL
+                  AND merged_at > {_head_until()}
+            )
+            """,
+            {"org": org, "ns": ns, "pr": int(pr_number)},
+        )
+        return bool(row and int(row["n"]))
 
     async def gh_item_titles(self, org: str, ns: str, numbers: list[int]) -> dict[int, str]:
         """number -> title for issues/PRs the items sync already holds; the

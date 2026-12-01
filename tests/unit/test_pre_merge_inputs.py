@@ -188,12 +188,20 @@ def test_overlay_lookup_and_disclosure() -> None:
     }
 
 
+class _NothingIndexed:
+    """A namespace with no indexed head: every pull head the mirror has is read."""
+
+    async def get_state(self, org, ns, key):
+        return ""
+
+
 async def test_load_overlay_head_missing_or_no_merge_base(monkeypatch) -> None:
     async def no_head(git_dir, n):
         return ""
 
+    repo = _NothingIndexed()
     monkeypatch.setattr(gitrepo, "pull_head_sha", no_head)
-    ov = await po.load_pr_overlay(None, ORG, NS, git_dir="/g", pr_number=1, branch="master")
+    ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
     assert ov.reason == po.HEAD_NOT_IN_MIRROR and not ov.ok
 
     async def head(git_dir, n):
@@ -205,11 +213,60 @@ async def test_load_overlay_head_missing_or_no_merge_base(monkeypatch) -> None:
     monkeypatch.setattr(gitrepo, "pull_head_sha", head)
     monkeypatch.setattr(gitrepo, "merge_base", no_base)
     po.reset_cache_for_tests()
-    ov = await po.load_pr_overlay(None, ORG, NS, git_dir="/g", pr_number=1, branch="master")
+    ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
     assert ov.reason == po.NO_MERGE_BASE and ov.head_sha == HEAD and not ov.ok
     assert (
-        await po.load_pr_overlay(None, ORG, NS, git_dir="", pr_number=1, branch="m")
+        await po.load_pr_overlay(repo, ORG, NS, git_dir="", pr_number=1, branch="m")
     ).reason == po.NO_REPO
+
+
+async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_mirror_lacks(
+    monkeypatch,
+) -> None:
+    """The mirror keeps the pull head of a merged PR. One the records place after the
+    indexed head, or whose placing fails, is answered as a head the mirror lacks, with
+    no diff or file read."""
+
+    class _Indexed:
+        def __init__(self, merged_later):
+            self.merged_later = merged_later
+
+        async def get_state(self, org, ns, key):
+            return "b" * 40
+
+        async def merged_past_head(self, org, ns, pr_number):
+            if self.merged_later is None:
+                raise RuntimeError("ledger unread")
+            return self.merged_later
+
+    async def head(git_dir, n):
+        return HEAD
+
+    async def outside(git_dir, commit, watermark):
+        return False  # the indexed head does not contain the pull head
+
+    async def off_branch(git_dir, ancestor, descendant, **kw):
+        return False
+
+    async def base(git_dir, a, b):
+        return ""
+
+    from server.code.app.index import commit_coverage
+
+    monkeypatch.setattr(gitrepo, "pull_head_sha", head)
+    monkeypatch.setattr(gitrepo, "is_ancestor", off_branch)
+    monkeypatch.setattr(gitrepo, "merge_base", base)
+    monkeypatch.setattr(commit_coverage, "covered", outside)
+    unknown = po.PrOverlay(pr_number=1, reason=po.HEAD_NOT_IN_MIRROR)
+    for repo in (_Indexed(True), _Indexed(None)):
+        po.reset_cache_for_tests()
+        ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
+        assert ov == unknown and ov.disclosure()["overlay_head_sha"] == ""
+    po.reset_cache_for_tests()
+    ov = await po.load_pr_overlay(
+        _Indexed(False), ORG, NS, git_dir="/g", pr_number=1, branch="master"
+    )
+    assert ov.head_sha == HEAD and ov.reason == po.NO_MERGE_BASE  # an open PR is read
 
 
 # ---- the handlers: impact and callers with the overlay -------------------------
@@ -539,7 +596,7 @@ async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch
             reads.append((pr_number, merge_sha))
             return None
 
-    async def head(org, ns, n):
+    async def head(repo, org, ns, n):
         return HEAD, ""
 
     payload = {
@@ -588,7 +645,7 @@ async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch
     )
 
     # a head the mirror lacks: missing, with the reason
-    async def no_head(org, ns, n):
+    async def no_head(repo, org, ns, n):
         return "", po.HEAD_NOT_IN_MIRROR
 
     monkeypatch.setattr(h, "_open_head", no_head)

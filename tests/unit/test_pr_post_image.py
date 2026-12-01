@@ -65,6 +65,9 @@ class _Repo:
         }
         return {n: table[n] for n in names if n in table}
 
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""  # nothing indexed: a pull head the mirror has is read
+
 
 @pytest.fixture(autouse=True)
 def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
