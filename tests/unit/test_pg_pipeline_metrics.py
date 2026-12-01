@@ -278,6 +278,7 @@ def test_an_mcp_failure_counts_under_the_code_it_answers(
     class _Op:
         name = "memory.delete"
         idempotent = True
+        read_only = False
 
     mcp_outcome._handler_failed(
         error, 9, "loom_memory_delete", _Op(), {}, None, None, "rid", None, rl_ns="n", elapsed_ms=3

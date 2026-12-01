@@ -62,7 +62,7 @@ const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning
 
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; sources: KnowledgeSource[]; enabled: boolean; accepts: boolean }
+  | { kind: "ready"; sources: KnowledgeSource[]; enabled: boolean; accepts: boolean; selfService: boolean }
   | { kind: "absent" }
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
@@ -203,7 +203,13 @@ function ScopedSourcesList({
       try {
         const r = await listKnowledgeSources(id, { signal });
         if (!live()) return;
-        setState({ kind: "ready", sources: r.sources, enabled: r.enabled, accepts: r.accepts_sources !== false });
+        setState({
+          kind: "ready",
+          sources: r.sources,
+          enabled: r.enabled,
+          accepts: r.accepts_sources !== false,
+          selfService: r.self_service !== false,
+        });
       } catch (e) {
         if (!live()) return;
         if (isOpAbsent(e)) setState({ kind: "absent" });
@@ -229,9 +235,9 @@ function ScopedSourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
-    const items = closed
-      ? [check, retire]
-      : [check, sync, ...(s.credential_mode === "connected" ? [] : [rotate]), retire];
+    // With self-service off the deployment refuses a rotation too; a sync still runs.
+    const rotates = state.kind === "ready" && state.selfService && s.credential_mode !== "connected";
+    const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
     if (!closed && ["gdrive", "notion", "linear"].includes(s.kind))
       items.splice(1, 0, { label: "Edit items", onSelect: act("edit") });
     if (!closed && owned)
@@ -252,7 +258,7 @@ function ScopedSourcesList({
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
   const empty = state.kind === "ready" && state.sources.length === 0;
-  const closedAndEmpty = empty && !state.accepts;
+  const closedAndEmpty = empty && (!state.accepts || !state.selfService);
   const nothingForReader = empty && !canAdd;
   const loading = state.kind === "loading";
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
@@ -281,7 +287,10 @@ function ScopedSourcesList({
           {manageable && state.sources.length > 0 ? "; retire these when they are no longer needed." : "."}
         </p>
       )}
-      {state.kind === "ready" && state.accepts && state.sources.length === 0 && (
+      {state.kind === "ready" && state.accepts && !state.selfService && (
+        <p className="text-xs text-text-muted">Adding document sources is turned off on this deployment.</p>
+      )}
+      {state.kind === "ready" && state.accepts && state.selfService && state.sources.length === 0 && (
         <p className="text-xs text-text-muted">
           No document sources.{" "}
           {canAdd
@@ -296,7 +305,7 @@ function ScopedSourcesList({
           ))}
         </ul>
       )}
-      {canAdd && state.kind === "ready" && state.accepts && (
+      {canAdd && state.kind === "ready" && state.accepts && state.selfService && (
         <Button
           type="empty"
           htmlType="button"

@@ -1013,9 +1013,9 @@ export function Documents() {
   }, [canFindPassages]);
   const passagesToggle = (className: string) => (
     <Button
-      type="empty"
+      type="secondary"
       htmlType="button"
-      iconLeft={passagesOpen ? "chevron-down" : "chevron-right"}
+      iconLeft={passagesOpen ? "chevron-down" : "search"}
       className={className}
       aria-expanded={passagesOpen}
       aria-controls={passagesOpen ? PASSAGES_PANEL_ID : undefined}
@@ -1493,6 +1493,7 @@ export function Documents() {
     <PageContainer>
       <PageHeader
         title="Library"
+        description={collection === null ? "Browse documents and find the passages your agents can cite." : undefined}
         tab={all ? "All documents" : placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
         actions={
           <>
@@ -1650,7 +1651,7 @@ export function Documents() {
           under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
-        {sortSelect("w-40")}
+        {sortSelect("w-32 shrink sm:w-40")}
       </div>
       {scopeLine}
       {readNotes}
@@ -1679,22 +1680,18 @@ export function Documents() {
 
       {!!replaceEntry && (
         <AddDocumentDialog
-          open={!!replaceEntry}
+          open
           onOpenChange={(v) => {
             if (!v) setReplaceEntry(null);
           }}
           identity={placeOf(replaceEntry)}
           onAdded={reloadAfterWrite}
-          replaceMode={
-            replaceEntry
-              ? {
-                  sourceUri: replaceEntry.source_uri,
-                  title: replaceEntry.title,
-                  description: replaceEntry.description,
-                  tags: replaceEntry.tags,
-                }
-              : undefined
-          }
+          replaceMode={{
+            sourceUri: replaceEntry.source_uri,
+            title: replaceEntry.title,
+            description: replaceEntry.description,
+            tags: replaceEntry.tags,
+          }}
         />
       )}
       <EditDocumentMetadataDialog
@@ -1975,23 +1972,20 @@ export function Documents() {
                   <strong>Download text (.md)</strong> above saves its text as Markdown; re-upload it to attach an
                   original file.
                 </div>
-                {previewEntry && (
-                  <Unavailable reason={previewReason}>
-                    <Button
-                      type="secondary"
-                      htmlType="button"
-                      iconLeft="refresh"
-                      className="mt-4"
-                      onClick={() => {
-                        const r = previewEntry;
-                        closePreview();
-                        setReplaceEntry(r);
-                      }}
-                    >
-                      Re-upload
-                    </Button>
-                  </Unavailable>
-                )}
+                <Unavailable reason={previewReason}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    iconLeft="refresh"
+                    className="mt-4"
+                    onClick={() => {
+                      closePreview();
+                      setReplaceEntry(previewEntry);
+                    }}
+                  >
+                    Re-upload
+                  </Button>
+                </Unavailable>
               </div>
             </div>
           )}
