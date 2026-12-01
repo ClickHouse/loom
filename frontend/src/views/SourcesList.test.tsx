@@ -141,6 +141,35 @@ describe("SourcesList", () => {
     expect(await screen.findByRole("button", { name: "Add a source" })).toBeDisabled();
   });
 
+  it("keeps the list it showed when a re-read answers 401", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce(LISTED)
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("design-docs")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh sources" })).toBeEnabled());
+    expect(screen.getByText("design-docs")).toBeInTheDocument();
+    expect(screen.queryByText(/Join the repository/)).not.toBeInTheDocument();
+  });
+
+  it("moves the focus to the connection note each time Manage connection is picked", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...connectedSource("own-pages", "alice"), kind: "notion" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    for (let pick = 0; pick < 2; pick++) {
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for own-pages" });
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Manage connection" }));
+      await waitFor(() => expect(screen.getByRole("link", { name: /Manage your connection/ })).toHaveFocus());
+    }
+  });
+
   it("offers a writer no Add where the deployment turned self-service off", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });

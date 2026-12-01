@@ -186,11 +186,11 @@ function ScopedSourcesList({
   const [reloadingItems, setReloadingItems] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
-  // `opened` counts each pick, so picking the note's source again moves the focus again.
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
-  const [connection, setConnection] = useState<{ kind: string; opened: number } | null>(null);
+  // Each pick sets a new object, so picking the note's source again moves the focus again.
+  const [connection, setConnection] = useState<{ kind: string } | null>(null);
   const connectionKind = connection?.kind ?? null;
   const connectionNote = useRef<HTMLDivElement>(null);
   // The note appears at the list's end, away from the menu that opened it: its link takes
@@ -264,7 +264,7 @@ function ScopedSourcesList({
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
         icon: "connect",
-        onSelect: () => setConnection((c) => ({ kind: s.kind, opened: (c?.opened ?? 0) + 1 })),
+        onSelect: () => setConnection({ kind: s.kind }),
       });
     // Push notifications serve only a shared-credential source read by the whole namespace.
     const pushes = (s.credential_mode ?? "shared") === "shared" && (s.access ?? "namespace") === "namespace";

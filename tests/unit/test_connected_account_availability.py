@@ -176,7 +176,7 @@ async def test_normal_source_list_uses_verified_canonical_ownership_for_aliases(
 
 
 @pytest.mark.parametrize("refused", ["foreign", "other-org", "missing", "standing", "unmarked"])
-async def test_normal_source_list_never_marks_redacted_connected_details_as_owned(
+async def test_redacted_connected_details_keep_only_verified_ownership(
     normal_source_list: tuple[Any, SimpleNamespace], monkeypatch: pytest.MonkeyPatch, refused: str
 ) -> None:
     from server.knowledge.store import connected_accounts as account_store

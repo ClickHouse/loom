@@ -270,7 +270,9 @@ function SourceRegistration({
         <p className="text-xs text-text-muted">
           {accountReady
             ? "The account or form changed since the check: check again."
-            : "Your account could not be confirmed: refresh it, then check again."}
+            : account.expired
+              ? "Your session ended: sign in again, then check again."
+              : "Your account could not be confirmed: refresh it, then check again."}
         </p>
       )}
       {preview?.fingerprint === fingerprint && <SourceLinkPreview links={preview.links} expectedKind={form.kind} />}

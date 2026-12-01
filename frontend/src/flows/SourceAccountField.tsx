@@ -78,6 +78,7 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
   const error = current ? state.error : undefined;
   return {
     allowed,
+    expired,
     entry,
     reading,
     reload,
@@ -97,6 +98,7 @@ export function SourceAccountField({
   busy: boolean;
 }) {
   const label = PROVIDER_LABELS[kind];
+  if (account.expired) return <p role="status">Your session ended: sign in again to choose your connected account.</p>;
   if (!account.allowed) return <p role="status">Sign in with a personal account to choose your connected account.</p>;
   return (
     <section aria-label="Source account" aria-busy={account.reading} className="space-y-2 text-sm">

@@ -3,13 +3,12 @@ from their own connected accounts, register for Loom to pull from.
 
 Every op is addressed by the namespace the source's documents live in, so the
 transport's namespace gate decides who may call:
-readers list and inspect and parse links, and writers add, update, check, remove and
-ask for a sync. A shared source also needs the namespace's admin for each of those. A
+readers list and inspect and parse links, and writers add, update, check, remove and ask
+for a sync. A shared source also needs the namespace's admin for each of those. A
 connected source needs its owner, or that admin for check, sync and remove; only an
-admin rotates. The
-credential is sealed at rest under its own purpose (one for a source a build without
-items can read, another for the rest, see `store`), held in memory only for a probe,
-and never returned or audited.
+admin rotates. The credential is sealed at rest under its own purpose (one for a source
+a build without items can read, another for the rest, see `store`), held in memory only
+for a probe, and never returned or audited.
 
 Nothing here fetches documents: the sync worker does, outside the request path
 (`server.knowledge.app.source_sync`). `sync_now` records what the worker should do

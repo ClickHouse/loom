@@ -1105,8 +1105,7 @@ requests. That design has to answer what this page found:
   verified owner; a namespace admin sees neither but can still check, sync and remove
   it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
   as "a connected account", not its items, `config` or `created_by`; its error text
-  carries codes only, for every viewer. Python and
-  TypeScript SDKs are regenerated.
+  carries codes only, for every viewer. Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
