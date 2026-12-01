@@ -34,7 +34,7 @@ from server.core import cell as cell_state
 from server.core import pg
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import fingerprints
-from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
+from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES, json_exceeds
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -535,7 +535,7 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
                 raise OperatorRefused(refusal)
             return row, False
         await _refuse_registration(conn, reg)
-        # A first cell's pair and keys_fp are None, None and '': the column defaults.
+        # A first cell registers None, None and '', the values attach/begin replaces.
         await conn.execute(
             "INSERT INTO loom_router.cells (cell, is_first, host, state, mode, mode_set_at, "
             "credential_sha256, deployment_id, bucket, bucket_prefix, probe_url, upstream_url, "
@@ -1360,6 +1360,12 @@ async def update_configuration(
             ]
             if reason := fingerprints.reservation_refusal(accepted, reserved):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
+        # A later cell's pair stays within the bound registration and a prepare rerun
+        # send it in.
+        if not found.row.is_first and json_exceeds((current, pending), MAX_BODY_BYTES):
+            raise OperatorRefused(
+                f"a later cell's configuration pair exceeds {MAX_BODY_BYTES // 1024} KiB"
+            )
         # Before the placements read: `loom cell update` gives this refusal first too.
         if not found.row.is_first and found.row.state != "serving":
             held = (expected.values["current_fp"], expected.values["next_fp"])

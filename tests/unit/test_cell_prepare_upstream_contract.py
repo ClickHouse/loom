@@ -219,7 +219,7 @@ async def test_changed_registered_address_stops_before_local_claim_or_acknowledg
     args = _args(cell="eu-2", host="eu-2.loom.example", probe_url=PROBE, upstream_url=ORIGIN)
     with pytest.raises(
         cell_prepare.Refused,
-        match="registered later upstream, identity or fingerprint pair changed",
+        match="registered later cell.s .* changed; stop and rerun prepare",
     ):
         await cell_prepare._prepare_locked(
             None, args, httpx.URL("http://router.internal"), None, owner

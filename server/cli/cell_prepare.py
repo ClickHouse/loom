@@ -587,21 +587,27 @@ async def _prepare_locked(
         return await cell_control.request(router, args.cell, transport, path, body)
 
     snapshot = await cell_control.request(router, args.cell, transport, "", method="GET")
-    if later and (
-        snapshot.get("upstream_url") != body["upstream_url"]
-        or snapshot.get("deployment_id") != rows.deployment_id
-        or snapshot.get("host") != body["host"]
-        or snapshot.get("probe_url") != routing.cell_address(args.probe_url)
-        or snapshot.get("bucket") != body["bucket"]
-        or snapshot.get("bucket_prefix") != body["bucket_prefix"]
-        or snapshot.get("is_first") is not False
-        or json.dumps((snapshot.get("current_fp"), snapshot.get("next_fp")), sort_keys=True)
-        != json.dumps((body["current_fp"], body["next_fp"]), sort_keys=True)
-    ):
-        raise Refused(
-            "the registered later upstream, identity or fingerprint pair changed; "
-            "stop and rerun prepare"
-        )
+    if later:
+        expected = {
+            "upstream_url": body["upstream_url"],
+            "deployment_id": rows.deployment_id,
+            "host": body["host"],
+            "probe_url": routing.cell_address(args.probe_url),
+            "bucket": body["bucket"],
+            "bucket_prefix": body["bucket_prefix"],
+            "is_first": False,
+            "current_fp": body["current_fp"],
+            "next_fp": body["next_fp"],
+        }
+        changed = [
+            name
+            for name, value in expected.items()
+            if json.dumps(snapshot.get(name), sort_keys=True) != json.dumps(value, sort_keys=True)
+        ]
+        if changed:
+            raise Refused(
+                f"the registered later cell's {', '.join(changed)} changed; stop and rerun prepare"
+            )
     # The claim refuses unless its row equals this snapshot on every control field, the
     # pair included.
     snapshot = await cell_control.claim(conn, call, snapshot)

@@ -189,24 +189,24 @@ included, to `attaching` and `serving` cells alike, in order:
 The router reaches a cell at the `upstream_url` its directory row records, an address inside
 the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written by
 prepare, so registering it changes no route; a later cell's is the one prepare names and the
-router verifies, and its own host forwards there from registration on, though the cell holds
-and places no org), never at the cell's public host, which names the router itself; before
-the first cell is registered, rule 4's cell is the deployment it was put in front of
-(`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the first cell's
-own host and that cell's `hosts` aliases. It forwards each request as the client sent it
-(its raw path and query, its own `Host`) with the router's own view of the client's address,
-scheme and host in `X-Forwarded-For`, `-Proto` and `-Host`, replacing what the client claims
-there (so each cell lists the router's addresses in `LOOM_TRUSTED_PROXIES`, or it counts
-every client as the router for its sign-in limits and reads the scheme as the router's),
-drops the headers that describe one connection (and those `Connection` names), keeps every
-header line of the answer (a second `Set-Cookie` included), streams both bodies (a
-server-sent event stream included), answers 502 when the cell cannot be reached, and never
-forwards a path under `/cells/` (one it does not serve answers 404). A registered first cell
-with no upstream address answers 503, as any cell's does. It reads the cells, their issuers
-and hosts once per `LOOM_ROUTER_DIRECTORY_CACHE_S`, answering from the last table while a
-stale one is read again behind it, so a directory that hangs or cannot be read delays no
-request; before its first read, it answers 503. An issuer two cells list (which attach
-refuses) routes to neither.
+router verifies, and its own host forwards there from registration on), never at the cell's
+public host, which names the router itself; before the first cell is registered, rule 4's
+cell is the deployment it was put in front of (`LOOM_ROUTER_UPSTREAM_URL`). The shared host
+is `LOOM_ROUTER_SHARED_HOST`, the first cell's own host and that cell's `hosts` aliases. It
+forwards each request as the client sent it (its raw path and query, its own `Host`) with
+the router's own view of the client's address, scheme and host in `X-Forwarded-For`,
+`-Proto` and `-Host`, replacing what the client claims there (so each cell lists the
+router's addresses in `LOOM_TRUSTED_PROXIES`, or it counts every client as the router for
+its sign-in limits and reads the scheme as the router's), drops the headers that describe
+one connection (and those `Connection` names), keeps every header line of the answer (a
+second `Set-Cookie` included), streams both bodies (a server-sent event stream included),
+answers 502 when the cell cannot be reached, and never forwards a path under `/cells/` (one
+it does not serve answers 404). A registered first cell with no upstream address answers
+503, as any cell's does. It reads the cells, their issuers and hosts once per
+`LOOM_ROUTER_DIRECTORY_CACHE_S`, answering from the last table while a stale one is read
+again behind it, so a directory that hangs or cannot be read delays no request; before its
+first read, it answers 503. An issuer two cells list (which attach refuses) routes to
+neither.
 
 A client finds an org's cell with `GET /cells/lookup?org=<org>`, unauthenticated and
 rate-limited; an org with no placement answers the first cell with the same body as an
@@ -519,8 +519,8 @@ request starts a fresh read, and requests are answered from the previous table u
 read finishes; other replicas read them within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown
 commit or reply stops prepare before it writes locally; a rerun reads and verifies the row.
 
-Attach accepts the first cell only, so a prepared later cell is not attached: its host
-forwards to it from registration on, but it holds and places no org.
+A prepared later cell is not attached ([attaching a cell](#attaching-a-cell)); its host
+forwards to it from registration on.
 
 `loom cell update --probe-url` replaces a later cell's probe address under the directory
 lock once the new probe listener reports the cell's deployment id and echoes a fresh nonce;
@@ -651,8 +651,8 @@ updates stay local. Later registration also records the root-secret fingerprint 
 of prepare's own settings, so `loom cell update` on a prepared later cell takes the
 directory path from then on; a rerun with another one refuses
 ([preparing a cell](#preparing-a-cell)). Prepare creates neither placements nor tenancy. A
-prepared later cell stays `attaching` in `enforced` mode: its reserved issuers are not
-routed and it places no org.
+prepared later cell stays `attaching` ([attaching a cell](#attaching-a-cell)), and its
+reserved issuers are not routed.
 
 A change to what a cell accepts goes through `loom cell update --config <file>`
 ([operator procedure](../operations/cell-update.md)). The nonsecret settings file

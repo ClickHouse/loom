@@ -1161,6 +1161,23 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
         assert await conn.fetchval(
             "SELECT next_fp IS NULL FROM loom_router.cells WHERE cell = $1", narrowed
         )
+        # A pair past the registration bound is refused, so a prepare rerun can send it.
+        wide = f"cw-{uuid.uuid4().hex[:8]}"
+
+        def issuers(tag: str) -> list[str]:
+            return [f"https://{wide}-{tag}-{n}.example.test" for n in range(900)]
+
+        held = _fp(wide, bearer_issuers=issuers("a"))
+        assert (await directory.register(_later(wide, current_fp=held)))[1]
+        with pytest.raises(directory.OperatorRefused, match="configuration pair exceeds"):
+            await directory.update_configuration(
+                wide,
+                _fp(wide, bearer_issuers=issuers("b")),
+                "config",
+                keys_fp=f"keys-{wide}",
+                refusal=_never,
+                expected=await _observed(wide),
+            )
     finally:
         await conn.close()
 
