@@ -29,7 +29,7 @@ _SLOW = [
     ("redirects.sh", b"a" + b"<a>" * 30_000),
 ]
 # A header the C++ grammar parses in tens of seconds
-_SLOW_HEADER = "a" + "a::<" * 8_000
+_SLOW_HEADER = _SLOW[0][1].decode()
 # An input the Bash grammar parses in over a second
 _SECONDS = b"a=(" * 6_000
 

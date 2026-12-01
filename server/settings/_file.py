@@ -58,10 +58,8 @@ def _load_yaml(f: Any) -> Any:
                 _own_keys_once(self, node)
             _merge(self, node)
 
-    # The merge as the YAML merge-key spec reads it, here rather than in PyYAML,
-    # whose releases differ on it: the mapping's own keys win over merged ones, and
-    # in `<<: [*a, *b]` the first source wins. The pairs are ordered lowest first,
-    # since the constructor keeps the last of a key.
+    # The merge-key spec's order: own keys win, then the first source of `<<: [...]`.
+    # The pairs go lowest first, since the constructor keeps the last of a key.
     def _merge(loader: _Strict, node: yaml.MappingNode) -> None:
         merged: list[tuple[yaml.Node, yaml.Node]] = []
         own: list[tuple[yaml.Node, yaml.Node]] = []

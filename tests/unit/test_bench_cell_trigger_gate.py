@@ -2327,7 +2327,8 @@ def test_all_receipt_roles_keep_file_safety(monkeypatch, tmp_path, target, fault
         selected.write_bytes(b" " * 65_537)
     else:
         actual = os.fstat
-        identity = (selected.stat().st_dev, selected.stat().st_ino)
+        st = selected.stat()
+        identity = (st.st_dev, st.st_ino)
 
         def metadata(fd):
             result = actual(fd)
