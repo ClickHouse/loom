@@ -1,0 +1,40 @@
+-- Knowledge problem reports (docs/architecture/knowledge-reports.md).
+--
+-- One row per report version: submit writes version 1 and each disposition change the
+-- next, read with FINAL. A report about a memory claim holds its key, version and
+-- content hash; one about a document holds its source URI, revision and content hash;
+-- a missing-knowledge report holds no target. `problem`, `suggested_correction` and
+-- `reason` are people's words, erased with the reporter (user erasure) and the
+-- namespace. Nothing is copied from the target: evidence is references only (gap,
+-- reflection and run ids). Older builds do not read this table.
+CREATE TABLE IF NOT EXISTS loom.knowledge_reports
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `report_id` String,
+    `version` UInt64,
+    `kind` LowCardinality(String),
+    `state` LowCardinality(String),
+    `target_kind` LowCardinality(String) DEFAULT '',
+    `target_key` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `target_sha256` String DEFAULT '',
+    `problem` String,
+    `suggested_correction` String DEFAULT '',
+    `run_id` String DEFAULT '',
+    `evidence` Array(String) DEFAULT [],
+    `related` Array(String) DEFAULT [],
+    `reporter` String,
+    `assignee` String DEFAULT '',
+    `reason` String DEFAULT '',
+    `resolution_revision` String DEFAULT '',
+    `created_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `deleted` Bool DEFAULT false
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, report_id)
+SETTINGS non_replicated_deduplication_window = 1000;

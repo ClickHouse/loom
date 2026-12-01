@@ -1,0 +1,124 @@
+"""Every statement over loom.knowledge_reports.
+
+A ReplacingMergeTree(version) sorted by (org, namespace, report_id): submit writes
+version 1 and each change the next version of the whole row, so a read takes the latest
+with FINAL. Every read filters on the (org, namespace) prefix.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from server.core.repo_base import _CHClient, _default_client
+
+TABLE = "loom.knowledge_reports"
+
+COLUMNS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "report_id",
+    "version",
+    "kind",
+    "state",
+    "target_kind",
+    "target_key",
+    "target_version",
+    "target_sha256",
+    "problem",
+    "suggested_correction",
+    "run_id",
+    "evidence",
+    "related",
+    "reporter",
+    "assignee",
+    "reason",
+    "resolution_revision",
+    "created_at",
+    "updated_at",
+    "deleted",
+)
+_SELECT = ", ".join(f"`{c}`" for c in COLUMNS)
+
+
+async def insert_version(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
+    """One version of a report, every column, returning once the row is visible: the
+    next read on any replica sees the change it answers with."""
+    await (ch or _default_client()).insert(
+        TABLE,
+        [{c: row[c] for c in COLUMNS}],
+        settings={"async_insert": 1, "wait_for_async_insert": 1},
+    )
+
+
+async def latest(
+    org: str, namespace: str, report_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The latest version of one report, or None when it does not exist or was deleted."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT {_SELECT} FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND report_id = {id:String}"
+        " AND NOT deleted LIMIT 1",
+        params={"org": org, "ns": namespace, "id": report_id},
+    )
+    return dict(row) if row else None
+
+
+async def latest_many(
+    org: str, namespace: str, report_ids: list[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The latest versions of the given reports that exist."""
+    if not report_ids:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_SELECT} FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND report_id IN {ids:Array(String)} AND NOT deleted",
+        params={"org": org, "ns": namespace, "ids": report_ids},
+    )
+    return [dict(r) for r in rows]
+
+
+async def list_reports(
+    org: str,
+    namespace: str,
+    *,
+    states: list[str],
+    kinds: list[str],
+    target_kind: str,
+    target_key: str,
+    assignee: str,
+    reporter: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's reports, newest change first. An empty filter matches every
+    report; `reporter` and `assignee` compare exactly."""
+    where = ["org = {org:String}", "namespace = {ns:String}", "NOT deleted"]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    if states:
+        where.append("state IN {states:Array(String)}")
+        params["states"] = states
+    if kinds:
+        where.append("kind IN {kinds:Array(String)}")
+        params["kinds"] = kinds
+    if target_kind:
+        where.append("target_kind = {tk:String}")
+        params["tk"] = target_kind
+    if target_key:
+        where.append("target_key = {tkey:String}")
+        params["tkey"] = target_key
+    if assignee:
+        where.append("assignee = {assignee:String}")
+        params["assignee"] = assignee
+    if reporter:
+        where.append("reporter = {reporter:String}")
+        params["reporter"] = reporter
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+        " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}",
+        params=params,
+    )
+    return [dict(r) for r in rows]

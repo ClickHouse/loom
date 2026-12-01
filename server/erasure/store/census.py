@@ -27,6 +27,7 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    REPORT_PERSON,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -329,6 +330,15 @@ _CENSUS: tuple[Substrate, ...] = (
     # A gap names no user, so the census counts it in the namespace scope only; the
     # user's search_misses.delete step also deletes the builds of the user's namespaces.
     Substrate("loom.knowledge_gaps", "1", None, "knowledge_gaps.delete", None),
+    # A report holds its reporter's words; the user scope also counts the reports the user
+    # took, until the step clears their name from them.
+    Substrate(
+        "loom.knowledge_reports",
+        "1",
+        REPORT_PERSON,
+        "knowledge_reports.delete",
+        "knowledge_reports.delete",
+    ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate(
         "loom.knowledge_source_listings", "1", None, "knowledge_source_listings.delete", None

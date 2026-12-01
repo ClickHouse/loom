@@ -16,13 +16,20 @@ from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store.mutations import delete_scoped, namespaces_of, tombstone_scoped
+from server.erasure.store.mutations import (
+    count_then_mutate,
+    delete_scoped,
+    namespaces_of,
+    tombstone_scoped,
+)
 from server.erasure.store.predicates import (
     MISS_ASKER,
     NS_EQ,
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    REPORT_FILED,
+    REPORT_TAKEN,
     SUPPORTED_LEARNINGS,
     UID,
 )
@@ -276,6 +283,38 @@ async def delete_knowledge_gaps_by_user(
         return 0
     return await delete_scoped(
         "loom.knowledge_gaps", org=org, scope_where=NS_IN, params={"ns": namespaces}, ch=ch
+    )
+
+
+# Knowledge reports: the reporter's words, and the maintainer who took a report.
+
+
+async def delete_knowledge_reports_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the reports the user filed. A report the user only took keeps
+    its reporter's words and loses the user's name as its assignee."""
+    params = {"spellings": list(spellings)}
+    n = await delete_scoped(
+        "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
+    )
+    where = f"org = {{org:String}} AND {REPORT_TAKEN}"
+    return n + await count_then_mutate(
+        "loom.knowledge_reports",
+        count_where=where,
+        mutation="UPDATE assignee = ''",
+        mutation_where=where,
+        params={"org": org, **params},
+        final=False,
+        ch=ch,
+    )
+
+
+async def delete_knowledge_reports_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await delete_scoped(
+        "loom.knowledge_reports", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 

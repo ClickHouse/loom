@@ -186,6 +186,15 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A knowledge report the user filed, as its reporter or under their user id, under any of
+# the user's spellings, compared as MISS_ASKER compares them.
+REPORT_FILED = (
+    "(has({spellings:Array(String)}, lowerUTF8(reporter))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# A knowledge report the user took as a maintainer: the report stays its reporter's.
+REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
+REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_TAKEN})"
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or
 # the identity of a retired row it owes the record of.
 PAYLOAD_UID = (
