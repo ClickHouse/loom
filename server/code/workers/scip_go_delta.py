@@ -248,6 +248,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         modules = modules_for_window(changed, await _module_dirs(checkout))
         if not modules:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
+            from server.code.app.index.scip_delta import keep_stale_marks
+
+            await keep_stale_marks(repo, cfg.org, cfg.namespace, PRODUCER)
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return not await _kept_when_nothing_built(repo, cfg)
     else:

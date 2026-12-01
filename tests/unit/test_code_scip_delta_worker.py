@@ -40,6 +40,7 @@ def _repo(git_head: str, scip_commit: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit": scip_commit}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    repo.scip_stale_marks.return_value = {}  # no file marked stale
     return repo
 
 

@@ -313,18 +313,29 @@ async def _mark_stale(
     refreshed: set[str],
 ) -> None:
     """One write of `tier`'s rows only (`SCIP_STALE_PREFIX`): each skipped file marked at
-    `commit`, and the mark of each file this delta applied or deleted emptied. Another
-    tier's marks are never read or written, so tiers applying side by side keep both."""
+    `commit`, the mark of each file this delta applied or deleted emptied, and every other
+    mark still in force written again with the commit it holds. Another tier's marks are
+    never read or written, so tiers applying side by side keep both.
+
+    The marks are read before the caller moves the watermark. A file whose apply failed
+    part way is still in force here, and its mark written again stays newer than the rows
+    that apply left, so the watermark write cannot retire it (`_marks_in_force`)."""
     refreshed -= skipped
-    if not (skipped or refreshed):
-        return
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-    marked = await repo.scip_stale_marks(org, ns, tier) if refreshed else set()
-    rows = {prefix + p: commit for p in sorted(skipped)}
-    rows.update({prefix + p: "" for p in sorted(marked & refreshed)})
+    marked = await repo.scip_stale_marks(org, ns, tier)
+    rows = {prefix + p: c for p, c in sorted(marked.items()) if p not in refreshed}
+    rows.update({prefix + p: "" for p in sorted(marked.keys() & refreshed)})
+    rows.update({prefix + p: commit for p in sorted(skipped)})
     if rows:
         check_held()
         await repo.set_states(org, ns, rows)
+
+
+async def keep_stale_marks(repo: Any, org: str, ns: str, tier: str) -> None:
+    """Before `tier` moves its watermark over a window with nothing to apply: its marks
+    still in force written again (`_mark_stale`), so the rows a failed apply left stay
+    older than their mark."""
+    await _mark_stale(repo, org, ns, tier, "", set(), set())
 
 
 async def _apply_files(

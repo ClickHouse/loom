@@ -30,7 +30,10 @@ STAGE_KEY = "bootstrap_stage"
 # until a later delta of that tier applies or deletes the file and empties it. A mark
 # counts until a compiler-tier row of the file is newer and the tier's watermark moved
 # after that row, so a completed refresh that writes a row, by a build that writes no
-# marks, retires it too, and the rows of an apply that failed part way do not.
+# marks, retires it too. A build that writes marks writes every mark still in force
+# again before it moves a tier's watermark, so the rows of an apply that failed part way
+# stay older than the mark; a watermark write by a build that writes no marks retires
+# it over them.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's

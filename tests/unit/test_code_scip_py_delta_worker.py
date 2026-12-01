@@ -33,6 +33,7 @@ def _repo(git_head: str, scip_commit_py: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit_py": scip_commit_py}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    repo.scip_stale_marks.return_value = {}  # no file marked stale
     repo.live_scip_paths.return_value = set()
     return repo
 
@@ -164,6 +165,11 @@ async def test_no_python_change_in_window_advances_the_watermark(monkeypatch, tm
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
     repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
+    # the tier's marks in force are written again before the watermark moves
+    repo.scip_stale_marks.assert_awaited_once_with("org", "code-py", "python")
+    calls = repo.mock_calls
+    marks = next(i for i, c in enumerate(calls) if c[0] == "scip_stale_marks")
+    assert marks < calls.index(("set_state", ("org", "code-py", "scip_commit_py", "b" * 40), {}))
 
 
 @pytest.mark.asyncio

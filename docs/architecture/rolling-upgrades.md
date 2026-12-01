@@ -1008,19 +1008,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     (`unsupported delta_version 2`) and leaves the tier's watermark, and a rollback past
     N does the same; `loom code scip-retry <batch_id>` applies it once N runs the
     workers, as long as no later batch for that tier has applied (a retry after one
-    would move the watermark back). A compiler-tier worker applies the delta its own build's harness wrote. In
-    `tests/unit/test_code_scip_skipped_documents.py`, a converted upload with a skipped
-    document fails under a worker that applies version 1 only and applies with its mark
-    under N's. N-1 never empties a mark, so when it applies a later version-1 delta that
-    converts a marked file, the mark stays and the watermark moves past the refresh. N
-    counts a mark until a compiler-tier row of the file is newer and the tier's
-    watermark moved after that row, so the refresh retires it once its apply completes,
-    and a retry whose edge insert fails after its symbol insert does not;
-    `tests/integration/test_code_scip_stale_mark.py` applies both orders. A kept delta file (`scip-full --apply-delta`) is read by the CLI that
-    applies it: N-1's CLI applies a retained version-2 file as version 1, so a skipped
-    file's partial entry replaces its rows and no stale mark is written. Apply a kept
-    file with the CLI of the build that wrote it, during a rollout or a rollback. N's
-    reader refuses a version it does not apply. No gate holds the rollout.
+    would move the watermark back). A compiler-tier worker applies the delta its own build's
+    harness wrote. In `tests/unit/test_code_scip_skipped_documents.py`, a converted upload
+    with a skipped document fails under a worker that applies version 1 only and applies
+    with its mark under N's. N-1 never empties a mark, so when it applies a later version-1
+    delta that converts a marked file, the mark stays and the watermark moves past the
+    refresh. N counts a mark until a compiler-tier row of the file is newer and the tier's
+    watermark moved after that row, so the refresh retires it once its apply completes. A
+    retry whose edge insert fails after its symbol insert does not retire it: N writes every
+    mark still in force again before it moves the tier's watermark, after an apply or over a
+    window with nothing to apply, so the failed retry's rows stay older than the mark. N-1
+    does not, so its next watermark write for the tier retires the mark over those rows.
+    `tests/integration/test_code_scip_stale_mark.py` applies these orders. A kept delta file
+    (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's CLI applies a
+    retained version-2 file as version 1, so a skipped file's partial entry replaces its
+    rows and no stale mark is written. Apply a kept file with the CLI of the build that
+    wrote it, during a rollout or a rollback. N's reader refuses a version it does not
+    apply. No gate holds the rollout.
 
 ## What checks them
 
