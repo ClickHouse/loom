@@ -276,7 +276,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample.
+  indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
+  `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
+  does not have, once its index phase has ended and before the edge pass and the
+  watermark, and keeps a file outside the entry's `path_prefixes` that the commit has.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
   on one thread. The command's own process embeds only when the run starts no worker,
   and then runs as many inferences side by side as the CPUs it may use (its affinity,
@@ -314,7 +317,20 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
   default) the command sizes it: one worker for every two CPUs it may use, one per GiB
   of memory still free on the host and under the container's limit, at most 8, and one
-  per 50 files. It stays at one where free memory cannot be read (no `/proc/meminfo` and
+  per 50 files. With `--embed` and a local model, a namespace's first backfill and a
+  run under a twin label (`--embedding-model-suffix`) have one worker for every eight
+  CPUs, so they stay in the command's own process below 16 CPUs: embedding is then
+  nearly all of the work, one process already runs it on every CPU, and workers divide
+  those streams into shares that idle whenever a worker's batch has less to embed than
+  another's. Only the count on 8 CPUs is measured; above that the rule gives each
+  worker eight CPUs (2 workers on 16, 4 on 32). A run that embeds few of its chunks
+  keeps one worker for every two CPUs, as does a run without `--embed`: a later
+  backfill of a namespace already indexed, which embeds only the chunks with no row
+  yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
+  holds. Where such a run still embeds most of its chunks (that namespace holds few of
+  them, or the embedding model changed since the namespace was indexed), pass
+  `--workers 1` below 16 CPUs.
+  It stays at one where free memory cannot be read (no `/proc/meminfo` and
   no cgroup memory limit, as on a host that is not Linux): nothing there says a second
   worker fits, so `--workers N` or the setting names the count. It stays at one when a
   hosted embedder embeds inline: each worker sends

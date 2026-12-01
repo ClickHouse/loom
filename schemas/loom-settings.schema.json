@@ -80,7 +80,7 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the other guarded callers need."
+          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need."
         },
         "assistant_concurrent_answers": {
           "default": 2,
