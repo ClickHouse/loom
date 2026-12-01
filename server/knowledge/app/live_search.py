@@ -96,18 +96,20 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                     return None
                 # Real opt-in work activates the same durable protection as mirrored sources.
                 await session_admission.require(auth)
-                contributions = []
-                total_budget = min(top_k, settings.knowledge_live_search_max_hits)
-                num_sources = len(selected)
 
-                for i, source in enumerate(selected):
-                    if total_budget <= 0:
-                        break
+            contributions = []
+            total_budget = min(top_k, settings.knowledge_live_search_max_hits)
+            num_sources = len(selected)
 
-                    sources_left = num_sources - i
-                    source_quota = min(total_budget, math.ceil(total_budget / sources_left))
+            for i, source in enumerate(selected):
+                if total_budget <= 0 or time.monotonic() >= deadline:
+                    break
 
-                    try:
+                sources_left = num_sources - i
+                source_quota = min(total_budget, math.ceil(total_budget / sources_left))
+
+                try:
+                    async with asyncio.timeout_at(deadline):
                         authority = await connected_accounts.resolve(
                             org,
                             source.namespace,
@@ -135,12 +137,12 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                         if hits:
                             contributions.append(Contribution(authority, hits))
                             total_budget -= len(hits)
-                    except Exception:  # noqa: BLE001 - timeout or provider failure never drops prior contributions
-                        if time.monotonic() >= deadline:
-                            break
-                        continue
+                except Exception:  # noqa: BLE001 - timeout or provider failure never drops prior contributions
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
 
-                return LiveResult(tuple(contributions), deadline) if contributions else None
+            return LiveResult(tuple(contributions), deadline) if contributions else None
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             return None
 
