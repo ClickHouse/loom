@@ -536,7 +536,6 @@ async def _prepare_locked(
     owner: cell_control.Owner,
 ) -> int:
     conn = owner.conn
-    later = args.upstream_url is not None
     rows = await owner.transaction(lambda: _read_rows(conn))
     if not rows.deployment_id:
         raise Refused("this cell's Postgres records no deployment id: start the cell once first")
@@ -560,6 +559,7 @@ async def _prepare_locked(
     }
     if args.probe_url:
         body["probe_url"] = args.probe_url
+    later = args.upstream_url is not None
     if later:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
         # The row records it; `loom cell update` is checked against it.

@@ -596,6 +596,8 @@ async def test_prepare_registers_a_cell_once_and_refuses_what_another_holds(own_
             "bucket_prefix": f"cells/{first}",
             "probe_url": f"http://{first}.internal:7790",
             "upstream_url": "http://upstream.internal:7777",
+            "keys_fp": "",
+            "fingerprints_written": False,
         }
     finally:
         await conn.close()

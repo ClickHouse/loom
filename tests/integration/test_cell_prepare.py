@@ -21,7 +21,7 @@ import pytest
 
 from server.cli import cell as cell_cli
 from server.cli import cell_control, cell_prepare
-from server.core import cell, cell_probe, instances, pg
+from server.core import cell, cell_probe, deployment_config, instances, pg
 from server.core.ch import get_client
 from server.core.leases import LOCK_TABLE
 from server.core.schema import pg_migrate
@@ -92,7 +92,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch):
 
 def _live(ids: list[str]) -> Any:
     async def read_live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
-        return [{"instance_id": i} for i in ids]
+        keys_fp = deployment_config.fingerprints(settings)["keys_fp"]
+        return [{"instance_id": i, "keys_fp": keys_fp} for i in ids]
 
     return read_live
 
