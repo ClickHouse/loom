@@ -171,7 +171,13 @@ export async function clientStatus({
   );
   if (instructions) {
     const { file, state, client } = instructions;
-    if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block`);
+    // The PASS line names the rule that makes Claude Code read an AGENTS.md,
+    // for a person whose client follows another one.
+    const rule =
+      client === "claude-code" && file.endsWith("AGENTS.md")
+        ? "; Claude Code reads AGENTS.md where it finds no CLAUDE.md, or through one that imports it"
+        : "";
+    if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
     else add("instructions", "WARN", missingBlockMessage(file, state, client));
   }
   if (unknownRecall) {

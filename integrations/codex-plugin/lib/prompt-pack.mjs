@@ -598,6 +598,23 @@ export function renderPack(res, { cap = 3, header } = {}) {
 }
 
 /**
+ * The pointer block of a search answer for the prompt: `pointers`, the units
+ * sent (none unless the answer passes the gates, then its places to edit),
+ * and `text`, the block that lists them, "" for none. A file or a definition
+ * is named by the whole prompt, not only by the request the search was asked
+ * with. A picked answer sends at most `PICK_CAP`.
+ */
+export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
+  const picked = Boolean(body.rerank);
+  const cap = picked ? Math.min(topK, PICK_CAP) : topK;
+  const pointers =
+    accept(res, minConfidence) && pickHolds(body, res)
+      ? places(res, { query: body.query, text: prompt, cap, picked })
+      : [];
+  return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length }).text };
+}
+
+/**
  * The file a prompt's test line is about, or "": the path of the first of
  * the pointers sent (`places`) whose definition the prompt names, when that
  * path is Python source outside the tests. A pointer with no definition, or

@@ -170,6 +170,21 @@ row omissions. Honor abstention, ambiguity, source citations and graph lower bou
 See the [code tools guide](https://loom.clickhouse.com/docs/guides/code-tools/) and
 [`examples/code_lookup.py`](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/code_lookup.py).
 
+A pipeline that writes a coding agent's prompt itself can put the code index's pointers
+above the task before the agent starts:
+
+```python
+block = await agent.code.pointer_block(issue_text, namespace="code-repo")
+prompt = f"{block}\n\n{task_prompt}" if block else task_prompt
+```
+
+It is the block the coding-agent plugins add to the same prompt, or `""` when the index
+does not stand behind its answer. One `code.search` with no reranker and no model-backed
+leg; of the prompt it sends at most 2,000 characters of the request inside it, with
+credentials replaced. `python -m loom pointers --namespace code-repo < issue.md` prints
+the same block. See the
+[code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
+
 `loom_remember` returns the server's receipt: `stored` confirms a persisted row, while
 `noop` and `merged_into_key` distinguish reuse of an existing fact. Conflicts retain their
 peers and next action. `loom_recall` preserves abstention, code freshness, row status,

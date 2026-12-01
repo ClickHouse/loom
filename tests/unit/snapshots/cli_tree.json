@@ -16673,6 +16673,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "pointers": {
+     "prog": "loom pointers",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -16744,7 +16768,8 @@
     "whoami": "loom whoami",
     "call": "loom call",
     "token": "loom token",
-    "connect": "loom connect"
+    "connect": "loom connect",
+    "pointers": "loom pointers"
    },
    "choices_help": [
     {
@@ -17091,6 +17116,11 @@
      "dest": "connect",
      "help": "Print the dashboard link to connect your own Google, Notion or Linear account.",
      "metavar": "connect"
+    },
+    {
+     "dest": "pointers",
+     "help": "Print the code pointer block for the task prompt on standard input.",
+     "metavar": "pointers"
     }
    ]
   }
