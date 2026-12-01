@@ -584,3 +584,27 @@ async def test_budget_admits_work_through_the_retirement_gate(monkeypatch):
     assert started == [] and budget.closed
     await budget.call(work(), cleanup=True)
     assert started == [True]
+
+
+@pytest.mark.asyncio
+async def test_migrations_run_without_the_sessions_statement_timeout(monkeypatch):
+    from server.core.schema import pg_migrate
+
+    calls = []
+
+    class Connection:
+        async def execute(self, sql):
+            calls.append(sql)
+
+    async def migrate(conn):
+        calls.append("migrate")
+
+    monkeypatch.setattr(pg_migrate, "migrate_borrowed", migrate)
+    monkeypatch.setattr(cell_restore.local, "schema_current", AsyncMock(return_value=True))
+    monkeypatch.setattr(cell_restore.local, "transaction", AsyncMock())
+    await cell_restore._migrate(Connection())
+    assert calls == [
+        "SET statement_timeout = 0",
+        "migrate",
+        f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}",
+    ]
