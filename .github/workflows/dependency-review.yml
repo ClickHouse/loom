@@ -159,6 +159,10 @@ jobs:
               if path.startswith("sdk/java/"):
                   # Maven resolves these graphs from the POMs and build configuration.
                   return not ("src" in parts and path.endswith(".java"))
+              # Python loads the Rust workflow's modules from the checkout root as well.
+              module = parts[0].partition(".")[0]
+              if module in sys.stdlib_module_names or module in {"sitecustomize", "usercustomize"}:
+                  return True
               # Rust runs the converter and its tests before publishing the resolved graph.
               return path.startswith(("sdk/rust/", ".github/scripts/"))
 
