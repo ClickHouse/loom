@@ -752,21 +752,7 @@ def dependency_receipt(root: Path, output: Path) -> dict:
     return {"path": str(output), "sha256": sha(output)}
 
 
-def _progress_bounds():
-    if str(SUPPORT) not in sys.path:
-        sys.path.insert(0, str(SUPPORT))
-    import fixture
-
-    return fixture
-
-
-def _progress_row(row, *, budget: bool) -> bool:
-    bounds = _progress_bounds()
-    header, records, work_ms = (
-        bounds.PROGRESS_HEADER,
-        bounds.PROGRESS_RECORDS,
-        bounds.WORK_SECONDS * 1000,
-    )
+def _progress_row(row, *, budget: bool, bounds) -> bool:
     if type(row) is not list or not row or not all(type(n) is int and 0 <= n < 2**63 for n in row):
         return False
     if budget:
@@ -774,19 +760,19 @@ def _progress_row(row, *, budget: bool) -> bool:
             len(row) == 7
             and row[:2] == [0, 1]
             and row[2] in (0, 1)
-            and row[4] <= work_ms
+            and row[4] <= bounds.WORK_SECONDS * 1000
             and row[6] in (0, 1)
         )
     if row[0] == 0:
-        return row == header
+        return row == bounds.PROGRESS_HEADER
     if row[0] == 1:
         return (
             len(row) == 6
-            and row[1] in (*range(1, 9), *range(10, 26))
-            and row[2] <= 456
-            and row[3] <= header[3]
+            and row[1] in bounds.PROGRESS_PHASES
+            and row[2] <= bounds.PROGRESS_HEADER[3] // bounds.PROGRESS_HEADER[2] + 1
+            and row[3] <= bounds.PROGRESS_HEADER[3]
         )
-    return len(row) == 4 and row[0] == 2 and row[1] <= records - 1 and row[3] in (0, 1)
+    return len(row) == 4 and row[0] == 2 and row[1] < bounds.PROGRESS_RECORDS and row[3] in (0, 1)
 
 
 def _read_provenance_progress(path: Path, *, budget: bool):
@@ -795,11 +781,18 @@ def _read_provenance_progress(path: Path, *, budget: bool):
     except FileNotFoundError:
         return None
     require(
-        stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1,
         "Owned regular provenance diagnostic",
     )
-    bounds = _progress_bounds()
-    cap, records = (512, 2) if budget else (bounds.PROGRESS_BYTES, bounds.PROGRESS_RECORDS)
+    if str(SUPPORT) not in sys.path:
+        sys.path.insert(0, str(SUPPORT))
+    import fixture as bounds
+
+    cap, records = (
+        (bounds.BUDGET_BYTES, bounds.BUDGET_RECORDS)
+        if budget
+        else (bounds.PROGRESS_BYTES, bounds.PROGRESS_RECORDS)
+    )
     require(info.st_size <= cap, "Bounded provenance diagnostic")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -807,7 +800,7 @@ def _read_provenance_progress(path: Path, *, budget: bool):
             actual = os.fstat(stream.fileno())
             require(
                 (actual.st_dev, actual.st_ino, actual.st_uid, actual.st_nlink)
-                == (info.st_dev, info.st_ino, os.getuid(), 1)
+                == (info.st_dev, info.st_ino, os.geteuid(), 1)
                 and stat.S_ISREG(actual.st_mode),
                 "Stable provenance diagnostic",
             )
@@ -818,13 +811,17 @@ def _read_provenance_progress(path: Path, *, budget: bool):
     incomplete = int(bool(data) and not data.endswith(b"\n"))
     lines = data.splitlines()
     require(
-        len(lines) <= records and all(len(line) + 1 <= 256 for line in lines),
+        len(lines) <= records
+        and all(len(line) + 1 <= bounds.PROGRESS_LINE_BYTES for line in lines),
         "Bounded provenance diagnostic records",
     )
     if incomplete:
         lines = lines[:-1]
     rows = [json.loads(line.decode("ascii")) for line in lines]
-    require(all(_progress_row(row, budget=budget) for row in rows), "Numeric provenance records")
+    require(
+        all(_progress_row(row, budget=budget, bounds=bounds) for row in rows),
+        "Numeric provenance records",
+    )
     if budget:
         require(all(row[2] == index for index, row in enumerate(rows)), "Ordered budget snapshots")
     elif rows:
@@ -838,11 +835,11 @@ def _read_provenance_progress(path: Path, *, budget: bool):
     return rows, incomplete
 
 
-def _publish_provenance_progress(fixture: Path, destination: Path) -> None:
+def _publish_provenance_progress(workdir: Path, destination: Path) -> None:
     diagnostic = None
     try:
-        child = _read_provenance_progress(fixture / "provenance-progress.jsonl", budget=False)
-        budget = _read_provenance_progress(fixture / "provenance-budget.jsonl", budget=True)
+        child = _read_provenance_progress(workdir / "provenance-progress.jsonl", budget=False)
+        budget = _read_provenance_progress(workdir / "provenance-budget.jsonl", budget=True)
         if child is not None or budget is not None:
             diagnostic = {
                 "schema": 1,

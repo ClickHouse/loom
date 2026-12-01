@@ -100,7 +100,8 @@ def test_owner_budget_is_recorded_before_cleanup_without_replacing_the_result(
     keeper_config_case, monkeypatch, mode
 ):
     native, instance, owner, _, _ = keeper_config_case
-    clock = SimpleNamespace(now=6990.0)
+    # Start 30 s before the work deadline and end 1 s past it, so the remainder clamps to 0.
+    clock = SimpleNamespace(now=native.WORK_SECONDS - 30.0)
     monkeypatch.setattr(
         native,
         "time",
@@ -117,7 +118,7 @@ def test_owner_budget_is_recorded_before_cleanup_without_replacing_the_result(
 
     def action(task, **kwargs):
         calls.append((task, kwargs))
-        clock.now = 7021.0
+        clock.now = native.WORK_SECONDS + 1.0
         if mode != "returned":
             raise expected
 
@@ -133,8 +134,8 @@ def test_owner_budget_is_recorded_before_cleanup_without_replacing_the_result(
     rows = [json.loads(line) for line in raw.splitlines()]
     work_ms = native.WORK_SECONDS * 1000
     assert rows == [
-        [0, 1, 0, 6990000, work_ms - 6990000, 0, 0],
-        [0, 1, 1, 7021000, work_ms - 7021000, 31000, int(mode == "returned")],
+        [0, 1, 0, work_ms - 30000, 30000, 0, 0],
+        [0, 1, 1, work_ms + 1000, 0, 31000, int(mode == "returned")],
     ]
     assert "private" not in raw
 
@@ -146,7 +147,7 @@ def test_progress_publication_is_separate_from_the_acceptance_result(tmp_path):
     source = folder / "fixture"
     source.mkdir(parents=True)
     child = [[0, 1, 100, 45500], [1, 2, 1, 0, 5, 3], [2, 2, 0, 0]]
-    budget = [[0, 1, 0, 6990000, 30000, 0, 0], [0, 1, 1, 7021000, 0, 31000, 0]]
+    budget = [[0, 1, 0, 8190000, 30000, 0, 0], [0, 1, 1, 8221000, 0, 31000, 0]]
     for name, rows in [("provenance-progress", child), ("provenance-budget", budget)]:
         (source / (name + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in rows))
     (source / "private.log").write_text("private-settings-token")

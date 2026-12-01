@@ -16,6 +16,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from functools import wraps
+from importlib import import_module
 from pathlib import Path
 
 from capture import (
@@ -32,12 +33,14 @@ from capture import (
     verify_token,
 )
 from fixture import (
+    BUDGET_RECORDS,
     FILES,
     GIB,
     HERE,
     POLICY,
     PROGRESS_BYTES,
     PROGRESS_HEADER,
+    PROGRESS_LINE_BYTES,
     PROGRESS_RECORDS,
     PROTOCOL_SHA,
     WORK_SECONDS,
@@ -404,7 +407,7 @@ class _ProofProgress:
 
     def __init__(self, path, *, budget=False):
         self.budget = budget
-        self.limit = 2 if budget else PROGRESS_RECORDS
+        self.limit = BUDGET_RECORDS if budget else PROGRESS_RECORDS
         self.emitted = self.dropped = self.bytes = self.page = self.verified = 0
         self.wall, self.cpu = time.perf_counter_ns(), time.process_time_ns()
         self.stream = None
@@ -429,7 +432,7 @@ class _ProofProgress:
         data = json.dumps(row, separators=(",", ":")) + "\n"
         reserve = int(not self.budget and row[0] != 2)
         if (
-            len(data) > 256
+            len(data) > PROGRESS_LINE_BYTES
             or self.bytes + len(data) > PROGRESS_BYTES
             or self.emitted >= self.limit - reserve
         ):
@@ -869,7 +872,6 @@ def api(context: dict, output: Path) -> None:
             "configuration_artifact": artifact,
         },
     )
-    from contextlib import contextmanager
     from contextvars import ContextVar
 
     from server.core.ch import current_query_tag
@@ -962,8 +964,6 @@ def api(context: dict, output: Path) -> None:
         from server.main import app
 
         if restore_http_phases is None:
-            from importlib import import_module
-
             restore_http_phases = _observe_http_phases(
                 import_module("server.transport.http"),
                 sample_var,
