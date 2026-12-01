@@ -526,8 +526,6 @@ export function sourceFormProblems(f: SourceForm): string[] {
     problems.push("Name: 2-32 lower-case letters, digits, - or _, starting with a letter.");
   problems.push(...configProblems(f));
   if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
-  if (f.credentialMode === "connected" && f.kind === "recording")
-    problems.push("Use a shared credential for Zoom transcripts.");
   return problems;
 }
 

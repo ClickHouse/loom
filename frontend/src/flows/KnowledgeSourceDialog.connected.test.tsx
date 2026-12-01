@@ -289,6 +289,20 @@ describe("connected account to document source", () => {
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
   });
 
+  it("says the session ended, keeps the draft and offers no Add until sign-in", async () => {
+    open();
+    await fill();
+    await check();
+    act(() => useStore.setState({ sessionExpired: true }));
+    expect(
+      await screen.findByText("Your session ended: sign in again to choose your connected account."),
+    ).toBeVisible();
+    expect(screen.getByText("Your session ended: sign in again, then check again.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Refresh account" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
+  });
+
   it("keeps the dialog open while an Add is pending, then reports the stored source", async () => {
     let resolve!: (value: ReturnType<typeof result>) => void;
     const onOpenChange = vi.fn();

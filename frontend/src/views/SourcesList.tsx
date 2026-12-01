@@ -184,6 +184,9 @@ function ScopedSourcesList({
   const [nonce, setNonce] = useState(0);
   const [reading, setReading] = useState(true);
   const [reloadingItems, setReloadingItems] = useState(false);
+  // Set when an item editor closes without a confirmed save: Edit items waits for a read
+  // that succeeds, so it never opens on items the server may no longer hold.
+  const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
@@ -213,6 +216,7 @@ function ScopedSourcesList({
       try {
         const r = await listKnowledgeSources(id, { signal });
         if (!live()) return;
+        setItemsStale(false);
         setState({
           kind: "ready",
           sources: r.sources,
@@ -247,7 +251,7 @@ function ScopedSourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
-    const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: blocked }));
+    const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: blocked || item.disabled }));
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
     if (s.credential_mode === "connected" && !(connectedManageable && owned))
@@ -259,7 +263,7 @@ function ScopedSourcesList({
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
     if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear"].includes(s.kind))
-      items.splice(1, 0, { label: "Edit items", icon: "pencil", onSelect: act("edit") });
+      items.splice(1, 0, { label: "Edit items", icon: "pencil", onSelect: act("edit"), disabled: itemsStale });
     if (!closed && owned)
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
@@ -383,6 +387,7 @@ function ScopedSourcesList({
               onClose={() => {
                 setActing(null);
                 setReloadingItems(true);
+                setItemsStale(true);
                 reload();
               }}
               onUpdated={() => {

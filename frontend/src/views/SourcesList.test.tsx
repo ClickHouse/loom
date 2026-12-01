@@ -518,6 +518,41 @@ describe("SourcesList", () => {
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps Edit items off after an unconfirmed save whose re-read answers 401", async () => {
+    writer();
+    const initial = {
+      ...connectedSource("own-selection", "alice"),
+      items: [
+        { type: "file", id: "removed-file" },
+        { type: "file", id: "remaining-file" },
+      ],
+    };
+    sources.listKnowledgeSources
+      .mockReset()
+      .mockResolvedValueOnce({ enabled: true, sources: [initial] })
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
+      .mockResolvedValue({ enabled: true, sources: [initial] });
+    sources.updateKnowledgeSource.mockReset().mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit items" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "File removed-file" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText(/Save could not be confirmed/);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-selection" });
+    expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    // A read that succeeds offers it again.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    expect(await screen.findByRole("menuitem", { name: "Edit items" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it.each(["settled", "pending"])("reloads current items before reopening an unconfirmed %s edit", async (outcome) => {
     writer();
     const initial = {
