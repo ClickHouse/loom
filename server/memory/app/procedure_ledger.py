@@ -170,7 +170,7 @@ async def stats_by_revision(
     *, org: str, namespace: str, memory_key: str
 ) -> dict[int, tuple[int, int]]:
     """{revision: (total, ok)} over the whole ledger for one procedure. The
-    acceptance gate compares the revision under test with the one before."""
+    acceptance gate compares the revision under test with the accepted graph's runs."""
     from server.core.ch import get_client
 
     rows = await get_client().query_all(
@@ -191,8 +191,8 @@ async def cost_by_revision(
     *, org: str, namespace: str, memory_key: str, pool: list[int] | None = None
 ) -> dict[int, dict[str, float]]:
     """{revision: {samples, p50_steps, p50_duration_ms, p50_tokens}} over the
-    *successful* runs that reported any cost. The gate
-    compares the revision under test with the one before on these. `pool` lists
+    *successful* runs that reported any cost. The gate compares the revision
+    under test with the accepted graph's runs on these. `pool` lists
     revision numbers that served one graph: their runs are reported together under
     the first, since medians cannot be combined after the fact."""
     from server.core.ch import get_client
