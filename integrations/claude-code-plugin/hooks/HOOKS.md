@@ -411,9 +411,10 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   for the other setting, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
   sweep removes). Under the same limit the line names a CLAUDE.md that holds
-  only the block beside an AGENTS.md with text of its own: Claude Code reads AGENTS.md only where
-  it finds no CLAUDE.md, so the repository's own instructions reach no
-  session until setup moves the block into AGENTS.md. The block names a code tool, so the line is printed only
+  only the block beside an AGENTS.md with text of its own: Claude Code reads
+  AGENTS.md only where it finds no CLAUDE.md, so the repository's own
+  instructions reach no session until setup moves the block into AGENTS.md.
+  The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not

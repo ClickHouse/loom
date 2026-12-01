@@ -235,11 +235,11 @@ Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) 
 it finds no `CLAUDE.md`. In a repository that has `AGENTS.md` and no `CLAUDE.md`, setup
 therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a `CLAUDE.md`
 holding only the block would replace the repository's own instructions in every session.
-Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of its own, the session-start line and
-`/loom:loom-status` say that `AGENTS.md` is not read, and the next `/loom:loom-setup`
-deletes that `CLAUDE.md` and puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of
-your own stays, and so does the rule that it replaces `AGENTS.md`: import `AGENTS.md` from
-it to have both read.
+Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of its own, the
+session-start line and `/loom:loom-status` say that `AGENTS.md` is not read, and the next
+`/loom:loom-setup` deletes that `CLAUDE.md` and puts the block in `AGENTS.md`. A
+`CLAUDE.md` with a line of your own stays, and so does the rule that it replaces
+`AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 The block in `AGENTS.md` reaches a session only while Claude Code reads that file. A
 `CLAUDE.local.md` in the repository, a `CLAUDE.md` in a folder above it, or a client set
