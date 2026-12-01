@@ -143,11 +143,8 @@ async function main() {
     const project = sessionContextOn() ? await sessionProject() : null;
     const scope = await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token });
     out = headersFor(token, scope);
-    if (project && scope) {
-      const endpoint = claudeEndpoint().url;
-      const connected = process.env.CLAUDE_CODE_MCP_SERVER_URL;
-      if (!connected || connected === endpoint) noteHeaderScope(projectReceiptKey(project, endpoint), scope);
-    }
+    // Claude Code passes its helper the entry's URL alone, so this is the endpoint.
+    if (project && scope) noteHeaderScope(projectReceiptKey(project, claudeEndpoint().url), scope);
   } catch {
     out = headersFor(token);
   }

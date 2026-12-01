@@ -222,13 +222,22 @@ test("in a checkout no index holds, a session at the default sends the code requ
   ]);
   // The repository lookup, and nothing the prompt, a read, an edit or a test run asks an index.
   assert.deepEqual([...new Set(codeRequests(off).map((r) => r.op))], ["code.repos"]);
-  // The default adds no request to those. How many lookups each sends depends on
-  // timing: the headers helper starts beside SessionStart, and whichever of the
-  // two asks first fills the cache the other reads, so at most both ask.
+  // The default adds no request to those: each process that looks the checkout
+  // up does so once. Whether both the hook and the headers helper ask depends
+  // on timing (the helper starts beside SessionStart, and whichever asks first
+  // fills the cache the other reads), so the count per asker is what is pinned.
   const lookupsOnly = (s) => {
     const ops = codeRequests(s).map((r) => r.op);
     assert.deepEqual([...new Set(ops)], ["code.repos"]);
-    assert.ok(ops.length <= 2, `${ops.length} lookups`);
+    const byConsumer = {};
+    for (const r of codeRequests(s)) {
+      const { consumer } = JSON.parse(r.raw);
+      byConsumer[consumer] = (byConsumer[consumer] || 0) + 1;
+    }
+    assert.ok(
+      Object.values(byConsumer).every((n) => n === 1),
+      JSON.stringify(byConsumer),
+    );
   };
   lookupsOnly(auto);
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
