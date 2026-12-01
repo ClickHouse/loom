@@ -832,7 +832,7 @@ test("the session's first hook and its MCP headers helper, started together, ask
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   // The helper asks, and the hook takes its answer: the connection carries
   // the checkout and the helper has said so, and the session is told nothing.
-  // The helper now waits for the context this hook publishes, so its note can
+  // The helper waits for the context this hook publishes, so its note can
   // come after the hook's short wait for it: then the session also gets the
   // scope line, which it does not need but which does no harm.
   {

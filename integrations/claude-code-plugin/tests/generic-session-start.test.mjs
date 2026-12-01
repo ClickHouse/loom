@@ -85,6 +85,11 @@ for (const [name, plugin, client, overrides, accepts] of [
   test(`SessionStart preserves the client URL contract: ${name}`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-generic-start-"));
     try {
+      // A state file untouched for two days, which every start sweeps.
+      const stale = path.join(dir, "loom-journal-0123456789ab.json");
+      fs.writeFileSync(stale, "{}");
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(stale, twoDaysAgo, twoDaysAgo);
       const bootstrap = path.join(dir, "replies.mjs");
       const requests = path.join(dir, "requests.log");
       fs.writeFileSync(bootstrap, replies);
@@ -115,6 +120,7 @@ for (const [name, plugin, client, overrides, accepts] of [
       assert.equal(result.error, undefined, String(result.error));
       assert.equal(result.status, 0, result.stderr);
       const calls = fs.existsSync(requests) ? fs.readFileSync(requests, "utf8").trim().split("\n") : [];
+      assert.equal(fs.existsSync(stale), false, "the day-old state file is swept");
       if (!accepts) {
         assert.equal(calls.length, 0);
         assert.equal(result.stdout.includes("fixture-primer"), false);

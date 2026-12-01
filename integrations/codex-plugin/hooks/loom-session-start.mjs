@@ -91,6 +91,8 @@ async function main() {
   // Every Claude Code start cleans up, also one in memory mode, with the scope
   // off or with an invalid endpoint: the cleanup makes no request.
   if (claudeCodeHooks()) removeExitedProjects();
+  // Nor does the sweep of day-old state files.
+  sweepStaleStateFiles();
   // An invalid endpoint throws here, before any request.
   saveInstall();
   // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
@@ -104,7 +106,6 @@ async function main() {
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   const modeNotice = endpointModeNotice();
-  sweepStaleStateFiles();
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
