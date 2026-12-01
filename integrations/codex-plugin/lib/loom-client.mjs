@@ -602,14 +602,15 @@ export function checkoutStatePath(kind, root, tmp = tmpdir()) {
 const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(root));
 
 /** The state file of `kind` for what one server answered one token about the
- *  checkout at `root`: the checkout's key (`checkoutStatePath`) with a digest
- *  of the server's URL and the token. Which repositories a lookup lists
- *  depends on both, so two sessions in one checkout that talk to different
- *  servers, or as different principals, never read each other's answer.
+ *  checkout at `root`: named, as every state file is, by a short hash of its
+ *  key (`tmpStatePath`), here the checkout's root, the server's URL and the
+ *  token. Which repositories a lookup lists depends on all three, so two
+ *  sessions in one checkout that talk to different servers, or as different
+ *  principals, never read each other's answer.
  *  `asked` is {serverUrl, token}; unset, this process's own. */
 export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
-  const who = `${normalizeUrl(asked.serverUrl ?? resolveServerUrl())}\n${asked.token ?? resolveToken()}`;
-  return tmpStatePath(kind, `${rootKey(root)}\n${createHash("sha256").update(who).digest("hex")}`, { tmp });
+  const server = normalizeUrl(asked.serverUrl ?? resolveServerUrl());
+  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${asked.token ?? resolveToken()}`, { tmp });
 }
 
 /** The repository cache the hooks of one checkout share for one server and
