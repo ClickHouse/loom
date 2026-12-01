@@ -25,8 +25,8 @@
 // Below the pointers of a search answer goes one test line, when the first
 // pointer sent whose definition the prompt names is a Python file with exactly one
 // tracked test file named after it, in a checkout that configures pytest
-// (`promptCheck` in lib/test-gate.mjs): that test's command and what its
-// output ends with. It costs no request, a session gets a test once, and the
+// (`promptCheck` in lib/test-gate.mjs): that test's command, written the way
+// the checkout runs pytest. It costs no request, a session gets a test once, and the
 // test gate does not name it again at edit time. Otherwise nothing is said
 // about tests, and nothing where LOOM_TEST_GATE says off or block: the line is
 // the test gate's.

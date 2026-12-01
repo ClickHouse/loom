@@ -1027,10 +1027,32 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   interpreter: the checkout's `.venv` or `venv`, an active virtualenv, or `python3` or
   `python` on `PATH`, named without starting it. `LOOM_CODE_TEST_GATE_RUN_TEMPLATES` on
   the server gives your own harness a command.
-- **A command to copy, and what its output shows.** `pytest <path>` is printed as
-  `<python> -m pytest -q -rf <path>`. With those flags the output ends with one
-  `FAILED <file>::<test>` line per failing test and then the totals, so one run shows
-  which tests failed. A command over 200 characters is not sent.
+- **A command to copy, written the way the checkout runs pytest.** `pytest <path>` is
+  printed as `<python> -m pytest <options> <path>`. Each part is read from the checkout's
+  files, nothing is started, and a part that is not found is left out:
+  - `-q -rf` where pytest's settings file for the test sets no `addopts`. With those
+    flags the output ends with one `FAILED <file>::<test>` line per failing test and
+    then the totals, which the line says. Where the repository set its own options, the
+    line adds none to them.
+  - the repository's own `-n` form, where pytest-xdist is installed for the interpreter
+    and the repository's instructions run pytest with it: `CLAUDE.md`, `AGENTS.md`,
+    `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`, `noxfile.py` and `pyproject.toml`
+    at the root, then the CI workflows. The line names the file it read, here in a
+    checkout that sets its own `addopts`:
+
+    ```text
+    Loom test for src/app/router.py: .venv/bin/python -m pytest -n auto tests/test_router.py
+    It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.
+    ```
+
+    An `addopts` that sets `-n` already applies to every run, so the command adds none.
+
+  - one test in place of the file, when the index links a test of that file to the
+    changed code by a direct call: `<path>::<test>`, run without `-n`, with
+    `The index links <test> in it to the changed code.`
+
+  A command over 200 characters is not sent.
+
 - **Otherwise nothing.** A file with no test of its own, a checkout that configures no
   runner for it, no interpreter, or a prompt that ends by saying not to run tests: the
   tool result carries no line about tests. Loom does not list tests by path without a
@@ -1045,7 +1067,8 @@ It is the one test file named for that file. With -q -rf the last lines are one 
 - **When.** Once per file and once per test per session, on the result of the edit tool
   or shell command that changed the file. It costs no model request. A file is asked about at
   its first change only, so a function changed later in the same file is not named. A
-  test that shell command itself runs is not named on its own result. A shell command
+  test that shell command itself runs is not named on its own result: any pytest run in
+  the checkout that names the file or a test in it counts, whatever its options. A shell command
   that only reads wrote no file, so the session waits for no git call and no request
   after it; a file changed out of the hooks' sight, by a formatter run that names no
   file, is named at the next command that names it and may have written.

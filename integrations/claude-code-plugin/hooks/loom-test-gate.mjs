@@ -6,8 +6,9 @@
 // one and attach a line for a file that has a test of its own: the one
 // tracked test file named after it, a test a coverage run measured executing
 // the change, or the file itself when it is a test. The line gives that
-// test's command and what the index knows of it; once per file and once per
-// test per session. It rides the tool result, so it costs no model request.
+// test's command, a pytest one written the way the checkout runs pytest
+// (`pytestOptions` in lib/test-gate.mjs), and what the index knows of it;
+// once per file and once per test per session. It rides the tool result, so it costs no model request.
 // It is sent only for a runner the checkout configures (`provenRuns` in
 // lib/test-gate.mjs), with an interpreter found for pytest, and not after a
 // prompt that ends by ruling a test run out; a file with no such test gets

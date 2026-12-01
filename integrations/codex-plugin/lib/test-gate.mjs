@@ -24,6 +24,14 @@
 // checkout configures no pytest the edit-time line is not sent, and a held
 // stop names the test files without a command (`provenRuns`).
 //
+// A pytest command is written the way the checkout runs pytest
+// (`pytestOptions`, `testId`): `-q -rf` only where the checkout's pytest
+// settings set no `addopts`; the `-n` form the repository's own instructions
+// run pytest with, where pytest-xdist is installed for the interpreter; and
+// the id of the test the index links to the change in place of its file.
+// Each is read from the file system, nothing is started, and a read that
+// finds nothing leaves `pytest -q -rf <path>`.
+//
 // At Stop it holds nothing unless the install opts in (`gateMode` in
 // lib/loom-client.mjs: the `stop_test_gate` option, LOOM_TEST_GATE=stop). A
 // held stop costs the session at least one more model request, so it is the
@@ -169,44 +177,112 @@ export function renderGate(gate, { maxRuns = 4, maxNames = 4, python, testExists
 
 const isPytest = (run) => /^pytest(\s|$)/.test(String(run || ""));
 
-// The files that show a checkout runs pytest: the ones it reads its settings
-// from, with the section it reads in each (its own files need none), and a
-// `conftest.py`, which only pytest loads: a repository that runs pytest on its
-// defaults has no settings file.
-const PYTEST_CONFIG = [
-  ["pytest.ini", null],
-  [".pytest.ini", null],
+// The files pytest reads its settings from, in the order it takes them in one
+// folder, with the section it reads in each (its own files need none).
+const PYTEST_SETTINGS = [
   ["pytest.toml", null],
   [".pytest.toml", null],
-  ["conftest.py", null],
+  ["pytest.ini", null],
+  [".pytest.ini", null],
   ["pyproject.toml", /^\s*\[tool\.pytest(?:\.ini_options)?\]/m],
   ["tox.ini", /^\s*\[pytest\]/m],
   ["setup.cfg", /^\s*\[tool:pytest\]/m],
 ];
+// The files that show a checkout runs pytest: its settings files and a
+// `conftest.py`, which only pytest loads: a repository that runs pytest on its
+// defaults has no settings file.
+const PYTEST_CONFIG = [...PYTEST_SETTINGS, ["conftest.py", null]];
+// How much of a settings or an instruction file is read.
+const FILE_HEAD = 256 * 1024;
+
+/** The first value other than undefined that `find` gives for the folder of
+ *  `testPath` or one above it up to `root`, which is where pytest looks for
+ *  its files; undefined when none does or the test lies outside `root`. */
+function upFrom(root, testPath, find) {
+  const top = path.resolve(root);
+  let dir = path.dirname(path.resolve(top, String(testPath || "")));
+  if (!pathUnder(top, dir) && dir !== top) return undefined;
+  for (;;) {
+    const found = find(dir);
+    if (found !== undefined) return found;
+    if (dir === top || dir === path.dirname(dir)) return undefined;
+    dir = path.dirname(dir);
+  }
+}
+
+/** What pytest reads from settings file `name` of `dir`: the text of its
+ *  section, up to the next one, or the whole of a file that needs none;
+ *  undefined when the file is absent or lacks the section. */
+function pytestSection(dir, [name, section]) {
+  const file = path.join(dir, name);
+  if (!isFile(file)) return undefined;
+  const text = readRange(file, 0, FILE_HEAD).toString();
+  if (!section) return text;
+  const at = section.exec(text);
+  if (!at) return undefined;
+  const body = text.slice(at.index + at[0].length);
+  const next = /^[ \t]*\[[^\]\n]*\][ \t]*(?:#.*)?$/m.exec(body);
+  return next ? body.slice(0, next.index) : body;
+}
 
 /** Whether the checkout at `root` configures pytest for `testPath`: one of
  *  pytest's settings files, with its section, or a `conftest.py`, in the
- *  test's folder or one above it up to the root, which is where pytest looks
- *  for them. */
+ *  test's folder or one above it up to the root. */
 export function configuresPytest(root, testPath) {
-  const top = path.resolve(root);
-  let dir = path.dirname(path.resolve(top, String(testPath || "")));
-  if (!pathUnder(top, dir) && dir !== top) return false;
-  for (;;) {
-    const found = PYTEST_CONFIG.some(([name, section]) => {
-      const file = path.join(dir, name);
-      if (!isFile(file)) return false;
-      if (!section) return true;
-      try {
-        return section.test(fs.readFileSync(file, "utf8"));
-      } catch {
-        return false;
-      }
-    });
-    if (found) return true;
-    if (dir === top || dir === path.dirname(dir)) return false;
-    dir = path.dirname(dir);
+  const has = (dir) =>
+    PYTEST_CONFIG.some(([name, section]) =>
+      section ? pytestSection(dir, [name, section]) !== undefined : isFile(path.join(dir, name)),
+    ) || undefined;
+  return upFrom(root, testPath, has) === true;
+}
+
+// A value of `addopts` written over several lines: what opens it, what closes it.
+const SPANS = [
+  ["[", "]"],
+  ['"""', '"""'],
+  ["'''", "'''"],
+];
+
+/** The options the checkout at `root` sets for every pytest run of
+ *  `testPath`, as one text: the `addopts` of the settings file pytest reads,
+ *  which is the first of `PYTEST_SETTINGS` in the test's folder or one above
+ *  it. "" when that file sets none or there is no such file. A TOML list or
+ *  string and an ini value may run over several lines. */
+export function pytestAddopts(root, testPath) {
+  const settings = upFrom(root, testPath, (dir) => {
+    for (const entry of PYTEST_SETTINGS) {
+      const text = pytestSection(dir, entry);
+      if (text !== undefined) return text;
+    }
+    return undefined;
+  });
+  const set = /^[ \t]*addopts[ \t]*=[ \t]*(.*)$/m.exec(settings || "");
+  if (!set) return "";
+  const after = settings
+    .slice(set.index + set[0].length)
+    .split("\n")
+    .slice(1);
+  const first = set[1].trim();
+  const span = SPANS.find(([open]) => first.startsWith(open));
+  const lines = [first];
+  if (span && !first.slice(span[0].length).includes(span[1])) {
+    for (const line of after) {
+      lines.push(line);
+      if (line.includes(span[1])) break;
+    }
+  } else if (!span && !/^["']/.test(first)) {
+    // An ini value continues on the indented lines below it.
+    for (const line of after) {
+      if (!/^[ \t]+\S/.test(line)) break;
+      lines.push(line);
+    }
   }
+  return lines
+    .map((line) => line.replace(/(?:^|\s)#.*$/, ""))
+    .join(" ")
+    .replace(/["',[\]]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** `tests` with no command for a runner the checkout at `root` does not
@@ -288,11 +364,39 @@ function trackedNamed(root, rel, timeoutMs = 2000) {
 // The command the index derives from a test file's name: pytest and one path.
 const PLAIN_PYTEST = /^pytest ([^\s-]\S*)$/;
 
-/** `pytest <path>` with the flags that end its output in what the line says:
- *  `pytest -q -rf <path>`. Any other command is returned as it is. */
-export function quietRun(run) {
+/** `pytest <path>` as the checkout runs it: with `-q -rf`, the flags that end
+ *  its output in what the line says, unless the checkout sets its own options
+ *  (`quiet` false); then `parallel`, the repository's `-n` form; then the
+ *  path, or `id`, one test of it, which is run without `parallel`: workers
+ *  started for one test only add their start. Any other command is returned
+ *  as it is. */
+export function checkoutRun(run, { quiet = true, parallel = "", id = "" } = {}) {
   const plain = PLAIN_PYTEST.exec(String(run || ""));
-  return plain ? `pytest -q -rf ${plain[1]}` : String(run || "");
+  if (!plain) return String(run || "");
+  return ["pytest", quiet ? "-q -rf" : "", id ? "" : parallel, id || plain[1]].filter(Boolean).join(" ");
+}
+
+// What a row's `evidence` ends with when a call chain links a test of the
+// file to the change: the test's qualified name.
+const CHAIN = /(?:^|; )(\S{1,300}) reaches the change in 1 hop\(s\)$/;
+
+/** The pytest id of the test a `code.test_gate` row names in its file, the
+ *  nearest of the tests a call chain links to the change: `<file>::<test>` or
+ *  `<file>::<Class>::<test>`. The index writes the name as
+ *  `[<module>::][<Class>::]<function>`; the module is left out. "" when the
+ *  row names no test one call from the change, or names what pytest's
+ *  defaults do not collect: a function not named `test…`, or a class with no
+ *  `Test` in its name. */
+export function testId(test) {
+  const file = String((test && test.test_path) || "");
+  const named = CHAIN.exec(String((test && test.evidence) || ""));
+  if (!named || !/\.py$/.test(file)) return "";
+  const parts = named[1].split("::");
+  const stem = file.slice(file.lastIndexOf("/") + 1, -3);
+  if (parts.length > 1 && (parts[0].includes(".") || parts[0] === stem)) parts.shift();
+  const fn = parts.pop();
+  if (!/^test\w*$/.test(fn) || !parts.every((cls) => /^\w*Test\w*$/.test(cls))) return "";
+  return [file, ...parts, fn].join("::");
 }
 
 // What the index knows of the test a line names, by the row's kind.
@@ -322,17 +426,34 @@ export function adviceTests(rel, gate, { testExists, own = "" } = {}) {
 
 /**
  * The test line for `rel`: the command of `test` (a row of `adviceTests`) as
- * this checkout runs it, then what the index knows of the test and, for a
- * pytest command, what its output ends with. "" for a command over
- * `MAX_COMMAND` characters. The same text for the same file, test and
- * interpreter.
+ * this checkout runs it, then what the index knows of the test and, for the
+ * index's `pytest <path>`, what the checkout proves of the command: the test
+ * a call chain links to the change, which the command then runs in place of
+ * the file (`testId`); what the output ends with under `-q -rf`; and the
+ * file that runs pytest with `parallel` (`source`). `quiet`, `parallel` and
+ * `source` are `pytestOptions`' answer; without it the command is `pytest -q
+ * -rf <path>`. "" for a command over `MAX_COMMAND` characters. The same text
+ * for the same file, test, interpreter and options.
  */
-export function renderCheck(rel, test, { python } = {}) {
+export function renderCheck(rel, test, { python, quiet = true, parallel = "", source = "" } = {}) {
   const run = String((test && test.run) || "");
-  const quiet = quietRun(run);
-  const command = withPython(quiet, python);
+  const plain = PLAIN_PYTEST.test(run);
+  const id = plain ? testId(test) : "";
+  const command = withPython(checkoutRun(run, { quiet, parallel, id }), python);
   if (!command || command.length > MAX_COMMAND || !Object.hasOwn(KNOWN, test.why)) return "";
-  return `Loom test for ${rel}: ${command}\n${KNOWN[test.why]}${quiet === run ? "" : ` ${QUIET_READS}`}`;
+  const says = [KNOWN[test.why]];
+  if (id) {
+    const name = id.slice(id.lastIndexOf("::") + 2);
+    const linked = Number(test.callers) || 1;
+    says.push(
+      linked > 1
+        ? `The index links ${linked} tests in it to the changed code, ${name} first.`
+        : `The index links ${name} in it to the changed code.`,
+    );
+  }
+  if (plain && quiet) says.push(QUIET_READS);
+  if (plain && parallel && !id) says.push(`${source} runs pytest with ${parallel}.`);
+  return `Loom test for ${rel}: ${command}\n${says.join(" ")}`;
 }
 
 /** `runs` with every `pytest <path>` folded into the first one: one command to
@@ -418,17 +539,128 @@ export function checkoutPython(root, { env = process.env } = {}) {
   for (const c of cands) {
     if (isFile(c)) return pathUnder(root, c) ?? c;
   }
+  // Windows: python first, since python.org installs ship no python3.exe.
+  for (const py of win ? ["python", "python3"] : ["python3", "python"]) {
+    if (onPath(py, env)) return py;
+  }
+  return "";
+}
+
+/** The file a shell starts for program `name`: the first on PATH, "" when
+ *  there is none. On Windows .bat and .cmd count: they are shims such as
+ *  pyenv-win's, which the shell runs too. */
+function onPath(name, env) {
+  const win = process.platform === "win32";
   const dirs = (env.PATH ?? "")
     .split(path.delimiter)
     .map((d) => (win ? d.replace(/^"(.*)"$/, "$1") : d))
     .filter(Boolean);
-  // Windows: python first, since python.org installs ship no python3.exe;
-  // .bat and .cmd are shims such as pyenv-win's, which the shell runs too.
-  const exts = win ? [".exe", ".bat", ".cmd"] : [""];
-  for (const py of win ? ["python", "python3"] : ["python3", "python"]) {
-    if (dirs.some((d) => exts.some((e) => isProgram(path.join(d, py + e), win)))) return py;
+  for (const d of dirs) {
+    for (const e of win ? [".exe", ".bat", ".cmd"] : [""]) {
+      if (isProgram(path.join(d, name + e), win)) return path.join(d, name + e);
+    }
   }
   return "";
+}
+
+/** Whether pytest-xdist is installed for `python`, an interpreter as
+ *  `checkoutPython` names it: its package is in the `site-packages` of the
+ *  virtualenv that holds the interpreter (the folder with `pyvenv.cfg` two
+ *  above it), or of the installation its file resolves to. Read from the
+ *  file system: an interpreter started to ask would run what the checkout
+ *  puts on its path at startup. False for a layout this does not know (a
+ *  shim, a user or a distribution's package folder), which leaves the command
+ *  without `-n`. */
+export function hasXdist(root, python, { env = process.env } = {}) {
+  const exe = /[\\/]/.test(String(python || "")) ? path.resolve(root, python) : onPath(String(python || ""), env);
+  if (!exe) return false;
+  let home = path.dirname(path.dirname(exe));
+  // POSIX keeps the packages under lib/python<version>, Windows under Lib.
+  const libs = [];
+  try {
+    if (!isFile(path.join(home, "pyvenv.cfg"))) home = path.dirname(path.dirname(fs.realpathSync(exe)));
+    libs.push(...fs.readdirSync(path.join(home, "lib")).filter((name) => /^python\d/.test(name)));
+  } catch {
+    // No such folder: Windows, or a layout that is not an installation's.
+  }
+  return [...libs.map((v) => path.join(home, "lib", v)), path.join(home, "Lib")].some((lib) =>
+    isFile(path.join(lib, "site-packages", "xdist", "__init__.py")),
+  );
+}
+
+// Where a repository says how its tests run, in the order they are read: the
+// instructions it gives an agent, then a contributor, then its task files,
+// then its CI workflows.
+const RUN_FILES = [
+  "CLAUDE.md",
+  "AGENTS.md",
+  "CONTRIBUTING.md",
+  "CONTRIBUTING.rst",
+  "README.md",
+  "README.rst",
+  "Makefile",
+  "tox.ini",
+  "noxfile.py",
+  "pyproject.toml",
+];
+const WORKFLOWS = ".github/workflows";
+const MAX_WORKFLOWS = 20;
+// A pytest command with xdist's worker count, in one simple command and at
+// most 256 characters on, so a long line costs time in proportion to its
+// length: `-n auto`, `-n logical`, or two workers or more. `-n 0` and `-n 1`
+// run no test in parallel, and a count that is an expression is not one to
+// copy.
+const PARALLEL =
+  /(?<![\w.-])py\.?test(?![\w.-])[^\n;|&#]{0,256}?\s(?:-n[ \t]*|--numprocesses[= ])(auto|logical|[2-9]|[1-9]\d+)(?![\w.-])/;
+
+/** The `-n` form the repository at `root` runs pytest with, as `{ parallel,
+ *  source }`: the first pytest command with one in `RUN_FILES` at the root,
+ *  then in at most `MAX_WORKFLOWS` workflow files by name, each read
+ *  `FILE_HEAD` bytes deep; `source` is the file. `{ parallel: "" }` when
+ *  none has one. */
+export function parallelForm(root) {
+  let workflows = [];
+  try {
+    workflows = fs
+      .readdirSync(path.join(root, WORKFLOWS))
+      .filter((name) => /^[\w.-]+\.ya?ml$/.test(name))
+      .sort()
+      .slice(0, MAX_WORKFLOWS)
+      .map((name) => `${WORKFLOWS}/${name}`);
+  } catch {
+    // No workflows.
+  }
+  for (const source of [...RUN_FILES, ...workflows]) {
+    const found = PARALLEL.exec(readRange(path.join(root, source), 0, FILE_HEAD).toString());
+    if (found) return { parallel: `-n ${found[1]}`, source };
+  }
+  return { parallel: "" };
+}
+
+/** How the checkout at `root` runs pytest on `testPath` with interpreter
+ *  `python`, for `renderCheck`:
+ *
+ *   - `quiet`: false when the settings file pytest reads for the test sets
+ *     `addopts` (`pytestAddopts`), so the line adds no output flag to options
+ *     the repository chose;
+ *   - `parallel` and `source`: the repository's `-n` form and the file that
+ *     has it (`parallelForm`), when pytest-xdist is installed for `python`
+ *     (`hasXdist`) and `addopts` does not set the workers itself.
+ *
+ *  The second is read once per session and checkout and kept in the test
+ *  gate's session state, so a session pays its file reads at its first line.
+ *  Whatever is not found leaves the plain form: `-q -rf`, no `-n`. */
+export function pytestOptions(root, testPath, python, { sessionId, env } = {}) {
+  const addopts = pytestAddopts(root, testPath);
+  const quiet = !addopts;
+  if (/(?:^|\s)(?:-n|--numprocesses)/.test(addopts)) return { quiet };
+  const state = readSessionState("testadvice", sessionId);
+  let known = (state.runner || {})[root];
+  if (!known) {
+    known = hasXdist(root, python, { env }) ? parallelForm(root) : { parallel: "" };
+    writeSessionState("testadvice", sessionId, { ...state, runner: { ...state.runner, [root]: known } });
+  }
+  return { quiet, ...known };
 }
 
 function isFile(p) {
@@ -692,7 +924,11 @@ export async function adviceLines(payload, files, { root, repo, token, depth = g
     ).filter((t) => t.run);
     if (!test) continue;
     if (python === undefined && isPytest(test.run)) python = checkoutPython(root);
-    const text = isPytest(test.run) && !python ? "" : renderCheck(rel, test, { python });
+    const options =
+      isPytest(test.run) && python
+        ? pytestOptions(root, test.test_path, python, { sessionId: payload.session_id })
+        : {};
+    const text = isPytest(test.run) && !python ? "" : renderCheck(rel, test, { python, ...options });
     if (!text) continue;
     named[test.test_path] = Date.now();
     lines.push({ rel, text, test: test.test_path });
@@ -731,7 +967,9 @@ export function promptCheck(root, rel, prompt, { sessionId, timeoutMs } = {}) {
   if (!test || !/^[\w./-]+$/.test(test) || !inCheckout(test) || !configuresPytest(root, test)) return null;
   if ((readSessionState("testadvice", sessionId).named || {})[test]) return null;
   const python = checkoutPython(root);
-  const text = python ? renderCheck(rel, { test_path: test, run: `pytest ${test}`, why: "named" }, { python }) : "";
+  if (!python) return null;
+  const options = pytestOptions(root, test, python, { sessionId });
+  const text = renderCheck(rel, { test_path: test, run: `pytest ${test}`, why: "named" }, { python, ...options });
   return text ? { text, test } : null;
 }
 
@@ -769,21 +1007,31 @@ const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl)\s/;
 /** True when `head`, a command's text up to a pytest run, shows the run
  *  started in this checkout. */
 const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&|(\n]/).pop());
-/** True when `command` runs `run`, a test's whole command, in this checkout:
- *  `pytest tests/test_a.py::test_one` runs one test of the file, and `echo
+/** True when `command` runs `run`, a test's command, in this checkout: `echo
  *  "pytest tests/test_a.py"` and `docker exec app pytest tests/test_a.py` run
- *  nothing here. A plain `pytest <path>` is also run by a command with
- *  options before the path (`pytest -q -rf <path>`, the form the line itself
- *  gives); an option followed by a value of its own (`-k name`) selects a part
- *  of the file and is not read as one. */
-function runsHere(command, run) {
+ *  nothing here. The index's `pytest <path>` is run by any pytest command
+ *  that names the path or a test in it, whatever its options and wherever
+ *  they stand: `pytest -q -rf <path>`, `pytest -n auto <path>`, `pytest
+ *  <path>::test_one -x`, the forms the line itself gives among them. A path
+ *  that is the value of `--ignore` or `--deselect` is left out, not run. Any
+ *  other runner's command is run when it stands in `command` whole. */
+export function runsHere(command, run) {
   const plain = PLAIN_PYTEST.exec(run);
-  const found = plain
-    ? new RegExp(`pytest(?:[ \\t]+-[^\\s;|&]+){0,8}[ \\t]+${escapeRe(plain[1])}(?=[\\s;|&)]|$)`).exec(command)
-    : null;
-  const at = found ? found.index : plain ? -1 : command.indexOf(run);
-  const end = at + (found ? found[0].length : run.length);
-  return at >= 0 && /^(?:[\s;|&)]|$)/.test(command.slice(end)) && ranHere(command.slice(0, at));
+  if (!plain) {
+    const at = command.indexOf(run);
+    return at >= 0 && /^(?:[\s;|&)]|$)/.test(command.slice(at + run.length)) && ranHere(command.slice(0, at));
+  }
+  return [...command.matchAll(PYTEST)].some((found) => {
+    const words = found[1].trim().split(/\s+/);
+    return (
+      ranHere(command.slice(0, found.index)) &&
+      words.some(
+        (word, i) =>
+          (word === plain[1] || word.startsWith(`${plain[1]}::`)) &&
+          !/^--(?:ignore|deselect)$/.test(words[i - 1] || ""),
+      )
+    );
+  });
 }
 
 // A shell command that starts a test runner, wrapped or piped in any way: a
