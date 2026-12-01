@@ -30,7 +30,7 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 - **A writer token for your namespace**, except against a single-user server on the same
   machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
-  [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without one.
+  [VS Code](../features/integrations/vscode.md#check-for-an-existing-entry) connect without one.
   Create one in the dashboard at
   `<server>/settings` → **Tokens**, or ask an operator to run
   `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`.
@@ -121,7 +121,7 @@ The plugin carries the MCP entry and Loom's skills.
 
 For Cursor or VS Code against a single-user server on the same machine, no token is
 needed: use the [Cursor install link](../features/integrations/cursor.md#mcp-tools) or
-follow the [VS Code setup](../features/integrations/vscode.md#local-single-user-server).
+follow the [VS Code setup](../features/integrations/vscode.md#check-for-an-existing-entry).
 To connect the Copilot harness to another Loom server, use the
 [Copilot configuration file](../features/integrations/vscode.md#remote-or-authenticated-server).
 For a server that needs a token, in the dashboard, open **Settings → Tokens**, fill in the

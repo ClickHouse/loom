@@ -245,7 +245,7 @@ entry](./docs/features/integrations/cursor.md#mcp-tools), which needs no token:
 [![Add Loom to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D)
 
 In VS Code,
-[add Loom to Copilot](./docs/features/integrations/vscode.md#local-single-user-server)
+[add Loom to Copilot](./docs/features/integrations/vscode.md#check-for-an-existing-entry)
 from the session's MCP settings. On the machine running a personal installation, the
 buttons below add a local entry to the editor profile, which needs no token:
 

@@ -64,9 +64,10 @@ Once Loom answers, the installer:
    server alone; Codex's finds Node.js through nvm and the like too, so it is installed,
    with the `codex mcp add` line beside it. Codex's plugin always uses
    `http://localhost:7777`, so for an install elsewhere it gets a link to its setup page
-   instead. VS Code is not offered in a remote session or WSL. A client `LOOM_CONNECT`
-   names that is not on PATH is named. For the Copilot harness, follow the
-   [VS Code setup](../features/integrations/vscode.md#local-single-user-server).
+   instead. VS Code is not offered in a remote session or WSL. For the Copilot harness,
+   check for the forwarded entry or add one
+   ([VS Code setup](../features/integrations/vscode.md#check-for-an-existing-entry)). A
+   client `LOOM_CONNECT` names that is not on PATH is named.
 4. **Opens the dashboard** on a desktop, for a new install; `LOOM_NO_OPEN=1` skips that.
 
 Before it starts Loom, a new install on a terminal with Ollama answering on
