@@ -368,7 +368,62 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert native.events == []
     assert not native.started.is_set()
 
-async def test_live_search_dynamic_quota_and_fault_tolerance(monkeypatch):
-    """Verify dynamic quota rebalancing and that a failing subsequent source does not discard earlier hits."""
-    # Confirms issue #1447 anti-starvation and Bugbot fault tolerance
-    pass
+async def test_live_search_dynamic_quota_and_fault_tolerance(native, indexed, monkeypatch):
+    """Verify dynamic quota rebalancing and that a timed-out subsequent source does not discard earlier hits."""
+    from server.settings import settings
+
+    source_two = SimpleNamespace(
+        namespace="allowed",
+        name="workspace",
+        source_id="second-source",
+        active=True,
+        credential_mode="connected",
+        owner_subject="canonical@example.test",
+        access=MIRRORED_ACCESS,
+        kind="notion",
+    )
+    native.sources.append(source_two)
+    seen_top_k: list[tuple[str, int]] = []
+
+    async def two_source_search(source, access, query, *, top_k, deadline):
+        seen_top_k.append((source.source_id, top_k))
+        if source.source_id == "original-source":
+            return [
+                live_search.live_provider_search.LiveProviderHit(
+                    "hit-1", "First Hit", "https://drive.google.com/file/d/1", "gdrive", "first"
+                )
+            ]
+        return [
+            live_search.live_provider_search.LiveProviderHit(
+                f"hit-2-{i}", f"Second {i}", f"https://notion.so/{i}", "notion", "second"
+            )
+            for i in range(top_k)
+        ]
+
+    monkeypatch.setattr(live_search.live_provider_search, "search", two_source_search)
+    request = SearchInput(org="org", namespace="allowed", query="question", top_k=4, live=True)
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+
+    assert seen_top_k == [("original-source", 2), ("second-source", 3)]
+    assert [h.id for h in output.live.hits] == ["hit-1", "hit-2-0", "hit-2-1", "hit-2-2"]
+
+    # Now verify that if the second source hits the shared deadline, the first hit is preserved.
+    monkeypatch.setattr(settings, "knowledge_live_search_timeout_seconds", 0.05)
+
+    async def timeout_on_second(source, access, query, *, top_k, deadline):
+        if source.source_id == "original-source":
+            return [
+                live_search.live_provider_search.LiveProviderHit(
+                    "hit-1", "First Hit", "https://drive.google.com/file/d/1", "gdrive", "first"
+                )
+            ]
+        await asyncio.sleep(0.2)
+        return []
+
+    monkeypatch.setattr(live_search.live_provider_search, "search", timeout_on_second)
+    async with _request(native.auth):
+        timeout_output = await indexed.handle_search(request)
+
+    assert timeout_output.live is not None
+    assert [h.id for h in timeout_output.live.hits] == ["hit-1"]
