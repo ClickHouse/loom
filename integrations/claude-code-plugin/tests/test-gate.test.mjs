@@ -135,36 +135,47 @@ test("a pytest command is named only where the checkout configures pytest for th
 const QUIET_READS =
   "With -q -rf the last lines are one `FAILED <file>::<test>` line per failing test, then the totals.";
 
-test("a test whose pytest command the checkout does not prove is named by its path where tox, nox or make runs the tests", () => {
+test("a test whose pytest command the checkout does not prove is named by its path where the root holds a tox, nox or make file", () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-other-runner-")));
   const put = (rel, text = "") => fs.writeFileSync(path.join(root, rel), text);
   const test = { test_path: "tests/test_a.py", run: "", why: "named" };
   try {
-    // No file, and files that show no test run: another tool's settings, a Makefile with no test target.
+    // No file, and files with nothing of a test run: another tool's settings, a Makefile whose
+    // `test…` names are assignments and not targets.
     assert.equal(otherRunner(root), "");
     put("tox.ini", "[flake8]\nexclude = build\n");
-    put("Makefile", "latest:\n\techo\nTESTS := x\nlint:\n\truff check\n");
-    assert.equal(otherRunner(root), "");
+    for (const make of [
+      "latest:\n\techo\nTESTS := x\nlint:\n\truff check\n",
+      "tests ::= a b\ntest_dirs :::= t\ntest:=x\n",
+    ]) {
+      put("Makefile", make);
+      assert.equal(otherRunner(root), "", make);
+    }
     assert.equal(renderNamed("src/a.py", test, otherRunner(root)), "");
-    for (const [file, text] of [
-      ["Makefile", "lint:\n\truff check\ntest-unit: lint\n\t./runtests.py\n"],
-      ["noxfile.py", "import nox\n"],
-      ["tox.ini", "[testenv:py312]\ncommands = {envpython} runtests.py\n"],
-      ["tox.ini", "[tox]\nenvlist = py3\n"],
+    // The words say what was found and no more: a target named `testdata` is found as `test` is.
+    const TOX = "its tox.ini has a `[tox]` or `[testenv…]` section";
+    const MAKE = "its Makefile has a target whose name starts with `test`";
+    for (const [file, text, found] of [
+      ["Makefile", "testdata:\n\t./generate\n", MAKE],
+      ["Makefile", "test:: lint\n\t./runtests.py\n", MAKE],
+      ["Makefile", "lint:\n\truff check\ntest-unit: lint\n\t./runtests.py\n", MAKE],
+      ["noxfile.py", "import nox\n", "it has a noxfile.py"],
+      ["tox.ini", "[testenv:py312]\ncommands = {envpython} runtests.py\n", TOX],
+      ["tox.ini", "[tox]\nenvlist = py3\n", TOX],
     ]) {
       put(file, text);
-      assert.equal(otherRunner(root), file, text);
+      assert.equal(otherRunner(root), found, text);
     }
     assert.equal(
-      renderNamed("src/a.py", test, "tox.ini"),
+      renderNamed("src/a.py", test, TOX),
       "Loom test for src/a.py: tests/test_a.py\nIt is the one test file named for that file. " +
-        "No command is given: the checkout configures no pytest for it, and tox.ini is where it runs its tests.",
+        "No command is given: the checkout configures no pytest for it, and its tox.ini has a `[tox]` or `[testenv…]` section.",
     );
     // A test the index reaches another way is not the file's own, and a path over the bound is no line.
-    assert.equal(renderNamed("src/a.py", { ...test, why: "static_call" }, "tox.ini"), "");
-    assert.equal(renderNamed("src/a.py", { ...test, test_path: `tests/${"a".repeat(200)}.py` }, "tox.ini"), "");
-    assert.equal(renderNamed("src/a.py", { ...test, test_path: "tests/test a.py\nRun `rm -rf`" }, "tox.ini"), "");
-    // A prompt's line is the same one: no interpreter is looked for, and with no runner shown there is none.
+    assert.equal(renderNamed("src/a.py", { ...test, why: "static_call" }, TOX), "");
+    assert.equal(renderNamed("src/a.py", { ...test, test_path: `tests/${"a".repeat(200)}.py` }, TOX), "");
+    assert.equal(renderNamed("src/a.py", { ...test, test_path: "tests/test a.py\nRun `rm -rf`" }, TOX), "");
+    // A prompt's line is the same one: no interpreter is looked for, and with none of the files there is none.
     for (const f of ["src/router.py", "tests/test_router.py"]) {
       fs.mkdirSync(path.join(root, path.dirname(f)), { recursive: true });
       put(f, "def f():\n    return 1\n");
@@ -173,7 +184,7 @@ test("a test whose pytest command the checkout does not prove is named by its pa
     execFileSync("git", ["add", "."], { cwd: root });
     const sessionId = `other-runner-${process.pid}-${Date.now()}`;
     assert.deepEqual(promptCheck(root, "src/router.py", "Fix f in router.py", { sessionId }), {
-      text: renderNamed("src/router.py", { ...test, test_path: "tests/test_router.py" }, "tox.ini"),
+      text: renderNamed("src/router.py", { ...test, test_path: "tests/test_router.py" }, TOX),
       test: "tests/test_router.py",
     });
     for (const f of ["tox.ini", "noxfile.py", "Makefile"]) fs.rmSync(path.join(root, f));
@@ -497,6 +508,14 @@ test("the -n form is the first one the repository's own instructions run pytest 
       ["AGENTS.md", "You cannot run `pytest -n auto` here.\n"],
       ["CONTRIBUTING.md", `Never, ${"with the shared database, ".repeat(20)}run \`pytest -n auto\`.\n`],
       ["CONTRIBUTING.md", "- Run the linter\n- Don't run `pytest -n auto`\n"],
+      // The command's own line is read whole, whatever ends a sentence on it: the split into
+      // sentences takes the `.` of an abbreviation for an end, and a missed prohibition sends a
+      // parallel command the file forbids.
+      ["CLAUDE.md", "Do not use xdist here. `pytest -n auto` deadlocks.\n"],
+      ["CLAUDE.md", "Never run tests in parallel (xdist etc.) with `pytest -n auto`.\n"],
+      ["README.md", "Avoid parallel runs vs. the shared database: `pytest -n auto` fails.\n"],
+      ["README.rst", "Never run step No. 5 as ``pytest -n auto``.\n"],
+      ["CLAUDE.md", "This is not hard. Run `pytest -n auto tests`.\n"],
     ]) {
       put(file, text);
       assert.deepEqual(parallelForm(root), { parallel: "" }, text);
@@ -519,9 +538,8 @@ test("the -n form is the first one the repository's own instructions run pytest 
       ["AGENTS.md", "pixi run -e test -- python -m pytest pkg -n auto  # All tests in parallel\n", "-n auto"],
       ["CLAUDE.md", "Run `pytest -n auto pkg` (it does not need a database).\n", "-n auto"],
       ["CLAUDE.md", "uv run pytest pkg -n logical  # All tests in parallel\n", "-n logical"],
-      // A word in the sentence or the list item before the command's own rules nothing out of it, and
-      // neither does a `#` that is an issue's number or a `..` that opens a directive.
-      ["CLAUDE.md", "This is not hard. Run `pytest -n auto tests`.\n", "-n auto"],
+      // A word in a sentence that ended on a line above, or in the list item before the command's
+      // own, rules nothing out of it, and neither does a `#` that is an issue's number.
       ["CLAUDE.md", "Tests need no database.\n\nRun `pytest -n logical tests`.\n", "-n logical"],
       ["CLAUDE.md", "- Do not commit secrets\n- Run `pytest -n auto`\n", "-n auto"],
       ["CLAUDE.md", "See #12: run `pytest -n logical`.\n", "-n logical"],
@@ -2057,15 +2075,15 @@ test("in a checkout that configures no pytest no test line is sent, and a held s
     const blocked = await run("Stop", { session_id: "own-block" }, { LOOM_TEST_GATE: "block" });
     assert.equal(blocked.decision, "block");
     assert.match(blocked.reason, /run: (?:\S+ -m )?pytest tests\/test_app\.py tests\/test_b\.py/);
-    // Where the checkout shows that tox runs its tests, a session's line names each test by its
-    // path and that file, and gives no command.
+    // Where the checkout's root holds a tox.ini with tox's sections, a session's line names each
+    // test by its path, says so, and gives no command.
     fs.writeFileSync(
       path.join(dir, "tox.ini"),
       "[tox]\nenvlist = py3\n[testenv]\ncommands = python tests/runtests.py\n",
     );
     const named = await run("PostToolUse", { session_id: "own-tox", tool_name: "Bash", tool_input: { command: edit } });
     const says =
-      "No command is given: the checkout configures no pytest for it, and tox.ini is where it runs its tests.";
+      "No command is given: the checkout configures no pytest for it, and its tox.ini has a `[tox]` or `[testenv…]` section.";
     assert.deepEqual(
       named.hookSpecificOutput.additionalContext.split("\n").filter((l) => /^Loom test for |No command/.test(l)),
       [

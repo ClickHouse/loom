@@ -155,13 +155,20 @@ function real(file) {
 }
 
 /** Whether a line of `file` imports `target`: `@` and the path, from the
- *  file's folder, from the home folder (`~/`) or whole. */
+ *  file's folder, from the home folder (`~/`) or whole. A line inside a
+ *  fenced code block is none: Claude Code evaluates no import there. */
 function imports(file, target) {
+  let fence = "";
   return read(file)
     .split(/\r?\n/)
     .some((line) => {
-      const to = /^@(\S+)$/.exec(line.trim())?.[1];
-      return Boolean(to) && real(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === real(target);
+      const text = line.trim();
+      const mark = /^(?:`{3,}|~{3,})/.exec(text)?.[0];
+      // A fence ends at a run of its own character, at least as long.
+      if (mark && !fence) fence = mark;
+      else if (mark?.startsWith(fence)) fence = "";
+      const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
+      return Boolean(to) && real(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === real(resolve(target));
     });
 }
 
@@ -191,8 +198,8 @@ function agentsUnreadFor(root, agents) {
 /** The file the block belongs in, the same one on every machine: no file
  *  outside the repository changes it. Codex reads AGENTS.md. Claude Code
  *  reads CLAUDE.md at the root or under `.claude/`, and an AGENTS.md that
- *  file imports (a line `@AGENTS.md`, the path from the CLAUDE.md's folder),
- *  so a repository both agents work in keeps one copy. Where it finds no
+ *  file imports (`imports`: a line `@AGENTS.md`, the path from the
+ *  CLAUDE.md's folder), so a repository both agents work in keeps one copy. Where it finds no
  *  CLAUDE.md with text, Claude Code reads the repository's AGENTS.md, and a
  *  block in a CLAUDE.md beside that file would end it: the block goes in the
  *  AGENTS.md. Of the files Claude Code reads, the one that already holds a
@@ -207,10 +214,7 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  const lines = read(own)
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd());
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => lines.includes(importLine(own, f)));
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
 

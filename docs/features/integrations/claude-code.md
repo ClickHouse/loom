@@ -254,8 +254,8 @@ your home folder: the client reads it in every checkout, and `AGENTS.md` beside 
 Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
 file that imports it. Setup picks the block's file from the repository alone, so it
 names `AGENTS.md` on that machine too. Where a file of your own imports that `AGENTS.md`
-(a line `@AGENTS.md`, the path from that file's folder), Claude Code reads it and setup
-adds nothing more. Where none does, setup adds the line `@AGENTS.md` to the
+(a line `@AGENTS.md`, the path from that file's folder, outside a fenced code block),
+Claude Code reads it and setup adds nothing more. Where none does, setup adds the line `@AGENTS.md` to the
 `CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
 held only the block becomes that one line. Your sessions then read the repository's
 `AGENTS.md`, which they did not before. Every machine reads the two files, with or
@@ -1093,15 +1093,18 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   interpreter: the checkout's `.venv` or `venv`, an active virtualenv, or `python3` or
   `python` on `PATH`, named without starting it. `LOOM_CODE_TEST_GATE_RUN_TEMPLATES` on
   the server gives your own harness a command.
-- **A path without a command where another program runs the tests.** Where the checkout
-  configures no pytest for the test and its root shows that tox, nox or make runs the
-  tests (`tox.ini` with a `[tox]` or `[testenv…]` section, `noxfile.py`, or a `Makefile`
-  target whose name starts with `test`), the line names the test and that file:
+- **A path without a command where the root holds a tox, nox or make file.** Where the
+  checkout configures no pytest for the test and its root holds `tox.ini` with a `[tox]`
+  or `[testenv…]` section, `noxfile.py`, or a `Makefile` with a target whose name starts
+  with `test`, the line names the test and says which of them was found:
 
   ```text
   Loom test for src/app/router.py: tests/test_router.py
-  It is the one test file named for that file. No command is given: the checkout configures no pytest for it, and tox.ini is where it runs its tests.
+  It is the one test file named for that file. No command is given: the checkout configures no pytest for it, and its tox.ini has a `[tox]` or `[testenv…]` section.
   ```
+
+  The line says what was found and no more. Loom does not read what that file runs, so a
+  `Makefile` target named `testdata` counts; a make assignment (`tests := a`) does not.
 
 - **A command to copy, written the way the checkout runs pytest.** `pytest <path>` is
   printed as `<python> -m pytest <options> <path>`. Each part is read from the checkout's
@@ -1115,12 +1118,15 @@ It is the one test file named for that file. With -q -rf the last lines are one 
     `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`,
     `noxfile.py` and `pyproject.toml` at the root, then the CI workflows. A number of
     workers is not copied: it is the count of the machine the command was written for.
-    Neither is a command its line comments out, or one its sentence rules out
-    (``Never use `pytest -n auto` ``, `` `pytest -n auto` is not safe here``). The
-    sentence is read on the command's line and, in a Markdown or reStructuredText file,
-    on the lines above it up to 1,024 characters back. A prohibition in another sentence
-    or list item, or in words other than `not`, `never`, `no`, `cannot`, `avoid`,
-    `without` and a word in `n't`, is not read.
+    Neither is a command its line comments out, or one a word rules out
+    (``Never use `pytest -n auto` ``, `` `pytest -n auto` is not safe here``). The word
+    is read anywhere before the command on its line, whatever ends a sentence there:
+    ``Do not use xdist here. `pytest -n auto` deadlocks.`` gives no `-n` form, and so
+    does ``This is not hard. Run `pytest -n auto`.``. In a Markdown or reStructuredText
+    file it is also read on the lines above the command, in the command's sentence, up
+    to 1,024 characters back. A prohibition in a sentence that ended on a line above or
+    in another list item, or in words other than `not`, `never`, `no`, `cannot`,
+    `avoid`, `without` and a word in `n't`, is not read.
     The line names the file it read, here in a checkout that sets its own `addopts`:
 
     ```text

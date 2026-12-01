@@ -841,14 +841,17 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
     a `[tool.pytest…]` table in pyproject.toml, `[pytest]` in tox.ini or
     `[tool:pytest]` in setup.cfg in the test's
     folder or one above it, up to the checkout's root. Without them the
-    line gives no command. Where the root shows that another program
-    runs the tests (`otherRunner`: tox.ini with a `[tox]` or `[testenv…]`
-    section, noxfile.py, or a Makefile target whose name starts with
-    `test`), it names the test by its path and that file
-    (`renderNamed`): `Loom test for <file>: <test path>`, then what the
-    index knows of the test and `No command is given: the checkout
-configures no pytest for it, and tox.ini is where it runs its
-tests.` Where the root shows none, nothing is sent.
+    line gives no command. Where the root holds a file of tox, nox or
+    make (`otherRunner`: tox.ini with a `[tox]` or `[testenv…]` section,
+    noxfile.py, or a Makefile with a target whose name starts with
+    `test`; a make assignment such as `tests := a` is none), it names
+    the test by its path and says what was found (`renderNamed`):
+    `Loom test for <file>: <test path>`, then what the index knows of
+    the test and ``No command is given: the checkout configures no
+pytest for it, and its tox.ini has a `[tox]` or `[testenv…]`
+section.`` The words claim no more than the match: what the file
+    runs is not read, so a target named `testdata` counts. Where the
+    root holds none, nothing is sent.
   - **The command can be copied.** An interpreter was found for a pytest
     command (`checkoutPython`), and the command is at most 200 characters.
   - **The person did not rule the run out.** The latest prompt does not end
@@ -889,15 +892,20 @@ tests.` Where the root shows none, nothing is sent.
     start or after a space and not before a digit, `<!--`, a leading `;`,
     or a leading `..` on a line with no `::`), and one a sentence rules
     out with `not`, `never`, `no`, `cannot`, `avoid`, `without` or a word
-    in `n't`. The word is read before the command on its line; in a
-    Markdown or reStructuredText file, in the command's sentence, also
-    on the lines above it and before a code block the sentence
-    introduces with `:`, at most 1,024 characters back; and in what the
-    sentence says of the command after its code span, up to the next
-    clause (``Never use `pytest -n auto` ``,
-    `` `pytest -n auto` is not safe here``). A prohibition in another
-    sentence or list item, or in other words, is not read. A name that
-    is no regular file is not opened. The line names the file:
+    in `n't`. The word is read anywhere before the command on its line,
+    whatever ends a sentence there (``Do not use xdist here. `pytest -n
+auto` deadlocks.``, ``Never run tests in parallel (xdist etc.) with
+`pytest -n auto`.``); in a Markdown or reStructuredText file, also on
+    the lines above it in the command's sentence and before a code block
+    the sentence introduces with `:`, at most 1,024 characters back; and
+    in what the sentence says of the command after its code span, up to
+    the next clause (``Never use `pytest -n auto` ``,
+    `` `pytest -n auto` is not safe here``). So a word on the command's
+    line that belongs to another sentence leaves `-n` out too (``This is
+not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
+    ended on a line above, in another list item, or in other words, is
+    not read. A name that is no regular file is not opened. The line
+    names the file:
     `CLAUDE.md runs pytest with -n auto.` Both are read at the session's
     first line for the checkout and kept in the test gate's session state.
 

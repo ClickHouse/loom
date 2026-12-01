@@ -261,6 +261,16 @@ test("the block goes in the file the agent reads, and stays in the one that hold
   assert.equal(instructionFile(root, "claude-code"), agents);
   fs.writeFileSync(claude, "@AGENTS.md\n\n## Claude Code\n");
   assert.equal(instructionFile(root, "claude-code"), agents);
+  // The line is read by one rule in every file: a path with `./` names the same file, and a line inside a
+  // fenced code block imports nothing, as Claude Code reads it.
+  fs.writeFileSync(claude, "# Rules\n  @./AGENTS.md\n");
+  assert.equal(instructionFile(root, "claude-code"), agents);
+  for (const fence of ["```", "~~~"]) {
+    fs.writeFileSync(claude, `An import is a line like this:\n${fence}markdown\n@AGENTS.md\n${fence}\n`);
+    assert.equal(instructionFile(root, "claude-code"), claude);
+    fs.writeFileSync(claude, `${fence}\nmake test\n${fence}\n@AGENTS.md\n`);
+    assert.equal(instructionFile(root, "claude-code"), agents);
+  }
   // The import names an AGENTS.md by its path from the CLAUDE.md's folder.
   fs.writeFileSync(claude, "@.claude/AGENTS.md\n");
   assert.equal(instructionFile(root, "claude-code"), path.join(root, ".claude", "AGENTS.md"));
@@ -340,7 +350,7 @@ const UNREAD_FOR = ["CLAUDE.local.md", "../CLAUDE.md", "../.claude/CLAUDE.md", "
  *  file, by the rule its own listing of loaded files shows in a scratch
  *  checkout (client 2.1.333): CLAUDE.md at the root and under `.claude/` and
  *  CLAUDE.local.md at the root, each with the files it imports by a line
- *  `@<path from its folder>`, and CLAUDE.md, `.claude/CLAUDE.md` and
+ *  `@<path from its folder>` outside a fenced code block, and CLAUDE.md, `.claude/CLAUDE.md` and
  *  CLAUDE.local.md in the folders above; where none of them holds text
  *  outside HTML comments, AGENTS.md at the root and under `.claude/`. */
 function claudeCodeReads(root) {
@@ -350,7 +360,7 @@ function claudeCodeReads(root) {
   if (!claude.length) return held(["AGENTS.md", ".claude/AGENTS.md"]).map((f) => files[f]);
   // A path from a folder above the checkout names the checkout's folder: `plant` calls it `checkout`.
   const imported = (f) =>
-    [...files[f].matchAll(/^@(\S+)[^\S\n]*$/gm)]
+    [...files[f].replace(/^(`{3,}|~{3,}).*\n[\s\S]*?^\1.*$/gm, "").matchAll(/^@(\S+)[^\S\n]*$/gm)]
       .map(([, to]) => files[path.posix.join(path.posix.dirname(f), to).replace(/^\.\.\/checkout\//, "")] || "")
       .join("");
   return claude.map((f) => files[f] + imported(f));
@@ -419,6 +429,18 @@ test("setup leaves the repository's own instructions among the files Claude Code
       "AGENTS.md",
       "written",
       { "AGENTS.md": `${RULES}\n${BLOCK}\n`, [mine]: `${text}\n` },
+    ]),
+    // A line inside a fenced code block imports nothing, so that file keeps AGENTS.md unread.
+    ...["```", "~~~"].map((fence) => [
+      `AGENTS.md that a CLAUDE.local.md names only inside a ${fence} block`,
+      { "AGENTS.md": RULES, "CLAUDE.local.md": `Mine.\n${fence}\n@AGENTS.md\n${fence}\n` },
+      "AGENTS.md",
+      "imported",
+      {
+        "AGENTS.md": `${RULES}\n${BLOCK}\n`,
+        "CLAUDE.local.md": `Mine.\n${fence}\n@AGENTS.md\n${fence}\n`,
+        "CLAUDE.md": "@AGENTS.md\n",
+      },
     ]),
     [
       "AGENTS.md that one file of the person's own imports and another does not",
