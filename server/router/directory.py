@@ -449,7 +449,8 @@ class Registration:
     it), the deployment id its stores record, the SHA-256 of the credential it calls the
     router with, its document bucket and prefix, and the address its probe listener
     answers at (the router's own LOOM_ROUTER_UPSTREAM_PROBE_URL for the first cell).
-    A later registration also reserves its verified process/local fingerprint pair."""
+    A later registration also reserves the fingerprint pair its live processes and own row
+    agree on."""
 
     cell: str
     host: str
@@ -479,12 +480,8 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     """A later registration reserves one bounded, readable, store-matching pair that names
     no configured org."""
     current, pending = reg.get("current_fp"), reg.get("next_fp")
-    if reg["is_first"]:
-        return (
-            "the first cell registers no fingerprint pair"
-            if current is not None or pending is not None
-            else ""
-        )
+    if reg["is_first"]:  # the router's parser refuses a first cell's pair fields
+        return ""
     try:
         if json_exceeds((current, pending), MAX_BODY_BYTES):
             return "the registration fingerprint pair exceeds 64 KiB"
@@ -551,7 +548,7 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     any cell holds as current or next, a deployment id or host another cell holds, a bucket
     prefix that shares objects with another cell's in a bucket of the same name, and on a
     later cell a root-secret fingerprint another cell records.
-    A later cell also publishes its verified current/next reservation in this transaction;
+    A later cell also publishes its verified current and next reservation in this transaction;
     exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
     old reservation."""
     async with _reading(), _connection() as conn, conn.transaction():

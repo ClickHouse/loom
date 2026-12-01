@@ -522,9 +522,9 @@ which deletes those rows and `loom.tenancy` and drops the org triggers, then
 `loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL`
 again, `loom cell prepare`.
 
-The replica that answers a registration drops its cached credentials and routes, so its
-next request reads them again, and requests already reading may see the previous table;
-other replicas read them within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown commit or
+The replica that answers a registration drops its cached credentials and routes: its next
+request starts a fresh read, and requests are answered from the previous table until that
+read finishes; other replicas read them within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown commit or
 reply stops prepare before it writes locally; a rerun reads and verifies the row.
 
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
@@ -827,7 +827,7 @@ does three things, in order:
    so no CLI needs the secret; any other value, the credential or its 128-character
    secret included, is refused, naming `loom cell credential new`, and stored nowhere.
    No other cell's row may hold the hash, as its current or next one. A later
-   registration also stores the verified current/next fingerprint pair in that same
+   registration also stores the verified current and next fingerprint pair in that same
    transaction, after checking both values against every other cell's reservations;
    the first cell's registration names no pair and leaves it NULL. A router that does
    not know the pair's fields refuses them ([preparing a cell](#preparing-a-cell)).
@@ -837,10 +837,10 @@ does three things, in order:
 Prepare is resumable. A rerun for the directory row of the same name, deployment id and
 host writes whichever of the `first` row and the mode row is missing, from the
 directory's state, and `loom.cell_self` as above. First-cell preparation may derive
-an absent own row from the heartbeats before attach. Later preparation requires its
-submitted process/local pair to equal the already published directory pair; blank or
-changed pairs refuse without repair. Every process must match the acknowledged current
-or next value before local acceptance is written. The directory's
+an absent own row from the heartbeats before attach. Later preparation requires the
+pair its live processes and own row agree on to equal the published directory pair;
+blank or changed pairs refuse without repair. Every process must match the acknowledged
+current or next value before local acceptance is written. The directory's
 state is the `first` value the unique index names and the highest mode it records for
 the cell: `recording` for the first cell or `enforced` for a later one at registration,
 in the same transaction as the row, then each mode attach raises, recorded in the
