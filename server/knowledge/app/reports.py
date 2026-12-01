@@ -287,6 +287,7 @@ async def handle_knowledge_reports_submit(
         "reporter": reporter,
         "assignee": "",
         "reason": "",
+        "reason_by": "",
         "resolution_revision": "",
         "created_at": now,
         "updated_at": now,
@@ -407,6 +408,8 @@ async def handle_knowledge_reports_update(
             elif input.action in ("release", "reopen"):
                 next_row["assignee"] = ""
             next_row["reason"] = input.reason.strip()
+            # Who wrote the reason, which later versions carry: a user erasure clears it.
+            next_row["reason_by"] = maintainer if next_row["reason"] else ""
             next_row["resolution_revision"] = input.resolution_revision.strip()
         if input.related:
             next_row["related"] = await _linked(

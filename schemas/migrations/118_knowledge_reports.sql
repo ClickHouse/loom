@@ -4,9 +4,10 @@
 -- next, read with FINAL. A report about a memory claim holds its key, version and
 -- content hash; one about a document holds its source URI, revision and content hash;
 -- a missing-knowledge report holds no target. Each version carries the `actor` and
--- `source_class` the server stamped on the write that made it. `problem`, `suggested_correction` and
--- `reason` are people's words, erased with the reporter (user erasure) and the
--- namespace. Nothing is copied from the target: evidence is references only (gap,
+-- `source_class` the server stamped on the write that made it. `problem` and
+-- `suggested_correction` are the reporter's words, erased with the reporter (user erasure)
+-- and the namespace; `reason` is the words of the maintainer `reason_by` names, erased with
+-- them. Nothing is copied from the target: evidence is references only (gap,
 -- reflection and run ids). Older builds do not read this table.
 CREATE TABLE IF NOT EXISTS loom.knowledge_reports
 (
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `reporter` String,
     `assignee` String DEFAULT '',
     `reason` String DEFAULT '',
+    `reason_by` String DEFAULT '',
     `resolution_revision` String DEFAULT '',
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',

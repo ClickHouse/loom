@@ -2282,6 +2282,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `reporter` String,
     `assignee` String DEFAULT '',
     `reason` String DEFAULT '',
+    `reason_by` String DEFAULT '',
     `resolution_revision` String DEFAULT '',
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',

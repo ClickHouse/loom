@@ -111,10 +111,12 @@ the queue and a report hold other people's words.
 ## Erasure
 
 A user erasure deletes every version of the reports the user filed, as reporter or under
-their `user_id`, by the same spellings it erases knowledge gaps with, and clears the user's
-name from the reports they took (`delete_knowledge_reports_by_user` in
-`server/erasure/store/steps_ledgers.py`). A namespace erasure deletes the namespace's
-reports. The residue census counts both scopes.
+their `user_id`, by the same spellings it erases knowledge gaps with. On the reports the
+user maintained it clears, in every version, what names them or is their words: the
+assignee, the writer `actor`, and a `reason` with the `reason_by` that names who wrote it,
+which later versions carry forward under another writer. The reporter's words stay
+(`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
+namespace erasure deletes the namespace's reports. The residue census counts both scopes.
 
 Writes run behind the erasure fence knowledge gaps use (`erasure_since`): while an erasure
 that reaches the report's namespace, reporter, user or maintainer is unfinished, or has

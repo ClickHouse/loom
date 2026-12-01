@@ -431,6 +431,31 @@ def test_a_resolution_names_a_published_correcting_revision(
     assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
 
 
+def test_a_reason_names_the_maintainer_who_wrote_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    # Asked without taking the report: no assignee, but the reason is maria's.
+    _update(report_id=rid, action="request_evidence", reason="Which invoice?")
+    assert (store.rows[rid]["assignee"], store.rows[rid]["reason_by"]) == ("", "maria")
+    _as(monkeypatch, "alice")
+    asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"])
+        )
+    )
+    # The reporter's version carries the reason forward and still names who wrote it.
+    row = store.rows[rid]
+    assert (row["reason"], row["reason_by"]) == ("Which invoice?", "maria")
+    assert row["actor"] == "human:alice"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=rid, action="take")
+    assert (store.rows[rid]["reason"], store.rows[rid]["reason_by"]) == ("", "")
+
+
 def test_an_update_names_something_to_change(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.core.ch import get_client  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
+from server.erasure.store.predicates import REPORT_PERSON  # noqa: E402
 from server.knowledge.api.models_reports import (  # noqa: E402
     KnowledgeReportsEvidenceInput,
     KnowledgeReportsGetInput,
@@ -64,6 +65,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "reporter": "alice",
         "assignee": "",
         "reason": "",
+        "reason_by": "",
         "resolution_revision": "",
         "actor": "human:alice",
         "source_class": "asserted",
@@ -183,6 +185,42 @@ async def test_a_user_erasure_deletes_filed_reports_and_clears_the_taker() -> No
     assert await reports_store.latest(org, NS, "as-user") is None
     kept = await reports_store.latest(org, NS, "taken")
     assert kept is not None and kept["assignee"] == "" and kept["reporter"] == "carol"
+
+
+async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() -> None:
+    org = unique_org("reportsm")
+    asked = {"reporter": "carol", "reason": "Which run?", "reason_by": "alice"}
+    await reports_store.insert_version(_row(org, "asked", actor="human:carol"))
+    # alice asked for evidence without taking the report; carol's evidence carried it on.
+    await reports_store.insert_version(
+        _row(org, "asked", version=2, state="needs_evidence", actor="human:Alice", **asked)
+    )
+    await reports_store.insert_version(
+        _row(org, "asked", version=3, evidence=["run:r1", "run:r2"], actor="human:carol", **asked)
+    )
+    census = (
+        "SELECT count() AS n FROM loom.knowledge_reports FINAL"
+        f" WHERE org = {{org:String}} AND {REPORT_PERSON}"
+    )
+    params = {"org": org, "spellings": ["alice"]}
+    assert (await get_client().query_one(census, params))["n"] == 1
+    await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
+    assert (await get_client().query_one(census, params))["n"] == 0
+    # No version, merged or not, still names alice or holds her words.
+    left = await get_client().query_one(
+        "SELECT count() AS n FROM loom.knowledge_reports WHERE org = {org:String}"
+        " AND (reason_by != '' OR reason != '' OR lowerUTF8(actor) = 'human:alice')",
+        {"org": org},
+    )
+    assert left["n"] == 0
+    kept = await reports_store.latest(org, NS, "asked")
+    assert kept is not None
+    assert (kept["reporter"], kept["problem"], kept["actor"]) == (
+        "carol",
+        "The price changed.",
+        "human:carol",
+    )
+    assert kept["evidence"] == ["run:r1", "run:r2"]
 
 
 async def test_a_namespace_erasure_deletes_the_namespace_s_reports() -> None:

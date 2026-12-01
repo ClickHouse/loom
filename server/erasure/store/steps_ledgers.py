@@ -29,7 +29,10 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     REPORT_FILED,
+    REPORT_MAINTAINED,
+    REPORT_REASON_BY,
     REPORT_TAKEN,
+    REPORT_WRITER,
     SUPPORTED_LEARNINGS,
     UID,
 )
@@ -286,23 +289,31 @@ async def delete_knowledge_gaps_by_user(
     )
 
 
-# Knowledge reports: the reporter's words, and the maintainer who took a report.
+# Knowledge reports: the reporter's words, and what a maintainer wrote on them.
+# Each column is cleared only where it names the user; every assignment reads the old row.
+_REPORT_SCRUB = (
+    f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
+    f" reason = if({REPORT_REASON_BY}, '', reason),"
+    f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
+    f" actor = if({REPORT_WRITER}, '', actor)"
+)
 
 
 async def delete_knowledge_reports_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every version of the reports the user filed. A report the user only took keeps
-    its reporter's words and loses the user's name as its assignee."""
+    """Every version of the reports the user filed. On a report the user maintained, every
+    version loses the user's name as assignee or writer and the reason they gave; the
+    reporter's words stay."""
     params = {"spellings": list(spellings)}
     n = await delete_scoped(
         "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
     )
-    where = f"org = {{org:String}} AND {REPORT_TAKEN}"
+    where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
     return n + await count_then_mutate(
         "loom.knowledge_reports",
         count_where=where,
-        mutation="UPDATE assignee = ''",
+        mutation=_REPORT_SCRUB,
         mutation_where=where,
         params={"org": org, **params},
         final=False,
