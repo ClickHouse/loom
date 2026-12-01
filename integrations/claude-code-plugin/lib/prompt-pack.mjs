@@ -183,15 +183,15 @@ function requestText(prompt) {
 export const REPORT_MAX_CHARS = 20000;
 
 /** The `report` field of the per-prompt code.search, or none: the request with
- *  its lines, redacted, when the query is not all of it (the query is one line
- *  and stops at 2,000 characters). The index reads the definitions a text names
- *  from it: a pasted traceback is read by its lines and prints its innermost
- *  frame last, so the query alone gives the index no frame, or the outermost
- *  ones. The search itself reads the query. */
+ *  its lines, redacted, when it has more lines or characters than the query
+ *  (one line that stops at 2,000 characters). The index reads the definitions a
+ *  text names from it: a pasted traceback is read by its lines and prints its
+ *  innermost frame last, so the query alone gives the index no frame, or the
+ *  outermost ones. The search itself reads the query. */
 function requestReport(prompt, token) {
   const text = requestText(prompt);
   const query = oneLine(text);
-  if (query.length < MIN_PROMPT_CHARS || text === query.slice(0, 2000)) return {};
+  if (query.length < MIN_PROMPT_CHARS || (query.length <= 2000 && !text.includes("\n"))) return {};
   return { report: redactHead(text, REPORT_MAX_CHARS, token).slice(0, REPORT_MAX_CHARS) };
 }
 
@@ -228,13 +228,18 @@ function cardRequest(p) {
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. With the install's pick option (`pick`)
- *  a query that reads as a bug report asks for the listwise pick. */
+ *  keeps it in loom.code_search_trace. The request names no reranker and no
+ *  model-backed leg, so a prompt starts no model call but the query's
+ *  embedding, whatever the deployment's defaults name
+ *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model). With
+ *  the install's pick option (`pick`) a query that reads as a bug report asks
+ *  for the listwise pick, the one model call that option turns on. */
 export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
-  const body = {
+  const query = redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+  return {
     org: repo.org,
     namespace: repo.namespace,
-    query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
+    query,
     ...requestReport(prompt, token),
     top_k: topK,
     token_budget: 600,
@@ -242,10 +247,10 @@ export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {})
     annotate: false,
     // the pointers are all this hook renders; the pre-edit hook serves the files' memories
     include_lessons: false,
+    rerank: pick && issueShaped(query) ? PICK : "none",
+    llm_legs: "none",
     consumer: "claude-code-prompt-pack",
   };
-  if (pick && issueShaped(body.query)) body.rerank = PICK;
-  return body;
 }
 
 // The listwise pick: the server's pick model chooses the pointers among its ranked
@@ -300,8 +305,11 @@ export function issueShaped(query) {
  *  and a `medium` or `low` answer send none. An answer the pick was not asked
  *  for is not held to it. */
 export function pickHolds(body, res) {
-  return body?.rerank !== PICK || res?.pick_confidence === "high";
+  return !pickAsked(body) || res?.pick_confidence === "high";
 }
+
+/** Whether a search body asks for the listwise pick. */
+export const pickAsked = (body) => body?.rerank === PICK;
 
 /** Gate on the index's own verdict, not on the caller's optimism: the answer
  *  it labels low-risk (`retrieval_risk`, banded by the deployment's own
@@ -595,6 +603,23 @@ export function renderPack(res, { cap = 3, header } = {}) {
   const lead =
     header || "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:";
   return { text: `${lead}\n${lines.join("\n")}` };
+}
+
+/**
+ * The pointer block of a search answer for the prompt: `pointers`, the units
+ * sent (none unless the answer passes the gates, then its places to edit),
+ * and `text`, the block that lists them, "" for none. A file or a definition
+ * is named by the whole prompt, not only by the request the search was asked
+ * with. A picked answer sends at most `PICK_CAP`.
+ */
+export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
+  const picked = pickAsked(body);
+  const cap = picked ? Math.min(topK, PICK_CAP) : topK;
+  const pointers =
+    accept(res, minConfidence) && pickHolds(body, res)
+      ? places(res, { query: body.query, text: prompt, cap, picked })
+      : [];
+  return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length }).text };
 }
 
 /**

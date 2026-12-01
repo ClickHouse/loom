@@ -190,12 +190,14 @@ class _Named:
 def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -> None:
     """A test word past the opening of an issue-length question asks for no tests: the
     name defined only on a test path is passed over for the next one. The same names in
-    a short question, read whole, give the test's definition."""
+    a short question, read whole, give the test's definition. A text sent as `report`
+    is read for its names: what is asked for is read from the query, as the ranking
+    reads it."""
     from server.code.app.search.definitions import _definition_leg
 
     monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
 
-    def leg(query: str) -> list[str]:
+    def leg(query: str, report: str = "") -> list[str]:
         rows = asyncio.run(
             _definition_leg(
                 _Named(),  # type: ignore[arg-type]
@@ -203,6 +205,7 @@ def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -
                 "n",
                 "m",
                 query=query,
+                report=report,
                 run=True,
                 work={},
                 path_prefix="",
@@ -215,6 +218,12 @@ def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -
     assert leg(names) == ["tests/q.py"]
     report = " ".join(f"word{i}" for i in range(50))  # an issue body with no test word
     assert leg(f"{report} {names}") == ["pkg/query.py", "pkg/tree.py"]
+    # a test word only the report holds asks for no tests
+    query = "the alias is dropped"
+    assert leg(query, f"{query}\n{names}") == ["pkg/query.py", "pkg/tree.py"]
+    # one the short query holds asks for them, past the opening of the report it is cut from
+    query = f"{' '.join(f'word{i}' for i in range(17))} in the test"
+    assert leg(query, f"{query} {report}\n{names}") == ["tests/q.py"]
 
 
 def test_a_definition_on_a_demoted_path_is_no_candidate_unless_the_query_asks_for_tests() -> None:
@@ -960,13 +969,13 @@ def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -
         "which applies `walk_and_apply_json(response, camel_to_snake)` to the whole document."
     )
     assert served(sagemaker, report) == [variants, "walk_and_apply_json", "walk_and_apply_json"]
-    # a definition spelled both ways takes one place, and the first bare name the other
+    # a definition spelled both ways, with its owner and as the first bare name, takes one place
     astropy = _Defined(
         ("astropy/io/fits/card.py", "astropy.io.fits.card::Card::_format_image"),
         ("astropy/io/fits/card.py", "astropy.io.fits.card::_format_float"),
     )
-    report = "`_format_image` calls `_format_float`: see astropy.io.fits.card._format_float(value)."
-    assert served(astropy, report) == ["_format_float", "Card::_format_image"]
+    report = "`_format_float` is called by `_format_image`: see astropy.io.fits.card._format_float(value)."
+    assert served(astropy, report) == ["_format_float"]
 
 
 def _unit(cid: str, score: float) -> CodeUnit:

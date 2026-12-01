@@ -13,7 +13,7 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import NotFoundError
+from server.core.errors import NotFoundError, ValidationError
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
 from server.memory.api.models_procedure import (
@@ -100,7 +100,7 @@ async def handle_procedure_add(input: ProcedureAddInput) -> ProcedureAddOutput:
             normalize_graph(input.graph) if input.graph is not None else steps_to_graph(input.steps)
         )
     except GraphValidationError as e:
-        raise ValueError(f"invalid procedure graph: {e}") from e
+        raise ValidationError(f"invalid procedure graph: {e}") from e
     # `situation` first so it dominates the dict's embedding signal.
     value = {
         "situation": input.situation,

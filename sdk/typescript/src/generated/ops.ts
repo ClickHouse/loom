@@ -1661,6 +1661,7 @@ export interface CodeRepoSummary {
   org: string;
   namespace: string;
   repo: string;
+  repo_key?: string;
   branch: string;
   git_head?: string;
   clone_head?: string;
@@ -9320,6 +9321,7 @@ export interface ProcedureReviseOutput {
   prior_revision: number;
   digest: string;
   steps?: string[];
+  outcome?: "opened" | "superseded" | "withdrawn";
 }
 
 export interface ProfileActivityInput {
@@ -11568,7 +11570,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.refresh", group: "code", method: "refresh", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.reindex", group: "code", method: "reindex", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },

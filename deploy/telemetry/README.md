@@ -113,29 +113,36 @@ version in either software field.
 The directory groups installations with successful requests by their sole
 reported email domain, including personal providers. When several domains are
 reported, it uses the sole company domain if present. Installations with
-authentication off or without an unambiguous domain contribute to `—`. The
-overview adds the directory's request, installation, and user counts and counts
-only named domains. The overview and directory share the selected window of
-complete UTC days. An installation stays unassigned while its window contains
-activity reported without installation-wide attribution.
+authentication off or without an unambiguous domain contribute to `—`. A report
+or snapshot that does not say whether authentication is required is assigned by
+its domain. The overview adds the directory's request, installation, and user
+counts and counts only named domains. The overview and directory share the
+selected window of complete UTC days. An installation stays unassigned while its
+window contains reports from before the domain-sharing notice (schema version 1).
 
 The warehouse counts each installation once per period. It prefers completed
 daily request totals over overlapping snapshots. Earlier snapshots report only
 the requests attributed to namespaces and can supply a partial count while a day
 is in progress. Full snapshots supply installation-wide requests and active
-users. Snapshots stay eligible for two hours from observation. The last complete
-day's report supplies distinct active user counts for each supported window. A
-row uses matching counts from its active installations and reports how many
-contributed. Software versions and database hosting labels use the row's
-latest active day in the window. The warehouse retains the installation
-identifier and date of an unassigned snapshot for 410 days so a later snapshot
-cannot relabel that day's activity. Account identifiers and serving process
-names stay on the installation.
+users. Snapshots stay eligible for two hours from observation. Each active
+installation contributes its users: its signed-up users (`registered_users`)
+from its latest complete day in the window that reports them. Until it reports
+them, it contributes the distinct contact addresses at domains with successful
+requests on its latest complete day in the window that names a domain (the sum
+of `user_count` over that day's `user_domains`). Signed-up users count each
+owner once per organization, restricted namespaces included; contacts count each
+address once, standard namespaces only. An installation with neither
+contributes none. A row adds these counts in its `active_accounts` column and
+reports how many installations contributed (`account_reporting_installations`). Software versions and database
+hosting labels use the row's latest active day in the window. The warehouse
+retains the installation identifier and date of an unassigned snapshot for 410
+days so a later snapshot cannot relabel that day's activity. Account identifiers
+and serving process names stay on the installation.
 
 Deploy the site reader, apply the warehouse SQL, then update the saved Query API
 query to return versions for every window. Deploy the collector before upgrading
 reporting workers. Before rolling the collector back, downgrade reporting workers
-so they stop sending window user counts.
+so they stop sending signed-up user counts.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.

@@ -537,14 +537,16 @@ OPERATIONS: list[Operation] = [
         deployment_scoped=True,
     ),
     # Org-level (no namespace to bind yet); the handler checks the caller belongs to the
-    # org, the quota, and that GitHub answers.
+    # org, the quota, and that GitHub answers. A write: it makes a namespace, its first
+    # admin grant and an indexing job, so the token's own role is writer or above (a
+    # signed-in member's is); grants are per namespace and there is none to read here.
     Operation(
         name="code.repo.add",
         input_model=CodeRepoAddInput,
         output_model=CodeRepoAddOutput,
         handler=handle_code_repo_add,
         idempotent=False,
-        required_role=Role.VIEWER,
+        required_role=Role.WRITER,
         skip_namespace_authz=True,
         audit=True,
         audit_subject=repo_add_audit_subject,

@@ -4,6 +4,7 @@ import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  blockPointers,
   instructionStatus,
   missingBlockMessage,
   noBlockReason,
@@ -18,6 +19,8 @@ import {
   loomConfigPath,
   loomTokenPath,
   normalizeUrl,
+  planeEnabled,
+  promptContextOn,
   requestJson,
   resolveScope,
   resolveServerUrl,
@@ -28,6 +31,8 @@ import {
   entryIsFixed,
   helperEnvHidden,
   helperToken,
+  hooksServerUrl,
+  installContext,
   installMode,
   installPointers,
   installRecall,
@@ -35,6 +40,8 @@ import {
   sameServer,
   statusServerUrl,
 } from "../lib/plugin-options.mjs";
+import { pointersStatus } from "../lib/pointers-status.mjs";
+import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -78,6 +85,9 @@ export async function clientStatus({
   // Where the checkout's instruction block stands (`instructionStatus`);
   // unset outside a checkout and where setup writes no block.
   instructions,
+  // What the `pointers` check reads (`pointersStatus`): the setting, the
+  // checkout and the hooks' server. Unset, the check is left out.
+  pointers,
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
@@ -171,9 +181,23 @@ export async function clientStatus({
   );
   if (instructions) {
     const { file, state, client } = instructions;
-    if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block`);
+    // The PASS line names the rule that makes Claude Code read an AGENTS.md,
+    // for a person whose client follows another one.
+    const rule =
+      client === "claude-code" && file.endsWith("AGENTS.md")
+        ? "; Claude Code reads AGENTS.md where it finds no CLAUDE.md, or through one that imports it"
+        : "";
+    if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block${rule}`);
     else add("instructions", "WARN", missingBlockMessage(file, state, client));
   }
+  // Why a prompt here gets code pointers or does not, with the facts by name
+  // in the result's `pointers`. It asks the server only after the server,
+  // the token and its acceptance passed: a rejected token's lookup would read
+  // as one the server did not answer.
+  const passed = (name) => checks.find((c) => c.name === name)?.grade === "PASS";
+  const usable = ["server", "token", "auth"].every(passed) ? token : "";
+  const arriving = pointers ? await pointersStatus({ ...pointers, token: usable }) : null;
+  if (arriving) add("pointers", arriving.grade, arriving.detail);
   if (unknownRecall) {
     add(
       "prompt recall",
@@ -186,6 +210,7 @@ export async function clientStatus({
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
     checks,
+    ...(arriving ? { pointers: arriving.section } : {}),
   };
 }
 
@@ -200,6 +225,9 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
   const config = loomConfig();
   const root = gitToplevel(process.cwd());
   const mode = setupMode(process.env, installMode());
+  const setting = setupPointers(process.env, installPointers());
+  // The lookup the hooks cached, and the server their prompts are searched on.
+  const asked = { serverUrl: hooksServerUrl() };
   const result = await clientStatus({
     serverUrl: fixed ? resolveServerUrl() : statusServerUrl(),
     token,
@@ -209,9 +237,25 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     configUrl: envHidden && String(config.token || "").trim() ? config.url : "",
     exchangeUrl: resolveServerUrl(),
     instructions:
-      root && !noBlockReason(root, mode)
-        ? instructionStatus(root, fixed ? "codex" : "claude-code", setupPointers(process.env, installPointers()))
+      root && !noBlockReason(root, mode, asked)
+        ? instructionStatus(
+            root,
+            fixed ? "codex" : "claude-code",
+            blockPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
+            setting === "auto",
+          )
         : undefined,
+    pointers: {
+      setting,
+      // The option reaches hooks alone: what the last SessionStart saved stands in.
+      contextOn: promptContextOn({
+        LOOM_PROMPT_CONTEXT: process.env.LOOM_PROMPT_CONTEXT,
+        CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || installContext(),
+      }),
+      codePlane: planeEnabled("code", { LOOM_MODE: mode }),
+      root,
+      serverUrl: asked.serverUrl,
+    },
     // The option reaches hooks alone: the one the last SessionStart saved
     // stands in for it, below the variable as for the hooks. Code mode has
     // no recall for the setting to turn off.

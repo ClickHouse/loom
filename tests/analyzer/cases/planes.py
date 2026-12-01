@@ -778,7 +778,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT
     )
-    await PL.cost_by_revision(org=ORG, namespace=NS, memory_key="k1")
+    await PL.cost_by_revision(org=ORG, namespace=NS, memory_key="k1", pool=[1])
     await PL.count_since(org=ORG, namespace=NS, memory_key="k1", since="2026-01-01")
     await PL.failure_notes(org=ORG, namespace=NS, memory_key="k1")
     await PL.stats_by_revision(org=ORG, namespace=NS, memory_key="k1")

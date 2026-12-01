@@ -487,6 +487,57 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     assert limited.definitions[0].examples == plain
 
 
+async def test_search_reads_a_traceback_from_the_report_sent_with_its_query(code_env) -> None:
+    """A caller that searches with the opening of a bug report sends the whole text as
+    `report`: the function of a frame pasted there is served directly after the first
+    unit, and the query alone, one line with no frame, serves none."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app.search.handler import handle_code_search
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    for i in range(5):
+        source = (
+            f"void retry_transport_{i}() {{\n"
+            + "// retry operation after transient transport failure in connection pool\n" * 70
+            + "}\n"
+        ).encode()
+        await _ingest(repo, org, ns, source=source, path=f"src/retry{i}.cpp")
+    ledger = b"def settle(account):\n    return account.balance / account.count\n"
+    await _ingest(repo, org, ns, source=ledger, path="pkg/ledger.py")
+
+    query = "retry transient transport connection"
+    request = CodeSearchInput(
+        org=org,
+        namespace=ns,
+        query=query,
+        top_k=5,
+        token_budget=0,
+        legs="lexical",
+        fresh=True,
+        include_lessons=False,
+        deadline_ms=0,
+        rerank="none",
+        embedding_model=FakeNGramEmbedder(dim=settings.embedding_dim).model_name,
+    )
+    plain = await handle_code_search(request)
+    assert not plain.abstain and "frame_definitions" not in plain.retrieval_work
+    assert "pkg/ledger.py" not in [u.path for u in plain.results]
+
+    report = (
+        f"{query}\n\nTraceback (most recent call last):\n"
+        '  File "/srv/app/pkg/ledger.py", line 2, in settle\n'
+        "    return account.balance / account.count\n"
+        "ZeroDivisionError: division by zero\n"
+    )
+    framed = await handle_code_search(request.model_copy(update={"report": report}))
+    assert framed.retrieval_work["frame_definitions"] == 1
+    first, second = framed.results[:2]
+    assert first.path.startswith("src/retry")
+    assert second.path == "pkg/ledger.py" and second.symbol.endswith("settle")
+
+
 async def test_symbol_reads_test_examples_with_the_definition(code_env, monkeypatch) -> None:
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import handle_code_symbol

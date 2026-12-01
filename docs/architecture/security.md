@@ -298,6 +298,28 @@ authenticated call, from `gates.authorize` in both transports:
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
 
+`code.repo.add` names no namespace, so no grant is read for it (a grant is per
+namespace, and step 8 has none to read) and the token's own role decides. It asks for
+`writer`: the op makes a namespace, its caller's admin grant there and an indexing job
+that clones, stores and embeds a repository and can run its build code. A sign-in
+(password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS`, so any member adds
+a repository. A token whose own role is `viewer` does not, and neither does a token
+scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
+its namespace. The server cannot tell a coding agent that runs on a member's token from
+the member, so the role keeps an agent from adding a repository only where the agent
+holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to
+platform admins
+([repositories](../features/code-index/repositories.md#self-service-repositories)).
+
+That rule is `code.repo.add`'s alone. The tracker source writes name no namespace
+either (`tracker.source.add`, `tracker.source.set_mapping`, `tracker.source.rotate`,
+`tracker.source.remove`) and ask for `viewer` at the gate, so a read-only token of the
+org reaches their handlers, which decide the rest while
+`LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes any principal of the org, and
+the other three take an admin of every namespace of the source.
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist

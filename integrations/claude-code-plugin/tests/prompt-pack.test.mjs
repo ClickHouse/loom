@@ -20,8 +20,10 @@ import {
   issueShaped,
   lookupBody,
   memoryRequested,
+  pickAsked,
   pickHolds,
   places,
+  pointerBlock,
   renderPack,
   searchBody,
   searchQuery,
@@ -32,6 +34,10 @@ import {
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
 const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
+// The pointer block's rule, which the Python and TypeScript SDKs follow too:
+// tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
+// run the same cases.
+const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -726,6 +732,32 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.include_lessons, false); // the hook renders pointers only
 });
 
+test("the hook sends the shared request and builds the shared block for every case", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  assert.ok(BLOCKS.cases.length > 50);
+  for (const c of BLOCKS.cases) {
+    const prompt = c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
+    const topK = c.top_k ?? BLOCKS.request.top_k;
+    const lookup = codeLookup(prompt, "");
+    if (c.query === null) {
+      // No pointer search: nothing at all, or one of the hook's named lookups.
+      assert.notEqual(lookup?.op, "code.search", c.name);
+      continue;
+    }
+    assert.equal(lookup?.op, "code.search", c.name);
+    const body = lookupBody(repo, lookup, { topK, token: "" });
+    // `rerank` and `llm_legs` are "none", as the SDKs send them: the search starts no model call.
+    const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
+    // The request with its lines is the hook's alone (the next test).
+    if ("report" in body) sent.report = body.report;
+    assert.deepEqual(body, sent, c.name);
+    assert.ok(body.query.length <= 2000, c.name);
+    const reply =
+      typeof c.reply?.results === "string" ? { ...c.reply, results: BLOCKS.results[c.reply.results] } : c.reply;
+    assert.equal(pointerBlock(body, reply, prompt, { topK }).text, c.block, c.name);
+  }
+});
+
 test("the request goes with its lines beside a query that is not all of it", () => {
   const repo = { org: "o", namespace: "code-x" };
   const { prompt, query, max_chars: maxChars } = INTENT.report;
@@ -733,8 +765,11 @@ test("the request goes with its lines beside a query that is not all of it", () 
   const body = searchBody(repo, prompt, { token: "" });
   assert.equal(body.query, query);
   assert.equal(body.report, prompt);
-  // a request of one line the query holds whole sends nothing more
-  assert.equal("report" in searchBody(repo, "why does login fail on an empty bucket name", { token: "" }), false);
+  // a request of one line the query holds whole sends nothing more, however its words are spaced
+  for (const gap of [" ", "  ", "\t"]) {
+    const oneLine = searchBody(repo, `why does login fail${gap}on an empty bucket name`, { token: "" });
+    assert.equal("report" in oneLine, false);
+  }
   // the query stops at 2,000 characters and the report at the server's own bound
   assert.equal(REPORT_MAX_CHARS, maxChars);
   const frame = '  File "/venv/lib/python3.12/site-packages/pkg/query.py", line 88, in combine\n';
@@ -765,13 +800,17 @@ test("the pick is asked for a bug report with the option on, and its answer is h
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
   const plain = searchBody(repo, report, { token: "" });
-  // off, the request is the one sent without the option
-  assert.equal("rerank" in plain, false);
+  // off, the request names no reranker and no model-backed leg, whatever the deployment's defaults
+  assert.equal(plain.rerank, "none");
+  assert.equal(plain.llm_legs, "none");
   assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
   const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
+  // the pick is the one model call the option asks for: still no model-backed leg
   assert.deepEqual(asked, { ...plain, rerank: PICK });
+  assert.equal(pickAsked(asked), true);
+  assert.equal(pickAsked(plain), false);
   // a question is not a bug report: the server would not pick for it
-  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  assert.equal(searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }).rerank, "none");
   // a typed lookup has no pick
   const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
   assert.equal("rerank" in typed, false);

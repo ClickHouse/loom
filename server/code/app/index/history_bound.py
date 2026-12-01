@@ -13,6 +13,15 @@ among the head's first-parent commits. A forge records a merge a second or more 
 the merge commit's committer time, and tens of minutes after it under a merge queue, so
 the head's committer time would leave out changes the head contains; it is used only
 when the ledger names none of those commits.
+
+A read that names a commit asks the mirror the same question directly (`contains`): the
+namespace answers about a commit only when its indexed head contains it, and a commit
+outside it reads as one the mirror does not hold.
+
+A read of an unmerged change's head, a pull request's (`pull_head`) or a commit the
+caller names (`placed`), is of a change outside every head, read against the index.
+The mirror keeps a pull request's ref after the merge and holds the branch past the
+indexed head, so a head merged after the indexed head reads as one the mirror lacks.
 """
 
 from __future__ import annotations
@@ -20,7 +29,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.code.app.index import gitrepo
+from server.code.app.index import commit_coverage, gitrepo
 from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core.ch import sequential_reads
 
@@ -29,6 +38,44 @@ logger = logging.getLogger("loom.code_index.history_bound")
 # First-parent commits of the head searched for a change the ledger holds. A head
 # further than this past the newest such change is bounded by its committer time.
 CHAIN_COMMITS = 200
+
+
+async def contains(git_dir: str, head: str, sha: str) -> bool:
+    """Whether the indexed head `head` contains the commit `sha` (equal to it, or an
+    ancestor of it on the mirror at `git_dir`): the bound for a read that names a
+    commit, as `_head_bound` is for a read of the ledger. A namespace with no head
+    indexes nothing and bounds nothing. A commit the mirror cannot place under the
+    head (it lacks one of the two, or this host has no mirror) is not contained."""
+    return not head or bool(await commit_coverage.covered(git_dir, sha, head))
+
+
+async def holds(repo: Any, org: str, ns: str, git_dir: str, sha: str) -> bool:
+    """`contains` against the namespace's indexed head, read now."""
+    return await contains(git_dir, await repo.get_state(org, ns, "git_head"), sha)
+
+
+async def placed(
+    repo: Any, org: str, ns: str, git_dir: str, branch: str, sha: str, pr_number: int = 0
+) -> bool:
+    """Whether `sha` is read as the head of an unmerged change. It is when the indexed
+    head contains it (a change merged inside the head), or when it is off the
+    namespace's branch and neither the ledger nor the items sync records `pr_number` as
+    merged after the indexed head (a squash or a rebase leaves the head off the
+    branch). A commit on the branch outside the indexed head is of a change merged
+    after it, and one the mirror cannot place against the branch is not read either. A
+    state or record read that fails raises."""
+    if await holds(repo, org, ns, git_dir, sha):
+        return True
+    if await gitrepo.is_ancestor(git_dir, sha, f"refs/heads/{branch}") is not False:
+        return False  # on the branch after the indexed head, or git gave no answer
+    return not (pr_number and await repo.merged_past_head(org, ns, pr_number))
+
+
+async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int) -> str:
+    """The mirror's `refs/pull/N/head` for a read of an unmerged change; '' when the
+    mirror lacks it, and for a pull request merged after the indexed head (`placed`)."""
+    head = await gitrepo.pull_head_sha(git_dir, pr_number)
+    return head if head and await placed(repo, org, ns, git_dir, branch, head, pr_number) else ""
 
 
 async def resolve(cfg: Any, repo: Any, head: str) -> int:

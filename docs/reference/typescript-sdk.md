@@ -18,7 +18,8 @@ The SDK's version is the server release's
 ([supported versions](../operations/supported-versions.md)). A release not yet on npm
 installs from its assets
 ([installing from a GitHub Release](../development/release-process.md#installing-from-a-github-release)).
-For a clone at `<clone>`, build it with
+The source build requires Node 22.22 or later on the 22.x line, Node 24.11 or later
+on the 24.x line, or Node 26 or later. For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.
 
@@ -229,6 +230,16 @@ match the Python SDK's.
 still uses the Agent's namespace. Code results remain valid JSON under `maxResultChars`
 with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
 model guidance and uncertainty.
+
+`bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
+to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'
+rule: the same query, and the same gate and text for the same answer. `topK` (1 to 5,
+default 3) caps the pointers, `checkoutPrefix` is written before each path and `org`
+names the namespace's org when it is not the Agent's. It sends one `code.search` with no
+reranker and no model-backed leg (`serverDefaults: true` leaves both to the deployment's
+settings), and of the prompt at most 2,000 characters of the
+request inside it, with credentials replaced; `pointerRequest(prompt)` returns that body.
+See [code pointers for a task prompt](../guides/issue-code-pointers.md).
 
 ```ts
 const session = bot.session("thread-42", { userId: "u1", flushEvery: 8 });

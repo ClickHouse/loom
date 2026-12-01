@@ -295,7 +295,8 @@ settings:
   # local_embedding_model_dir: "var/models"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
-  # is still embedded, in order; this does not limit input count or length. [restart]
+  # is still embedded, in order; this does not limit input count or length. `loom code
+  # backfill --embed` embeds one text per inference whatever this says. [restart]
   # local_embedding_batch_size: 16
 
   # --- memory ---

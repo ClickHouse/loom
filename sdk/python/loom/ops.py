@@ -1323,7 +1323,7 @@ OPS: dict[str, OpSpec] = {
         "CodeRepoAddBody",
         "CodeRepoAddOutput",
         False,
-        "viewer",
+        "writer",
         "stable",
         30000,
         True,
@@ -7723,6 +7723,7 @@ class CodeRepoSummary(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     repo: Required[str]
+    repo_key: NotRequired[str]
     branch: Required[str]
     git_head: NotRequired[str]
     clone_head: NotRequired[str]
@@ -19085,6 +19086,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
     prior_revision: Required[int]
     digest: Required[str]
     steps: NotRequired[list[str]]
+    outcome: NotRequired[Literal["opened", "superseded", "withdrawn"]]
 
 
 class ProfileActivityInput(TypedDict, total=False):

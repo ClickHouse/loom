@@ -261,6 +261,8 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.merge_shas_page(ORG, NS, below_pr=100 if c["before"] else 0, limit=500)
     await repo.recent_prs(ORG, NS, days=30, limit=10)
     await repo.items_by_number(ORG, NS, [1, 2])
+    # The memory gate dates a number from the whole items sync
+    await repo.items_by_number(ORG, NS, [1, 2], within_head=False)
     # The ledger row behind a bisect candidate's marks
     await repo.pr_records_by_number(ORG, NS, [1, 2])
     await repo.gh_item_titles(ORG, NS, [1, 2])
@@ -390,8 +392,21 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_merge_facts(
         ORG, NS, pr_number=1 if tests_flag else 0, merge_sha="" if tests_flag else "a" * 40
     )
-    # The linked fixes' merge commits, one statement
+    # The ingest's read of the change it is indexing, which the head does not hold yet
+    await repo.pr_merge_facts(ORG, NS, pr_number=1, within_head=False)
+    # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
+    await repo.merge_commit_of(ORG, NS, 1)
+    # The bisect scan's window over the ledger
+    await repo.prs_touching_in_window(
+        ORG,
+        NS,
+        paths=["src/a.py"],
+        dirs=["src/Storages/"],
+        before=datetime(2026, 2, 1),
+        after=datetime(2026, 1, 1),
+        limit=50,
+    )
     # An open PR's head on the items ledger — the PRs the mirror
     # fetches heads for, the rows the worker fills, the carry-forward read, and
     # the one row an open brief takes its title from
@@ -400,6 +415,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.open_prs_for_head_fill(ORG, NS, limit=10)
     await repo.pr_heads_by_number(ORG, NS, [1, 2])
     await repo.gh_pr_head(ORG, NS, 1)
+    # Whether a PR whose pull head the mirror still holds was merged after the head
+    await repo.merged_past_head(ORG, NS, 1)
     # The branch ledger's merged backports of one upstream PR
     await repo.backport_prs_titled(ORG, NS, 1)
     await repo.symbol_names_present(ORG, NS, ["DB::IColumn::insert", "loadDataParts"])
