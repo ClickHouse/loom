@@ -228,6 +228,29 @@ async def provider(ch: _CHClient, org: str, repo: str) -> str | None:
     return str(row["provider"]) if row else None
 
 
+# not a setting: the stored comments one turn rewrites for the items it retracts.
+MAX_RETRACTED_COMMENTS = 10000
+
+
+async def item_comments(
+    ch: _CHClient, org: str, repo: str, numbers: list[int]
+) -> list[dict[str, Any]]:
+    """The stored comments of `numbers` that still carry text, refused past
+    MAX_RETRACTED_COMMENTS rather than rewritten in part."""
+    if not numbers:
+        return []
+    rows = await ch.query_all(
+        "SELECT comment_id, item_number, review, created_at, updated_at FROM feed_comments FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} "
+        "AND item_number IN {numbers:Array(UInt64)} AND body != '' "
+        "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo, "numbers": numbers, "limit": MAX_RETRACTED_COMMENTS + 1},
+    )
+    if len(rows) > MAX_RETRACTED_COMMENTS:
+        raise ValueError("retracted items hold too many comments to rewrite")
+    return rows
+
+
 async def put_provider(ch: _CHClient, row: dict[str, Any]) -> None:
     """Record a repository's provider under the record writer's lease."""
     await ch.insert("feed_providers", [{key: row[key] for key in PROVIDER_COLUMNS}])

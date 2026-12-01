@@ -93,6 +93,8 @@ a Loom namespace does not erase the team's record.
 ## Limits
 
 - An issue moved to another team leaves its copy under the old team until erased.
+- A comment copied without its text still takes one of the item's 64 comment places in
+  the searchable body, as an empty line.
 - A comment is read when its own `updatedAt` enters the window. An issue moved into the
   team brings comments that are older than the window, and those are read only once
   edited; an issue restored from the trash gets back only comments edited afterwards.

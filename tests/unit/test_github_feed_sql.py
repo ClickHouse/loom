@@ -373,3 +373,51 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
         Restricted().embed_items_by_number("team", "eng", kind="issue", numbers=[7], body_chars=600)
     )
     assert found["url"] == "https://linear.app/acme/issue/ENG-7"
+
+
+def test_a_trashed_linear_issue_and_its_comments_stop_serving_their_text():
+    team = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
+    said = dict(
+        number=7.0,
+        title="Retention decision",
+        description="Issue body",
+        createdAt="2025-01-02T00:00:00.000Z",
+        updatedAt="2025-01-02T00:00:05.000Z",
+        state={"type": "started"},
+    )
+    comment = dict(
+        id="3a2b1c0d-1111-4222-8333-444455556666",
+        body="Linear reply",
+        createdAt="2025-01-02T00:00:06.000Z",
+        updatedAt="2025-01-02T00:00:06.000Z",
+        issue={"number": 7, "team": {"id": team}},
+    )
+    identity = app.identity("team", "process:tracker-linear-feed") | {"repository": "acme/ENG"}
+    later = {"version": "2100-01-01 00:00:00.000"}
+    copied = linear_domain.comment_row(comment, team)
+    setup = [
+        *_record()[:-1],
+        "INSERT INTO feed_repositories "
+        "(org, repository, owner_uuid, is_private, available, visible_until) "
+        "VALUES ('team', 'acme/ENG', '00000000-0000-0000-0000-000000000001', "
+        "1, 1, '2100-01-01 00:00:00')",
+        _insert_recorded("feed_providers", identity | {"provider": "linear"}),
+        _insert_recorded(
+            "feed_issues", linear_domain.item_row("acme/ENG", said) | identity | {"is_private": 1}
+        ),
+        _insert_recorded("feed_comments", copied | identity | {"is_private": 1}),
+        # The trash: the issue's row and its stored comment again, without their text.
+        _insert_recorded(
+            "feed_issues",
+            linear_domain.item_row("acme/ENG", said | {"trashed": True})
+            | identity
+            | {"is_private": 1}
+            | later,
+        ),
+        _insert_recorded(
+            "feed_comments",
+            copied | {"body": "", "author": ""} | identity | {"is_private": 1} | later,
+        ),
+    ]
+    rows = run(setup, "SELECT title, body, number FROM github_issues FINAL")
+    assert rows == [{"title": "", "body": "\n", "number": 7}]

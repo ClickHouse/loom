@@ -41,6 +41,8 @@ def env(monkeypatch):
         purposes=[],
         marks=[],
         leases=[],
+        stored_comments=[],
+        asked_comments=[],
     )
 
     async def put(ch, row):
@@ -84,6 +86,12 @@ def env(monkeypatch):
     monkeypatch.setattr(app.store, "put_provider", put_provider)
     monkeypatch.setattr(app.store, "put_repository", put)
     monkeypatch.setattr(app.store, "put_items", records)
+
+    async def item_comments(ch, org, repo, numbers):
+        state.asked_comments.append(list(numbers))
+        return [c for c in state.stored_comments if c["item_number"] in numbers]
+
+    monkeypatch.setattr(app.store, "item_comments", item_comments)
     monkeypatch.setattr(linear_feed.client, "team", AsyncMock(return_value=TEAM_DATA))
     monkeypatch.setattr(linear_feed.client, "pages", AsyncMock(return_value=Batch([], True)))
     return state
@@ -234,12 +242,22 @@ async def test_sync_publishes_private_issues_and_comments_and_saves_windows(env,
     ]
     pages = AsyncMock(side_effect=[Batch(issues, True), Batch(comments, False)])
     monkeypatch.setattr(linear_feed.client, "pages", pages)
+    # A comment the record already holds for the issue that is now trashed.
+    earlier = dict(comment_id=11, item_number=3, review=0, created_at=NOW, updated_at=NOW)
+    env.stored_comments = [earlier]
     assert await sync() == {"items": 2, "comments": 4}
+    assert env.asked_comments == [[3]]
     assert [call.args[1:5] for call in pages.await_args_list] == [
         ("items", TEAM, app.domain.EPOCH, domain.FAR_FUTURE),
         ("comments", TEAM, app.domain.EPOCH, domain.FAR_FUTURE),
     ]
-    (issue_table, issue_rows, identity, repo), (comment_table, comment_rows, _, _) = env.records
+    (issue_table, issue_rows, identity, repo), (blank_table, blank_rows, _, _), *rest = env.records
+    ((comment_table, comment_rows, _, _),) = rest
+    # The trashed issue's stored comment is rewritten without its text.
+    assert (blank_table, blank_rows) == (
+        "feed_comments",
+        [earlier | {"body": "", "author": "", "is_private": 1}],
+    )
     assert (issue_table, comment_table, repo) == ("feed_issues", "feed_comments", "acme/ENG")
     # A trashed issue and a deleted comment are written without their text.
     assert [(row["source_id"], row["title"]) for row in issue_rows] == [

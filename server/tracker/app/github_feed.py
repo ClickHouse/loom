@@ -360,7 +360,13 @@ async def _publish(
         )
         uncertain(True)
         await _put(ch, current, spec.purpose)
-        for table, items in records.items():
+        retracted = [int(item["number"]) for item in records.get(domain.RETRACTED, [])]
+        tables = {table: items for table, items in records.items() if table != domain.RETRACTED}
+        if retracted:
+            stored = await store.item_comments(ch, row["org"], row["repository"], retracted)
+            blank = [comment | {"body": "", "author": ""} for comment in stored]
+            tables["feed_comments"] = [*tables.get("feed_comments", []), *blank]
+        for table, items in tables.items():
             # Readers can learn this table's part before repository metadata.
             stamped = [item | {"is_private": int(proof.private)} for item in items]
             await store.put_items(

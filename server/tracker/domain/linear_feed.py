@@ -154,9 +154,11 @@ def comment_row(data: dict[str, Any], team_id: str) -> dict[str, Any]:
     team = issue.get("team") if isinstance(issue, dict) else None
     if not isinstance(issue, dict) or not isinstance(team, dict) or team.get("id") != team_id:
         raise FeedInputError("comment parent does not match the configured team")
-    # A comment archived on its own was deleted; one archived with its issue was not. A
-    # deleted comment, or one on a trashed issue, keeps its id and loses its text.
-    deleted = bool(data.get("archivedAt")) and not issue.get("archivedAt")
+    # A comment archived on its own, or before its issue was, was deleted; one archived
+    # with its issue was not. A deleted comment, or one on a trashed issue, keeps its id
+    # and loses its text.
+    archived, with_issue = data.get("archivedAt"), issue.get("archivedAt")
+    deleted = bool(archived) and (not with_issue or timestamp(archived) < timestamp(with_issue))
     said = not deleted and not issue.get("trashed")
     return dict(
         comment_id=folded_id("comment", data.get("id")),

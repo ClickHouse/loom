@@ -18,6 +18,11 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
 
 
+# Not a record table: the numbers of items a provider retracted, whose stored comments
+# are rewritten without their text in the same publication.
+RETRACTED = "retracted"
+
+
 class FeedCapacityError(RuntimeError):
     """The bounded scan cannot complete its current timestamp boundary."""
 

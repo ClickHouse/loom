@@ -229,3 +229,71 @@ def test_row_outside_the_window_is_refused():
 def test_malformed_state_is_refused(state):
     with pytest.raises(feed.FeedInputError):
         feed.window(state)
+
+
+def _comment(**changes):
+    issue = {"number": 7, "team": {"id": TEAM}} | changes.pop("issue", {})
+    return dict(
+        id="3a2b1c0d-1111-4222-8333-444455556666",
+        body="said",
+        user={"displayName": "Ada"},
+        createdAt=stamp(),
+        updatedAt=stamp(),
+        issue=issue,
+        **changes,
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "kept"),
+    [
+        ({}, True),
+        ({"archivedAt": "2025-01-03T00:00:00.000Z"}, False),
+        # Archived with its issue: kept.
+        (
+            {
+                "archivedAt": "2025-01-05T00:00:00.000Z",
+                "issue": {"archivedAt": "2025-01-05T00:00:00.000Z"},
+            },
+            True,
+        ),
+        # Deleted before its issue was archived: still deleted.
+        (
+            {
+                "archivedAt": "2025-01-03T00:00:00.000Z",
+                "issue": {"archivedAt": "2025-01-05T00:00:00.000Z"},
+            },
+            False,
+        ),
+        ({"issue": {"trashed": True}}, False),
+    ],
+)
+def test_a_deleted_or_trashed_comment_keeps_its_id_and_loses_its_text(changes, kept):
+    row = feed.comment_row(_comment(**changes), TEAM)
+    assert row["comment_id"] == feed.folded_id("comment", "3a2b1c0d-1111-4222-8333-444455556666")
+    assert (row["body"], row["author"]) == (("said", "Ada") if kept else ("", ""))
+
+
+def test_a_trashed_issue_keeps_its_number_and_loses_what_it_said():
+    row = feed.item_row(
+        "acme/ENG",
+        dict(
+            number=7,
+            title="t",
+            description="d",
+            trashed=True,
+            creator={"displayName": "Ada"},
+            assignee={"displayName": "Bo"},
+            labels={"nodes": [{"name": "bug"}]},
+            createdAt=stamp(),
+            updatedAt=stamp(),
+        ),
+    )
+    assert row["source_id"] == "acme/ENG#7"
+    assert [row[k] for k in ("title", "body", "author", "labels", "assignees")] == [
+        "",
+        "",
+        "",
+        [],
+        [],
+    ]
