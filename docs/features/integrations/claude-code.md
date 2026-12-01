@@ -26,6 +26,11 @@ end of this section are the exceptions. The plugin sends:
 
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
+- when you run `/loom:loom-index`, or at the first session of a repository no index holds
+  with the `index_on_open` option on: your org and the remote's HTTPS address with no
+  user, password, port or query (`code.repo.add`), for the server to clone and index. No
+  git credential and no file of the checkout is sent
+  ([indexing a repository](#indexing-a-repository));
 - the repository's identity. The owner and name of each git remote go to `code.repos`
   to find its code index. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
@@ -209,6 +214,32 @@ Every option is optional; Claude Code asks once, and an empty answer falls back 
   this. Otherwise the primer says how to get a token.
 - **One MCP entry only.** Do not add a user-scope `loom` entry as well: every tool would
   be listed twice, and that copy carries no code scope.
+
+## Indexing a repository
+
+The code tools and the prompt's code pointers answer for a repository once the Loom
+server has indexed it. The first session in a repository no index holds says so, and
+names the step, once for each repository on the machine. In a session there, run:
+
+```text
+/loom:loom-index
+```
+
+The skill runs only when you invoke it. It runs the plugin's `bin/loom-index.mjs`, which
+asks the server to register the checkout's remote (`code.repo.add`, with your token): the
+server clones the remote and builds the index in the background, and a later run prints
+the stage. A new session uses the index; then run `/loom:loom-setup`. When the server
+refuses, the line says why and what to do: a token that may not add a repository, a
+private remote or one the server cannot reach, or a server that adds none on request.
+What each kind of deployment does, what is sent and what indexing costs are in
+[adding repositories](../code-index/repositories.md#from-a-coding-agents-session).
+
+`--config index_on_open=true` (default `false`; `LOOM_INDEX_ON_OPEN=on` does the same)
+makes the first session in such a repository send that request itself, once, and say the
+namespace the server registered or why it refused. With it off, nothing is registered
+without the command. `index-offers.json` beside `~/.loom/config.json` records, for each
+server and remote, that the line was said or the request made; delete an entry to start
+over. Neither happens in `memory` [mode](#modes) or for an agent.
 
 ## The instruction block
 
@@ -1128,6 +1159,7 @@ the Grep tool and the Bash tool respectively.
 | `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked |
 | `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md` (`bin/loom-setup.mjs`)                                                                                           |
 | `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                           |
+| `loom-index`               | only when you run `/loom:loom-index`; the model cannot load it           | asks the server to clone and index the checkout's remote, or prints how far its index is ([indexing a repository](#indexing-a-repository))                                                                 |
 | `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                      |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
@@ -1167,6 +1199,7 @@ set.
 | a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update loom@loom`                                                                                                                                                                                   |
 | every tool listed twice                                      | a user-scope `loom` MCP entry beside the plugin    | `claude mcp remove loom`                                                                                                                                                                                           |
 | reads denied in a repo you work on locally                   | the checkout is indexed and the file is unmodified | `--config local_first=true` or `LOOM_CODE_LOCAL_FIRST=on`                                                                                                                                                          |
+| the code tools answer nothing in this repository             | no index holds the checkout's repository           | `/loom:loom-index` ([indexing a repository](#indexing-a-repository))                                                                                                                                               |
 | `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
 
 ## Other clients

@@ -166,6 +166,35 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
 
+### From a coding agent's session
+
+The Claude Code and Codex plugins call `code.repo.add` for the checkout a session runs
+in, so a developer does not need the dashboard or a curl. In the repository, run
+`/loom:loom-index` (`$loom-index` under Codex). The command sends the Loom server the
+names of the checkout's remotes (`code.repos`) and, when no index holds the repository,
+the caller's org and the remote's HTTPS address with no user, password, port or query,
+under the caller's own token. No file of the checkout and no git credential is sent: the
+server clones the remote itself. The remote's default branch is registered, and a later
+run prints the stage `code.repos` reports.
+
+The first session in a repository no index holds names the command once for each
+repository on the machine. With the plugin's `index_on_open` option
+(`LOOM_INDEX_ON_OPEN=on`) that session sends the request itself, once; the option is off
+by default, and with it off nothing is registered without the command.
+
+| Deployment                                                   | What the command does                                                   | When it cannot                                                                                                                                                                                                                     |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A shared server that reaches the code host                   | registers the repository; the worker clones and indexes it              | a private repository answers `REMOTE_REFUSED`, since the server reads it without the developer's credential: add it from **Repositories** with an access token                                                                     |
+| A shared server that cannot reach the repository             | says the server could not read the remote (`REMOTE_REFUSED`)            | no path indexes a repository from a developer's checkout: the index is built from the server's own clone. The operator gives the server a route to the remote                                                                      |
+| A local server on the developer's machine                    | the same request, taken where the repository-job sandbox runs           | the released stack runs without the sandbox and answers `SANDBOX_UNAVAILABLE`: list the repository in `LOOM_CODE_REPOS_JSON` ([quickstart](../../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)) |
+| Adding left to platform admins, or self-service switched off | says so in the server's words (`AUTH_INSUFFICIENT`, `SELF_SERVICE_OFF`) | a platform admin or the operator adds it                                                                                                                                                                                           |
+
+The first index costs the server a bare clone, one parse of each indexed file and one
+embedding for each chunk, with the deployment's embedder; it makes no chat-model call.
+Afterwards the worker polls the remote every `LOOM_CODE_INGEST_INTERVAL_SECONDS` (120)
+and indexes what each merge changed, with a one-line model description of each changed
+chunk where `LOOM_CODE_CONTEXT_DESCRIPTION_ENABLED` is on and a chat model is configured.
+
 ## Repository profiles and compiler preflight
 
 Every entry reports a `profile` and `provider` in `code.index_status`. `generic` drives

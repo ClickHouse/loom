@@ -113,6 +113,11 @@ space on the server that your token writes to. The hooks and scripts send:
   token usage and the model name;
 - the repository's identity (each remote's owner and name, the branch and `HEAD`
   commit) and the working directory's absolute path;
+- when you run `/loom:loom-index`, or at the first session of a repository no
+  index holds with the `index_on_open` option on: your org and the remote's
+  HTTPS address with no user, password, port or query, for the server to clone
+  and index ([index a repository](#index-a-repository)); no git credential and
+  no file of the checkout is sent;
 - what the agent passes to Loom's tools (memories, search and code queries);
 - on first use with no credential, the OS user name and host name; in agent
   mode (an automated agent whose platform gives it an identity token, set in
@@ -333,6 +338,12 @@ URL falls back to `$LOOM_BASE_URL`, then `http://localhost:7777`, and the token 
 stored by Claude Code (keychain where available) and reaches the hooks as an
 environment variable ([where the token is read](#where-the-token-is-read)).
 
+The code index answers for a repository once the server has indexed it. The
+first session in a repository it does not hold says so once and names the
+step: `/loom:loom-index` asks the server to clone and index the checkout's
+remote ([index a repository](#index-a-repository)). `--config
+index_on_open=true` makes that first session ask by itself.
+
 Then set Loom up in each repository: run `/loom:loom-setup` in a session
 there. It writes a short block into the repository's `CLAUDE.md` (`AGENTS.md`
 where `CLAUDE.md` imports it): `loom_code_search` is for a task that does not
@@ -370,6 +381,50 @@ server to `http://localhost:7777` — set `LOOM_BASE_URL` for a remote server, o
 ```bash
 loom mint-token --subject you --org <your-org> --namespaces coding --roles writer > ~/.loom/token
 ```
+
+### Index a repository
+
+Loom's code tools and prompt pointers answer for a repository once the Loom
+server has indexed it. The server clones the repository's remote and its
+worker builds the index; the plugin never uploads the checkout's files.
+
+Run `/loom:loom-index` in the repository (`$loom-index` under Codex). It sends
+the server the checkout's remote names, as every session's lookup does, and,
+when no index holds the repository, your org and the remote's HTTPS address
+with no user, password, port or query, under your Loom token
+(`code.repo.add`). The server reads the remote, registers its default branch
+as `code-<name>` and answers at once. The first index is built in the
+background: a clone, a parse of the files in slices, and one embedding for
+each chunk with the deployment's embedder. It makes no chat-model call. After
+it, the worker polls the remote, every two minutes by default, and indexes
+what each merge changed, with a one-line model description of each changed
+chunk where the deployment has a chat model. Run the command again for the
+stage; a new session uses the index, and `/loom:loom-setup` then writes the
+instruction block.
+
+Any signed-in member of the org may add a repository and becomes its first
+maintainer, unless the deployment leaves that to platform admins. What the
+command does depends on the Loom it reaches:
+
+| Your Loom                                           | The command                                                              | When it cannot                                                                                                                                                                                                                                                                     |
+| --------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A shared Loom that reaches the code host            | registers the repository and prints its namespace and stage              | a private repository is refused, since the server reads it with no credential of yours: add it in the dashboard's **Repositories** page with an access token                                                                                                                       |
+| A shared Loom that cannot reach the repository      | says the server could not read the remote                                | nothing indexes it from the checkout: Loom indexes its own clone. The operator gives the server a route to the remote ([git through a forward proxy](https://loom.clickhouse.com/docs/operations/code-index-operations/#git-through-a-forward-proxy))                              |
+| A local Loom on your machine                        | the same request, taken where the server runs the repository-job sandbox | the released Compose stack runs without it and answers `SANDBOX_UNAVAILABLE`: list the repository in `LOOM_CODE_REPOS_JSON` and run the first index ([quickstart](https://loom.clickhouse.com/docs/getting-started/quickstart/#optional-index-a-repository-on-the-released-stack)) |
+| A Loom that leaves adding to platform admins or off | says so in the server's words (`AUTH_INSUFFICIENT`, `SELF_SERVICE_OFF`)  | ask a platform admin or the operator                                                                                                                                                                                                                                               |
+
+A repository already indexed that your token cannot read answers that it is
+held: join it or ask for access in **Repositories**.
+
+The first session in a repository no index holds names the command once for
+each repository on the machine, and sends nothing for it. With `--config
+index_on_open=true` (`LOOM_INDEX_ON_OPEN=on`; under Codex, `index_on_open` set
+to `true` in `~/.loom/config.json`) that session asks the server itself, once,
+and says the namespace it registered or why it was refused. Off, which is the
+default, nothing is registered without the command. `index-offers.json` beside
+`~/.loom/config.json` holds what was said or asked for each server and
+remote; delete an entry to start over. Neither happens in `memory`
+[mode](#modes) or for an agent.
 
 ### What a prompt gets
 
@@ -490,6 +545,7 @@ path.
 | `LOOM_SHUNT_GREP` / `LOOM_SHUNT_BASH` | `on`                                                                                     | Shunt tree-wide `Grep` / bulk `cat`,`nl`,`tac`,`rg`,`grep -r` in `Bash`; a `sed -n 'A,Bp'`, `head -n N`, `tail -n +A` or `awk 'NR>=A && NR<=B'` slice of one file is a ranged read under the read-window cap.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `LOOM_TRACKER_SHUNT`                  | `on`                                                                                     | `off` lets `gh issue list --search` / `gh search issues` run without the tracker record answering first. `LOOM_TRACKER_SHUNT_TIMEOUT_MS` (default `3000`) bounds the one tracker.duplicate_check call.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `LOOM_CODE_REPO`                      | _(the checkout's remotes)_                                                               | The fallback repository for the code index (`owner/name`, or a bare name one readable repository has; also the `code_repo` option or `code_repo` in `~/.loom/config.json`): tried after the checkout's remotes, so it serves a session outside any git checkout or a checkout with no index (a local mirror); an indexed checkout keeps its own index. Unset, every hook tries the checkout's remotes in order — `origin`, then `upstream`, then the rest — and a fork with no indexed remote resolves to its GitHub parent's index when the caller can read it; the primer then says `… is a fork of … → <namespace>`. |
+| `LOOM_INDEX_ON_OPEN`                  | `off`                                                                                    | `on`: the first session in a repository no index holds asks the server to clone and index it (`code.repo.add` with the remote's HTTPS address, no credential), once for each repository on the machine; also the `index_on_open` option or `index_on_open` in `~/.loom/config.json`. Off, that session names `/loom:loom-index` once and sends nothing ([index a repository](#index-a-repository)).                                                                                                                                                                                                                     |
 | `LOOM_SHUNT_LOG`                      | `on`                                                                                     | Append one TSV line per **decision** (hit and pass: ts, decision, tool, tokens saved, reason head) to `$TMPDIR/loom-shunt-log-<hash of the uid>.log`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `LOOM_SHUNT_REPORT`                   | `on`                                                                                     | Report batched decisions to loom as `code.outcome` `shunt_hit` / `shunt_pass` rows (see below). `off` keeps the local log only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_FILE_CONTEXT`                   | `on`                                                                                     | `off` disables the file-context injection, after a read and before an edit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -636,13 +692,14 @@ saving is 82%.
 
 ## Skills
 
-Eight skills ship with the plugin and load on their triggers:
+Nine skills ship with the plugin and load on their triggers:
 
 | Skill                      | Trigger                                                                                                                                                                          | What it settles                                                                                                                                                                                                                                                              |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom-code`                | about to grep or open files in a loom-indexed repo                                                                                                                               | which `code.*` op replaces the reflex, how to read a result, when to stop                                                                                                                                                                                                    |
 | `loom-memory`              | about to write a fact; the user states, decides or corrects one; end of a substantial task                                                                                       | durable vs scratchpad, how to write a fact a future session can trust (no laundered inferences, source pointer, same key on change), how to read `memory_id` / `conflict` / `abstain` / `verification`, the end-of-task review                                               |
 | `improve-loom-for-my-repo` | end of a session in which loom's code tools missed                                                                                                                               | turns this session's transcript into reproducible findings for the maintainers                                                                                                                                                                                               |
+| `loom-index`               | only when the user runs `/loom:loom-index` (Codex: `$loom-index`); a line saying the repository is not indexed is not a request                                                  | asks the server to clone and index the checkout's remote (`bin/loom-index.mjs`), or prints how far its index is                                                                                                                                                              |
 | `loom-status`              | a loom tool answers "unauthenticated" or empty for something the user says was saved; the primer did not appear; "is loom working?"; a hook says it found no Node                | read-only checks in order — the hook runtime (`ensure-node.sh --check`), the packaged client check (`bin/loom-client-status.mjs`: server, token, where the token came from, auth, writer grant, stranded captures), plugin and MCP registration — and the one cause and fix  |
 | `loom-optimize`            | "optimize my loom namespace", "audit memory", "my memory search is bad"; a mentor hint naming rows to rework                                                                     | runs `namespace.audit`, writes a plan the owner approves, reworks rows with `memory.move` so every old key stays readable through a redirect; retires nothing                                                                                                                |
 | `loom-setup`               | only when the user runs `/loom:loom-setup` (Codex: an explicit "set Loom up in this repository" or "remove the Loom block"); a line saying the block is missing is not a request | writes, updates or removes the instruction block in the repository's `CLAUDE.md` (`bin/loom-setup.mjs`), which says when to search the index, or, with `prompt_pack` on, that Loom's pointers arrive with a prompt                                                           |
@@ -657,8 +714,8 @@ keeps guesses out of the store.
 Precedence when more than one skill fits: `loom-mentor` only routes, and the
 skill it routes to owns the detail — `loom-memory` the shape of a write,
 `loom-code` code questions, `loom-optimize` reworking stored rows (after an
-audit and the owner's approval), `loom-status` client failures. `loom-session`
-and `loom-setup` run only on the user's explicit ask, and `improve-loom-for-my-repo` only on
+audit and the owner's approval), `loom-status` client failures. `loom-session`,
+`loom-setup` and `loom-index` run only on the user's explicit ask, and `improve-loom-for-my-repo` only on
 misses this session hit in an indexed repository. Each skill names ops by
 their dotted name; an op the tool list does not show runs through `loom_op`.
 

@@ -34,6 +34,11 @@ grants allow them to read a stored row, and the server's operator, can read it.
 Client-side redaction of common credentials is best effort; MCP tool arguments
 and manually saved session briefs bypass it.
 
+The `loom-index` skill, and with `index_on_open` set the first session in a
+repository no index holds, send the org and the remote's HTTPS address with no
+user, password, port or query, for the server to clone and index. No git
+credential and no file of the checkout is sent.
+
 The plugin runs Node.js, Git and grep locally, keeps credentials and state under
 `~/.loom/`, and writes temporary state that can contain prompt and reply text.
 The test gate chooses a Python interpreter without starting it. At session start
@@ -70,6 +75,16 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 [Codex setup](https://loom.clickhouse.com/docs/features/integrations/codex/) (a `[mcp_servers.loom]` override in
 `~/.codex/config.toml`, or `loom install --client codex`).
 
+The code index answers for a repository once the server has indexed it. The
+first session in a repository it does not hold says so once and names
+`$loom-index`: the skill asks the server to clone and index the checkout's
+remote with your token, says why when the server refuses, and prints the stage
+on a later run
+([index a repository](https://github.com/ClickHouse/loom/tree/main/integrations/claude-code-plugin#index-a-repository)).
+`LOOM_INDEX_ON_OPEN=on`, or `index_on_open` set to `true` in
+`~/.loom/config.json`, makes that first session ask by itself; without it
+nothing is registered until the skill runs.
+
 Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
 writes a short block into `AGENTS.md`: `loom_code_search` is for code the
 agent's own search misses and for a task that names no file or symbol. Without
@@ -100,13 +115,14 @@ once, in the [Claude Code plugin README](https://github.com/ClickHouse/loom/tree
 
 ## Skills
 
-`skills/` carries the same eight skills as the Claude Code plugin:
+`skills/` carries the same nine skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
 session brief, on request only), `loom-setup` (write the instruction block
-into the repository's `AGENTS.md`), `loom-status` (why Loom is quiet) and
+into the repository's `AGENTS.md`), `loom-index` (ask the server to index the
+checkout's repository, on request only), `loom-status` (why Loom is quiet) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
 name (`$loom-memory`) or let the description trigger it.
 

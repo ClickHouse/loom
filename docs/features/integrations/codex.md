@@ -132,9 +132,17 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
+`loom-session`, `loom-setup`, `loom-index`, `loom-status` and `improve-loom-for-my-repo`, described in
 [claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
 name (`$loom-status`) or let its description trigger it.
+
+## Indexing a repository
+
+The first session in a repository no index holds says so once and names `$loom-index`.
+The skill asks the server to clone and index the checkout's remote, as
+[under Claude Code](claude-code.md#indexing-a-repository). Codex has no install option:
+`LOOM_INDEX_ON_OPEN=on`, or `index_on_open` set to `true` in `~/.loom/config.json`, makes
+that first session send the request itself.
 
 ## AGENTS.md
 

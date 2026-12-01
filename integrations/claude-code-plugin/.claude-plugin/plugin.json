@@ -1,7 +1,7 @@
 {
   "name": "loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.120",
+  "version": "1.2.122",
   "description": "Shared long-term memory and code intelligence for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -85,6 +85,12 @@
       "title": "Code index repository",
       "description": "Optional. A repository (owner/name such as ClickHouse/loom, or just its name when one readable repository has it) whose Loom code index the session uses when it is outside any git checkout, or when the checkout's own repository has no index. Inside an indexed checkout that checkout's index still wins; pass a namespace to a loom_code_* call to search another repository. LOOM_CODE_REPO does the same.",
       "default": ""
+    },
+    "index_on_open": {
+      "type": "boolean",
+      "title": "Index repositories I open",
+      "description": "Off by default. On: the first session in a repository that Loom's code index does not hold asks the Loom server to clone and index it, once for each repository on this machine, sending the remote's HTTPS address without credentials under your Loom token (LOOM_INDEX_ON_OPEN=on does the same). Off, nothing is registered until you run /loom:loom-index, which the first session in such a repository names once.",
+      "default": false
     }
   }
 }

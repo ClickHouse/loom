@@ -63,6 +63,7 @@ import {
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, scopeKey, writeCache } from "../lib/repo-scope.mjs";
 import { setupNotice } from "../lib/agent-instructions.mjs";
+import { firstUseLine } from "../lib/index-offer.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
@@ -304,7 +305,13 @@ async function buildCodeBlock(scope, token, cwd, may) {
       "loom_code_* tools still work — pass namespace explicitly.\n\n";
     return { text, indexed: false };
   }
-  if (!entry.indexed) return { text: notIndexedLine(remotes), indexed: false };
+  if (!entry.indexed) {
+    // The first session of a repository on this machine also hears the one
+    // step that indexes it, or what `index_on_open` asked (lib/index-offer.mjs).
+    const more = await firstUseLine(root, { client: hookClient(), serverUrl, token, org: scope.org });
+    const line = notIndexedLine(remotes);
+    return { text: more ? `${line.trim()} ${more}\n\n` : line, indexed: false };
+  }
   return { text: await indexedBlock(scope, token, { entry, status, remotes, bound }), indexed: true, bound };
 }
 

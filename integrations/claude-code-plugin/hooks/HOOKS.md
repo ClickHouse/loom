@@ -415,6 +415,25 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   checkout with no git remote or that no index holds, when the lookup did not
   answer, and with `LOOM_SETUP_LINE=off`. The hook reads the file and never
   writes to the repository.
+- **loom-session-start, first-use line.** In a checkout that no index holds,
+  the code line says so in every session. The first such session of a
+  repository on a machine adds, on that line, the one step that indexes it:
+  `/loom:loom-index` (`$loom-index` under Codex), which asks the server to
+  clone and index the checkout's remote (`bin/loom-index.mjs`). The hook
+  sends nothing for it. `index-offers.json` beside ~/.loom/config.json (0600)
+  remembers, for each server and remote, that the line was said (`offered`),
+  so no later session says it; deleting the entry says it once more. With the
+  `index_on_open` option on (`LOOM_INDEX_ON_OPEN=on`, or `index_on_open` set
+  to `true` in ~/.loom/config.json, where a Codex user sets it), the first
+  session calls `code.repo.add` itself, once: it sends the org and the
+  remote's HTTPS address with no user, password, port or query, under the
+  session's token, and the line names the namespace the server registered
+  (`asked`) or says why it refused (`refused`); neither is asked again, and
+  the command still runs by hand. A server that did not answer, a rejected
+  token, a rate limit and a server error are not remembered: the next session
+  asks again. Silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup
+  runs), for an agent (`LOOM_CLIENT_ID`), for a client that is neither Claude
+  Code nor Codex, and in a checkout whose remote is a local path.
 - **loom-session-start, task inbox line.** One `task.counts` for the
   session's scope, cached a minute per (server, org, namespace); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts
@@ -1074,6 +1093,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                 | the task inbox line                                                                             |
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                 | the collections line                                                                            |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
+| `LOOM_INDEX_ON_OPEN` (off), the `index_on_open` option / config key                                                                           | session-start                 | on: the first session in a repository no index holds asks the server to index it                |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off                                                |

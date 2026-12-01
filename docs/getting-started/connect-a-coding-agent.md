@@ -72,6 +72,11 @@ The plugin adds recalled memory to the first prompt of a session and no code poi
 `--config prompt_context=false` stops everything it adds to a prompt
 ([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
 
+The code tools answer for a repository the server has indexed. The first session in a
+repository it does not hold says so once: run `/loom:loom-index` there, and the server
+clones and indexes the checkout's remote
+([indexing a repository](../features/integrations/claude-code.md#indexing-a-repository)).
+
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
 

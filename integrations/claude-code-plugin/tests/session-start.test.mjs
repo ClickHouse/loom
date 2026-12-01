@@ -530,6 +530,10 @@ test("each session's collections line reflects the server's current access decis
   assert.match(await start(), /"collection":"col-research"/);
 });
 
+// The first session of a repository on a machine also names the step that
+// indexes it (index-offer.test.mjs); every checkout here has a home of its own.
+const OFFER = String.raw` Tell the user once: \`\/loom:loom-index\` asks \S+ to clone and index it, [^\n]*code search tools\.`;
+
 // The server adds the tag to a save only on a connection the helper's header
 // binds, and the hook cannot see whether the helper sent one. The line is an
 // instruction, so it holds either way.
@@ -538,7 +542,7 @@ test("the plugin's session in a checkout no index holds is told to tag what it s
   const loom = await fakeLoom();
   t.after(loom.close);
   const out = await startSession(loom.url, dir, home, { env: PLUGIN });
-  assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\. ${TAG_OWN}\n$`));
+  assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\.${OFFER} ${TAG_OWN}\n$`));
 });
 
 test("the plugin's session with the scope header switched off is told to tag what it saves", async (t) => {
@@ -664,7 +668,7 @@ test("the plugin's new session on a connection that carries the checkout is told
   {
     const { home, dir } = connected(HIT, "z/w");
     const out = await startSession(loom.url, dir, home, started(dir));
-    assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\. ${TAG_OWN}\n$`));
+    assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\.${OFFER} ${TAG_OWN}\n$`));
   }
 });
 
@@ -944,7 +948,7 @@ test("a session is not asked to set up a checkout where setup writes no block, o
     return startSession(loom.url, dir, home, { env });
   };
   // A checkout no index holds: the block's code search would answer nothing, in either mode that lists it.
-  const unindexed = String.raw`# Loom code index: z\/w is not an indexed repository\.`;
+  const unindexed = String.raw`# Loom code index: z\/w is not an indexed repository\.` + OFFER;
   assert.match(await start("z/w", { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "code" }), new RegExp(`^${unindexed}\n$`));
   assert.match(await start("z/w", PLUGIN), new RegExp(`^${unindexed} Save memory[^\n]*\n$`));
   // Memory mode lists no code tool.

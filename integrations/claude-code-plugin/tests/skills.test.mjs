@@ -67,6 +67,7 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
     "loom-optimize": 9000,
     "loom-session": 4200,
     "loom-setup": 2000,
+    "loom-index": 2000,
   };
   for (const [name, cap] of Object.entries(caps)) {
     const dir = path.join(here, "..", "skills", name);
