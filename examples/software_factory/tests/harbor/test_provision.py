@@ -526,9 +526,9 @@ class ProvisioningContracts(unittest.TestCase):
         from examples.software_factory.harbor.source_tree import source_files
 
         def fake(*args, **kwargs):
-            if args[1] == "rev-parse":
+            if "rev-parse" in args:
                 return ("a" * 40 + "\n").encode()
-            if args[1] == "ls-tree":
+            if "ls-tree" in args:
                 return b"120000 blob " + b"b" * 40 + b"\tsrc/project/link.py\0"
             raise AssertionError("No blob should be read for a symlink")
 

@@ -1,6 +1,5 @@
 import asyncio
 import unittest
-from collections import Counter
 from types import SimpleNamespace
 
 from examples.software_factory.evals.flask.indexing import ScopeVerifier
@@ -13,28 +12,22 @@ ZERO = dict(
 
 
 class TierContracts(unittest.TestCase):
-    def test_five_arms_have_distinct_positions_within_each_task(self):
+    def test_each_round_runs_the_five_arms_in_the_frozen_order(self):
         rows = schedule(["a", "b", "c"], seed=741)
         self.assertEqual(len(rows), 45)
         for task in ["a", "b", "c"]:
-            positions = {arm: Counter() for arm in PRIMARY}
             for repeat in range(3):
-                triplet = [r for r in rows if r["task_id"] == task and r["repeat"] == repeat]
-                self.assertEqual(len(triplet), 5)
+                batch = [r for r in rows if r["task_id"] == task and r["repeat"] == repeat]
+                self.assertEqual([r["arm"] for r in batch], list(PRIMARY))
                 self.assertEqual(
-                    [r["order"] for r in triplet],
-                    list(range(triplet[0]["order"], triplet[0]["order"] + 5)),
+                    [r["order"] for r in batch],
+                    list(range(batch[0]["order"], batch[0]["order"] + 5)),
                 )
-                for pos, row in enumerate(triplet):
-                    positions[row["arm"]][pos] += 1
+                for row in batch:
                     self.assertEqual(
                         row["mode"], "baseline" if row["arm"] == "baseline" else "natural"
                     )
-                    self.assertEqual(
-                        row["index_tier"],
-                        PRIMARY[row["arm"]].index_tier,
-                    )
-            self.assertTrue(all(len(p) == 3 and set(p.values()) == {1} for p in positions.values()))
+                    self.assertEqual(row["index_tier"], PRIMARY[row["arm"]].index_tier)
 
     def verifier(self, tier, counts):
         return ScopeVerifier(

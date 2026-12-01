@@ -83,8 +83,9 @@ cost; infrastructure and invoice reconciliation are outside that measure.
 ## Comparison and reproducibility
 
 The profile contains three issues, three repeats and five arms: 45 primary
-attempts. Six baseline A/A attempts measure variability separately. The schedule
-balances arm positions and runs serially without Harbor retries. Every failure
+attempts. Six baseline A/A attempts measure variability separately. Each round
+runs the five arms of one issue in a fixed order, serially and without Harbor
+retries, so arm position is not randomized. Every failure
 remains included. Repeats do not create independent issues, and three issues do
 not establish a general result across repositories.
 

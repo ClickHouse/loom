@@ -184,9 +184,20 @@ class MaterializeCases(unittest.TestCase):
         receipt = self.run_materialize()
         protocol = dict(tasks=receipt["tasks"], historical_manifest=receipt["historical_manifest"])
         baseline = profile.task_inputs(protocol, "authored-case")[2]
-        treatment = profile.task_inputs(
-            protocol, "authored-case", binding={"code_namespace": "bound"}
-        )[2]
+        protocol["tasks"]["authored-case"]["source_roots"] = ["src"]
+        files = {**baseline.read_only_files, **baseline.files}
+        indexed = {name: text for name, text in files.items() if name.startswith("src/")}
+        scope = dict(
+            verified=True,
+            base_commit=baseline.base_commit,
+            source_sha256=digest(indexed),
+            paths_sha256=digest(sorted(indexed)),
+            file_count=len(indexed),
+        )
+        bound = dict(code_namespace="bound", base_commit=baseline.base_commit, source_scope=scope)
+        treatment = profile.task_inputs(protocol, "authored-case", binding=bound)[2]
+        with self.assertRaises(PermissionError):
+            profile.task_inputs(protocol, "authored-case", binding={"code_namespace": "bound"})
         self.assertEqual(baseline.namespace, "-")
         self.assertEqual(treatment.namespace, "bound")
         self.assertEqual(baseline.kind, "flask-e2e")
