@@ -469,8 +469,10 @@ class Router:
                         shared_host=settings.router_shared_host,
                         passthrough=settings.router_upstream_url,
                     )
+                # A registration during the read leaves the table stale: read again.
+                # A failed read stands for the window like a fresh one.
                 if generation == self._table_gen:
-                    self._table_at = self._clock()  # Failed reads retain their retry window.
+                    self._table_at = self._clock()
         finally:
             self._refreshing = None
 
@@ -678,18 +680,15 @@ class Router:
             )
         ):
             return refusal
+        # Even a failed or interrupted commit may have landed: read the hashes again.
         try:
             row, written = await directory.register(reg)
         except directory.OperatorRefused as e:
             return _refused(409, e.reason)
         except directory.DirectoryUnavailable as e:
-            # Its commit may have landed: this replica reads the hashes again.
-            self._registration_changed()
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
-        except BaseException:  # An interrupted commit may still have published the origin.
+        finally:
             self._registration_changed()
-            raise
-        self._registration_changed()
         return JSONResponse(
             {
                 "cell": row.cell,
@@ -1539,11 +1538,11 @@ async def _upstream_check(
     *,
     names: tuple[str, str] = _REGISTERING,
 ) -> JSONResponse | None:
-    """None when the main port reports the deployment id its probe listener did, else
-    the refusal, naming the upstream
-    and probe addresses as `names` does: the row's upstream must be the deployment probed.
-    The main port answers the id from memory and sets no rate of its own: a 429, 502, 503 or
-    504 there is a proxy's in front of it, and is asked again."""
+    """None when the main port reports the deployment id its probe listener did, else the
+    refusal, naming the upstream and probe addresses as `names` does: the row's upstream
+    must be the deployment probed. The main port answers the id from memory and sets no
+    rate of its own: a 429, 502, 503 or 504 there is a proxy's in front of it, and is asked
+    again."""
     upstream, probe = names
     fetched = await _fetch(reg.upstream_url + PROBE_PATH, transport)
     if fetched is None or fetched[0] in (429, 502, 503, 504):

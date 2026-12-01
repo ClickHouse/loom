@@ -60,17 +60,13 @@ class RegistrationConnection(_CountingConnection):
     async def fetchrow(self, sql, *args):
         if "WHERE is_first" in sql:
             return await super().fetchrow(sql, *args)
-        assert sql.startswith("SELECT " + directory._CELL_COLUMNS + " FROM") or sql.startswith(
-            "SELECT "
-            + directory._CELL_COLUMNS
-            + ", bucket, bucket_prefix, probe_url, upstream_url FROM"
-        ), sql
+        assert sql.startswith((directory._CELL, directory._CELL_REGISTERED)), sql
         self.statements += 1
         if self.row is None:
             return None
         columns = [name.strip() for name in directory._CELL_COLUMNS.split(",")]
-        if "bucket_prefix" in sql:
-            columns += list(directory._REGISTERED)
+        if sql.startswith(directory._CELL_REGISTERED):
+            columns += list(directory._RERUN)
         return {name: copy.deepcopy(self.row[name]) for name in columns}
 
     async def fetchval(self, sql, *args):

@@ -287,9 +287,11 @@ _CELL = f"SELECT {_CELL_COLUMNS} FROM loom_router.cells"
 
 
 # The row as registration reads it again: the Cell's columns and what a rerun compares
-# (its bucket, prefix and addresses, which never move on a rerun).
+# (its bucket, prefix and addresses, which never move on a rerun, and a later cell's
+# root-secret fingerprint).
 _REGISTERED = ("bucket", "bucket_prefix", "probe_url", "upstream_url")
-_CELL_REGISTERED = f"SELECT {_CELL_COLUMNS}, {', '.join(_REGISTERED)} FROM loom_router.cells"
+_RERUN = (*_REGISTERED, "keys_fp")
+_CELL_REGISTERED = f"SELECT {_CELL_COLUMNS}, {', '.join(_RERUN)} FROM loom_router.cells"
 _ROUTING = "SELECT cell, host, state, is_first, issuers, upstream_url FROM loom_router.cells"
 
 
@@ -527,9 +529,9 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     stores.
 
     A rerun (a row of the same name) answers that row, or is refused when its first-cell
-    standing, deployment id, host, bucket, prefix or addresses differ from the row's or its
-    hash is neither the row's current nor next (`_rerun_refusal`); it runs none of the
-    checks below.
+    standing, deployment id, host, bucket, prefix, addresses or (on a later cell) pair or
+    root-secret fingerprint differ from the row's, or its hash is neither the row's current
+    nor next (`_rerun_refusal`); it runs none of the checks below.
 
     Refused: stores holding tenancy or state rows, a later cell whose bucket prefix holds
     objects or whose processes run without its LOOM_CELL, a second first cell, a later cell
@@ -543,7 +545,7 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         held = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1 FOR UPDATE", reg.cell)
         if held is not None:
-            row = _cell({k: v for k, v in dict(held).items() if k not in _REGISTERED})
+            row = _cell({k: v for k, v in dict(held).items() if k not in _RERUN})
             if refusal := _rerun_refusal(held, reg):
                 raise OperatorRefused(refusal)
             return row, False
@@ -643,6 +645,14 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
             (reg.current_fp, reg.next_fp), sort_keys=True
         ):
             return "the later cell's registered fingerprint pair differs; use cell update"
+        if held["keys_fp"] != reg.keys_fp:
+            return (
+                f"cell {cell!r} runs with another root secret than it was prepared with: "
+                "prepare and `loom cell update` refuse it until it runs with the original "
+                "root secret again; a cell with no placements may instead clear its "
+                f"state (fenced state cleanup), run `loom cell remove --cell {cell}` and "
+                "prepare again"
+            )
     return ""
 
 

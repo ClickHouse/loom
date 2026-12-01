@@ -179,7 +179,9 @@ def directory_connection(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["blank-old", "changed-current", "changed-next", "exact"])
+@pytest.mark.parametrize(
+    "fault", ["blank-old", "changed-current", "changed-next", "changed-keys", "exact"]
+)
 async def test_registration_rerun_preserves_the_exact_published_pair(directory_connection, fault):
     reg = _registration()
     held = {
@@ -190,6 +192,7 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
         "upstream_url": reg.upstream_url,
         "current_fp": copy.deepcopy(reg.current_fp),
         "next_fp": copy.deepcopy(reg.next_fp),
+        "keys_fp": reg.keys_fp,
     }
     if fault == "blank-old":
         held["current_fp"] = None
@@ -198,6 +201,8 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
     elif fault == "changed-next":
         reg = replace(reg, next_fp=copy.deepcopy(reg.current_fp))
         reg.next_fp["fields"]["opaque"] = "pending"
+    elif fault == "changed-keys":
+        reg = replace(reg, keys_fp="keys-rotated")
     before = copy.deepcopy(held)
     conn = directory_connection(held)
     if fault == "exact":
@@ -207,8 +212,13 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
         assert row.current_fp == reg.current_fp
         assert row.next_fp == reg.next_fp
     else:
-        assert directory._rerun_refusal(held, reg)
-        with pytest.raises(directory.OperatorRefused):
+        why = directory._rerun_refusal(held, reg)
+        assert why
+        if fault == "changed-keys":
+            assert "another root secret than it was prepared with" in why
+            assert "loom cell remove --cell eu-2" in why
+        with pytest.raises(directory.OperatorRefused) as refused:
             await directory.register(reg)
+        assert refused.value.reason == why
     assert conn.writes == []
     assert held == before

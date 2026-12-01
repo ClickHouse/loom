@@ -491,24 +491,28 @@ fingerprint gate:
 A later cell requires both `--probe-url`, its separate probe listener, and
 `--upstream-url`, its internal main-port HTTP(S) origin. Both use the same address
 normalization: no userinfo, query, fragment or non-root path. The router verifies the
-three-store nonce response at the probe listener, then checks the proposed main port
-reports the same deployment id without listener-only nonce fields. It records the
-verified main origin in the registration transaction before any local prepared-row
-acknowledgment. The first cell accepts neither a caller-supplied upstream field nor a
-probe address; its addresses remain the router's configuration.
+three-store nonce response at the probe listener, then checks that the main port reports
+the same deployment id without the listener's nonce fields. Registration records the
+verified origin in the cell's directory row before prepare writes the cell's own row.
+The first cell accepts neither an upstream nor a probe address from prepare; its
+addresses are the router's configuration.
 
-Every router must support this registration input before preparing a later cell. An
-older router refuses the new fields as unknown, and a router of this build refuses a
-later registration that names none of `upstream_url`, `current_fp`, `next_fp` and
-`keys_fp` with a 400 asking for an upgraded `loom cell prepare`. A response missing the
-exact verified origin refuses; the client does not retry without the field. A rerun
-preserves the exact registered origin and refuses a registered later cell whose origin
-is blank; it never fills or moves that address.
+Every router replica must run this build before a later cell is prepared. An older
+router refuses the later fields as unknown, and this build refuses a later registration
+that names none of `upstream_url`, `current_fp`, `next_fp` and `keys_fp` with a 400
+asking for an upgraded `loom cell prepare`; prepare never retries with fewer fields. A
+response without the exact verified origin refuses. A rerun keeps the registered origin,
+refuses a later cell whose origin is blank, and never fills or moves that address.
+
+A rerun of a later cell also refuses when its root-secret fingerprint differs from the
+one registration recorded: the cell runs with another root secret, and prepare and
+`loom cell update` refuse it until it runs with the original one again. A cell with no
+placements can instead be cleared, removed and prepared again, as below.
 
 A later cell that an older build registered (a blank origin and `keys_fp`, no pair)
 cannot go forward: a rerun and attach refuse it, `loom cell update` changes only its
-local pair, and `loom cell remove` deletes only the directory row, so a fresh prepare
-is then refused by the cell's own `loom.cell_first`, `loom.tenancy_mode` and
+local pair, and `loom cell remove` deletes only the directory row, so a fresh prepare is
+then refused by the cell's own `loom.cell_first`, `loom.tenancy_mode` and
 `loom.cell_self` rows. Its recovery is the
 [fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
 which deletes those rows and `loom.tenancy` and drops the org triggers, then
@@ -523,17 +527,17 @@ and verifies the actual row.
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
 forwards to it from registration on, but it holds and places no org.
 
-`loom cell update --probe-url`
-replaces a later cell's under the directory lock after the same check and a fresh nonce
-echo. The first cell's probe and upstream addresses are copied from the router's
-configuration at registration, and `loom cell update` replaces them from it, once every
-router replica runs the new values, after the same probe and a check that the new
-upstream reports the cell's deployment id. The generation/address CAS does not prove
-all-router agreement: an old router can read fresh expected values and reverse the
-addresses. Keep old endpoints reachable until every router refreshes its routing table
-or restarts after the directory write; config rollout alone does not flush the cache,
-which can persist indefinitely during directory failure. A prepare rerun never moves
-an address: it refuses while the router replica it reaches is configured with others.
+`loom cell update --probe-url` replaces a later cell's addresses under the directory
+lock after the same check and a fresh nonce echo. The first cell's probe and upstream
+addresses are copied from the router's configuration at registration, and
+`loom cell update` replaces them from it, once every router replica runs the new values,
+after the same probe and a check that the new upstream reports the cell's deployment id.
+The generation/address CAS does not prove all-router agreement: an old router can read
+fresh expected values and reverse the addresses. Keep old endpoints reachable until
+every router refreshes its routing table or restarts after the directory write; config
+rollout alone does not flush the cache, which can persist indefinitely during directory
+failure. A prepare rerun never moves an address: it refuses while the router replica it
+reaches is configured with others.
 
 **The `first` row.** Prepare writes an explicit, immutable `first` row into every cell's
 Postgres (`loom.cell_first`: a row trigger refuses its update and delete and a statement
@@ -621,32 +625,32 @@ refuses a placement call whose fields match neither value of the directory's row
 `loom doctor` names a mismatch, a cell whose OIDC client another cell shares, and a cell
 with SCIM off beside cells with it on.
 
-`loom cell prepare` validates every live process's deployment, bucket and prefix
-against its native configuration. Missing heartbeats or differing configurations
-refuse a new own row; a present own row requires every process to match its current
-or next value. The local first and mode rows retain their normal preparation rules.
+`loom cell prepare` checks every live process's deployment, bucket and prefix against
+the cell's configuration. Missing heartbeats or differing configurations refuse a new
+own row; an existing own row requires every process to match its current or next value.
+The first and mode rows keep their preparation rules.
 
 For the first cell, the pair stays local until first attach reserves it in the
-directory. For a later cell, prepare selects that same process/local pair before
-probing and publishes it in the normal registration transaction. Each non-null value
-must be readable, name the registered stores and public host, fit the placement envelope,
-and avoid every other cell's current and next issuer, OIDC, pattern and configured-org
-reservations. The bounded read admits at most 4096 registered cells including the
-new cell, 4 MiB of selected reservation JSON and 64 KiB per fingerprint. A bound or
-unreadable stored reservation refuses registration rather than omitting a cell.
+directory. For a later cell, prepare reads the pair its processes and own row agree on
+before probing, and registration stores it in the cell's directory row. Each non-null
+value must be readable, name the registered stores and public host, fit the placement
+envelope, and avoid every other cell's current and next issuer, OIDC, pattern and
+configured-org reservations. The bounded read admits at most 4096 registered cells
+including the new cell, 4 MiB of selected reservation JSON and 64 KiB per fingerprint. A
+bound or unreadable stored reservation refuses registration rather than omitting a cell.
 
-Later prepare requires the exact published pair in the registration response and
-the full row returned by its fresh control claim before local acknowledgment. Its
-second live-process census and local acceptance CAS remain required. A rerun cannot
-fill a blank directory pair or change a reservation; it refuses and retains state.
-Before first attach publishes its pair, first-cell updates remain local. Later
-registration also records the root-secret fingerprint (`keys_fp`) of prepare's own
-settings, so a prepared later cell's `loom cell update` takes the directory-fenced
-path from then on; the registered value is the row's value, and a rerun keeps it. A
-configured-org reservation is not a placement, and prepare
-creates neither placements nor tenancy.
-A prepared later cell remains attaching/enforced: its reserved issuers are not
-routed and its reservations do not admit fleet business actions.
+Later prepare requires the exact stored pair in the registration response, and the full
+row its fresh control claim returns, before it writes the cell's own row. It still
+counts the live processes a second time, and writes the cell's rows only if they are
+unchanged since it read them. A rerun cannot fill a blank directory pair or change a
+reservation; it refuses and keeps state. Until first attach publishes its pair,
+first-cell updates stay local. Later registration also records the root-secret
+fingerprint (`keys_fp`) of prepare's own settings, so `loom cell update` on a prepared
+later cell takes the directory path from then on; a rerun with another one refuses
+([preparing a cell](#preparing-a-cell)). A configured-org reservation is not a
+placement, and prepare creates neither placements nor tenancy. A prepared later cell
+stays `attaching` in `enforced` mode: its reserved issuers are not routed and its
+reservations place no org.
 
 A change to what a cell accepts goes through `loom cell update --config <file>`
 ([operator procedure](../operations/cell-update.md)). The nonsecret settings file
@@ -817,10 +821,10 @@ heartbeat lacks `LOOM_CELL` or names another cell. Prepare does three things, in
    secret included, is refused, naming `loom cell credential new`, and stored nowhere.
    No other cell's row may hold the hash, as its current or next one. A later
    registration also stores the verified current/next fingerprint pair in that same
-   transaction, after comparing both values against all other reservations. First
-   registration leaves the pair NULL. The later request names both fields explicitly;
-   the first request names neither. All routers must support the later fields before
-   prepare runs: an older strict parser refuses them, with no reduced-request retry.
+   transaction, after checking both values against every other cell's reservations;
+   the first cell's registration names no pair and leaves it NULL. Every router replica
+   must run this build before a later cell is prepared
+   ([preparing a cell](#preparing-a-cell)).
 3. **It writes the cell's rows**: the mode (`recording` on the first cell, `enforced` on
    a later one), the `first` row and `current`.
 

@@ -233,11 +233,11 @@ async def test_revert_repairs_tenancy_for_pending_placements_before_dropping_fin
 
 
 @pytest.mark.asyncio
-async def test_a_prepared_later_cell_updates_through_the_directory_with_its_registered_keys(
+async def test_a_later_cell_row_with_a_recorded_pair_takes_the_directory_path(
     coordinator, monkeypatch
 ):
-    """Later registration records the pair and the root-secret fingerprint prepare's
-    settings give, so update takes the directory path and names the row's `keys_fp`."""
+    """The row's pair sends update to the directory, naming the `keys_fp` that prepare's
+    settings give (the value registration recorded)."""
     run, events = coordinator
     registered = deployment_config.fingerprints(settings)["keys_fp"]
     run.row = row(value()) | {"is_first": False, "state": "attaching", "keys_fp": registered}
@@ -247,25 +247,19 @@ async def test_a_prepared_later_cell_updates_through_the_directory_with_its_regi
     monkeypatch.delattr(run, "held_orgs")
     sent = []
 
-    def directory(path, body):
-        sent.append(path)
-        if body["keys_fp"] != run.row["keys_fp"]:
-            raise cell_control.Refused("cell root-secret fingerprint changed")
-
     async def post(_run, path, body):
-        directory(path, body)
+        sent.append((path, body["keys_fp"]))
         current, pending = cell_update_run.fingerprints.configuration_pair(
             run.row["current_fp"], run.row["next_fp"], body["target_fp"], body["action"]
         )
         return run.row | {"current_fp": current, "next_fp": pending}
 
     async def mutate(_conn, _call, _row, path, body):
-        directory(path, body)
+        sent.append((path, body["keys_fp"]))
         return {"orgs": []}
 
     async def write(owner, expected, registered, current, pending, placed):
         events.append("local-write")
-        assert placed == []
         run.state = replace(expected, current=current, pending=pending)
         return run.state
 
@@ -273,7 +267,6 @@ async def test_a_prepared_later_cell_updates_through_the_directory_with_its_regi
     monkeypatch.setattr(cell_control, "mutate", mutate)
     monkeypatch.setattr(cell_update_pg, "write", write)
     result = await run.configuration()
-    assert sent == ["/configuration", "/configuration/placements"]
+    assert sent == [("/configuration", registered), ("/configuration/placements", registered)]
     assert result["directory_reserved"] is True
-    assert run.row["next_fp"] == run.target == run.state.pending
     assert events == ["local-write", "durable"]

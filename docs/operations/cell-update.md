@@ -61,7 +61,9 @@ A first cell's pair stays local until attach/begin records it in the directory:
 before then, update claims the registration's generation and changes only the local
 pair. It places no org and reserves no issuer or pattern; attach checks and reserves
 both local values later. A later cell's registration records its pair and root-secret
-fingerprint, so its updates take the directory path from prepare on.
+fingerprint, so its updates take the directory path from prepare on. Update and a
+prepare rerun both refuse a cell that runs with another root secret; restore the one it
+was prepared with.
 
 A later cell that an older build prepared records no pair or root-secret fingerprint
 in the directory: update changes only its local pair, and a prepare rerun and attach

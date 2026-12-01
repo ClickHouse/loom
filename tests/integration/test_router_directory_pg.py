@@ -1051,9 +1051,15 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
             _fp(later),
             None,
         )
-        # A rerun keeps the recorded root-secret fingerprint.
-        _, written = await directory.register(_later(later, keys_fp="keys-rotated"))
+        # An exact rerun answers the row; one with a changed root secret is refused before
+        # the probe and under the lock, and the recorded value stays.
+        _, written = await directory.register(_later(later))
         assert written is False
+        rotated = _later(later, keys_fp="keys-rotated")
+        why = "another root secret than it was prepared with"
+        assert why in await directory.refusal_before_probe(rotated)
+        with pytest.raises(directory.OperatorRefused, match=why):
+            await directory.register(rotated)
         assert (
             await conn.fetchval("SELECT keys_fp FROM loom_router.cells WHERE cell = $1", later)
             == f"keys-{later}"
