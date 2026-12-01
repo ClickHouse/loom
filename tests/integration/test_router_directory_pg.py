@@ -1041,17 +1041,17 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
         # Each bound refuses rather than omitting a cell: the count, the total bytes.
         with monkeypatch.context() as bounds:
             bounds.setattr(directory, "MAX_CELLS", 1)
-            await refused(_later(later), "count or byte bounds")
+            await refused(_later(later), "cells, its most")
         with monkeypatch.context() as bounds:
             bounds.setattr(directory, "MAX_RESERVATION_BYTES", 16)
-            await refused(_later(later), "count or byte bounds")
+            await refused(_later(later), "bytes in total")
         # And one stored value past 64 KiB.
         await conn.execute(
             "UPDATE loom_router.cells SET next_fp = $2::jsonb WHERE cell = $1",
             first,
             json.dumps(_fp(first, opaque="x" * (64 * 1024))),
         )
-        await refused(_later(later), "count or byte bounds")
+        await refused(_later(later), "pair value or keys_fp exceeds")
         await conn.execute("UPDATE loom_router.cells SET next_fp = NULL WHERE cell = $1", first)
 
         row, written = await directory.register(_later(later))

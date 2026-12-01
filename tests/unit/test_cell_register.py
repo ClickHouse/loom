@@ -602,7 +602,15 @@ class _CountingConnection:
         self.statements += 1
         if sql == directory._REGISTRATION_RESERVATIONS:
             return [
-                {"cell": None, "current_fp": None, "next_fp": None, "keys_fp": "", "fits": True}
+                {
+                    "cell": None,
+                    "current_fp": None,
+                    "next_fp": None,
+                    "keys_fp": "",
+                    "fits": True,
+                    "count_fits": True,
+                    "total_fits": True,
+                }
             ]
         return []
 

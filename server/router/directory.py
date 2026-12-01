@@ -484,15 +484,19 @@ WITH candidates AS MATERIALIZED (
            coalesce(octet_length(next_fp::text), 0) AS next_bytes,
            octet_length(keys_fp) AS keys_bytes
     FROM loom_router.cells ORDER BY cell LIMIT $1
-), bounds AS (
-    SELECT count(*) < $2 AND coalesce(sum(current_bytes + next_bytes + keys_bytes), 0) <= $3
-           AND coalesce(bool_and(current_bytes <= $4 AND next_bytes <= $4
-                                 AND keys_bytes <= $4), true) AS fits
+), checks AS (
+    SELECT count(*) < $2 AS count_fits,
+           coalesce(sum(current_bytes + next_bytes + keys_bytes), 0) <= $3 AS total_fits,
+           coalesce(bool_and(current_bytes <= $4 AND next_bytes <= $4
+                             AND keys_bytes <= $4), true) AS values_fit
     FROM candidates
+), bounds AS (
+    SELECT *, count_fits AND total_fits AND values_fit AS fits FROM checks
 )
 SELECT cell, CASE WHEN fits THEN current_fp END AS current_fp,
        CASE WHEN fits THEN next_fp END AS next_fp,
-       CASE WHEN fits THEN keys_fp END AS keys_fp, fits
+       CASE WHEN fits THEN keys_fp END AS keys_fp,
+       fits, count_fits, total_fits
 FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
@@ -754,8 +758,19 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
         )
-        if any(row["fits"] is not True for row in reservations):
-            raise OperatorRefused("registered reservations exceed their count or byte bounds")
+        bounds = reservations[0]
+        if not bounds["count_fits"]:
+            raise OperatorRefused(f"the directory holds {MAX_CELLS} cells, its most")
+        if not bounds["total_fits"]:
+            raise OperatorRefused(
+                f"the cells' registered pairs and keys_fp exceed {MAX_RESERVATION_BYTES} bytes "
+                "in total: finish or revert pending `loom cell update` rollouts, or remove a "
+                "cell, before registering another"
+            )
+        if bounds["fits"] is not True:
+            raise OperatorRefused(
+                f"a registered pair value or keys_fp exceeds {MAX_BODY_BYTES} bytes"
+            )
         accepted = [value for value in (reg.current_fp, reg.next_fp) if value is not None]
         for other in reservations:
             if other["keys_fp"] and other["keys_fp"] == reg.keys_fp:

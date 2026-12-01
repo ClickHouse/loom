@@ -81,7 +81,17 @@ def _scenario(kind):
     )
     other = copy.deepcopy(reg.current_fp)
     other["fields"].update(bearer_issuers=["https://other.example"], end_user_orgs=["other-*"])
-    rows = [{"cell": "other", "current_fp": other, "next_fp": None, "keys_fp": "", "fits": True}]
+    rows = [
+        {
+            "cell": "other",
+            "current_fp": other,
+            "next_fp": None,
+            "keys_fp": "",
+            "fits": True,
+            "count_fits": True,
+            "total_fits": True,
+        }
+    ]
     if kind == "current-current":
         other["fields"]["bearer_issuers"] = ["https://target.example"]
         reason = "shared bearer issuer reservation"
@@ -102,9 +112,15 @@ def _scenario(kind):
     elif kind == "unreadable":
         rows[0]["next_fp"] = {"v": True, "fields": {}}
         reason = "unreadable fingerprint reservation"
+    elif kind == "too-many":
+        rows[0].update(current_fp=None, next_fp=None, fits=False, count_fits=False)
+        reason = "cells, its most"
+    elif kind == "too-large":
+        rows[0].update(current_fp=None, next_fp=None, fits=False, total_fits=False)
+        reason = "bytes in total: finish or revert"
     elif kind == "not-fits":
         rows[0].update(current_fp=None, next_fp=None, fits=False)
-        reason = "count or byte bounds"
+        reason = "pair value or keys_fp exceeds"
     elif kind == "null-pair":
         rows[0].update(current_fp=None, next_fp=None)
         reason = ""
@@ -125,6 +141,8 @@ def _scenario(kind):
         "current-next",
         "same-keys",
         "unreadable",
+        "too-many",
+        "too-large",
         "not-fits",
         "disjoint",
         "null-pair",

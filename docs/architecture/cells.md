@@ -633,7 +633,9 @@ every other cell's current and next issuer, OIDC, pattern and configured-org res
 and the cell's `keys_fp` must differ from every other cell's non-empty one. The bounded read
 admits at most 4096 registered cells including the new cell, 4 MiB of selected reservation
 JSON and `keys_fp` values, and 64 KiB per value. An exceeded bound or an unreadable stored
-reservation refuses registration rather than omitting a cell.
+reservation refuses registration, naming the bound, rather than omitting a cell.
+`loom cell update` bounds only its own cell's pair, so pending rollouts across the fleet can
+pass the 4 MiB total; finishing or reverting them, or removing a cell, brings it back.
 
 A later registration refuses a pair whose configured orgs name an org placed in another
 cell, as `loom cell update` does. A configured org placed nowhere stays a reservation, and
