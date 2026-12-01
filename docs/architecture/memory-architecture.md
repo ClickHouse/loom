@@ -417,8 +417,8 @@ resolver may spend a quarter of the namespace's daily cost cap
 `LOOM_DEFAULT_DAILY_COST_CAP_USD`, $1), counted over its own calls, and never takes the
 rest: the other [guarded callers](../features/observability/cost-and-usage.md#daily-spend-caps)
 read the whole spend against the whole cap, so a backlog the resolver drains never leaves
-them capped; and once they have spent the whole cap, the resolver stops too. That is about 50 judged rows a
-day per namespace at the default cap: raise `LOOM_DEFAULT_DAILY_COST_CAP_USD` (or the
+them capped; and once they have spent the whole cap, the resolver stops too. That is
+about 50 judged rows a day per namespace at the default cap: raise `LOOM_DEFAULT_DAILY_COST_CAP_USD` (or the
 namespace's `daily_cost_cap_usd`) or `LOOM_MEMORY_CONFLICT_RESOLVER_CAP_SHARE` for a busier
 one.
 The share is read before each call, after the costs of the calls finished so far are

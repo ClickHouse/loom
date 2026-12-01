@@ -5476,10 +5476,10 @@ class RuntimeSettings(BaseModel):
     # How long a namespace's registry class is kept in the process cache.
     traffic_class_registry_ttl_seconds: int = 300
 
-    # Daily LLM spend cap per namespace, USD: guarded workers and request-path synthesis
-    # skip their model step for a namespace whose rolling 24 h cost reached it;
-    # transcript extraction does not check it. Overridden per namespace by
-    # loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+    # Daily LLM spend cap per namespace, USD: guarded workers and request-path model
+    # steps (synthesis, query expansion) skip for a namespace whose rolling 24 h cost
+    # reached it; transcript extraction does not check it. Overridden per namespace
+    # by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
     default_daily_cost_cap_usd: float = 1.0
     # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it.
     # A namespace's daily_user_cost_cap_usd overrides this default when positive.

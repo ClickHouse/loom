@@ -30,9 +30,9 @@ it to `local` is a model change like any other, and re-embeds what is stored.
 
 To choose another embedding model, configure a supported local or hosted provider and
 [evaluate retrieval on your content](evaluate.md). For automatic fact extraction,
-summaries and generated answers, configure an LLM too. An LLM alone does not replace an embedding model; an embedding model alone does
-not generate answers. With no embedding configured, a checkout's server uses its fake
-embedder; it does not skip embedding.
+summaries and generated answers, configure an LLM too. An LLM alone does not replace an
+embedding model; an embedding model alone does not generate answers. With no embedding
+configured, a checkout's server uses its fake embedder; it does not skip embedding.
 
 Some hosted providers also fall back to fakes when their key is missing. Check
 `fake_embedding`, `fake_llm`, `providers_degraded` and `problems` in `/v1/health`, then
@@ -58,13 +58,13 @@ to use it for those jobs, including capture verification and retrieval judging.
 Background settings such as the conflict resolver are configured separately; use the
 [per-job recipe](#keep-every-llm-job-on-your-chosen-provider) to route them explicitly.
 
-Choose the bundled `local` embedder, OpenAI, Google Gemini, [Bedrock](#amazon-bedrock) or an
-**OpenAI-compatible embedding endpoint**. OpenAI embeddings use
-an embedding model such as `text-embedding-3-large`, not a GPT chat model.
-Claude can handle Loom's LLM jobs with a separately configured embedder. Hosted
-embedders use their supported API-key, workload-token or AWS authentication.
-Anthropic does not provide its own embedding model; Voyage is not a built-in Loom provider.
-[Anthropic's embedding guidance](https://platform.claude.com/docs/en/build-with-claude/embeddings)
+Choose the bundled `local` embedder, OpenAI, Google Gemini, [Bedrock](#amazon-bedrock)
+or an **OpenAI-compatible embedding endpoint**. OpenAI embeddings use an embedding model
+such as `text-embedding-3-large`, not a GPT chat model. Claude can handle Loom's LLM
+jobs with a separately configured embedder. Hosted embedders use their supported
+API-key, workload-token or AWS authentication. Anthropic does not provide its own
+embedding model; Voyage is not a built-in Loom provider. [Anthropic's embedding
+guidance](https://platform.claude.com/docs/en/build-with-claude/embeddings)
 
 Loom's internal model jobs can authenticate with provider API keys, gateway workload
 tokens, deployment AWS credentials, or Google Application Default Credentials. Local

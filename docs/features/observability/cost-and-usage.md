@@ -37,10 +37,8 @@ flowchart LR
 1. **Accumulator.** The transport binds a cost accumulator
    (`server/observability/cost_accumulator.py`) per operation; embedders and LLM clients
    report tokens and dollars into it. Prices come from `PRICE_PER_1K_TOKENS` in the same
-   module. A model missing from the table, or missing usage, leaves a gap in the
-   estimate, which spans flag
-   ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)). Include
-   those gaps and provider billing records when measuring total cost.
+   module; spans flag the gaps
+   ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
    `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).
@@ -72,8 +70,7 @@ Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_token
 `cost_usd` and `latency_p50_ms` / `p95` / `p99`. The output adds `total_ops`,
 `total_errors`, `total_cost_usd`, and `cache_hits` / `cache_saved_usd`: LLM calls served
 from the response cache and their estimated price-table savings. `total_cost_usd`
-sums recorded cost estimates, excluding those cache savings. Missing usage or pricing
-must be accounted for separately when comparing provider bills.
+sums recorded cost estimates, excluding those cache savings.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
@@ -127,8 +124,8 @@ older builds cannot enforce user caps or protect stored private warnings. Save t
 policies and reapply them after upgrading the whole fleet again.
 
 The guard (`namespace_over_cap` / `namespaces_over_cap` in
-`server/observability/budget.py`) gates selected model work. Over the cap, guarded
-callers skip their paid step. Examples include:
+`server/observability/budget.py`) gates selected model work. Over the cap, these guarded
+callers skip their paid step:
 
 | Where        | Gated                                                                                                                      |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------- |
@@ -155,8 +152,7 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `cap_source` then reads `namespace_user`, `global_user`, or `uncapped`.
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
-recorded estimated cost even when the response withholds its amount. Unreported usage
-and unpriced calls can make provider billing higher than the amount used by the cap.
+recorded estimated cost even when the response withholds its amount.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog to
 an existing task inbox owned by that namespace. Empty disables warnings. A point budget
@@ -176,7 +172,6 @@ Updates and watch streams show only warnings inside the caller's user and sessio
 scope. A scope without the required identity receives no warnings. Other task events
 retain their shared inbox visibility.
 
-The daily cap applies only to steps that call the guard, including those listed above.
 Inline and queued transcript extraction do not check this cap and can continue after it
 is reached.
 
