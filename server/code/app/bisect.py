@@ -81,7 +81,7 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.index import merge_shas
+from server.code.app.index import history_bound, merge_shas
 from server.code.app.index.mirrors import history_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import blame_range as br
@@ -307,7 +307,9 @@ async def _mark_stage(
 
 async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.Candidate]) -> None:
     """Each ranked candidate's merge commit: one ledger read, then one first-parent
-    search of the namespace's branch on the mirror for the PRs the ledger lacks."""
+    search of the mirror for the PRs the ledger lacks, from the namespace's indexed head
+    (its branch when nothing is indexed yet): a merge the head does not contain is not
+    found."""
     if not ranked:
         return
     numbers = [c.pr_number for c in ranked]
@@ -320,10 +322,13 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
     # no mirror here yet: the ledger's shas alone (history_dir starts the clone)
     git_dir = (await history_dir(cfg))[0] if cfg is not None else default_git_dir()
     branch = (cfg.git_branch if cfg is not None else "") or settings.code_git_branch
+    try:
+        ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
+    except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
+        logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
+        ref = ""
     since = min((br.unix_of(c.merged_at) for c in ranked), default=0)
-    got = await merge_shas.resolve(
-        git_dir, f"refs/heads/{branch}" if branch else "", numbers, stored, since_unix=since
-    )
+    got = await merge_shas.resolve(git_dir, ref, numbers, stored, since_unix=since)
     for c in ranked:
         c.merge_commit_sha, c.merge_sha_source = got.get(c.pr_number, ("", ""))
 
@@ -932,8 +937,9 @@ async def _run_bisect(
 async def _time_window(input: Any, org: str, ns: str) -> tuple[datetime | None, datetime | None]:
     """(before, after) for the scan when the caller gave times or a bad
     commit; (None, None) when releases bound it. `bad_sha` resolves on the
-    namespace's mirror to the commit's time; a sha the mirror does not have
-    is a sentence, not an empty window."""
+    namespace's mirror to the commit's time; a sha the mirror does not have,
+    or has outside the namespace's indexed head, is a sentence, not an empty
+    window."""
     before = _parse_when(str(getattr(input, "before", "") or ""))
     after = _parse_when(str(getattr(input, "after", "") or ""))
     sha = str(getattr(input, "bad_sha", "") or "").strip()
@@ -952,11 +958,15 @@ async def _time_window(input: Any, org: str, ns: str) -> tuple[datetime | None, 
             raise ValidationError(f"{gap}; pass `before` as a time instead", code="BAD_SHA")
         try:
             epoch = await gitrepo.commit_time(git_dir, sha)
-        except Exception:  # noqa: BLE001 — unknown sha, git error
+            head = await cb.indexed_head(CodeRepo(), org, ns)
+            held = await history_bound.contains(git_dir, head, sha)
+        except Exception:  # noqa: BLE001 — unknown sha, git error, head unread
+            held = False
+        if not held:
             raise ValidationError(
                 f"commit {sha!r} is not on the {ns} mirror; pass `before` as a time instead",
                 code="BAD_SHA",
-            ) from None
+            )
         before = datetime.fromtimestamp(int(epoch), tz=UTC).replace(tzinfo=None)
     if before is not None and after is not None and after >= before:
         from server.core.errors import ValidationError

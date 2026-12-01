@@ -52,6 +52,17 @@ same issue searches to choose a related test, example or small fix for your next
 The repository's [contributor history](https://github.com/ClickHouse/loom/graphs/contributors)
 and merged pull requests record contributions.
 
+## Contribute a test report
+
+Reproducing a failure, checking an installation instruction or trying a dashboard task
+is a contribution; a product-code patch is optional. Start with one track in the
+[source contribution lab](.devcontainer/source/README.md#run-a-bounded-check-in-a-public-fork).
+Its disposable checks need no provider account.
+
+Use the lab's [report guidance](.devcontainer/source/README.md#report-what-failed) to
+describe what you tested, the smallest reproduction and the expected result. It also
+explains which investigations need a separate private stack or package check.
+
 ## Filing an issue
 
 Every issue goes through a form in `.github/ISSUE_TEMPLATE/`; pick the one that fits:
@@ -80,6 +91,9 @@ loom report | xclip -selection clipboard    # Linux
 The diagnostic holds ClickHouse reachability and worker and embedder configuration. It records only whether `LOOM_JWT_SECRET` and `LOOM_CH_PASSWORD` are set, never their values. Security issues go through [SECURITY.md](./SECURITY.md), never a public issue.
 
 ## Development setup
+
+The [source contribution lab](.devcontainer/source/README.md) provides a local
+development container and bounded public-fork checks for a first reproduction.
 
 ```bash
 git clone https://github.com/ClickHouse/loom.git
@@ -157,7 +171,8 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ## Commits and sign-offs (DCO)
 
 - **Messages say why.** The diff says what changed.
-- **Sign off every commit** under the [Developer Certificate of Origin](https://developercertificate.org/): `git commit -s -m "your message"`. There is no CLA.
+- **Sign off every commit** under the [Developer Certificate of Origin](https://developercertificate.org/): `git commit -s -m "your message"`.
+- **Sign the Contributor License Agreement (CLA)** in addition to signing off each commit. If you still need to sign the [ClickHouse Individual Contributor License Agreement](https://gist.github.com/clickhouse-admin/e7369fa5e6541e28e8645f9e095d3596), CLA assistant posts a signing link on your pull request.
 - **Comments explain why**, not what or when: no history, dates, names or ticket numbers in source.
 
 ## Material changes
@@ -183,7 +198,7 @@ Adding a new operation ([full walkthrough](./docs/development/adding-an-operatio
 1. Define `<Op>Input` / `<Op>Output` Pydantic models in `server/<domain>/api/models_<group>.py`.
 2. Write the handler in `server/<domain>/app/<group>.py`; it imports the models at module top.
 3. Declare the `Operation` in `server/<domain>/api/ops_<group>.py` and append it to that module's `OPERATIONS`.
-4. Regenerate the SDK op tables and the Python per-op client: `python scripts/codegen/sdk_py_gen.py`, `python scripts/codegen/sdk_py_client_gen.py` and `python scripts/codegen/sdk_ts_gen.py` (CI runs each with `--check`). Add a method to the hand-written client in `sdk/python/loom/<group>.py` when the op belongs in the high-level API.
+4. Regenerate the SDK op tables and the Python per-op client: `python scripts/codegen/sdk_py_gen.py`, `python scripts/codegen/sdk_py_client_gen.py`, `python scripts/codegen/sdk_ts_gen.py` and `python scripts/codegen/sdk_rb_gen.py` (each has a `--check`). Add a method to the hand-written client in `sdk/python/loom/<group>.py` when the op belongs in the high-level API.
 5. Add unit tests, and an integration test under `tests/integration/` for a new read or write path.
 
 The HTTP and MCP transports discover registered operations; you don't touch transport code.
@@ -200,7 +215,7 @@ With an allowance and the restricted runner configured, translation follows an E
 
 `python -m scripts.i18n.translate check` reports every missing, stale and obsolete page across all five translation locales. `check --skip-stale` permits pending coverage but still checks present stamps, banners, links, anchors and translated labels, plus the content invariants of current output. Ordinary PR tests follow this asynchronous contract. A changed prompt requires an explicit `update --all`; a generated refresh receipt tracks that request across bounded scheduled batches and pending-branch reuse. Completed source/output proofs prevent repeated calls; the receipt stays until main contains those results. A concurrent main translation is preserved when it differs from the refresh's recorded base output. Model and banner changes invalidate stamps automatically.
 
-The updater imports only validated generated blobs from `i18n/update`, preserving fresh main output. Owned output outside a selected batch can remain as hidden checkpoint data after its English source changes or disappears. Such archives never become publication routes; activation still requires current source, model and content validation. A conflicting existing checkpoint refuses replacement so both versions remain recoverable. It executes no code from that branch. It dispatches hosted CI for the exact bot commit because PR events created with `GITHUB_TOKEN` do not start CI. A hosted finalizer checks the successful commit, generated diff, current main parent, current language approval and repository review requirements before merging. Required human reviews remain required. After merge it explicitly dispatches the docs-site workflow; publication also requires the site's deployment configuration. A newer main commit defers merging until the producer composes another batch.
+The updater imports only validated generated blobs from `i18n/update`, preserving fresh main output. Owned output outside a selected batch can remain as hidden checkpoint data after its English source changes or disappears. Such archives never become publication routes; activation still requires current source, model and content validation. A conflicting existing checkpoint refuses replacement so both versions remain recoverable. It executes no code from that branch. It dispatches hosted CI for the exact bot commit because PR events created with `GITHUB_TOKEN` do not start CI. A hosted finalizer checks for successful CI on a 15-minute schedule. Finalization checks and translation batches wait in the same queue and run one at a time. It checks the exact commit, generated diff, current main parent, current language approval and repository review requirements before merging. Required human reviews remain required. After merge it explicitly dispatches the docs-site workflow; publication also requires the site's deployment configuration. A newer main commit defers merging until the producer composes another batch.
 
 The script calls Claude Sonnet 5.5 on Amazon Bedrock through `AnthropicBedrock`. Local runs also spend money and require separate authorization. For an authorized run:
 
@@ -268,7 +283,9 @@ Docs follow the [documentation style guide](./docs/development/documentation-sty
 - **Title:** a sentence saying what is now true, as in `git log` (e.g. `MCP reads the bearer from the Authorization header only, never from ?token=`).
 - **Body:** fill the template (`.github/PULL_REQUEST_TEMPLATE.md`). It opens with the linked issues (`Closes:` / `Related:`, full URLs) and a **changelog category** with a one- or two-sentence **changelog entry** a user can read without the diff; the release pull request collects those entries into its release notes. Then **Why**, **Scope and risk**, **Compatibility, rollout and rollback** (ops and fields added, changed or removed, operator steps, what a revert leaves behind), **Tests** (what you ran and what it showed) and how AI tools were used. Its checklist matches what CI and repository policy enforce.
 - **Measurements** that justify a change go in the description with the command that reproduces them, not in code comments or docs.
-- CI must be green before merge. Squash-merge is the default: one logical change per pull request.
+- Before merge, CI must pass for the current commit, required GitHub approvals must be present, and required review conversations must be resolved. The pull request page shows what remains.
+- A local review report does not submit a GitHub approval. After pushing changes, follow the updated checks and review requirements on the pull request.
+- Squash-merge is the default: one logical change per pull request.
 
 ## Working with a coding agent
 

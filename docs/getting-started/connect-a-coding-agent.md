@@ -1,3 +1,8 @@
+---
+title: Shared memory for Claude Code and Codex
+description: Share persistent project memory across Claude Code, Codex and Cursor. Verify that a fresh coding session retrieves a fact saved by another tool.
+---
+
 # Shared memory for Claude Code, Codex and Cursor
 
 Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
@@ -12,6 +17,9 @@ server yourself, start with the [quickstart](quickstart.md); to have your agent 
 pinned release and prove it works, give it the latest release's
 `https://github.com/ClickHouse/loom/releases/latest/download/agent-setup.txt` ([Set up
 Loom with your coding agent](agent-setup.md)).
+
+Already connected both clients? [Verify that a fresh Codex session can read a memory
+saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 
 ## What you need
 
@@ -53,6 +61,20 @@ session. Loom's session primer arrives at the top, and from then on:
   a fact, when to search, and how to use the code index;
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
+Then set Loom up in each repository you work in: in a session there, run
+`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: where
+the Loom you connect to indexes the repository, the code index's pointers arrive with a
+prompt and Loom's code search is for a task they do not cover.
+Without that block the agent rarely searches the index
+([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+The plugin adds recalled memory to the first prompt of a session and, where the Loom
+you connect to indexes the checkout's own repository, the code index's pointers to each
+prompt. In any other checkout it sends no prompt text to the code index.
+`--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
+do not arrive, and
+`--config prompt_context=false` stops everything it adds to a prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
+
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
 
@@ -76,6 +98,11 @@ The plugin's MCP entry points at `http://localhost:7777`. For another server, wr
 and your token to `~/.loom/config.json` and override the MCP entry in
 `~/.codex/config.toml`, as shown in [Codex: the server](../features/integrations/codex.md#the-server).
 
+Then set Loom up in each repository you work in: in a session there, run the
+`loom-setup` skill (`$loom-setup`). It writes the
+[instruction block](../features/integrations/claude-code.md#the-instruction-block) into
+the repository's `AGENTS.md`; without it the agent rarely searches Loom's code index.
+
 The Codex plugin ships the same hooks and skills; the differences are on the
 [Codex](../features/integrations/codex.md) page. Don't also run `codex mcp add loom` with
 the plugin installed: an entry with the same name replaces the plugin's.
@@ -89,8 +116,8 @@ add the agent instructions linked below. The tools save and recall facts; captur
 the session transcript also needs the client's hook integration.
 
 On a Cursor Teams or Enterprise plan, a team admin can import the [Cursor
-plugin](../features/integrations/cursor.md#plugin) (untested in Cursor), which carries the
-MCP entry and Loom's skills.
+plugin](../features/integrations/cursor.md#plugin) for a Loom server with OAuth.
+The plugin carries the MCP entry and Loom's skills.
 
 For Cursor or VS Code against a single-user server on the same machine, no token is needed:
 use the [Cursor](../features/integrations/cursor.md#mcp-tools) or
@@ -107,7 +134,7 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 ```
 
 Restart the client afterwards. `--client` also takes `claude-desktop`, `vscode`, `cline`,
-`windsurf`, `zed`, `gemini` and `opencode`; without it, `loom install` wires every client it finds. These clients
+`windsurf`, `zed`, `gemini`, `opencode` and `kiro`; without it, `loom install` wires every client it finds. These clients
 get the tools; transcript capture needs a hook, which [Cursor](../features/integrations/cursor.md)
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the
@@ -220,14 +247,65 @@ revoked credentials and by-ID reads, before relying on a team deployment.
 
 `loom doctor --client` adds the local wiring checks when you have the CLI.
 
+### Verify shared memory between Claude Code and Codex
+
+Connect both plugins to the same authenticated Loom server. Give each client its own
+writer token for the same disposable namespace. The example uses org `acme` and namespace
+`team-check`. Substitute the scope in your tokens.
+
+In Claude Code, ask the agent to call `loom_op` with this input:
+
+```json
+{
+  "op": "memory.set",
+  "arguments": {
+    "org": "acme",
+    "namespace": "team-check",
+    "agent": "handoff-example",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "example/cross-client/release-review",
+    "value": "Review the rollout checklist before deploying the sample service.",
+    "if_match_sha256": "absent"
+  }
+}
+```
+
+Record the returned `memory_id`. If the key already exists, use a fresh test key and
+keep the precondition.
+
+Open a fresh Codex session and give it only this read input for `loom_op`:
+
+```json
+{
+  "op": "memory.get",
+  "arguments": {
+    "org": "acme",
+    "namespace": "team-check",
+    "agent": "handoff-example",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "example/cross-client/release-review"
+  }
+}
+```
+
+Require `found: true`, the same `memory_id`, the exact value and the Claude Code
+credential's principal in `actor`.
+
+Delete the sample memory in the dashboard when finished. This check verifies a handoff
+by exact key. For semantic recall and denied-access cases, follow the
+[evaluation guide](evaluate.md#shared-memory-across-clients).
+
 ## When the code index is used
 
 The plugin attaches the code index only when the session starts inside a git checkout of
 an indexed repository:
 
 - It reads the checkout's remotes (`origin`, then `upstream`, then the others) and looks
-  them up among the repositories the server indexes. A fork with no index of its own uses
-  its parent's index.
+  them up among the repositories the server indexes. A fork on github.com with no index
+  of its own uses its parent's index; a fork on another host does when one of its remotes
+  (`upstream`, by convention) names the parent.
 - You need read access to that repository's code namespace. The dashboard's
   **Repositories** page shows what you can read and lets you join.
 - On a match, the session's code questions are scoped to that repository, and grep and
@@ -258,6 +336,7 @@ self-signup leaves the session without a token, and the primer says how to get o
 
 ## Next
 
+- [Switch coding agents with shared project memory](../use-cases/agent-memory.md#switch-coding-agents-with-shared-project-memory).
 - [Your first agent](first-agent.md): the same memory from your own code with the SDK.
 - [Agent integration](../guides/agent-integration.md): what to save, when to search, and
   mistakes to avoid.
