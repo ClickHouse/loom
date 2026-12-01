@@ -20,8 +20,14 @@ interface Case {
   reply?: (Omit<PointerReply, "results"> & { results?: PointerUnit[] | string }) | null;
   block: string;
 }
-const SHARED: { request: Record<string, unknown>; results: Record<string, PointerUnit[]>; cases: Case[] } =
-  read("pointer-block.json");
+const SHARED: {
+  request: Record<string, unknown>;
+  sdk_request: Record<string, unknown>;
+  results: Record<string, PointerUnit[]>;
+  cases: Case[];
+} = read("pointer-block.json");
+// What an SDK sends: the hook's fields, and no reranker and no model-backed leg.
+const SENT = { ...SHARED.request, ...SHARED.sdk_request };
 const textOf = (c: Case) => c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
 const replyOf = (c: Case): PointerReply | null => {
   if (!c.reply) return null;
@@ -55,7 +61,7 @@ describe("the pointer block", () => {
       return;
     }
     if (!request) throw new Error("no request for a prompt the hook searches for");
-    expect(request).toEqual({ ...SHARED.request, query: c.query, top_k: topK });
+    expect(request).toEqual({ ...SENT, query: c.query, top_k: topK });
     expect(pointerBlockFor(prompt, request, replyOf(c))).toBe(c.block);
   });
 
@@ -74,7 +80,7 @@ describe("the pointer block", () => {
     expect(block).toBe(c.block);
     expect(calls).toHaveLength(1);
     expect(calls[0].op).toBe("code.search");
-    expect(calls[0].body).toMatchObject({ ...SHARED.request, query: c.query, org: "acme", namespace: "code-repo" });
+    expect(calls[0].body).toMatchObject({ ...SENT, query: c.query, org: "acme", namespace: "code-repo" });
     expect(agent.namespace).toBe("memory-home");
   });
 
@@ -84,6 +90,9 @@ describe("the pointer block", () => {
     const block = await agent.pointerBlock(c.prompt, { namespace: "code-repo", topK: 5, checkoutPrefix: "repo/" });
     expect(block).toBe(c.block.replaceAll("\n- ", "\n- repo/"));
     expect(calls[0].body.top_k).toBe(5);
+    expect(calls[0].body.org).toBe("acme");
+    await agent.pointerBlock(c.prompt, { namespace: "code-repo", org: "other-org" });
+    expect(calls[1].body).toMatchObject({ org: "other-org", namespace: "code-repo" });
     expect(() => pointerRequest(c.prompt, { topK: 6 })).toThrow(/topK/);
     expect(() => pointerRequest(c.prompt, { topK: 0 })).toThrow(/topK/);
   });
@@ -92,6 +101,15 @@ describe("the pointer block", () => {
     const { agent, calls } = harness({});
     expect(await agent.pointerBlock("continue", { namespace: "code-repo" })).toBe("");
     expect(await agent.pointerBlock("Where is retry_upload defined?", { namespace: "code-repo" })).toBe("");
+    expect(calls).toEqual([]);
+  });
+
+  it("sends no request when replacing the credentials leaves no text", async () => {
+    // An unterminated private-key block in a prompt longer than the head scan reaches.
+    const prompt = `The upload retry gives up after one timeout. -----BEGIN EXAMPLE PRIVATE KEY-----\n${"A".repeat(200_000)}`;
+    expect(pointerRequest(prompt)).toBeNull();
+    const { agent, calls } = harness({});
+    expect(await agent.pointerBlock(prompt, { namespace: "code-repo" })).toBe("");
     expect(calls).toEqual([]);
   });
 

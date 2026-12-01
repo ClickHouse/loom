@@ -10,7 +10,7 @@ starts, which places in the code the issue is about, and put a short block of po
 at the top of the task prompt. `agent.code.pointer_block` in the Python SDK,
 `agent.pointerBlock` in the TypeScript SDK and the `loom pointers` command build that
 block. It is the block the coding-agent plugins' prompt hook adds to the same prompt:
-the same request, the same gate and the same text. Loom answers the request from its
+the same query, the same gate and the same text. Loom answers the request from its
 index: it embeds the query once with the deployment's embedding model and makes no
 text-generation call. This page covers what to index first, how to build the block,
 what is sent, when nothing is sent, what the pattern costs and its limits.
@@ -70,7 +70,7 @@ Where the server's `loom` command is installed, `loom pointers` is the same comm
 | `namespace`       | `namespace`      | `--namespace`       | The code namespace to search. Required.                                                                          |
 | `top_k`           | `topK`           | `--top-k`           | The most pointers listed, 1 to 5. Default 3.                                                                     |
 | `checkout_prefix` | `checkoutPrefix` | `--checkout-prefix` | Written before each path, such as `repo/`, when the checkout is a subdirectory of the agent's working directory. |
-| `org`             |                  | `--org`             | The namespace's org. Default: the Agent's org, and for the command the token's.                                  |
+| `org`             | `org`            | `--org`             | The namespace's org. Default: the Agent's org, and for the command the token's.                                  |
 
 The result is the block, or an empty string when there is nothing to send
 ([below](#send-nothing-when-the-index-does-not-stand-behind-its-answer)). The command
@@ -160,11 +160,21 @@ rule: `integrations/claude-code-plugin/tests/fixtures/pointer-block.json`. The p
 tests (`integrations/claude-code-plugin/tests/prompt-pack.test.mjs`), the Python SDK's
 (`tests/unit/test_sdk_pointer_block.py`) and the TypeScript SDK's
 (`sdk/typescript/src/pointers.test.ts`) run every case against the function each one
-ships. For the same prompt and the same indexed commit the three send the same request
-fields and build the same block, byte for byte.
+ships. For the same prompt the three send the same query, and for the same answer they
+build the same block, byte for byte.
 
 What the plugins do and the SDKs do not:
 
+- **Run the deployment's reranker and model-backed legs.** A plugin's request names
+  neither `rerank` nor `llm_legs`, so its search runs what the deployment configures.
+  The SDKs send `"none"` for both
+  ([below](#the-request-makes-no-text-generation-call)). All of those stages are off by
+  default; on a deployment that turns one on, the two searches can rank differently and
+  the blocks then list different places.
+- **Name themselves in the search trace.** A plugin's request carries
+  `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
+  built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
+  to tell its searches apart in `loom.code_search_trace`.
 - **Find the code namespace.** A plugin looks the checkout's remotes up in the index and
   sends nothing for an unindexed checkout. The SDKs are told the namespace.
 - **Answer three questions about a named definition directly.** "Where is `X`
@@ -244,6 +254,9 @@ task unchanged, when:
   search for a literal string, a task about uncommitted work, a question about a change
   in history or about saved memory, or one of the three questions about a named
   definition. No request is sent for these;
+- replacing the credentials leaves no text to search with, as in a prompt of more than
+  about 120,000 characters that opens with a private-key block which has no end line.
+  No request is sent;
 - `abstain` is true;
 - `retrieval_risk` is not `low`. The risk is the band of `retrieval_confidence` at the
   deployment's cut-offs (`LOOM_CODE_SEARCH_MEDIUM_RISK_FROM`, `LOOM_CODE_SEARCH_LOW_RISK_FROM`).

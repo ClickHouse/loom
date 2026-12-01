@@ -6,10 +6,7 @@
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
-// and local-only tasks skip it. The search names no reranker and no
-// model-backed leg (`rerank: "none"`, `llm_legs: "none"`), so the query
-// embedding is its one model call whatever the deployment configures, unless
-// the pick below is on. Render the actual evidence without a cross-turn
+// and local-only tasks skip it. Render the actual evidence without a cross-turn
 // cache; later prompts may follow working-tree or index changes. Each unit of
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
@@ -66,15 +63,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import {
-  checkPointer,
-  codeLookup,
-  lookupBody,
-  packPayload,
-  pickAsked,
-  pointerBlock,
-  renderPack,
-} from "../lib/prompt-pack.mjs";
+import { checkPointer, codeLookup, lookupBody, packPayload, pointerBlock, renderPack } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
@@ -104,9 +93,6 @@ function requestLookup(op, body, options) {
   if (op === "code.impact") return postBounded("code.impact", body, options);
   return postBounded("code.search", body, options);
 }
-
-/** What a prompt waits for its lookup at most: longer while the pick is asked for. */
-const boundMs = (body) => (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS);
 
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
@@ -147,7 +133,7 @@ function renderLookup(lookup, body, response, repo) {
  *  such a file, and the test is noted so the gate does not name it again. */
 async function testLine(pointers, body, prompt, root, payload, started) {
   const rel = checkPointer(pointers, prompt);
-  const left = started + boundMs(body) - Date.now();
+  const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
   const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
@@ -189,7 +175,7 @@ async function main() {
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
-  const left = started + boundMs(body) - Date.now();
+  const left = started + (body?.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);

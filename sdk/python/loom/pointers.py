@@ -18,7 +18,8 @@ caller can read it before sending.
 The rule is the plugins' (`integrations/claude-code-plugin/lib/prompt-pack.mjs`), and
 `integrations/claude-code-plugin/tests/fixtures/pointer-block.json` holds the plugin,
 this module and the TypeScript SDK to it: the same prompt and answer give the same
-request and the same block, byte for byte.
+query and the same block, byte for byte. The plugin's request names neither `rerank`
+nor `llm_legs`, so its search runs what the deployment configures.
 """
 
 from __future__ import annotations
@@ -44,8 +45,12 @@ SIGNATURE_MAX_CHARS = 80
 
 # JavaScript's white space (`\s`, `trim`), inside a character class. Python's own set
 # has four control characters more and no U+FEFF.
-_WS = r"\t\n\x0b\x0c\r    -     　﻿"
-_WS_CHARS = "\t\n\x0b\x0c\r   " + "".join(map(chr, range(0x2000, 0x200B))) + "    　﻿"
+_WS = r"\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_WS_CHARS = (
+    "\t\n\x0b\x0c\r \xa0\u1680"
+    + "".join(map(chr, range(0x2000, 0x200B)))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def _js(source: str, flags: int = 0) -> re.Pattern[str]:
@@ -320,13 +325,17 @@ def search_request(prompt: str, *, top_k: int = DEFAULT_POINTERS) -> dict[str, A
     """The `code.search` body for `prompt`, without its org and namespace, or None for
     a prompt the hook sends no pointer search for (`_is_searched`). `query` is all of
     the prompt that is sent: at most 2,000 characters of `search_query(prompt)`, with
-    credentials replaced first. The server keeps it in its search trace."""
+    credentials replaced first. The server keeps it in its search trace. None too when
+    replacing the credentials leaves no text: the server refuses an empty query."""
     if not 1 <= top_k <= MAX_POINTERS:
         raise ValueError(f"top_k must be 1 to {MAX_POINTERS}")
     if not _is_searched(prompt):
         return None
+    query = _head(_redact_head(search_query(prompt), QUERY_MAX_CHARS), QUERY_MAX_CHARS)
+    if not query:
+        return None
     return {
-        "query": _head(_redact_head(search_query(prompt), QUERY_MAX_CHARS), QUERY_MAX_CHARS),
+        "query": query,
         "top_k": top_k,
         "token_budget": 600,
         "bodies": "none",  # pointers, no source

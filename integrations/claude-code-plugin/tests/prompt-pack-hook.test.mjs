@@ -344,8 +344,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   // off: the request and the answer are the ones without the option
   const off = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
   assert.match(context(await off.ask(report)), /src\/parser4\.py:10-14 combine4/);
-  assert.equal(off.seen[0].body.rerank, "none");
-  assert.equal(off.seen[0].body.llm_legs, "none");
+  assert.equal("rerank" in off.seen[0].body, false);
 
   for (const option of [{ LOOM_PROMPT_PACK_PICK: "on" }, { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }]) {
     const sure = await contractFixture(t, answer("high"), { ...option, LOOM_PROMPT_PACK_TOP_K: "4" });
@@ -356,7 +355,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
     assert.doesNotMatch(sent, /parser4/);
     // a question is not a bug report: no pick is asked and the answer is sent as before
     assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
-    assert.equal(sure.seen[1].body.rerank, "none");
+    assert.equal("rerank" in sure.seen[1].body, false);
   }
   // not sure, or a server that made no pick: nothing is sent for the report
   for (const pick of ["medium", "low", ""]) {
@@ -375,7 +374,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
   const stays = await contractFixture(t, answer(""), env);
   assert.match(context(await stays.ask(report)), /src\/parser1\.py:10-14 combine1/);
-  assert.equal(stays.seen[0].body.rerank, "none");
+  assert.equal("rerank" in stays.seen[0].body, false);
 });
 
 test("a search answer injects only its places to edit, one pointer per place", async (t) => {

@@ -234,15 +234,17 @@ export class Agent {
    * namespace `namespace` with no reranker and no model-backed leg. It sends at most
    * 2,000 characters of the request inside the prompt, with credentials replaced
    * (`pointerRequest(prompt)` is the body). `topK` is the most pointers listed (1 to 5,
-   * default 3); `checkoutPrefix` is written before each path (`repo/`).
+   * default 3); `checkoutPrefix` is written before each path (`repo/`); `org` is the
+   * namespace's org when it is not this Agent's.
    */
   async pointerBlock(
     prompt: string,
-    opts: { namespace: string; topK?: number; checkoutPrefix?: string },
+    opts: { namespace: string; topK?: number; checkoutPrefix?: string; org?: string },
   ): Promise<string> {
     const request = searchRequest(prompt, { topK: opts.topK });
     if (!request) return "";
-    const reply = await this.call("code.search", { ...request, namespace: opts.namespace } as Body<"code.search">);
+    const scope = { namespace: opts.namespace, ...(opts.org ? { org: opts.org } : {}) };
+    const reply = await this.call("code.search", { ...request, ...scope } as Body<"code.search">);
     return blockFor(prompt, request, reply, { checkoutPrefix: opts.checkoutPrefix });
   }
 

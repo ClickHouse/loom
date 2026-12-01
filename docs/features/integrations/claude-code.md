@@ -885,11 +885,8 @@ and set the variable.
   [the instruction block](#the-instruction-block) says when to search. The hook has only
   the prompt's text to search with, and no rule it can apply tells a list that names the
   code a task changes from one that does not. Turn the pointers on for a repository
-  where they do name it. The search names no reranker and no model-backed leg
-  (`rerank: "none"`, `llm_legs: "none"`), so the query embedding is its one model call
-  whatever the deployment configures, unless [the pick](#model-picked-pointers-for-a-bug-report)
-  is on. A pipeline with no plugin builds the same block with the SDK or `loom pointers`
-  ([the recipe](../../guides/issue-code-pointers.md)).
+  where they do name it. A pipeline with no plugin builds the same block with the SDK
+  or `loom pointers` ([the recipe](../../guides/issue-code-pointers.md)).
 - **`prompt_recall` is free text at install.** `true`, `yes` and `1` read as `on`, like
   every other switch. Any other value that is not `first` or an off word (`off`,
   `false`, `no`, `0`) turns the recall off, and `/loom:loom-status` names it in a

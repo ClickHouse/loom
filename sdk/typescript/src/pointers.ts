@@ -18,8 +18,9 @@
  *
  * The rule is the plugins' (`integrations/claude-code-plugin/lib/prompt-pack.mjs`), and
  * `integrations/claude-code-plugin/tests/fixtures/pointer-block.json` holds the plugin,
- * this module and the Python SDK to it: the same prompt and answer give the same request
- * and the same block, byte for byte.
+ * this module and the Python SDK to it: the same prompt and answer give the same query
+ * and the same block, byte for byte. The plugin's request names neither `rerank` nor
+ * `llm_legs`, so its search runs what the deployment configures.
  */
 import { LoomError } from "./errors.js";
 
@@ -238,15 +239,18 @@ function redactHead(text: string, max: number): string {
  * The `code.search` body for `prompt`, without its org and namespace, or null for a
  * prompt the hook sends no pointer search for (`isSearched`). `query` is all of the
  * prompt that is sent: at most 2,000 characters of `searchQuery(prompt)`, with
- * credentials replaced first. The server keeps it in its search trace.
+ * credentials replaced first. The server keeps it in its search trace. Null too when
+ * replacing the credentials leaves no text: the server refuses an empty query.
  */
 export function searchRequest(prompt: string, opts: { topK?: number } = {}): PointerRequest | null {
   const topK = opts.topK ?? DEFAULT_POINTERS;
   if (!Number.isInteger(topK) || topK < 1 || topK > MAX_POINTERS)
     throw new LoomError(`topK must be 1 to ${MAX_POINTERS}`);
   if (!isSearched(prompt)) return null;
+  const query = head(redactHead(searchQuery(prompt), QUERY_MAX_CHARS), QUERY_MAX_CHARS);
+  if (!query) return null;
   return {
-    query: head(redactHead(searchQuery(prompt), QUERY_MAX_CHARS), QUERY_MAX_CHARS),
+    query,
     top_k: topK,
     token_budget: 600,
     bodies: "none", // pointers, no source

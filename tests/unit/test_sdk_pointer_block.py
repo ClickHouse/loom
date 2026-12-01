@@ -4,7 +4,8 @@ makes no text-generation call.
 
 `integrations/claude-code-plugin/tests/fixtures/pointer-block.json` is the rule: the
 plugin's tests and the TypeScript SDK's run the same cases, so the three send the same
-request and build the same block for the same prompt and answer.
+query and build the same block for the same prompt and answer. The SDKs' request also
+names no reranker and no model-backed leg (`sdk_request`); the hook's names neither.
 
 The deployment tests run the SDK against the registered `code.search` op over a tiny
 index held in memory: the op's own models, routes, legs, calibration and page. The
@@ -32,6 +33,8 @@ from tests.unit.llm_fake import ScriptedLLM
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "integrations/claude-code-plugin/tests/fixtures"
 SHARED = json.loads((FIXTURES / "pointer-block.json").read_text())
+# What the SDK sends: the hook's fields, and no reranker and no model-backed leg.
+SENT = {**SHARED["request"], **SHARED["sdk_request"]}
 
 ISSUE = (
     "Uploads fail permanently after one bucket timeout\n\n"
@@ -80,7 +83,7 @@ def test_a_shared_case_gives_the_hooks_request_and_block(case: dict[str, Any]) -
     if case["query"] is None:
         assert request is None
         return
-    assert request == {**SHARED["request"], "query": case["query"], "top_k": top_k}
+    assert request == {**SENT, "query": case["query"], "top_k": top_k}
     assert len(request["query"]) <= pointers.QUERY_MAX_CHARS
     assert pointers.block_for(prompt, request, _reply(case)) == case["block"]
 
@@ -160,7 +163,7 @@ async def test_the_method_sends_the_shared_request_to_the_named_code_namespace(
         {
             "org": "example-org",
             "namespace": "code-uploads",
-            **SHARED["request"],
+            **SENT,
             "query": case["query"],
         }
     ]
@@ -264,6 +267,22 @@ def test_the_command_prints_nothing_when_no_block_clears_the_gate(
     result = _run_command(monkeypatch, capsys, _text(case), "--namespace", "code-uploads")
     assert result == (0, "", "")
     assert len(wire.bodies) == (1 if case["query"] else 0)
+
+
+def test_a_query_that_redacts_to_nothing_sends_no_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unterminated private-key block in a prompt longer than the head scan reaches
+    leaves no text to search with, and the server refuses an empty query."""
+    prompt = (
+        "The upload retry gives up after one timeout. -----BEGIN EXAMPLE PRIVATE KEY-----\n"
+        + "A" * 200_000
+    )
+    assert pointers.search_request(prompt) is None
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    result = _run_command(monkeypatch, capsys, prompt, "--namespace", "code-uploads")
+    assert result == (0, "", "")
+    assert wire.bodies == []
 
 
 @pytest.mark.parametrize("status", [403, 404])
