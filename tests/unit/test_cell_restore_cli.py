@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -164,6 +165,50 @@ async def test_oversize_http_response_refuses_before_decoding(monkeypatch):
         )
 
 
+@pytest.mark.parametrize(
+    ("status", "answer", "said"),
+    [
+        (409, {"error": "the restored stores name another deployment"}, "(409): the restored"),
+        (401, {"error": "operator credential refused"}, "(401): operator credential refused"),
+        (404, {"error": "no cell", "code": "NO_SUCH_CELL"}, "(404 NO_SUCH_CELL): no cell"),
+        (503, {"error": "deadline", "code": "BACKEND_UNAVAILABLE"}, "(503 BACKEND_UNAVAILABLE)"),
+    ],
+)
+async def test_router_refusal_names_its_error_and_code(monkeypatch, status, answer, said):
+    await _http(monkeypatch, status, answer)
+    with pytest.raises(cell_restore.RouterRefused, match=re.escape(said)):
+        await cell_restore._page(
+            httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
+        )
+
+
+async def test_gateway_answer_is_not_a_router_refusal(monkeypatch):
+    await _http(monkeypatch, 503, {"error": "upstream unavailable"})
+    with pytest.raises(ValueError, match="did not answer") as error:
+        await cell_restore._page(
+            httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
+        )
+    assert not isinstance(error.value, cell_restore.RouterRefused)
+
+
+def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
+    from server.core import ch
+
+    monkeypatch.setattr(cell_restore, "_args_problem", lambda args: "")
+    monkeypatch.setattr(
+        cell_restore.cell_cli, "operator_router", lambda args: httpx.URL("https://router.test")
+    )
+    monkeypatch.setattr(cell_restore, "connect_verified", AsyncMock())
+    monkeypatch.setattr(cell_restore, "disconnect", AsyncMock())
+    monkeypatch.setattr(ch, "get_client", lambda: object())
+    refused = cell_restore.RouterRefused("the router refused restore-read (401): refused")
+    monkeypatch.setattr(cell_restore.Restore, "run", AsyncMock(side_effect=refused))
+    assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=1)) == 1
+    err = capsys.readouterr().err
+    assert "(401): refused; the cell is not restored" in err
+    assert "outcome may be unknown" not in err
+
+
 def test_directory_fingerprint_uses_full_configured_org_reader(monkeypatch):
     from server.code.domain.index import repos
 
@@ -274,7 +319,7 @@ def test_retained_configuration_mismatch_names_recovery_without_changing_prepare
     monkeypatch.setattr(
         cell_restore.cell_cli, "operator_router", lambda args: httpx.URL("https://router.test")
     )
-    monkeypatch.setattr(cell_restore, "_connect", AsyncMock())
+    monkeypatch.setattr(cell_restore, "connect_verified", AsyncMock())
     monkeypatch.setattr(cell_restore, "disconnect", AsyncMock())
     monkeypatch.setattr(ch, "get_client", lambda: object())
     monkeypatch.setattr(
@@ -359,3 +404,25 @@ async def test_restore_refuses_unsupported_encoding_before_control_writes(monkey
         callback.assert_not_awaited()
     assert runner.budget.conn is conn
     assert conn.is_closed() and conn.closed
+
+
+async def test_budget_admits_work_through_the_retirement_gate(monkeypatch):
+    import os
+
+    from server.core import retirement
+
+    gate = retirement.RetirementGate()
+    gate.closed = True
+    monkeypatch.setattr(retirement, "_gate", gate)
+    monkeypatch.setattr(retirement, "_pid", os.getpid())
+    started = []
+
+    async def work():
+        started.append(True)
+
+    budget = cell_restore.Budget(1)
+    with pytest.raises(retirement.ProcessStopping):
+        await budget.call(work())
+    assert started == [] and budget.closed
+    await budget.call(work(), cleanup=True)
+    assert started == [True]

@@ -81,3 +81,15 @@ def test_operator_page_is_not_a_placement(endpoint):
     client, calls = endpoint
     assert post(client).status_code == 200
     assert calls == [("first", "dep", None, None)]
+
+
+def test_changed_descriptor_answers_409_with_the_descriptor(endpoint, monkeypatch):
+    client, _ = endpoint
+    moved = {"descriptor": {"placed": 4}, "sha256": "b" * 64}
+
+    async def read(*args):
+        raise directory.SnapshotMoved(moved)
+
+    monkeypatch.setattr(directory, "restore_read", read)
+    answer = post(client, expected_sha256="a" * 64)
+    assert answer.status_code == 409 and answer.json() == moved

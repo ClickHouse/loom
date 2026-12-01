@@ -32,6 +32,10 @@ async def checked(conn: Any, descriptor: dict[str, Any], recorded: dict[str, Any
     pg.same_deployment(await identity(conn, descriptor), recorded)
 
 
+async def nothing() -> None:
+    """An empty batch: `transaction(conn, nothing)` only acknowledges fresh WAL."""
+
+
 async def transaction(conn: Any, work: Callable[[], Awaitable[Any]]) -> Any:
     """A no-op batch acknowledges fresh WAL; the session owner handles failure."""
     tx = conn.transaction()

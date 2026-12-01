@@ -336,6 +336,14 @@ class NoSuchCell(OperatorRefused):
     """The directory has no row for the cell named."""
 
 
+class SnapshotMoved(Exception):
+    """An audited restore read found another descriptor than the caller expected."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        super().__init__("the restore descriptor changed")
+        self.answer = answer
+
+
 # The directory lock, apart from the placements' per-org one. It keeps the rule the unique
 # indexes cannot hold across two columns: a hash names one cell, as current or next. Any
 # writer of credential_sha256 or credential_next_sha256 takes it and checks both columns.
@@ -898,7 +906,7 @@ async def _restore_page(
     deployment_id: str,
     after: str | None,
     expected_sha256: str | None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | SnapshotMoved:
     from server.router import restore
 
     if not await conn.fetchval(
@@ -915,8 +923,9 @@ async def _restore_page(
     descriptor["sole_cell"] = await conn.fetchval(_OTHER, cell_name) is None
     restore.validate_descriptor(descriptor)
     sha = restore.digest(descriptor)
+    answer: dict[str, Any] | SnapshotMoved
     if expected_sha256 is not None and sha != expected_sha256:
-        answer = {"descriptor": descriptor, "sha256": sha}
+        answer = SnapshotMoved({"descriptor": descriptor, "sha256": sha})
     else:
         predicate = " AND org > $2" if after is not None else ""
         args = [cell_name, after] if after is not None else [cell_name]
@@ -934,9 +943,10 @@ async def _restore_page(
 async def restore_read(
     cell_name: str, deployment_id: str, after: str | None, expected_sha256: str | None
 ) -> dict[str, Any]:
-    """One audited page; one supervisor closes its session before pool release."""
+    """One audited page; one supervisor closes its session before pool release. A changed
+    descriptor is raised as SnapshotMoved after its audit row commits."""
     try:
-        return await _control_transaction(
+        answer = await _control_transaction(
             lambda conn: _restore_page(conn, cell_name, deployment_id, after, expected_sha256),
             seconds=RESTORE_READ_MAX_S,
         )
@@ -948,6 +958,9 @@ async def restore_read(
         raise
     except ValueError as error:
         raise OperatorRefused("the directory restore metadata is invalid") from error
+    if isinstance(answer, SnapshotMoved):
+        raise answer
+    return answer
 
 
 # Every acceptance controller compares the full registration and exact JSON pair.

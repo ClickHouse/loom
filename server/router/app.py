@@ -735,15 +735,12 @@ class Router:
             )
         ):
             return _refused(400, "restore-read names deployment_id, after and expected_sha256")
-        answer = await _answered(
+        return await _answered(
             lambda: directory.restore_read(
                 request.path_params["cell"], deployment, after, expected
             ),
             lambda value: value,
         )
-        if answer.status_code == 200 and "orgs" not in json.loads(bytes(answer.body)):
-            answer.status_code = 409
-        return answer
 
     async def claim(self, request: Request) -> JSONResponse:
         body = await self._operator_body(request, ATTACH_BEGIN_MAX_BYTES)
@@ -1563,6 +1560,8 @@ async def _answered[T](
         result = await call()
     except directory.NoSuchCell as e:
         return _refused(404, e.reason, code="NO_SUCH_CELL")
+    except directory.SnapshotMoved as e:
+        return JSONResponse(e.answer, status_code=409)
     except directory.OperatorRefused as e:
         return _refused(409, e.reason)
     except directory.OrgTooLong as e:

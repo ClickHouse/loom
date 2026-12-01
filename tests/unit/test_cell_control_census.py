@@ -164,7 +164,6 @@ EXEMPT_WRITERS = {
 # pg_migrate writes only its named migration ledger, and prepare's nonce writes only
 # the probe lock table. None is a cell acceptance or directory control write.
 GENERIC_SQL_EXCLUSIONS = {
-    "server/cli/cell_restore_stores.py": {("nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     # The allowlisted feed tables belong to the separate verified record database.
     "server/tracker/store/github_feed.py": {
         ("create_table", "CREATE TABLE IF NOT EXISTS", "{name}"): 1

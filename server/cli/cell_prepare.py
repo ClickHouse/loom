@@ -223,10 +223,20 @@ def _new_nonces() -> dict[str, str | None]:
     }
 
 
-async def _write_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
+def _nonce_location() -> Any:
+    from server.core import cell_probe, object_store
+
+    return object_store.Location(
+        settings.document_s3_bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME
+    )
+
+
+async def _write_nonces(ch: Any, nonces: dict[str, str | None], *, execute: Any = None) -> None:
+    """Write each probe nonce; `execute` runs the Postgres write on a caller's session
+    instead of the pool."""
     from server.core import cell_probe, leases, object_store, pg
 
-    await pg.execute(
+    await (execute or pg.execute)(
         "INSERT INTO loom.cell_probe (name, nonce) VALUES ($1, $2) "
         "ON CONFLICT (name) DO UPDATE SET nonce = EXCLUDED.nonce, written_at = now()",
         cell_probe.NONCE_NAME,
@@ -242,14 +252,11 @@ async def _write_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
     )
     if nonces["bucket"] is not None:
         data = nonces["bucket"].encode()
-        loc = object_store.Location(
-            settings.document_s3_bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME
-        )
         async with object_store.transfer() as lease:
-            await object_store.put(loc, data, hashlib.sha256(data).hexdigest(), lease)
+            await object_store.put(_nonce_location(), data, hashlib.sha256(data).hexdigest(), lease)
 
 
-async def _delete_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
+async def _delete_nonces(ch: Any, nonces: dict[str, str | None], *, execute: Any = None) -> None:
     """Delete each nonce only while it holds this run's value; one that stays is named.
     The bucket object is read, then deleted, so a run that replaced it in between loses
     its object and is rerun."""
@@ -258,7 +265,7 @@ async def _delete_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
     name = cell_probe.NONCE_NAME
 
     async def _postgres() -> None:
-        await pg.execute(
+        await (execute or pg.execute)(
             "DELETE FROM loom.cell_probe WHERE name = $1 AND nonce = $2", name, nonces["postgres"]
         )
 
@@ -267,9 +274,7 @@ async def _delete_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
         await ch.execute(leases.LOCK_RELEASE, {"name": name, "me": nonces["clickhouse"]})
 
     async def _bucket() -> None:
-        loc = object_store.Location(
-            settings.document_s3_bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME
-        )
+        loc = _nonce_location()
         data = await object_store.read(loc)
         if data is not None and data.decode("utf-8", "replace") == nonces["bucket"]:
             await object_store.delete(loc.bucket, [loc.key])

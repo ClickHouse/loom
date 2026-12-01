@@ -28,7 +28,7 @@ async def test_sigint_prints_retry_diagnostic_before_exiting() -> None:
 
         cell_restore._args_problem = lambda args: ''
         cell_restore.cell_cli.operator_router = lambda args: httpx.URL('https://router.test')
-        cell_restore._connect = no_io
+        cell_restore.connect_verified = no_io
         cell_restore.disconnect = no_io
         cell_restore.Restore.run = work
         ch.get_client = lambda: object()
@@ -207,7 +207,7 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
 
         cell_restore._args_problem = lambda args: ''
         cell_restore.cell_cli.operator_router = lambda args: httpx.URL('https://router.test')
-        cell_restore._connect = no_io
+        cell_restore.connect_verified = no_io
         cell_restore.disconnect = disconnect
         asyncpg.connect = open_connection
         pg._check_deployment = no_io

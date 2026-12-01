@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
-import secrets
 from typing import Any
 
 from server.cli import cell_restore_pg as local
@@ -78,71 +76,35 @@ async def stopped_and_schema(ch: Any) -> None:
 
 
 async def nonces(ch: Any, conn: Any) -> None:
-    nonce = secrets.token_hex(16)
-    name = cell_probe.NONCE_NAME
-    bucket = settings.document_s3_bucket
-    location = object_store.Location(bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME)
+    """Each store returns a fresh probe nonce written on restore's own session."""
+    from server.cli import cell_prepare
+
+    values = cell_prepare._new_nonces()
     try:
-
-        async def postgres_probe() -> None:
-            await conn.execute(
-                "INSERT INTO loom.cell_probe (name, nonce) VALUES ($1, $2) "
-                "ON CONFLICT (name) DO UPDATE SET nonce=EXCLUDED.nonce, written_at=now()",
-                name,
-                nonce,
-            )
-            if (
-                await conn.fetchval("SELECT nonce FROM loom.cell_probe WHERE name=$1", name)
-                != nonce
-            ):
-                raise ValueError("Postgres did not return the fresh restore nonce")
-            await conn.execute(
-                "DELETE FROM loom.cell_probe WHERE name=$1 AND nonce=$2", name, nonce
-            )
-
-        await local.transaction(conn, postgres_probe)
-        await ch.execute(
-            f"INSERT INTO {leases.LOCK_TABLE} "
-            "(name, holder, acquired_at, renewed_at, ttl_s, build_commit) "
-            "SETTINGS keeper_map_strict_mode=0, async_insert=0 "
-            "VALUES ({name:String}, {nonce:String}, now64(3), now64(3), 300, '')",
-            {"name": name, "nonce": nonce},
-        )
-        found = await ch.query_one(
-            f"SELECT holder FROM {leases.LOCK_TABLE} WHERE name={{name:String}}", {"name": name}
-        )
-        if found is None or found["holder"] != nonce:
-            raise ValueError("ClickHouse did not return the fresh restore nonce")
-        if bucket:
-            data = nonce.encode()
-            async with object_store.transfer() as lease:
-                await object_store.put(location, data, hashlib.sha256(data).hexdigest(), lease)
-            if await object_store.read(location) != data:
-                raise ValueError("the bucket did not return the fresh restore nonce")
+        await cell_prepare._write_nonces(ch, values, execute=conn.execute)
+        await _read_nonces(ch, conn, values)
     except BaseException:  # Nonce cleanup preserves the first failure or cancellation.
         with contextlib.suppress(BaseException):
-            await _cleanup(ch, location, nonce)
+            await cell_prepare._delete_nonces(ch, values, execute=conn.execute)
         raise
-    else:
-        await _cleanup(ch, location, nonce)
+    await cell_prepare._delete_nonces(ch, values, execute=conn.execute)
 
 
-async def _cleanup(ch: Any, location: object_store.Location, nonce: str) -> None:
-    import sys
+async def _read_nonces(ch: Any, conn: Any, values: dict[str, str | None]) -> None:
+    from server.cli import cell_prepare
 
-    try:
-        await ch.execute(leases.LOCK_RELEASE, {"name": cell_probe.NONCE_NAME, "me": nonce})
-    except Exception as error:  # noqa: BLE001 — a probe cleanup cannot replace the repair result
-        print(
-            f"loom cell restore: ClickHouse nonce cleanup failed ({type(error).__name__})",
-            file=sys.stderr,
-        )
-    if location.bucket:
-        try:
-            if await object_store.read(location) == nonce.encode():
-                await object_store.delete(location.bucket, [location.key])
-        except Exception as error:  # noqa: BLE001 — a probe cleanup cannot replace the repair result
-            print(
-                f"loom cell restore: bucket nonce cleanup failed ({type(error).__name__})",
-                file=sys.stderr,
-            )
+    name = cell_probe.NONCE_NAME
+    if (
+        await conn.fetchval("SELECT nonce FROM loom.cell_probe WHERE name=$1", name)
+        != values["postgres"]
+    ):
+        raise ValueError("Postgres did not return the fresh restore nonce")
+    found = await ch.query_one(
+        f"SELECT holder FROM {leases.LOCK_TABLE} WHERE name={{name:String}}", {"name": name}
+    )
+    if found is None or found["holder"] != values["clickhouse"]:
+        raise ValueError("ClickHouse did not return the fresh restore nonce")
+    if values["bucket"] is not None:
+        data = await object_store.read(cell_prepare._nonce_location())
+        if data != values["bucket"].encode():
+            raise ValueError("the bucket did not return the fresh restore nonce")

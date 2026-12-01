@@ -8,7 +8,7 @@ import json
 import math
 import sys
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Coroutine
 from typing import Any
 
 import httpx
@@ -18,14 +18,24 @@ from server.cli import cell_attach_pg as apg
 from server.cli import cell_control
 from server.cli import cell_restore_pg as local
 from server.cli._ch import OrgNotHeld, check_org_free, connect_verified, disconnect, writes
-from server.core import cell, pg
+from server.core import cell, pg, retirement
 from server.router import directory
 from server.router import restore as protocol
 from server.settings import settings
 
 
+class RouterRefused(ValueError):
+    """The router's own refusal of a restore read: definite, never an unknown outcome."""
+
+
 class Budget:
-    """One session owner reserves time for public close before cancelling work."""
+    """One session owner reserves time for public close before cancelling work.
+
+    Unlike cell_control.Owner's per-phase allowances, one --wait deadline bounds the whole
+    repair: the number of directory pages it reads, copies and re-validates is not known
+    in advance, so every call spends from that deadline, calls nest, and a changed
+    snapshot keeps the session.
+    """
 
     def __init__(self, seconds: float):
         self.end = time.monotonic() + seconds
@@ -38,7 +48,7 @@ class Budget:
         return max(0.0, self.end - time.monotonic() - (0 if cleanup else self.reserve))
 
     async def call[T](self, work: Awaitable[T], *, cleanup: bool = False) -> T:
-        task = asyncio.create_task(cell_control._captured(lambda: work))
+        task = asyncio.create_task(cell_control._captured(lambda: _admitted(work, cleanup)))
         task.add_done_callback(pg._retrieve_task)
         try:
             done, _ = await asyncio.wait({task}, timeout=self.left(cleanup=cleanup))
@@ -92,6 +102,31 @@ class Budget:
             raise interrupted
 
 
+async def _admitted[T](work: Awaitable[T], cleanup: bool) -> T:
+    """Work enters through the retirement gate, as cell control does; cleanup always runs."""
+    if cleanup:
+        return await work
+    try:
+        async with retirement.get_gate().admit():
+            return await work
+    finally:
+        if isinstance(work, Coroutine):
+            work.close()  # a refused admission never started the work
+
+
+def _refusal(status: int, answer: Any) -> ValueError:
+    """The router's own refusal names its error and code; any other answer is unknown."""
+    if (
+        status in cell_cli.OPERATOR_REFUSALS
+        and isinstance(answer, dict)
+        and isinstance(answer.get("error"), str)
+        and (status != 503 or isinstance(answer.get("code"), str))
+    ):
+        code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
+        return RouterRefused(f"the router refused restore-read ({status}{code}): {answer['error']}")
+    return ValueError(f"the router did not answer restore-read ({status})")
+
+
 def _args_problem(args: argparse.Namespace) -> str:
     if not cell.NAME.fullmatch(args.cell or "") or args.cell != settings.cell:
         return "--cell must name this configuration's LOOM_CELL"
@@ -141,7 +176,7 @@ async def _page(
                 protocol.compare(previous, answer["descriptor"])
                 raise ValueError("the router refused an unchanged restore snapshot")
             if response.status_code != 200:
-                raise ValueError(f"the router refused restore-read ({response.status_code})")
+                raise _refusal(response.status_code, answer)
             protocol.validate_page(answer, after=after, previous=previous)
             return dict(answer)
 
@@ -153,11 +188,7 @@ async def _migrate(conn: Any) -> None:
     rows = await conn.fetch("SELECT filename, checksum FROM loom.pg_migrations")
     if pg_migrate.plan({r["filename"]: r["checksum"] for r in rows}, pg_migrate.migration_files()):
         raise ValueError("Postgres migrations remain pending")
-    await local.transaction(conn, lambda: _nothing())
-
-
-async def _nothing() -> None:
-    return None
+    await local.transaction(conn, local.nothing)
 
 
 class Restore:
@@ -341,10 +372,6 @@ class Restore:
             after = answer["next"]
 
 
-async def _connect(ch: Any) -> None:
-    await connect_verified(ch)
-
-
 def cmd_restore(args: argparse.Namespace) -> int:
     if reason := _args_problem(args):
         print(f"loom cell restore: {reason}", file=sys.stderr)
@@ -360,7 +387,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         budget = Budget(args.wait)
         ch = get_client()
         try:
-            await budget.call(_connect(ch))
+            await budget.call(connect_verified(ch))
             return await Restore(args, router, budget).run(ch)
         finally:
             failed = sys.exc_info()[0] is not None
@@ -382,6 +409,12 @@ def cmd_restore(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         raise
+    except RouterRefused as error:
+        print(
+            f"loom cell restore: {error}; the cell is not restored and must not start",
+            file=sys.stderr,
+        )
+        return 1
     except Exception as error:  # noqa: BLE001 — an incomplete repair must name its idempotent retry
         print(
             f"loom cell restore: {error}; outcome may be unknown; "

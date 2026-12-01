@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.cli import cell_control
+from server.cli import cell_control, cell_prepare
 from server.cli import cell_restore_stores as stores
 from server.core import leases, object_store
 from server.settings import settings
@@ -21,12 +21,9 @@ def nonce_probe(monkeypatch):
         first=None, secondary=None, phase="clickhouse", cleanup=False, events=[]
     )
     nonce = "owned-restore-nonce"
-    monkeypatch.setattr(stores, "secrets", SimpleNamespace(token_hex=lambda count: nonce))
+    monkeypatch.setattr(cell_prepare, "secrets", SimpleNamespace(token_hex=lambda count: nonce))
     monkeypatch.setattr(settings, "document_s3_bucket", "restore-nonce-test")
     monkeypatch.setattr(object_store, "root_prefix", lambda: "")
-
-    async def transaction(conn, work):
-        return await work()
 
     async def execute(sql, *args):
         if sql == leases.LOCK_RELEASE:
@@ -53,7 +50,6 @@ def nonce_probe(monkeypatch):
         if state.phase == "bucket" and state.secondary is not None:
             raise state.secondary
 
-    monkeypatch.setattr(stores.local, "transaction", transaction)
     monkeypatch.setattr(object_store, "transfer", transfer)
     monkeypatch.setattr(object_store, "put", AsyncMock())
     monkeypatch.setattr(object_store, "read", read)
