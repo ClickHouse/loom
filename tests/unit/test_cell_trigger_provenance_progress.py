@@ -246,6 +246,7 @@ def test_progress_export_is_closed_bounded_and_never_replaces_acceptance(
     tmp_path, monkeypatch, mode
 ):
     from scripts.gates import cell_trigger_acceptance as creator
+    from scripts.gates.testsupport.cell_trigger import fixture as bounds
 
     folder = tmp_path / "private"
     source = folder / "fixture/provenance-progress.jsonl"
@@ -264,10 +265,10 @@ def test_progress_export_is_closed_bounded_and_never_replaces_acceptance(
     elif mode == "clock":
         rows[1][5] = 2**63
     elif mode == "records":
-        rows += [rows[1]] * 3216
+        rows += [rows[1]] * (bounds.PROGRESS_RECORDS - 1)
     contents = "".join(json.dumps(row) + "\n" for row in rows)
     if mode == "bytes":
-        contents = " " * 823553
+        contents = " " * (bounds.PROGRESS_BYTES + 1)
     elif mode == "truncated":
         contents += '[1,"private-unfinished'
     if mode == "symlink":
@@ -310,6 +311,36 @@ def test_progress_export_is_closed_bounded_and_never_replaces_acceptance(
     assert "private-" not in "".join(p.read_text() for p in destination.iterdir())
 
 
+@pytest.mark.parametrize("mode", ["remaining", "order", "returned", "records", "bytes"])
+def test_budget_export_refuses_a_malformed_file_without_replacing_acceptance(tmp_path, mode):
+    from scripts.gates import cell_trigger_acceptance as creator
+    from scripts.gates.testsupport.cell_trigger import fixture as bounds
+
+    folder = tmp_path / "private"
+    source = folder / "fixture/provenance-budget.jsonl"
+    source.parent.mkdir(parents=True)
+    work_ms = bounds.WORK_SECONDS * 1000
+    rows = [[0, 1, 0, work_ms - 30000, 30000, 0, 0], [0, 1, 1, work_ms + 1000, 0, 31000, 1]]
+    if mode == "remaining":
+        rows[0][4] = work_ms + 1
+    elif mode == "order":
+        rows.reverse()
+    elif mode == "returned":
+        rows[1][6] = 2
+    elif mode == "records":
+        rows.append([0, 1, 2, work_ms + 2000, 0, 32000, 1])
+    contents = "".join(json.dumps(row) + "\n" for row in rows)
+    if mode == "bytes":
+        contents = " " * (bounds.BUDGET_BYTES + 1)
+    source.write_text(contents)
+    destination = tmp_path / "published"
+    creator.publish(folder, destination, None, phase="native", diagnostic_error_type=None)
+    result = json.loads((destination / "result.json").read_text())
+    assert result["accepted"] is True and result["error_type"] == ""
+    diagnostic = json.loads((destination / "provenance-progress.json").read_text())
+    assert diagnostic == {"schema": 1, "invalid": 1}
+
+
 def test_progress_stream_caps_records_and_keeps_its_numeric_drop_count(keeper_config_case):
     native, instance, *_ = keeper_config_case
     path = instance.w / "bounded-progress.jsonl"
@@ -318,8 +349,9 @@ def test_progress_stream_caps_records_and_keeps_its_numeric_drop_count(keeper_co
             progress.mark(2, 1, 0)
     raw = path.read_bytes()
     rows = [json.loads(line) for line in raw.splitlines()]
-    assert len(rows) == 3217 and len(raw) <= 823552
-    assert rows[-1] == [2, 3216, 785]
+    records = native.PROGRESS_RECORDS
+    assert len(rows) == records and len(raw) <= native.PROGRESS_BYTES
+    assert rows[-1] == [2, records - 1, 4000 - (records - 2)]
     assert all(len(line) + 1 <= 256 for line in raw.splitlines())
     assert path.stat().st_mode & 0o077 == 0
 

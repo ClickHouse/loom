@@ -43,10 +43,14 @@ PROGRESS_WORKLOAD_ROWS = 45500
 # Full pages plus the final read past the last one.
 PROGRESS_PAGES = PROGRESS_WORKLOAD_ROWS // PROGRESS_PAGE_ROWS + 1
 PROGRESS_HEADER = [0, 1, PROGRESS_PAGE_ROWS, PROGRESS_WORKLOAD_ROWS]
-PROGRESS_RECORDS = 3217
-PROGRESS_BYTES = 823552
+# Phases 1-7 mark each page (1 also once before the first), 8 the workload and 10-25 the proof.
+_PAGE_PHASES = range(1, 8)
+_PROOF_PHASES = range(10, 26)
+PROGRESS_PHASES = (*_PAGE_PHASES, 8, *_PROOF_PHASES)
+# Header, the first input mark, every full page, the workload mark, the proof and the footer.
+PROGRESS_RECORDS = 1 + 1 + len(_PAGE_PHASES) * (PROGRESS_PAGES - 1) + 1 + len(_PROOF_PHASES) + 1
 PROGRESS_LINE_BYTES = 256
-PROGRESS_PHASES = (*range(1, 9), *range(10, 26))
+PROGRESS_BYTES = PROGRESS_RECORDS * PROGRESS_LINE_BYTES
 BUDGET_RECORDS = 2
 BUDGET_BYTES = 512
 HERE = Path(__file__).resolve().parent
