@@ -1234,7 +1234,7 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 
 Add a repository's branch as a new read-only index.
 
-`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

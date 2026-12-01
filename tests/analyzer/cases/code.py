@@ -413,6 +413,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.open_prs_for_head_fill(ORG, NS, limit=10)
     await repo.pr_heads_by_number(ORG, NS, [1, 2])
     await repo.gh_pr_head(ORG, NS, 1)
+    # Whether a PR whose pull head the mirror still holds was merged after the head
+    await repo.merged_past_head(ORG, NS, 1)
     # The branch ledger's merged backports of one upstream PR
     await repo.backport_prs_titled(ORG, NS, 1)
     await repo.symbol_names_present(ORG, NS, ["DB::IColumn::insert", "loadDataParts"])

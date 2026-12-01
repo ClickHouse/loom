@@ -1012,6 +1012,27 @@ def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, 
         assert r.status_code in _OK_STATUSES and not seed.leaked(r.text)
 
 
+def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
+    """`code.repo.add` names no namespace, so the token's own role decides: it makes a
+    namespace, its caller's admin grant and an indexing job. Tenant B's viewer and a
+    principal of another org get the gate's 403 before the handler reads the body, so a
+    remote nobody could add and one a member could are refused alike. A writer of the
+    org passes the gate and is answered by the handler, which refuses a local path (or
+    a deployment that takes no adds) before any remote job or write."""
+    for who in ("b_viewer", "other_org"):
+        answers = [
+            _post(control_plane_url, tokens[who], "code.repo.add", {"org": seed.org, "repo": repo})
+            for repo in ("/etc", "acme/widgets")
+        ]
+        assert [r.status_code for r in answers] == [403, 403], f"{who}: {answers[0].text[:200]}"
+        assert answers[0].json()["detail"]["code"] == answers[1].json()["detail"]["code"]
+    r = _post(
+        control_plane_url, tokens["b_writer"], "code.repo.add", {"org": seed.org, "repo": "/etc"}
+    )
+    assert r.status_code not in (200, 403), r.text[:200]
+    assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", r.text[:200]
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"

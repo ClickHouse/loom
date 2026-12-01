@@ -220,7 +220,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.recent_commits`](operations/code.md#coderecent_commits) | List the most recently indexed commits of a repository, decorated with subject and time from the clone. | viewer | read | yes |  |
 | [`code.refresh`](operations/code.md#coderefresh) | CI calls this right after a merge lands: run one ingest pass now instead of waiting for the poll interval. | writer | write | no | yes |
 | [`code.reindex`](operations/code.md#codereindex) | Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to a specific sha). | admin | write | no | yes |
-| [`code.repo.add`](operations/code.md#coderepoadd) | Add a repository's branch as a new read-only index. | viewer | write | no | yes |
+| [`code.repo.add`](operations/code.md#coderepoadd) | Add a repository's branch as a new read-only index. | writer | write | no | yes |
 | [`code.repo.add_branch`](operations/code.md#coderepoadd_branch) | Index another branch of a repository the caller maintains. | admin | write | no | yes |
 | [`code.repo.remote_branches`](operations/code.md#codereporemote_branches) | What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog… | viewer | read | no |  |
 | [`code.repo.remove`](operations/code.md#codereporemove) | Retire a repository index a person added. | admin | idempotent | yes | yes |

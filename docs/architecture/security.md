@@ -298,6 +298,18 @@ authenticated call, from `gates.authorize` in both transports:
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
 
+An op that names no namespace is decided by the token's own role, since a grant is per
+namespace and step 8 has none to read. `code.repo.add` is one and asks for `writer`: it
+makes a namespace, its caller's admin grant there and an indexing job that clones, stores
+and embeds a repository and can run its build code. Every sign-in mints `writer`, so any
+member adds a repository; a token whose own role is `viewer` does not, on any transport.
+The ops on an existing index (`code.repo.add_branch`, `code.repo.set_access`,
+`code.repo.set_source`, `code.repo.remove`) ask for `admin` of its namespace. The server
+cannot tell a coding agent that runs on a member's token from the member, so the role
+keeps an agent from adding a repository only where the agent holds a read-only token;
+`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to platform admins
+([repositories](../features/code-index/repositories.md#self-service-repositories)).
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist

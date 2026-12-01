@@ -503,7 +503,10 @@ holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursor
 ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
 A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
 with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`).
+mirror asks whether the head contains the commit (`history_bound.contains`). The issue
+and PR mirror leaves out a PR merged after `history_until`, and a PR's
+`refs/pull/N/head` is read only while the PR is not merged after the head
+(`history_bound.pull_head`).
 The `as_of` block on every answer and
 `loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
 a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one

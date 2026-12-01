@@ -942,11 +942,13 @@ and set the variable.
   the search text of each prompt (at most 2,000 characters, after the plugin's redaction)
   as the `query` of a row in `loom.code_search_trace`, under the repository's code
   namespace, with the ids and paths of the results. The plugin's search names no user,
-  so the row's `user_id` is `-`. For a restricted repository the row holds a digest of the
-  text and no path. The row is deleted after 180 days or when the namespace is erased; a
-  `user_id` erasure deletes the rows a caller wrote under that user id, so it does not
-  reach the plugin's. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
-  search trace ([retention and erasure](../memory/retention-and-erasure.md)).
+  so the row's `user_id` is `-`, unless the session's token is pinned to one user
+  (`read_user_id`): the server then stamps that user's id. For a restricted repository
+  the row holds a digest of the text and no path. The row is deleted after 180 days or
+  when the namespace is erased; a `user_id` erasure deletes the rows that carry the user
+  id, so it reaches the plugin's only under a pinned token. A server with
+  `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code search trace
+  ([retention and erasure](../memory/retention-and-erasure.md)).
 - **`prompt_recall` is free text at install.** `true`, `yes` and `1` read as `on`, like
   every other switch. Any other value that is not `first` or an off word (`off`,
   `false`, `no`, `0`) turns the recall off, and `/loom:loom-status` names it in a

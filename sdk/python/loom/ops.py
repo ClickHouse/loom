@@ -1323,7 +1323,7 @@ OPS: dict[str, OpSpec] = {
         "CodeRepoAddBody",
         "CodeRepoAddOutput",
         False,
-        "viewer",
+        "writer",
         "stable",
         30000,
         True,
