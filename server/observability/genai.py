@@ -194,9 +194,9 @@ def set_identity(
 ) -> None:
     """Record the active request's identity for the spans the request opens to stamp.
 
-    Set from the transport layer inside a call, which runs under
-    `cleared_identity()`: the call starts with none and restores the outer
-    identity on exit, so the entries of an MCP batch do not share one.
+    A call runs under `cleared_identity()`: it starts with none and restores
+    the outer identity on exit, so the entries of an MCP batch do not share
+    one. A worker sets its own for each item it handles.
     """
     ident = {
         k: v

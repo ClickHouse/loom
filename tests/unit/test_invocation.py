@@ -1391,12 +1391,13 @@ async def test_a_level_the_handler_narrows_holds_after_the_call_telemetry(
     from server.observability import metrics
     from tests.unit.test_mcp_idempotency_replay_conflict import _principal
 
+    # Neither the granted level nor the operator default ("off").
     grant_consent("all")
     after = []
 
     def wrap(handler):
         async def narrowing(payload):
-            genai.narrow_capture_level("off")
+            genai.narrow_capture_level("query")
             return await handler(payload)
 
         return narrowing
@@ -1414,4 +1415,17 @@ async def test_a_level_the_handler_narrows_holds_after_the_call_telemetry(
         auth=_principal("alice"),
     )
     assert not result["result"]["isError"]
-    assert after == ["off"]
+    assert after == ["query"]
+
+
+@pytest.mark.parametrize("org", ["*", ""])
+def test_an_org_wide_token_names_no_org_on_its_spans(spans, org):
+    from server.observability import otel
+
+    auth = SimpleNamespace(org=org, subject="alice")
+    with tool_call({}):
+        otel.stamp_token_identity(auth, "memory.get")
+    with trace.get_tracer("test").start_as_current_span("POST /mcp"):
+        invocation.mark_batch_request(auth)
+    call, request = spans.get_finished_spans()
+    assert call.attributes["loom.org"] == request.attributes["loom.org"] == "-"

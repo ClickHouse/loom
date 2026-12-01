@@ -645,7 +645,7 @@ def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> Non
         return
     set_loom_attributes(
         op_name=operation,
-        org=auth.org,
+        org=invocation.token_org(auth),
         namespace="-",
         agent="-",
         user_id=auth.subject,

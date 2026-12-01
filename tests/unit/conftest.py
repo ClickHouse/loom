@@ -868,8 +868,9 @@ def _genai_identity_left_as_found() -> Iterator[None]:
 
     A test that calls an MCP outcome helper outside a call publishes its tenant
     and capture level in the main thread's context; a later test's provider span
-    then reads that level instead of the operator default. Identity is
-    attribution only, so it is reset here rather than failing the leaking test.
+    then reads that level instead of the operator default. The leak is the
+    test's own state, not a server bug, so it is reset here rather than failing
+    the leaking test.
     """
     from server.observability import genai
 
