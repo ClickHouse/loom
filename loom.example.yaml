@@ -1344,9 +1344,8 @@ settings:
   # Empty = the whole tree (the ingest denylist still applies). [restart]
   # code_path_prefixes: ""
 
-  # code.repos asks GitHub whether a checkout's remote is a fork, to answer with its
-  # parent's index. True: only for a remote the request names on github.com. False:
-  # never, and a fork is found only through a remote that names its parent. [restart]
+  # code.repos asks GitHub whether a remote the request names on github.com is a fork,
+  # to answer with its parent's index. False: it asks about no remote. [restart]
   # code_fork_upstream_lookup_enabled: true
 
   # Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files → tree-sitter

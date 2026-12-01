@@ -1156,7 +1156,7 @@
         "code_fork_upstream_lookup_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "code.repos asks GitHub whether a checkout's remote is a fork, to answer with its parent's index. True: only for a remote the request names on github.com. False: never, and a fork is found only through a remote that names its parent."
+          "description": "code.repos asks GitHub whether a remote the request names on github.com is a fork, to answer with its parent's index. False: it asks about no remote."
         },
         "code_fork_upstream_miss_ttl_s": {
           "default": 600.0,
