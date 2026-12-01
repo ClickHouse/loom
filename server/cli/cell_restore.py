@@ -170,7 +170,11 @@ async def _page(
 async def _migrate(conn: Any) -> None:
     from server.core.schema import pg_migrate
 
+    # As `loom migrate` runs them: no statement timeout, so DDL on a large table runs as
+    # long as it takes; the restore's own deadline still bounds the session.
+    await conn.execute("SET statement_timeout = 0")
     await pg_migrate.migrate_borrowed(conn)
+    await conn.execute(f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}")
     if not await local.schema_current(conn):
         raise ValueError("Postgres migrations remain pending")
     await local.transaction(conn, local.nothing)
@@ -333,7 +337,8 @@ class Restore:
                     "configuration_recovery_required": stores.configuration_recovery_required(
                         rows["own"], self.recorded["deployment_id"]
                     ),
-                    "resume_attach": descriptor["state"] == "attaching",
+                    # Attach accepts the first cell only.
+                    "resume_attach": descriptor["state"] == "attaching" and descriptor["is_first"],
                 }
             except protocol.SnapshotChanged:
                 first = await self.page(None, None)
