@@ -160,6 +160,37 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     out["read_overflow_mode"] = "throw"
 
 
+# A block that must finish within a fixed envelope (a cell administration action)
+# runs every read statement under these ceilings, whatever code issues it. As with
+# the caller-shaped ceilings, each only lowers the statement's own value, and a cap
+# fails the read rather than truncating it.
+_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+
+
+@contextmanager
+def statement_ceilings(**ceilings: int) -> Iterator[None]:
+    """Every read statement in this block runs at or under `ceilings`, ClickHouse
+    settings such as `max_memory_usage` or `max_result_bytes`."""
+    token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
+    try:
+        yield
+    finally:
+        _ceilings_var.reset(token)
+
+
+def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
+    ceilings = _ceilings_var.get()
+    if not ceilings or cls != "read":
+        return
+    for name, ceiling in ceilings.items():
+        asked = float(out.get(name) or 0)
+        if asked <= 0 or asked > ceiling:
+            out[name] = ceiling
+    out.update(
+        read_overflow_mode="throw", result_overflow_mode="throw", timeout_overflow_mode="throw"
+    )
+
+
 # An `insights.query` statement runs as the analyst user with the request's
 # signed scope as custom settings (`server.insights.domain.analysis`). Set
 # only by `as_analyst`; None everywhere else.
@@ -597,6 +628,7 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
+    _apply_statement_ceilings(out, cls)
     if session is not None:
         out.update(
             session_id=session.identifier,
