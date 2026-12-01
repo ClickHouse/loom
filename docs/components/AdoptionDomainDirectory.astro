@@ -5,6 +5,7 @@ import { Panel } from "@clickhouse/click-ui/Panel";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Text } from "@clickhouse/click-ui/Text";
 import { Title } from "@clickhouse/click-ui/Title";
+import { lowerBoundNote } from "../lib/adoption-view.mjs";
 import AdoptionState from "./AdoptionState.astro";
 
 interface DomainActivity {
@@ -87,7 +88,7 @@ const headers = [
     <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. The — row contains unassigned activity. Activity covers the selected window through the last complete UTC day. User counts use each installation's retained request history. An asterisk marks user counts from some of the active installations. A ≥ marks user counts that include an installation's peak daily users because no window count reaches them; the peak is the lowest its users in the window can be. Versions use the latest active day.</Text>
+      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. The — row contains unassigned activity. Activity covers the selected window through the last complete UTC day. User counts use each installation's retained request history. An asterisk marks user counts from some of the active installations. A ≥ marks user counts that include an installation's peak daily users, which no window count reached; a peak is the fewest users the window can have. Versions use the latest active day.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
@@ -115,7 +116,7 @@ const headers = [
             const floors = row?.floor_installations ?? 0;
             const notes = [
               partial && `${formatted(row.account_reporting_installations)} of ${formatted(row.active_installations)} installations`,
-              floors > 0 && `Includes a lower bound for ${formatted(floors)} ${floors === 1 ? "installation" : "installations"}`,
+              lowerBoundNote(floors),
             ].filter(Boolean);
             return {
               id: domain,

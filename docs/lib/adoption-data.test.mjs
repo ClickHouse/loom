@@ -361,8 +361,10 @@ test("reads selected-window domain counts and excludes smoke versions and privat
 
   delete rows.domain_accounts[0].floor_installations;
   assert.equal((await read()).selfHosted.domainAccounts[30]["measured.example"].floor_installations, 0);
-  rows.domain_accounts[0].floor_installations = 3;
-  assert.equal((await read()).selfHosted.domainAccounts, null);
+  for (const invalid of [3, -1, "1"]) {
+    rows.domain_accounts[0].floor_installations = invalid;
+    assert.equal((await read()).selfHosted.domainAccounts, null);
+  }
   delete rows.domain_accounts[0].floor_installations;
 
   delete rows.domain_accounts[0].account_reporting_installations;

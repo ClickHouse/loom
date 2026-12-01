@@ -184,6 +184,16 @@ export function firstDailyAccountReport(rows, start, end) {
 }
 
 /**
+ * The note for user counts where `floors` installations gave their daily peak, or null.
+ * @param {number} floors
+ */
+export function lowerBoundNote(floors) {
+  if (!(floors > 0)) return null;
+  const count = new Intl.NumberFormat("en-US").format(floors);
+  return `Includes a lower bound for ${count} ${floors === 1 ? "installation" : "installations"}`;
+}
+
+/**
  * @param {readonly string[] | null} names
  * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, floor_installations: number, active_installations: number, successful_requests: number}>} metrics
  */
@@ -218,12 +228,10 @@ export function domainOverviewStats(names, metrics = {}) {
             : values.length === rows.length
               ? note
               : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
-          key === "active_accounts" &&
-            floors > 0 &&
-            `includes a lower bound for ${number.format(floors)} ${floors === 1 ? "installation" : "installations"}`,
+          key === "active_accounts" && lowerBoundNote(floors),
         ]
           .filter(Boolean)
-          .join("; "),
+          .join(". "),
       };
     }),
   ];

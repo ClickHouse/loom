@@ -192,7 +192,7 @@ test("sums available domain counts and distinguishes zero from missing data", ()
         successful_requests: 12,
       },
     })[1].note,
-    "Each identity counts once per organization and installation; includes a lower bound for 1 installation",
+    "Each identity counts once per organization and installation. Includes a lower bound for 1 installation",
   );
   assert.deepEqual(
     domainOverviewStats(names).map(({ value }) => value),
