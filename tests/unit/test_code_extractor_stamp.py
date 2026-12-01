@@ -5,6 +5,7 @@ onto a new stamp with exactly the stages that moved."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import pathlib
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from server.code.domain.extract.extractor_stamp import (
     STAGES,
     compute_stage_stamps,
     compute_stamp,
+    logic_tokens,
     moved_stages,
     stage_modules,
 )
@@ -845,3 +847,26 @@ def test_an_import_path_does_not_move_the_stamp_and_an_imported_name_does(
         base
     ), "binding a different name is a code change"
     assert stamp("from server.code.domain.util import g\nimport tree_sitter" + body) != base
+
+
+# `sha256(logic_tokens(crossref.py))[:16]`. The module is an edge-stage module, so a
+# change to its code moves the edge, guard and chunk stamps and re-derives those rows of
+# every indexed repository. Moving the pin is that decision, made on purpose.
+_CROSSREF_TOKENS = "a8d2f0e19477daa2"
+# What it was when the module also held the six reads of `code_chunks`.
+_CROSSREF_TOKENS_WITH_THE_READS = "d50a11f137e6d7c3"
+
+
+def test_moving_the_crossref_tokens_is_deliberate(tmp_path: pathlib.Path) -> None:
+    here = pathlib.Path(es.__file__).resolve().parent
+    now = hashlib.sha256(logic_tokens((here / "crossref.py").read_text()).encode()).hexdigest()[:16]
+    assert now == _CROSSREF_TOKENS, (
+        "crossref.py's code changed: that re-derives the edge, guard and chunk rows of every "
+        "indexed repository; if it is intended, move the pin and say so in the change"
+    )
+    assert _CROSSREF_TOKENS != _CROSSREF_TOKENS_WITH_THE_READS
+    # the move re-derives exactly the stages that read the edge stage, not the parse
+    _write_modules(tmp_path)
+    recorded = compute_stage_stamps(tmp_path, {})
+    (tmp_path / "crossref.py").write_bytes(b"NAME = 'crossref.py, reads moved out'\n")
+    assert moved_stages(recorded, compute_stage_stamps(tmp_path, {})) == {"chunk", "edge", "guard"}
