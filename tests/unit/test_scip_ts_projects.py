@@ -183,3 +183,26 @@ def test_member_package_json_still_selects_its_project() -> None:
     projects = ["packages/app", "packages/lib"]
     assert select_projects_for_delta(projects, ["packages/app/package.json"]) == ["packages/app"]
     assert select_projects_for_delta(projects, ["packages/app/tsconfig.json"]) == ["packages/app"]
+
+
+def test_root_level_tsconfig_owns_documents_at_the_checkout_root() -> None:
+    """Vite/Angular roots use tsconfig.app.json at the checkout root."""
+    assert _MOD.project_scope("tsconfig.app.json") == "."
+    assert _MOD.project_scope("packages/app/tsconfig.app.json") == "packages/app"
+    owns = _MOD.project_owns
+    assert owns("tsconfig.app.json", "src/main.ts")
+    assert owns("tsconfig.app.json", "main.ts")
+    # Root scope covers nested paths too; merge prefers a longer member scope.
+    assert owns("tsconfig.app.json", "packages/app/src/a.ts")
+    assert owns("packages/app/tsconfig.app.json", "packages/app/src/a.ts")
+    assert not owns("packages/app/tsconfig.app.json", "src/main.ts")
+
+
+def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
+    projects = ["tsconfig.app.json", "packages/lib"]
+    assert select_projects_for_delta(projects, ["src/main.ts"]) == ["tsconfig.app.json"]
+    # The root tsconfig also owns packages/lib; merge prefers the longer scope.
+    assert select_projects_for_delta(projects, ["packages/lib/src/b.ts"]) == [
+        "tsconfig.app.json",
+        "packages/lib",
+    ]

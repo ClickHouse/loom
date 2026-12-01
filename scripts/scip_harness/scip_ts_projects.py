@@ -193,11 +193,18 @@ def posix_path(path: str) -> str:
 
 
 def project_scope(project: str) -> str:
-    """Directory a discovered target owns: the file's parent for an explicit tsconfig."""
+    """Directory a discovered target owns: the file's parent for an explicit tsconfig.
+
+    A root-level file such as tsconfig.app.json owns the checkout root ('.').
+    An empty scope would make project_owns reject every document, and merge
+    would drop the index for the common Vite/Angular solution-style layout.
+    """
     path = posix_path(project).rstrip("/")
     if path.endswith(".json"):
         parent = str(Path(path).parent)
-        return "" if parent in (".", "") else posix_path(parent)
+        if parent in (".", ""):
+            return "."
+        return posix_path(parent)
     return path
 
 
@@ -206,6 +213,8 @@ def project_owns(project: str, relpath: str) -> bool:
     path = posix_path(relpath)
     if not proj:
         return False
+    if proj == ".":
+        return True
     return path == proj or path.startswith(proj + "/")
 
 
@@ -290,12 +299,22 @@ def main(argv: list[str] | None = None) -> int:
     shared.add_argument("--changed-file-list", type=Path)
     shared.add_argument("--deleted-file-list", type=Path)
 
+    config = sub.add_parser(
+        "has-config",
+        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig",
+    )
+    config.add_argument("--changed-file-list", type=Path)
+    config.add_argument("--deleted-file-list", type=Path)
+
     args = parser.parse_args(argv)
     if args.cmd == "discover":
         projects = discover_umbrella_projects(args.checkout)
     elif args.cmd == "has-shared":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         return 0 if any(is_shared_change(path) for path in changed) else 1
+    elif args.cmd == "has-config":
+        changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
+        return 0 if any(is_project_config_change(path) for path in changed) else 1
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         projects = select_projects_for_delta(list(args.projects), changed)

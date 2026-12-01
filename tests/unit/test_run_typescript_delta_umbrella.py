@@ -403,3 +403,37 @@ def test_member_readme_change_skips_the_indexer(tmp_path: Path) -> None:
     log = _run(tmp_path, repo, base, head)
     assert _runs(log) == []
     assert not (tmp_path / "delta.json").exists()
+
+
+def test_delta_member_tsconfig_only_reindexes_that_member(tmp_path: Path) -> None:
+    """A nested tsconfig change must not take the empty-delta early exit."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps({"include": ["src", "extra"]}))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member tsconfig")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert "--base" in convert_args
+
+
+def test_mixed_member_tsconfig_and_typescript_converts_full_member_index(
+    tmp_path: Path,
+) -> None:
+    """A member tsconfig plus a TypeScript edit must not pass --changed-files."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps({"include": ["src", "extra"]}))
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member config and ts")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert "--base" in convert_args

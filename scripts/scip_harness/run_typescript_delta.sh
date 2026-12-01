@@ -193,10 +193,11 @@ if [[ "$BASE" != "--full" ]]; then
     if [[ -n "$filtered" ]]; then
       mapfile -t PROJECTS <<<"$filtered"
     fi
-    # A shared config or lockfile can change resolution in every selected
-    # member. Convert the full member indexes; keep TypeScript deletions
-    # so removed files still drop out of the compiler rows.
-    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-shared "${filter_args[@]}"; then
+    # A package manifest, lockfile, or tsconfig — at the root or in a
+    # selected member — can change resolution. Convert the full member
+    # indexes; keep TypeScript deletions so removed files still drop out
+    # of the compiler rows.
+    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi
@@ -207,7 +208,7 @@ if [[ "$BASE" != "--full" ]]; then
   fi
   if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
     if [[ -s "$WORK/changed.txt" || -s "$WORK/deleted.txt" ]]; then
-      echo ">> mixed window with shared config — converting full member indexes"
+      echo ">> mixed window with a config change — converting full member indexes"
     else
       echo ">> config-only window — reindexing selected members"
     fi
