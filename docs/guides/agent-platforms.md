@@ -32,6 +32,12 @@ plugin hooks and model choices; no particular factory controller is required.
 
 ## Call Loom explicitly from an SDK
 
+For an agent framework, the [framework adapters](../features/integrations/frameworks.md)
+expose Loom as that framework's tools, for example the
+[OpenAI Agents SDK](../features/integrations/frameworks.md#openai-agents-sdk). The
+[Claude Agent SDK](headless-bots.md#claude-agent-sdk-or-claude--p) loads Loom as an MCP
+server. To call an operation directly from application code:
+
 Install the [Python SDK](../reference/python-sdk.md) and set `LOOM_BASE_URL` to the
 deployment and `LOOM_API_KEY` to a token with namespace-wide read access to
 `team-context`. Replace the example organization and namespace with scopes that token
@@ -101,7 +107,7 @@ Check a representative task from connection through use of evidence:
 If a stage must retrieve or validate something, enforce that dependency in application
 code. Instructions guide discretionary tool use; they do not enforce a required gate.
 
-## Give a CTO an evaluation they can check
+## Evaluate Loom on your own tasks
 
 Evaluate the infrastructure decision on the platform's own repositories and tasks.
 The [benchmark coverage map](../benchmarks/coverage.md) separates published results from
@@ -153,9 +159,9 @@ Set acceptance thresholds before running the protocol. No improvement follows me
 from installing Loom or completing this procedure. Real model and indexing providers
 can incur charges; the protocol is a proposed evaluation, not a measured result.
 
-## Deliver a customer deployment
+## Ship Loom with a platform
 
-A platform provider can integrate a customer-operated Loom service or package the
+A platform provider can integrate a Loom service its user operates or package the
 documented [container or Kubernetes deployment](../operations/deployment.md) with its
 application. Agree who operates storage, model providers, backups, upgrades and
 credential rotation. Test the same release and adapter dependencies that will ship;
@@ -171,16 +177,8 @@ and [repository-job isolation](../operations/code-index-operations.md#repository
 before delivery. Set retention and
 [erasure](../features/memory/retention-and-erasure.md) requirements for shared content.
 
-Make optional integration behavior explicit in the platform: whether a customer has
+Make optional integration behavior explicit in the platform: whether a user has
 enabled it, which stages depend on it, and what users see when it is unavailable. Treat
 required validation failures as failures; report omitted optional context rather than
-silently claiming it was used. Evaluate the deployment with the customer's own tasks
+silently claiming it was used. Evaluate the deployment with the user's own tasks
 and [published evidence](../benchmarks/coverage.md).
-
-These are technical delivery options. They do not establish a partner program, joint
-delivery commitment, support agreement, SLA, pricing or commercial terms. Those terms,
-including who owns customer support and escalation, require a separate agreement with
-the parties involved. Loom does not document a partnership intake process. To prepare
-a joint-deployment proposal, specify the hosting and data boundaries, the integration
-each party would operate, acceptance tests, and who would own upgrades, support and
-incident response.

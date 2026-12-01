@@ -246,7 +246,7 @@ Who can read an index is governed by the namespace's join policy and grants
 ([tokens and grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true`
 lets authenticated org members read standard code namespaces without a grant; the
 default is off. Restricted namespaces still need a token naming the namespace and a
-live direct grant; see [restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+live direct grant, except for a platform administrator's own unscoped authority; see [restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 
@@ -1248,9 +1248,8 @@ has a gold question set; it is never run in CI, whose embedder is fake
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
   entries go inactive, and a resumable namespace erasure saga purges selected index
   tables plus search traces and outcomes. The inactive registry row remains. The index
-  purge excludes `code_answers`; a separate step deletes answers whose quoted
-  `memory_namespace` matches the erased namespace, so other cached code answers can
-  remain. The bare mirror is deleted when no other branch uses it. An operator-configured
+  purge excludes `code_answers`; a separate step deletes the namespace's cached answers
+  and any answer in another code namespace that quoted its memories. The bare mirror is deleted when no other branch uses it. An operator-configured
   entry is refused with `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON`
   instead. With `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
   `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then

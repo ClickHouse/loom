@@ -185,7 +185,8 @@ rewrite those rows, even if the vectors differ at the same width.
 
 With only Anthropic API access, configure the bundled semantic embedder with
 `LOOM_EMBEDDING_PROVIDER=local`, `LOOM_EMBEDDING_MODEL=local` and
-`LOOM_EMBEDDING_DIM=384`. To use a hosted embedder,
+`LOOM_EMBEDDING_DIM=384`. The server image carries it; a source install needs the
+`local-embedder` extra and downloads missing model files on first use. To use a hosted embedder,
 configure its supported authentication and dimensions. Changing an existing embedding
 space requires [rebuilding embeddings](../architecture/llm-architecture.md#changing-the-embedder).
 
@@ -220,36 +221,10 @@ used when an inference gateway is required. See [native Bedrock](../architecture
 for IAM resources, regional availability, supported dimensions and request limits, and
 [per-job settings](#keep-every-llm-job-on-your-chosen-provider) for model overrides.
 
-### Amazon Bedrock
-
-Native Amazon Bedrock uses the server's AWS SDK credential chain, including deployment
-roles, and needs permission to invoke the selected models or inference profiles. The
-server image includes the AWS SDK; a source install needs its `aws` extra. Activate the
-provider only after every server and worker supports it. AWS credentials stay in the
-deployment; they are not entered as model-provider API keys in Models & keys.
-
-```dotenv
-LOOM_LLM_PROVIDER=bedrock
-LOOM_LLM_MODEL=<model-or-inference-profile-id>
-LOOM_BEDROCK_REGION=us-east-1
-LOOM_REQUIRE_REAL_PROVIDERS=true
-```
-
-Replace the model ID and region with ones your deployment can invoke; there is no
-implicit Bedrock model. Keep the current embedder, or configure Cohere Embed v4
-separately, using an available model or inference profile, for example:
-
-```dotenv
-LOOM_EMBEDDING_PROVIDER=bedrock
-LOOM_EMBEDDING_MODEL=us.cohere.embed-v4:0
-LOOM_EMBEDDING_DIM=1536
-```
-
-Changing the embedding provider requires rebuilding existing vectors. Missing or expired
-AWS credentials fail rather than selecting a fake provider. Native Bedrock cannot be
-used when an inference gateway is required. See [native Bedrock](../architecture/llm-architecture.md#native-bedrock)
-for IAM resources, regional availability, supported dimensions and request limits, and
-[per-job settings](#keep-every-llm-job-on-your-chosen-provider) for model overrides.
+Loom's price table does not list Bedrock model or inference-profile IDs, so their calls
+record a zero cost estimate and do not count toward
+[daily spend caps](../features/observability/cost-and-usage.md#daily-spend-caps). Check
+provider spend in AWS billing.
 
 ### Vertex AI
 
@@ -477,9 +452,9 @@ Loom can use an inference gateway that serves the OpenAI Responses API or the
 Anthropic Messages API. Select the provider and a model the gateway serves, then
 configure its API root and key; a key alone does not change an explicitly configured
 fake provider. For general LLM calls, the `openai` provider uses the Responses API at
-`<root>/responses`. Use the [`local` provider](#a-model-server-on-your-machine-no-api-key),
-which sends no API key, for general LLM calls to a gateway that only serves Chat
-Completions. The
+`<root>/responses`. Use the [`local` provider](#a-model-server-on-your-machine-no-api-key)
+for general LLM calls to a gateway that only serves Chat Completions. It sends no
+static API key; it authenticates only with a configured workload token. The
 [native assistant](../operations/assistant.md#configuration) has its own provider
 and model settings. Its `openai` route uses Chat Completions.
 
@@ -493,7 +468,9 @@ OPENAI_API_KEY=<the key the gateway issued for Loom>
 
 For an Anthropic-format gateway, select `LOOM_LLM_PROVIDER=anthropic`, its model ID
 and `ANTHROPIC_API_KEY` instead. Configure embeddings separately using a supported
-provider and its model; a chat endpoint does not imply embedding support. Check
+provider and its model; a chat endpoint does not imply embedding support. A gateway
+model ID that the price table does not list records a zero cost estimate, so spend caps
+do not limit it. Check
 [per-job overrides](#keep-every-llm-job-on-your-chosen-provider) too. Both API roots
 above must use an allowed host when the gateway is required, even for an unused provider.
 
@@ -867,6 +844,10 @@ request logs for a successful embedding request for the configured model during 
 fresh probe. Use an isolated probe window so you can distinguish its request from
 other traffic without logging the input. If you cannot attribute an endpoint request
 to the probe, leave the call unverified.
+
+The `local` embedder makes no provider call and emits no `embed.provider` span. Check
+that `/v1/health` reports `fake_embedding: false` and that a search for a known test
+memory returns it.
 
 To check the LLM, use
 [repository Q&A](../guides/repository-questions.md) on a readable indexed namespace with

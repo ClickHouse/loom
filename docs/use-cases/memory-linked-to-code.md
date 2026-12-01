@@ -8,8 +8,8 @@ seo:
 # Memory linked to code for coding agents
 
 Loom links coding agents' memories to the functions, classes and files they name, follows
-them through refactors, and flags a memory when its code changes. Team decisions and notes
-saved as memories use the same links. By default, search leaves
+them through refactors, and flags a memory when its code changes. Team decisions saved as
+memories use the same links. By default, search leaves
 out a memory whose code is all gone unless a person pinned, locked or verified it, and every
 read that serves a lesson says when its code changed or is gone. It runs over MCP, HTTP and
 the SDKs on the repositories a self-hosted Loom indexes (the

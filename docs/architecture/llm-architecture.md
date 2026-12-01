@@ -667,6 +667,12 @@ write, on the leader, and can revise stored content. These model judgments do no
 replace authorization or the direct write's admission checks. Answers, summaries and
 titles also use models; each feature's failure behavior is listed below.
 
+**Why.** A model-decided authorization or admission check cannot be reproduced,
+audited or unit-tested, and it adds cost and latency to every write. The deterministic
+checks run on the fake provider in CI through the production code path. The cost: a
+cosine threshold cannot tell a revision from a contradiction, which is why the conflict
+resolver judges after the write, on the leader.
+
 | Feature                                       | LLM?          | Switch (default)                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `memory.set`, `memory.search` core            | No            | —                                                                                                                                                                                                                                                                                                            |

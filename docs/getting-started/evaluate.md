@@ -225,7 +225,9 @@ The built-in fixture targets ClickHouse and is useful for checking a deployment.
 product decision, replace or extend it with your labelled questions and compare the same
 agent tasks with ordinary repository tools only. Report task success first, then turns,
 tokens, cost and wall time. Tool-schema overhead depends on the client, so record whether
-it defers MCP tool definitions.
+it defers MCP tool definitions. To run the harness on your own questions, pass a JSONL
+file with `--dataset <path>`; the row format and the gold each question type takes are in
+[code-plane QA cases](../benchmarks/adding-a-case.md#code-plane-qa-benchfixturescode_intel_qajsonl).
 
 #### Label your own repository before querying
 
@@ -249,8 +251,8 @@ an incomplete graph should not be graded as an exhaustive caller set, and change
 missing watermarks leave a freshness comparison unverified. Keep stale, failed and
 permission-denied requests visible alongside successful retrieval.
 
-For task-level comparisons and a CTO decision scorecard, use the
-[paired agent-platform evaluation](../guides/agent-platforms.md#give-a-cto-an-evaluation-they-can-check).
+For task-level comparisons and a decision scorecard, use the
+[paired agent-platform evaluation](../guides/agent-platforms.md#evaluate-loom-on-your-own-tasks).
 It includes application, hook and model-selected calls, zero-use tasks, citation checks,
 objective tests, construction cost and uncertainty. That procedure supplies no measured
 result until you run and report it on the chosen workload.
