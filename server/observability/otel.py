@@ -598,9 +598,9 @@ def set_loom_attributes(
             session_id=session_id or "",
             operation=op_name,
             # Before the handler the transports pass "off" and grant the
-            # namespace's level after the replay gate (`genai.set_capture_level`).
-            # Empty (MCP's post-handler telemetry) falls back to the operator
-            # level; nothing captures text after the handler.
+            # namespace's level after the replay gate (`genai.set_capture_level`);
+            # later calls pass the level in force. Empty falls back to the
+            # operator level.
             capture_level=capture_level,
         )
     except Exception:  # noqa: BLE001 — identity is additive; never fail a request

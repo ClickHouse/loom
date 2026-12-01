@@ -84,6 +84,17 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def request_identity():
+    """Each test starts with no request identity and leaves none behind: a test
+    that calls a transport helper outside a call would otherwise leak its tenant
+    and capture level into the next one."""
+    from server.observability import genai
+
+    with genai.cleared_identity():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
     from server.auth import account_lifecycle

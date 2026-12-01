@@ -170,10 +170,10 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
 # Tenant + session identity for the active request, so provider spans can be
 # attributed without threading arguments through every call site.
 #
-# The request root span gets these from `otel.set_loom_attributes`, but child
-# spans do not inherit attributes in OTel, so without this every `llm.*` and
-# `embed.*` span has an empty `loom.operation` and "which namespace is burning
-# LLM spend" is unanswerable from traces.
+# The call span and the span it runs under get these from
+# `otel.set_loom_attributes`, but child spans do not inherit attributes in OTel,
+# so without this every `llm.*` and `embed.*` span has an empty `loom.operation`
+# and "which namespace is burning LLM spend" is unanswerable from traces.
 # `None`, not `{}`: a mutable ContextVar default is one shared object across
 # every context, so any accidental in-place write would leak one request's tenant
 # into every other request that had not set its own.
