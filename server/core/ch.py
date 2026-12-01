@@ -144,6 +144,16 @@ def caller_shaped_ceilings() -> dict[str, float]:
     }
 
 
+def _lower(out: dict[str, Any], ceilings: dict[str, float] | dict[str, int]) -> None:
+    """Lower each setting in `out` to its ceiling; 0 or unset means unlimited."""
+    for name, ceiling in ceilings.items():
+        if ceiling <= 0:
+            continue
+        asked = float(out.get(name) or 0)
+        if asked <= 0 or asked > ceiling:
+            out[name] = int(ceiling) if float(ceiling).is_integer() else ceiling
+
+
 def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     """Lower each limit to its ceiling for a read-class statement inside a
     `caller_shaped()` block (0 in ClickHouse means unlimited, so an unset or 0
@@ -151,12 +161,7 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     same statements `_reader_auth` sends as the reader user."""
     if not caller_shaped_var.get() or cls != "read":
         return
-    for name, ceiling in caller_shaped_ceilings().items():
-        if ceiling <= 0:
-            continue
-        asked = float(out.get(name) or 0)
-        if asked <= 0 or asked > ceiling:
-            out[name] = int(ceiling) if ceiling.is_integer() else ceiling
+    _lower(out, caller_shaped_ceilings())
     out["read_overflow_mode"] = "throw"
 
 
@@ -182,10 +187,7 @@ def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
     ceilings = _ceilings_var.get()
     if not ceilings or cls != "read":
         return
-    for name, ceiling in ceilings.items():
-        asked = float(out.get(name) or 0)
-        if asked <= 0 or asked > ceiling:
-            out[name] = ceiling
+    _lower(out, ceilings)
     out.update(
         read_overflow_mode="throw", result_overflow_mode="throw", timeout_overflow_mode="throw"
     )

@@ -139,7 +139,7 @@ async def subject_revoke(input: CellSubjectRevokeInput) -> dict[str, Any]:
     if not result.outright:
         raise ValueError("the subject revocation is not yet in force outright")
     return {
-        "subject": input.subject.strip(),
+        "subject": input.subject,
         "recorded": True,
         "already_revoked": result.kept,
         "outright": result.outright,
