@@ -1398,7 +1398,8 @@ def _registration(
         prefix_objects=held["prefix_objects"],
         processes_without_cell=held["processes_without_cell"],
     )
-    if reason := fingerprints.later_pair_refusal(vars(reg)):
+    # A first cell's pair fields are refused above; only a later cell records a pair.
+    if not is_first and (reason := fingerprints.later_pair_refusal(vars(reg))):
         return _refused(400, reason)
     return reg, dict(nonces)
 

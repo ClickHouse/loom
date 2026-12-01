@@ -98,8 +98,6 @@ def registration_pair_refusal(
 def later_pair_refusal(reg: Mapping[str, Any]) -> str:
     """A later registration reserves one bounded, readable, store-matching pair."""
     current, pending = reg.get("current_fp"), reg.get("next_fp")
-    if reg["is_first"]:  # the router's parser refuses a first cell's pair fields
-        return ""
     try:
         if json_exceeds((current, pending), MAX_BODY_BYTES):
             return f"the registration fingerprint pair exceeds {MAX_BODY_BYTES // 1024} KiB"
