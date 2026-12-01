@@ -1226,7 +1226,7 @@ def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
 
 def test_directory_marks_a_daily_peak_above_a_recent_window_count_as_a_lower_bound() -> None:
     """A window count from the day before yesterday leaves out yesterday, so more daily
-    users yesterday replace it as a lower bound; an equal window count stays exact."""
+    users yesterday replace it as a lower bound; an equal window count is not marked."""
     telemetry = ROOT / "deploy" / "telemetry"
     today = datetime.now(UTC).date()
     earlier, yesterday = today - timedelta(days=2), today - timedelta(days=1)

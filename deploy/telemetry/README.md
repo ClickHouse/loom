@@ -128,12 +128,12 @@ installation contributes the larger of two counts: the distinct active user
 count for the window from one of its last two complete days, and its highest
 daily user count on a day with successful requests. The daily count is the
 lowest the window count can be. A row adds these counts and reports how many
-installations contributed and how many contributed the daily count. Software
-versions and database hosting labels use the row's latest active day in the
-window. The warehouse retains the installation identifier and date of an
-unassigned snapshot for 410 days so a later snapshot cannot relabel that day's
-activity. Account identifiers and serving process names stay on the
-installation.
+installations contributed and how many contributed a daily count that no window
+count reached. Software versions and database hosting labels use the row's
+latest active day in the window. The warehouse retains the installation
+identifier and date of an unassigned snapshot for 410 days so a later snapshot
+cannot relabel that day's activity. Account identifiers and serving process
+names stay on the installation.
 
 Deploy the site reader, apply the warehouse SQL, then update the saved Query API
 query to return versions for every window. Deploy the collector before upgrading

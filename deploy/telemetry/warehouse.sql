@@ -446,8 +446,8 @@ WITH
     -- one of the last two complete days so that it covers this window, and its peak daily
     -- users on days with successful requests. A build that sends no window count, or whose
     -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many, so `lower_bound` marks a count that is that lower bound. One with neither
-    -- stays unknown.
+    -- that many. `lower_bound` marks an installation whose count is its daily peak because
+    -- no window count reaches it. One with neither stays unknown.
     measured AS (
         SELECT installation_id, range_days,
                argMaxOrNullIf(window_accounts, day,
