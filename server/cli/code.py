@@ -63,7 +63,8 @@ def _add_backfill_pass_flags(p_bf: argparse.ArgumentParser) -> None:
     p_bf.add_argument(
         "--no-edges-second-pass",
         action="store_true",
-        help="skip the implied second pass of a first full backfill",
+        help="skip the implied second pass of a first full backfill; the run then "
+        "stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count",
     )
     p_bf.add_argument(
         "--dialect-folder-pass",
@@ -205,7 +206,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         help="--phase index: processes that index the cursor batches and run the edge "
         "pass, each with its own connection and --concurrency (1: this process; "
         "default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free "
-        "memory and from the number of files)",
+        "memory and from the number of files, for a run that runs the edge pass anyway)",
     )
     _add_backfill_pass_flags(p_bf)
     p_bf.set_defaults(func=_cmd_backfill)

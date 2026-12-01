@@ -715,6 +715,29 @@ def test_a_run_starts_no_more_workers_than_either_pass_has_batches() -> None:
     assert isinstance(_workers_for(args, "h", 0, 0), contextlib.nullcontext)
 
 
+def test_each_worker_is_told_how_many_the_run_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its share of the CPUs is among the workers started, not the count asked for."""
+    import argparse
+
+    from server.cli.code_backfill import _workers_for
+
+    opened: list[int] = []
+    monkeypatch.setattr(pool, "opened", lambda n, _args, _head: opened.append(n))
+    _workers_for(argparse.Namespace(workers=8), "h", 2, 0)
+    assert opened == [2]
+
+    commands: list[Any] = []
+    end = SimpleNamespace(close=lambda: None)
+    process = SimpleNamespace(start=lambda: None)
+    spawn = SimpleNamespace(
+        Pipe=lambda: (end, end),
+        Process=lambda *, target, args, name: commands.append(args[0]) or process,
+    )
+    monkeypatch.setattr(pool, "_SPAWN", spawn)
+    pool._start(1, 2, argparse.Namespace(workers=8), "h")
+    assert (commands[0].workers, commands[0].backfill_worker.started) == (8, 2)
+
+
 def _host(monkeypatch: pytest.MonkeyPatch, *, cpus: int, free_gib: int) -> None:
     """A host with `cpus` CPUs and room for `free_gib` processes in its free memory."""
     from server.core import web_workers
@@ -750,16 +773,17 @@ def test_a_run_that_names_no_count_is_sized_from_the_host_and_its_files(
 
 
 @pytest.mark.parametrize(
-    ("flag", "setting", "model", "workers"),
+    ("flag", "setting", "model", "edge_pass", "workers"),
     [
-        (None, 0, "local:bge-small", 8),  # sized from the host
-        (None, 0, None, 8),  # no inline embedding: no provider call to multiply
-        (None, 0, "text-embedding-3-small", 1),  # a hosted embedder
-        (None, 3, "local:bge-small", 3),  # the operator's setting
-        (None, 3, "text-embedding-3-small", 3),
-        (2, 3, "local:bge-small", 2),  # the flag wins
-        (1, 3, "local:bge-small", 1),
-        (12, 0, "text-embedding-3-small", 12),
+        (None, 0, "local:bge-small", True, 8),  # sized from the host
+        (None, 0, None, True, 8),  # no inline embedding: no provider call to multiply
+        (None, 0, "text-embedding-3-small", True, 1),  # a hosted embedder
+        (None, 0, "local:bge-small", False, 1),  # workers would add an edge pass
+        (None, 3, "local:bge-small", True, 3),  # the operator's setting
+        (None, 3, "text-embedding-3-small", False, 3),
+        (2, 3, "local:bge-small", True, 2),  # the flag wins
+        (1, 3, "local:bge-small", True, 1),
+        (12, 0, "text-embedding-3-small", False, 12),
     ],
 )
 def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
@@ -767,6 +791,7 @@ def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
     flag: int | None,
     setting: int,
     model: str | None,
+    edge_pass: bool,
     workers: int,
 ) -> None:
     import argparse
@@ -778,7 +803,8 @@ def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
     monkeypatch.setattr(settings, "code_backfill_workers", setting)
     monkeypatch.setattr(settings, "embedding_provider", "")
     embedder = SimpleNamespace(model_name=model) if model else None
-    assert _worker_count(argparse.Namespace(workers=flag), 50_000, embedder) == workers
+    args = argparse.Namespace(workers=flag)
+    assert _worker_count(args, 50_000, embedder, edge_pass=edge_pass) == workers
 
 
 def test_the_command_names_no_worker_count_by_default() -> None:

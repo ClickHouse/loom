@@ -54,10 +54,12 @@ Done = tuple[int, list[str], dict[str, int], str]
 
 @dataclass(frozen=True)
 class Assignment:
-    """What a worker process serves: the parent's head, its number, its end of the pipe."""
+    """What a worker process serves: the parent's head, its number among the `started`
+    workers of the run, its end of the pipe."""
 
     head: str
     number: int
+    started: int
     conn: Connection
 
 
@@ -169,7 +171,8 @@ def sized(files: int, *, hosted: bool) -> int:
     and the other is left to the embedder's threads, to ClickHouse and to whatever
     else the host serves. One per GiB of memory still free, and at most
     `web_workers.MAX_WORKERS`. One per 50 files: a smaller run stays in this process,
-    which starts nothing and owes no edge pass for batches written side by side.
+    which starts nothing. Each worker's local model then embeds on at least two
+    one-thread streams, its share of the CPUs among the workers started.
 
     One when a hosted embedder embeds inline (`hosted`): each worker sends its own
     provider calls and nothing bounds them across processes, so N workers would send
@@ -194,7 +197,7 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     non-zero then (its drain or retirement failed) fails the run, so the caller keeps
     its own durable end inside the block. On an exception or a cancellation the pipes
     close too, and each worker leaves its batch at once."""
-    workers = [_start(i, args, head) for i in range(1, n + 1)]
+    workers = [_start(i, n, args, head) for i in range(1, n + 1)]
     try:
         for worker in workers:
             if await worker.receive() is None:
@@ -231,11 +234,10 @@ def _above(code: int) -> str:
     return "; its error is above" if code > 0 else ""
 
 
-def _start(number: int, args: argparse.Namespace, head: str) -> _Worker:
+def _start(number: int, started: int, args: argparse.Namespace, head: str) -> _Worker:
     mine, theirs = _SPAWN.Pipe()
-    command = argparse.Namespace(
-        **vars(args), backfill_worker=Assignment(head=head, number=number, conn=theirs)
-    )
+    assignment = Assignment(head=head, number=number, started=started, conn=theirs)
+    command = argparse.Namespace(**vars(args), backfill_worker=assignment)
     process = _SPAWN.Process(
         target=_worker_main, args=(command,), name=f"loom-backfill-worker-{number}"
     )

@@ -212,6 +212,75 @@ def test_an_edge_pass_with_a_failed_file_stays_owed_until_a_rerun_finishes_clean
     assert store.state["backfill_edges_owed:index"] == ""
 
 
+def _sized_host(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A host that sizes a run of `_PATHS` at four workers when the run names no count;
+    the count each run settled on, none of them started."""
+    import contextlib
+
+    from server.core import web_workers
+    from server.settings import settings
+
+    counts: list[int] = []
+
+    def _workers_for(args: argparse.Namespace, *_a: object) -> Any:
+        counts.append(args.workers)
+        return contextlib.nullcontext(None)
+
+    monkeypatch.setattr(web_workers, "default_workers", lambda *, free: 8)
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 8)
+    monkeypatch.setattr(settings, "code_backfill_workers", 0)
+    monkeypatch.setattr(code_backfill, "_workers_for", _workers_for)
+    return counts
+
+
+@pytest.mark.parametrize(
+    ("run", "cursor"),
+    [
+        ({"no_edges_second_pass": True}, ""),
+        ({"paths_file": "repair.txt"}, ""),
+        ({}, "113"),  # resumed, no pass recorded
+    ],
+    ids=["declined", "repair", "resumed"],
+)
+def test_a_run_sized_from_the_host_gains_no_edge_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, run: dict[str, Any], cursor: str
+) -> None:
+    """Workers write batches side by side, which owes the pass; one process does not."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state["backfill_cursor:index"] = cursor
+    counts = _sized_host(monkeypatch)
+    assert _backfill(workers=None, **run) == 0
+    assert counts == [1] and plan["edges"] == 0
+    assert not store.state.get("backfill_edges_owed:index")
+
+
+@pytest.mark.parametrize(
+    "run",
+    [{}, {"paths_file": "repair.txt", "edges_second_pass": True}],
+    ids=["first-backfill", "repair-with-the-pass"],
+)
+def test_a_run_that_runs_the_edge_pass_anyway_is_sized_from_the_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, run: dict[str, Any]
+) -> None:
+    _store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    counts = _sized_host(monkeypatch)
+    assert _backfill(workers=None, **run) == 0
+    assert counts == [4] and plan["edges"] == 1
+
+
+def test_a_worker_count_the_operator_set_still_owes_the_pass_the_run_declined(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from server.settings import settings
+
+    _store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    counts = _sized_host(monkeypatch)
+    assert _backfill(workers=4, no_edges_second_pass=True) == 0
+    monkeypatch.setattr(settings, "code_backfill_workers", 2)
+    assert _backfill(workers=None, no_edges_second_pass=True) == 0
+    assert counts == [4, 2] and plan["edges"] == 2
+
+
 _REPORT = f"backfill at {'f' * 12}: failed writes left up to "
 _RERUN = "re-run to write them (rows already in the index are kept): "
 _COMMAND = "loom code backfill --namespace code-x"

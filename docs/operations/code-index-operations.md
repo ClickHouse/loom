@@ -271,7 +271,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   indexes a sample.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
   on one thread, as many side by side in a process as the CPUs it may use (its affinity,
-  lowered by a CPU quota) divided by `--workers`, at least one. The files in flight
+  lowered by a CPU quota) divided by the workers the run starts, at least one. The files in flight
   (`--concurrency`) feed those streams, so a file of many chunks is embedded across all
   of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
   model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
@@ -304,16 +304,21 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
   default) the command sizes it: one worker for every two CPUs it may use, one per GiB
   of memory still free on the host and under the container's limit, at most 8, and one
-  per 50 files, so a small `--paths-file` repair stays in one process. It stays at one
-  when a hosted embedder embeds inline: each worker sends its own provider calls, and
-  nothing bounds them across processes. `--workers 1` keeps any run in the command's
+  per 50 files. It stays at one when a hosted embedder embeds inline: each worker sends
+  its own provider calls, and nothing bounds them across processes. It also stays at one
+  for a run that would not run the edge pass in one process, because batches written
+  side by side owe that pass: a run with `--no-edges-second-pass`, a `--paths-file`
+  repair without `--edges-second-pass`, and a resumed run with no pass recorded. For
+  those, `--workers N` or the setting starts the workers and the run then owes the
+  pass. `--workers 1` keeps any run in the command's
   own process; on a host the backfill shares with a busy server, set the flag or the
   setting. The run cuts its files into about four batches per worker, from 25 to 200
   files each, so no worker waits while another finishes the heaviest batch. The cursor
   is an index into the file list, so a run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
-  it). The run records that it owes the pass before its first batch and clears the record
+  it, unless the run's worker count was set and its batches were written side by side).
+  The run records that it owes the pass before its first batch and clears the record
   once the pass is done, so a resumed run, or a rerun after an interrupted pass, still
   runs it. `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect
   their directory agrees on.
