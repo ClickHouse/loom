@@ -1,5 +1,6 @@
-"""Remove and sync_now on a crawl source ask its operator check, and a removed crawl row
-keeps no selection, approval or registrant."""
+"""Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
+crawl row keeps no selection, approval or registrant, a listing shows crawl options only
+to an operator, and a provider outage answers retryably."""
 
 from __future__ import annotations
 

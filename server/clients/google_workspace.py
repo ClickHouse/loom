@@ -253,14 +253,14 @@ async def require_write_denied(
                     raise CredentialRefused("write delegation is not refused")
                 raw = await read_capped(response, max_bytes)
     except httpx.RequestError:
-        raise VendorError("write-scope proof unavailable") from None
+        raise Unreachable("write-scope proof unavailable") from None
     _remaining(deadline)
     if raw is None:
         raise TooLarge("write-scope proof exceeds its byte bound")
     try:
         value = json.loads(raw)
     except (ValueError, RecursionError):
-        raise VendorError("write-scope proof unavailable") from None
+        raise VendorError("invalid write-scope proof response") from None
     if not isinstance(value, dict) or value.get("error") not in {
         "unauthorized_client",
         "invalid_scope",

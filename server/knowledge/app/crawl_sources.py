@@ -59,7 +59,8 @@ async def private() -> AsyncIterator[None]:
                 "crawl source standing unavailable", operation="crawl"
             ) from None
         except (Unreachable, RateLimited, TimeoutError):
-            # The store did not answer in time: the credential was not refused.
+            # The provider failed to answer or throttled the call; it did not refuse the
+            # credential.
             raise BackendUnavailableError("crawl provider unavailable", operation="crawl") from None
         except VendorError as e:
             if e.status >= 500:

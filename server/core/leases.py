@@ -426,12 +426,12 @@ async def holding(
     if lease is None:
         yield False
         return
+    # From when the winning attempt was sent, not when its reply came: a reply held
+    # up past the TTL must not open the block beside the claim's next holder.
     end = time.monotonic() + work_left(lease, ttl_s)
     if settle_writes:
         with statement_timeout(statement_bound(ttl_s)):
             end = min(end, lease.renewed_at + ttl_s - rmt_carry.send_bound_s())
-    # The winning send predates the store's acquisition stamp. Its local TTL end
-    # is conservative even when the winning reply is delayed.
     pending: set[str] = set()
     try:
         left = end - time.monotonic()

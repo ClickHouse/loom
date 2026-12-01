@@ -638,3 +638,22 @@ def test_a_directory_person_answered_in_mixed_case_reads_lower_case() -> None:
         }
     )
     assert (found.email, found.aliases) == ("person@example.com", ("alias@example.com",))
+
+
+async def test_a_write_scope_proof_with_no_answer_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch, account: tuple[gdrive.ServiceAccount, Any]
+) -> None:
+    from server.clients._vendor import Unreachable
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection reset", request=request)
+
+    async with _http(monkeypatch, refuse):
+        with pytest.raises(Unreachable):
+            await google.require_write_denied(
+                account[0],
+                subject=_SUBJECT,
+                scope=next(iter(gdrive.WriteScope)),
+                deadline=time.monotonic() + 30,
+                max_bytes=4096,
+            )
