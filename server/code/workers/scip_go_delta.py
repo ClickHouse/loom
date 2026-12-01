@@ -332,8 +332,9 @@ def _delta_shape(cfg: RepoConfig) -> dict[str, object]:
 
 def _harness_env(out_dir: Path, modules: list[str], cfg: RepoConfig) -> dict[str, str]:
     """The runner's environment (sync: resolves the binaries' paths). It carries
-    no credential: `go mod download` runs the repository's module graph, so a
-    private dependency the entry's token could read is not fetched."""
+    none of the entry's credentials: `go mod download` runs the repository's module
+    graph, so a private dependency the entry's token could read is not fetched. The
+    variables `code_tier_env_passthrough` names reach an operator's entry only."""
     modcache, gopath = _cache_dirs(cfg)
     env = {
         **passthrough_env(cfg),
