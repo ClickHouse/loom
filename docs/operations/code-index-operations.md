@@ -151,7 +151,10 @@ applies to every git a repository job runs, the compiler tier's dependency fetch
 submodule updates included, not only the entry's remote, so include the public roots
 when any of those reach a public host. Repository jobs read no system or global git
 config and inherit no `GIT_SSL_CAINFO` or `SSL_CERT_FILE`, so this setting is how a
-bundle reaches them. Loom does not check the path when it loads the setting: name an
+bundle reaches them. The Forgejo REST client behind a Forgejo entry's PR history
+verifies the host against the same bundle, in place of its default roots, whether the
+entry's `git_remote` is HTTPS or SSH, so the bundle vouches for that host too. Loom
+does not check the path when it loads the setting: name an
 absolute path to a file the job can see. The sandbox mounts `/etc/ssl`,
 `/etc/ca-certificates` and `/usr` read-only, so `/etc/ssl` is the place to put the
 bundle; a link works when its target is inside one of those trees too. A relative path,

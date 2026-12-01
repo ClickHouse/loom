@@ -1103,7 +1103,8 @@ class CodeSettings(BaseModel):
     # Max PR heads fetched per shared mirror per ingest pass.
     code_git_pr_head_batch: int = 200
     # PEM bundle git verifies https remotes with, in place of its default roots (a server
-    # under a private authority); under /etc/ssl, which the job sandbox mounts.
+    # under a private authority); under /etc/ssl, which the job sandbox mounts. The
+    # Forgejo REST client verifies a Forgejo host against it too.
     # code_git_proxy_ca_file takes its place through the proxy. Empty = default roots.
     code_git_ca_file: str = ""
     # The code index's network git (clone, fetch, ls-remote, submodule update) through

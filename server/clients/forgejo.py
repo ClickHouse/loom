@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from server.clients._http import get_client
+from server.clients._http import get_ca_client
 from server.clients.github import (
     GitHubError,
     MergedPR,
@@ -31,11 +31,18 @@ from server.clients.github import (
     pr_assignees,
     pr_base_ref,
 )
+from server.settings import settings
 
 # Forgejo caps a page at its own MAX_RESPONSE_ITEMS (50 by default), so a larger value
 # would change nothing.
 _PAGE_SIZE = 50  # not a setting: the server's own cap
 _ATTEMPTS = 3  # not a setting: a consistency retry while the list moves under the walk
+
+
+def get_client() -> httpx.AsyncClient:
+    """The client for the Forgejo host: it verifies against `LOOM_CODE_GIT_CA_FILE`, the
+    bundle git trusts the same host by, and against the default roots when that is unset."""
+    return get_ca_client(settings.code_git_ca_file)
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -58,6 +65,10 @@ async def _get_page(
         resp = await get_client().get(url, headers=_headers(token), params=params)
     except httpx.RequestError as e:
         raise GitHubError(f"GET {url} -> {type(e).__name__}") from e
+    except OSError as e:  # the CA bundle cannot be read
+        raise GitHubError(
+            f"LOOM_CODE_GIT_CA_FILE {settings.code_git_ca_file} cannot be read: {e.strerror or e}"
+        ) from e
     if resp.status_code == 429:
         raise RateLimited(f"rate limited; retry after {resp.headers.get('Retry-After', '?')}s")
     if resp.status_code >= 400:
