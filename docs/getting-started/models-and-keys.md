@@ -159,6 +159,15 @@ LOOM_EMBEDDING_DIM=3072
 GEMINI_API_KEY=<your Gemini API key>
 ```
 
+```dotenv
+# Or the bundled local embedder, with no embedding key (384 dimensions)
+LOOM_EMBEDDING_MODEL=local
+```
+
+The server image carries the local model; a source install needs the `local-embedder`
+extra and downloads missing model files on first use. On the released stack it is
+already the embedder ([keep it](#recommended-use-the-dashboard)).
+
 For another service that implements the OpenAI embeddings API, configure its API
 root, model ID and native output width:
 
@@ -182,13 +191,8 @@ a distinct model ID and use that ID for the rebuild. The re-embed command skips 
 already labeled with the configured model ID; changing only the endpoint does not
 rewrite those rows, even if the vectors differ at the same width.
 
-With only Anthropic API access, configure the bundled semantic embedder with
-`LOOM_EMBEDDING_PROVIDER=local`, `LOOM_EMBEDDING_MODEL=local` and
-`LOOM_EMBEDDING_DIM=384`. The server image carries it; a source install needs the
-`local-embedder` extra and downloads missing model files on first use. To use a hosted
-embedder, configure its supported authentication and dimensions. Changing an existing
-embedding space requires [rebuilding
-embeddings](../architecture/llm-architecture.md#changing-the-embedder).
+Changing an existing embedding space requires
+[rebuilding embeddings](../architecture/llm-architecture.md#changing-the-embedder).
 
 ### Amazon Bedrock
 

@@ -17,12 +17,12 @@ memory operation use Loom.
 
 Choose an interface for the application you deliver:
 
-| Integration              | Application responsibility                                                            | Starting point                                                               |
-| ------------------------ | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| MCP                      | Configure the endpoint, token, tool listing and model's tool loop                     | [MCP clients](../features/integrations/mcp-clients.md)                       |
-| Native framework adapter | Install the matching dependency and bind the supported interface                      | [Frameworks and orchestrators](../features/integrations/frameworks.md)       |
-| Direct SDK or HTTP calls | Await recall, validation or recording at defined stages; handle errors and abstention | [Agent integration](agent-integration.md)                                    |
-| Model-selected SDK tools | Supply definitions, execute selected calls and return their results to the model      | [Code tools](code-tools.md) and [SDK tool loops](../reference/python-sdk.md) |
+| Integration              | Application responsibility                                                            | Starting point                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| MCP                      | Configure the endpoint, token, tool listing and model's tool loop                     | [MCP clients](../features/integrations/mcp-clients.md)                                          |
+| Native framework adapter | Install the matching dependency and bind the supported interface                      | [Frameworks and orchestrators](../features/integrations/frameworks.md)                          |
+| Direct SDK or HTTP calls | Await recall, validation or recording at defined stages; handle errors and abstention | [Agent integration](agent-integration.md)                                                       |
+| Model-selected SDK tools | Supply definitions, execute selected calls and return their results to the model      | [Code tools](code-tools.md) and [SDK tool loops](../reference/python-sdk.md#sessions-and-tools) |
 
 For a factory, place retrieval before planning or implementation when its result is
 required. Let investigation tools answer additional questions during the run. Record
@@ -139,8 +139,7 @@ Report a short scorecard with links to the task records:
 | Does the gain cover its cost?            | Task latency and model cost, construction cost, operating cost and expected workload volume     |
 | Can the team operate it?                 | Allowed and denied reads, provider failures, recovery, retention, erasure and upgrade checks    |
 
-Set acceptance thresholds before running the protocol. Installing Loom or completing
-this procedure does not by itself show an improvement; the protocol is a proposed
+Set acceptance thresholds before running the protocol. The protocol is a proposed
 evaluation, not a measured result.
 
 ## Ship Loom with a platform
@@ -164,5 +163,4 @@ before delivery. Set retention and
 Make optional integration behavior explicit in the platform: whether a user has
 enabled it, which stages depend on it, and what users see when it is unavailable. Treat
 required validation failures as failures; report omitted optional context rather than
-silently claiming it was used. Evaluate the deployment with the user's own tasks
-and [published evidence](../benchmarks/coverage.md).
+silently claiming it was used.

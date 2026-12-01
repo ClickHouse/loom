@@ -367,8 +367,8 @@ class CodeAskInput(_CodeIdentity):
 
 
 class CodeAskOutput(BaseModel):
-    # The grounded answer text; empty on abstention, an uncached retrieval-only call or
-    # a call over the namespace's spend cap.
+    # The grounded answer text; empty on abstention or on an uncached retrieval-only or
+    # over-cap call.
     answer: str = ""
     # True when retrieval or provider limits prevent a complete response.
     partial: bool = False

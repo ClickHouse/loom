@@ -253,8 +253,7 @@ permission-denied requests visible alongside successful retrieval.
 For task-level comparisons and a decision scorecard, use the
 [paired agent-platform evaluation](../guides/agent-platforms.md#evaluate-loom-on-your-own-tasks).
 It includes application, hook and model-selected calls, zero-call tasks, citation checks,
-objective tests, construction cost and uncertainty. That procedure supplies no measured
-result until you run and report it on the chosen workload.
+objective tests, construction cost and uncertainty.
 
 ### Keep the comparison fair
 

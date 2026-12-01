@@ -29,7 +29,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `answer` | `str` | The grounded answer text; empty on abstention, an uncached retrieval-only call or a call over the namespace's spend cap. |
+| `answer` | `str` | The grounded answer text; empty on abstention or on an uncached retrieval-only or over-cap call. |
 | `partial` | `bool` | True when retrieval or provider limits prevent a complete response. |
 | `partial_reason` | `str` | Sanitized reason for an incomplete response; empty when complete. |
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |

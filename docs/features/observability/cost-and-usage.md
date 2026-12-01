@@ -11,7 +11,7 @@ calls against the operation that made them, in the per-operation ledger
 `loom.agent_events`. Missing usage or prices leave gaps; a zero estimate does not prove
 zero provider spend. The `cost.*` ops read that ledger through a one-minute roll-up. A
 separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its own
-model turns. The two never overlap: one is Loom's provider usage estimates, the other is
+model turns. The two never overlap: one estimates Loom's provider usage, the other records
 the agent's.
 
 This page also covers memory **usage** (recalls, evidence, reliance), which the
