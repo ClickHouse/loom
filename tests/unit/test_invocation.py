@@ -15,6 +15,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from server.observability import genai, invocation
 from server.transport.mcp import _call_outcome
 from tests.unit._mcp_request import handle_request
+from tests.unit.test_http_idempotency_after_auth import BODY
 from tests.unit.test_http_idempotency_after_auth import client as client
 from tests.unit.test_mcp_idempotency_replay_conflict import gated as gated
 from tests.unit.test_mcp_idempotency_replay_conflict import probe as probe
@@ -859,8 +860,6 @@ def _scoped_tool(monkeypatch, wrap=None):
 
 
 def test_http_replay_keeps_the_tenant_identity(client, spans, capture_lookups):
-    from tests.unit.test_http_idempotency_after_auth import BODY
-
     http_client, rows, ran = client
     headers = {
         "Authorization": "Bearer alice",
@@ -921,7 +920,6 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     monkeypatch, client, capture_lookups
 ):
     from server.observability import otel_langfuse
-    from tests.unit.test_http_idempotency_after_auth import BODY
 
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     http_client, _rows, _ran = client
@@ -1057,7 +1055,6 @@ def test_http_handler_runs_at_the_granted_capture_level(
     monkeypatch, client, spans, grant_consent, level
 ):
     from server.transport import http
-    from tests.unit.test_http_idempotency_after_auth import BODY
 
     lookups = grant_consent(level)
     seen = []
@@ -1162,7 +1159,6 @@ def test_authenticated_batch_request_span_carries_the_token_identity(
 
 def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client, capture_lookups):
     from server.auth import bearer, jwt
-    from tests.unit.test_http_idempotency_after_auth import BODY
 
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     http_client, _rows, _ran = client
@@ -1198,7 +1194,6 @@ def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
     monkeypatch, client, capture_lookups
 ):
     from server.auth import bearer, jwt
-    from tests.unit.test_http_idempotency_after_auth import BODY
 
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     http_client, _rows, _ran = client
@@ -1231,8 +1226,6 @@ def test_a_meta_parent_never_takes_a_header_trace_state(spans, mcp_client):
 
 
 def test_an_excluded_url_still_records_the_call_span(monkeypatch, client, capture_lookups):
-    from tests.unit.test_http_idempotency_after_auth import BODY
-
     http_client, _rows, _ran = client
     headers = {"Authorization": "Bearer alice"}
     with instrumented(monkeypatch, http_client.app, excluded_urls="/v1/memory.unlock") as exporter:
@@ -1240,3 +1233,15 @@ def test_an_excluded_url_still_records_the_call_span(monkeypatch, client, captur
     finished = exporter.get_finished_spans()
     assert not [s for s in finished if s.kind is trace.SpanKind.SERVER]
     assert [s.name for s in finished if s.attributes.get("loom.call.root")] == ["loom.http"]
+
+
+def test_a_hidden_loom_op_target_is_labelled_loom_op(monkeypatch, spans, mcp_client):
+    from server.transport import mcp_op
+
+    monkeypatch.setattr(mcp_op, "is_hidden", lambda name: name == "memory.get")
+    params = {"name": "loom_op", "arguments": {"op": "memory.get"}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    mcp_client.post("/mcp", json=call)
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert root.attributes["loom.operation"] == "loom_op"
+    assert root.attributes["loom.call.outcome"] == "refusal"

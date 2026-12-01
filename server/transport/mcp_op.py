@@ -345,7 +345,7 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
 
 
 def _visible_ops() -> dict[str, Operation]:
-    # a hidden op is not here, so its name gets hidden_refusal
+    # hidden ops are left out, so a hidden name resolves to nothing
     return {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
 
 
@@ -354,8 +354,9 @@ def _resolve(name: str, by_name: dict[str, Operation]) -> Operation | None:
 
 
 def target_label(arguments: Any) -> str:
-    """The span label of a `loom_op` call: the op `route` would dispatch,
-    `loom_op.help` for the catalog, else `loom_op`."""
+    """The span label of a `loom_op` call: the visible op its target names
+    (dispatched or refused), `loom_op.help` for the catalog, else `loom_op`."""
+    arguments = arguments or {}
     if not isinstance(arguments, dict):
         return LOOM_OP_TOOL_NAME
     name = str(arguments.get("op") or "").strip()

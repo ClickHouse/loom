@@ -148,7 +148,7 @@ def _call_operation(params: dict[str, Any]) -> str:
     if name != LOOM_OP_TOOL_NAME:
         op = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
         return op.name if op else "tools/call"
-    return target_label(params.get("arguments") or {})
+    return target_label(params.get("arguments"))
 
 
 # JSON-RPC errors that refuse a malformed or unsupported request.
