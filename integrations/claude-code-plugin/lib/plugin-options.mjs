@@ -26,6 +26,7 @@ import {
   loomTokenPath,
   MODES,
   normalizeUrl,
+  optionBase,
   pluginDefaults,
   pluginMode,
   promptPointersSetting,
@@ -40,7 +41,7 @@ import { readJsonFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-sta
  *  the environment default. "" when neither names a server. */
 function namedServerUrl(env) {
   if (!claudeCodeHooks(env)) {
-    return normalizeUrl(env.LOOM_BASE_URL || env.CLAUDE_PLUGIN_OPTION_SERVER_URL);
+    return normalizeUrl(env.LOOM_BASE_URL || optionBase(env.CLAUDE_PLUGIN_OPTION_SERVER_URL));
   }
   return env.CLAUDE_PLUGIN_OPTION_SERVER_URL || env.LOOM_BASE_URL ? claudeEndpoint(env).base : "";
 }

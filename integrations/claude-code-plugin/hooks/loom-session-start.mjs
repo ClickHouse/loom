@@ -84,6 +84,9 @@ import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from 
 
 async function main() {
   const payload = await readStdinJson();
+  // Every Claude Code start cleans up, also one in memory mode, with the scope
+  // off or with an invalid endpoint: the cleanup makes no request.
+  if (hookClient() === "claude-code" && !entryIsFixed()) removeExitedProjects();
   // An invalid endpoint throws here, before any request.
   saveInstall();
   // Only the headers helper reads the context, and only to scope code calls.
@@ -102,8 +105,6 @@ async function main() {
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   const modeNotice = endpointModeNotice();
-  // Every Claude Code start cleans up, also one in memory mode or with the scope off.
-  if (hookClient() === "claude-code" && !entryIsFixed()) removeExitedProjects();
   sweepStaleStateFiles();
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {

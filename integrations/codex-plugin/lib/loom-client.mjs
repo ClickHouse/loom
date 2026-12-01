@@ -6,7 +6,7 @@
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound; invalid plugin configuration refuses network work.
 
-import { claudeEndpoint, EndpointError } from "./mcp-endpoint.mjs";
+import { claudeEndpoint, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -446,11 +446,24 @@ export function claudeEntryInUse(env = process.env) {
 
 /** Claude's endpoint selects its control-plane base. Other clients keep the
  *  environment/config/default base-URL contract. */
+/** The base a `server_url` option names for a client that reads it as a base
+ *  URL: a complete MCP endpoint's base (Claude Code's plugin under another
+ *  client name), else the value as given. */
+export function optionBase(value) {
+  if (!value) return "";
+  try {
+    return parseEndpoint(value).base;
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    return value;
+  }
+}
+
 export function resolveServerUrl() {
   if (claudeEntryInUse()) return claudeEndpoint().base;
   return normalizeUrl(
     process.env.LOOM_BASE_URL ||
-      process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL ||
+      optionBase(process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL) ||
       loomConfig().url ||
       pluginDefaults().server_url ||
       "http://localhost:7777",

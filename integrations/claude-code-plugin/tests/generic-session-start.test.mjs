@@ -61,6 +61,13 @@ for (const [name, plugin, client, overrides, accepts] of [
   ],
   ["generic base environment", "claude-code-plugin", "cursor", { LOOM_BASE_URL: "https://loom.example" }, true],
   [
+    "generic complete endpoint option",
+    "claude-code-plugin",
+    "cursor",
+    { CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.example/mcp?toolset=coding&schema_profile=plugin" },
+    true,
+  ],
+  [
     "complete Claude endpoint",
     "claude-code-plugin",
     "claude-code",

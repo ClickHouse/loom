@@ -42,7 +42,7 @@ test("a scope receipt belongs to one native process, session and endpoint", asyn
   }
 });
 
-test("a session that reads its context keeps the file fresh for the stale-state sweep", async () => {
+test("a session that reads its context refreshes the file, putting off the exited-client check", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-project-test-"));
   const client = { pid: 10, parent: 1, born: "first", name: "claude" };
   try {

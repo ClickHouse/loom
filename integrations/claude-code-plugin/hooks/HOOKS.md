@@ -1192,7 +1192,8 @@ default base; `config.json.url` does not select this destination. The base keeps
 any proxy prefix before `/mcp` and excludes the endpoint's query.
 
 Generic clients and Codex use the base-URL lookup: `LOOM_BASE_URL`, then
-`CLAUDE_PLUGIN_OPTION_SERVER_URL`, then `url` in ~/.loom/config.json
+`CLAUDE_PLUGIN_OPTION_SERVER_URL` (a complete MCP endpoint there gives its base),
+then `url` in ~/.loom/config.json
 (`LOOM_CONFIG_FILE`), then `server_url` in the plugin's `plugin-defaults.json`,
 then `http://localhost:7777`. Codex's MCP entry is fixed separately; changing a
 hook's URL does not replace that entry.
