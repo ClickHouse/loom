@@ -100,16 +100,17 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
             contributions = []
             total_budget = min(top_k, settings.knowledge_live_search_max_hits)
             num_sources = len(selected)
+            search_deadline = deadline - min(0.02, settings.knowledge_live_search_timeout_s * 0.2)
 
             for i, source in enumerate(selected):
-                if total_budget <= 0 or time.monotonic() >= deadline:
+                if total_budget <= 0 or time.monotonic() >= search_deadline:
                     break
 
                 sources_left = num_sources - i
                 source_quota = min(total_budget, math.ceil(total_budget / sources_left))
 
                 try:
-                    async with asyncio.timeout_at(deadline):
+                    async with asyncio.timeout_at(search_deadline):
                         authority = await connected_accounts.resolve(
                             org,
                             source.namespace,
@@ -138,7 +139,7 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                             contributions.append(Contribution(authority, hits))
                             total_budget -= len(hits)
                 except Exception:  # noqa: BLE001 - timeout or provider failure never drops prior contributions
-                    if time.monotonic() >= deadline:
+                    if time.monotonic() >= search_deadline:
                         break
                     continue
 
