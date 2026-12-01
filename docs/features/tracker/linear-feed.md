@@ -71,9 +71,10 @@ GitHub comments do. Trashed issues and comments on them are skipped.
 
 ## Visibility and erasure
 
-Every stream checks that the workspace URL key and exactly one unarchived team match
-the configured name, ignoring case, before copying. A failed check hides the team's
-rows, and they expire 15 minutes after the last successful check if scheduling stops.
+Every stream checks that the workspace URL key and exactly one unarchived team match the
+configured name before copying. The check sends the team key as the source's allowlist
+spells it, so spell it there as Linear shows it. A failed check hides the team's rows,
+and they expire 15 minutes after the last successful check if scheduling stops.
 
 The feed reads only what the shared API key can see. Per-user connected accounts are
 not used: a connected account's access is bound to one person's knowledge source and

@@ -7,7 +7,7 @@ from typing import Any
 from server.clients import linear_feed as client
 from server.tracker.domain import linear_feed as domain
 
-STREAMS = ("items", "comments")
+STREAMS = tuple(client.STREAMS)
 
 
 async def observe(repo: str, api_key: str) -> tuple[int, bool, str]:

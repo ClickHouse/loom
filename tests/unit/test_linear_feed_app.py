@@ -272,3 +272,16 @@ async def test_provider_failure_hides_and_keeps_the_cursor(env, monkeypatch):
     with pytest.raises(FeedProviderError):
         await sync()
     assert env.row["available"] == 0 and env.row["cursors"] == "{}"
+
+
+@pytest.mark.asyncio
+async def test_sync_checks_the_team_with_the_configured_spelling(env):
+    await configure()
+    linear_feed.client.team.reset_mock()
+    # A turn given another spelling still asks Linear for the allowlist's team key.
+    await app.sync(
+        object(), org="team", owner_uuid=OWNER, repo="acme/eng", allowed_repos={"acme/ENG"}
+    )
+    assert {call.args for call in linear_feed.client.team.await_args_list} == {
+        ("lin_api_key", "ENG")
+    }

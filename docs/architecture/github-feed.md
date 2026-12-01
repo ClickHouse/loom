@@ -147,18 +147,21 @@ separate prefixes. They are compared only for equality; two ids collide with odd
 2^-64 per pair. Every Linear row is private, so the public-reset path never runs, and
 configuration refuses a team listed in a standard namespace. The visibility check reads
 the workspace URL key and the teams with the configured key in one request and passes
-only for exactly one unarchived team whose names match, ignoring case.
+only for exactly one unarchived team whose names match. It sends the team key as the
+allowlist spells it, which `configure` stored, whatever `--repo` spelling a turn is
+given.
 
 Linear scans filter by team id and an inclusive `updatedAt` window and list newest
 first; a scan whose stamps increase is refused rather than skipping rows. Each stream's
-cursor is `{"since", "until", "next"}`. A complete scan moves `since` to its newest
-stamp. A spent page budget sets `until` to the lowest stamp read, replayed inclusively
-on the next turn, and keeps the first turn's newest stamp as `next`; the backfill
-continues downward until a complete scan sets `since` to `next`. A budget filled by one
-stamp is a capacity error, as for GitHub. Without a backfill the upper bound is a fixed
-far-future stamp, so the query text and its variables' types never vary. Requests use
-POST on the fixed API origin, refuse redirects and non-2xx answers, send ids only as
-variables and report failures by error class, never by response text.
+cursor is `{"since"}`, with `until` and `next` added during a backfill. A complete scan
+moves `since` to its newest stamp. A spent page budget sets `until` to the lowest stamp
+read, replayed inclusively on the next turn, and keeps the first turn's newest stamp as
+`next`; the backfill continues downward until a complete scan sets `since` to `next`. A
+budget filled by one stamp is a capacity error, as for GitHub. Without a backfill the
+upper bound is a fixed far-future stamp, so the query text and its variables' types
+never vary. Requests use POST on the fixed API origin, refuse redirects and non-2xx
+answers, send ids only as variables and report failures by error class, never by
+response text.
 
 ## Validation and rollout
 

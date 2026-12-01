@@ -394,7 +394,8 @@ async def sync(
             state = json.loads(row["cursors"]).get(stream)
             proof = None
             try:
-                proof = await _observe(ch, spec, repo, token)
+                # The stored spelling is the allowlist's, the one configure checked.
+                proof = await _observe(ch, spec, row["repository"], token)
                 if proof.repository_id != row["repository_id"]:
                     raise domain.FeedInputError("repository identity changed")
                 if row["is_private"] and not proof.private:
