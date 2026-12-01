@@ -242,35 +242,34 @@ which runs again what the restored store lost of the other's record.
 Before a ClickHouse restore with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on, stop the payload
 clearing and choose the backup as
 [the Postgres journal and a ClickHouse restore](#the-postgres-journal-and-a-clickhouse-restore)
-says. Once a clearing pass has run, run step 4's `loom reconcile` with a build that
-carries `010_revision_delivered_at.sql`, and start the deployment on that build in step 5
+says. Once a clearing pass has run, run step 4's `loom reconcile` with a build that carries
+`010_revision_delivered_at.sql`, and start the deployment on that build in step 5
 (rolling-upgrade [rule 43](../architecture/rolling-upgrades.md#the-rules)); then:
 
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. For a cell, run `loom cell restore --cell <cell>` with its configuration and the
-   router operator credential, keeping every process stopped. It repairs cell metadata
-   and pending cell Postgres schema before reconciliation
+3. For a cell, run `loom cell restore --cell <cell>` with its configuration and the router
+   operator credential, keeping every process stopped. It repairs cell metadata and pending
+   cell Postgres schema before reconciliation
    ([cell restore](../architecture/cells.md#restoring-a-cell)).
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment.
-6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and
-   upload and ingest again each source it names under "to ingest again": a knowledge
-   document's chunks and a dataset's rows live in ClickHouse alone.
+6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
+   ingest again each source it names under "to ingest again": a knowledge document's chunks
+   and a dataset's rows live in ClickHouse alone.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
 row, from a session that does not mark itself. A logical restore into a cell is such a
 session: with every process of the cell stopped, run it as one command with the marker,
-`PGOPTIONS='-c loom.tenancy_checked=on' pg_restore ...`, then run `loom cell restore`
-while it stays stopped. That command applies pending Postgres schema and verifies the
-triggers before reconciliation and startup. A data-only `pg_restore --disable-triggers`
-into an existing schema ends by enabling every trigger as an origin trigger, which leaves
+`PGOPTIONS='-c loom.tenancy_checked=on' pg_restore ...`, then run `loom cell restore` while
+it stays stopped. That command applies pending Postgres schema and verifies the triggers
+before reconciliation and startup. A data-only `pg_restore --disable-triggers` into an
+existing schema ends by enabling every trigger as an origin trigger, which leaves
 `loom.cell_first`'s two triggers off under `session_replication_role = replica`;
-`loom cell restore` sets them back to `ALWAYS`, and `loom doctor` names them until it
-does.
+`loom cell restore` sets them back to `ALWAYS`, and `loom doctor` names them until it does.
 
 On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
@@ -281,15 +280,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    `helm upgrade ... --set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`
    (and the new `clickhouse.host` or `postgres.host`), so no pod starts. The point is the
    start time the service lists for the backup, or the Postgres recovery target.
-3. The Job below runs the release's image. Once a clearing pass has run and the release
-   is on a build without `010_revision_delivered_at.sql`, first
+3. The Job below runs the release's image. Once a clearing pass has run and the release is
+   on a build without `010_revision_delivered_at.sql`, first
    `helm upgrade ... --set image.tag=<a build that carries it>` (or `image.digest`, which
-   wins when set) with step 2's new host and its three `--set` overrides, so no pod
-   starts, and keep that image in step 4. Run the reconcile in a Job made from the web
-   pod's own spec, so it has the release's environment, Secret and Postgres CA, its own
-   component label (the NetworkPolicy selects it, the Service does not), and no probes.
-   For a cell, first run `loom cell restore` in the same kind of Job, with the router
-   operator credential added from a Secret, while every process stays stopped:
+   wins when set) with step 2's new host and its three `--set` overrides, so no pod starts,
+   and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
+   spec, so it has the release's environment, Secret and Postgres CA, its own component
+   label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
+   first run `loom cell restore` in the same kind of Job, with the router operator
+   credential added from a Secret, while every process stays stopped:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
@@ -306,8 +305,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    kubectl wait --for=condition=complete --timeout=10s job/loom-cell-restore
    ```
 
-   Follow and rerun it as the reconcile Job's notes below describe. Then run the
-   reconcile:
+   Follow and rerun it as the reconcile Job's notes below describe. Then run the reconcile:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
@@ -482,16 +480,15 @@ ClickHouse may still hold versions the backup lacks:
    is already cleared, and that version's content is then lost.
 5. Turn the switch back on when the deployment starts again at step 5 of
    [restoring one store](#restoring-one-store), and not before: by then
-   `loom reconcile --apply` has owed a delivery again for every revision committed after
-   the point, and a revision keeps its payload while it owes a delivery. First check
-   `LOOM_CH_BACKUP_INTERVAL_MINUTES` and `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`
-   against the backup schedule: the restore brought back their overrides from the
-   backup's time, so re-apply any changed since. A version ClickHouse still lacks after
-   the restore keeps its payload, and each pass that reaches it counts it in
-   `missing_in_clickhouse`, which can stay above zero. When step 5 of
-   [restoring one store](#restoring-one-store) starts a build that carries
-   `010_revision_delivered_at.sql` on a deployment that served one without it,
-   the switch stays off until one clearing horizon after that build serves alone
+   `loom reconcile --apply` has owed a delivery again for every revision committed after the
+   point, and a revision keeps its payload while it owes a delivery. First check
+   `LOOM_CH_BACKUP_INTERVAL_MINUTES` and `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES` against
+   the backup schedule: the restore brought back their overrides from the backup's time, so
+   re-apply any changed since. A version ClickHouse still lacks after the restore keeps its
+   payload, and each pass that reaches it counts it in `missing_in_clickhouse`, which can
+   stay above zero. When step 5 of [restoring one store](#restoring-one-store) starts a
+   build that carries `010_revision_delivered_at.sql` on a deployment that served one
+   without it, the switch stays off until one clearing horizon after that build serves alone
    ([rule 43](../architecture/rolling-upgrades.md#the-rules)).
 
 On the [zero-downtime pair](./deployment.md#zero-downtime-pair):
