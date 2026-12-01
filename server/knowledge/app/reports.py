@@ -109,18 +109,13 @@ async def _caller(org: str, agent: str) -> str:
     return await _person(org) or agent
 
 
-def _maintainer(org: str, namespace: str) -> bool:
-    """Whether the caller administers the namespace. With auth off everyone does."""
-    from server.auth.context import current_auth
+async def _maintainer(org: str, namespace: str) -> bool:
+    """Whether the caller administers the namespace now, as the gate decides it: a lowered
+    grant ends an older token's admin claim. With auth off everyone does."""
+    from server.auth.authz import row_in_scope
     from server.operations.base import Role
 
-    auth = current_auth()
-    if auth is None:
-        return True
-    if auth.has_ns_roles():
-        role = auth.effective_role(org, namespace)
-        return role is not None and role.value >= Role.ADMIN.value
-    return auth.has_role(Role.ADMIN)
+    return await row_in_scope(org, namespace, Role.ADMIN)
 
 
 async def _target_now(row: dict[str, Any]) -> tuple[int, str] | None:
@@ -323,7 +318,7 @@ async def handle_knowledge_reports_get(
     if row is None:
         return KnowledgeReportsGetOutput(found=False)
     mine = row["reporter"] == (person or row["agent"])
-    if not mine and not _maintainer(input.org, input.namespace):
+    if not mine and not await _maintainer(input.org, input.namespace):
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row)
     readable = mine or target is not None

@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
+from server.core import grant_cache
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -34,23 +36,15 @@ from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 
 ORG, NS = "o", "ns"
 
 
-class _Auth:
-    def __init__(self, subject: str, role: Role = Role.WRITER) -> None:
-        self.subject = subject
-        self.creator = ""
-        self.is_service_account = False
-        self.roles = [role]
-
-    def has_ns_roles(self) -> bool:
-        return False
-
-    def has_role(self, required: Role) -> bool:
-        return any(r.value >= required.value for r in self.roles)
+def _auth(subject: str, role: Role = Role.WRITER) -> AuthInfo:
+    return AuthInfo(
+        subject=subject, org=ORG, namespaces=(NS,), roles=(role,), is_service_account=False
+    )
 
 
 class _Store:
@@ -118,7 +112,8 @@ def _erasures(monkeypatch: pytest.MonkeyPatch, answers: list[bool]) -> list[set[
 
 
 def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER) -> None:
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: _Auth(subject, role))
+    auth = _auth(subject, role)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
 
 
 def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> None:
@@ -286,6 +281,27 @@ def test_only_the_reporter_and_maintainers_read_a_report(
     _as(monkeypatch, "maria", Role.ADMIN)
     assert _get(rid).report.reporter == "alice"
     assert _get("missing").found is False
+
+
+def test_a_lowered_grant_ends_an_admin_token_s_reading(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    ranks = {NS: grant_rank("admin")}
+
+    async def grants(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks=ranks if subject == "maria" else {})
+
+    monkeypatch.setattr(grant_cache, "_read", grants)
+    grant_cache.clear()
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _get(rid).found
+    # The token still claims admin; the live grant fell to viewer.
+    ranks[NS] = grant_rank("viewer")
+    grant_cache.clear()
+    assert _get(rid).found is False
 
 
 def test_a_changed_or_unreadable_target_shows_as_such(
