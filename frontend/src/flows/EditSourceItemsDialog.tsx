@@ -10,7 +10,13 @@ import {
 } from "../api/knowledgeSources";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
 import { useMounted } from "../lib/hooks";
-import { actorScope, sourceItemText, sourceLinks, type KnowledgeSource } from "../lib/knowledgeSources";
+import {
+  actorScope,
+  sourceItemText,
+  sourceLinkProblems,
+  sourceLinks,
+  type KnowledgeSource,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -64,18 +70,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const reviewed = !needsReload && review?.stamp === stamp && review.valid;
   const selected = items.filter((_, index) => removed.includes(index));
   const changed = links.length > 0 || selected.length > 0;
-  const limit = source.kind === "gdrive" ? 300 : 20;
-  const problems = links.length > limit ? [`Choose at most ${limit} links.`] : [];
-  if (
-    links.some((link) => {
-      try {
-        return new URL(link).protocol !== "https:";
-      } catch {
-        return true;
-      }
-    })
-  )
-    problems.push("Use complete https links, one per line.");
+  const problems = sourceLinkProblems(source.kind, links);
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))

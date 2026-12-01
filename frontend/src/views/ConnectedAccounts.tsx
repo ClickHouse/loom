@@ -6,7 +6,6 @@ import {
   CONNECTION_KINDS,
   disconnectConnection,
   listConnections,
-  PROVIDER_LABELS,
   startConnection,
   type ConnectionEntry,
   type ConnectionKind,
@@ -22,6 +21,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
+import { PROVIDER_LABELS } from "../lib/connections";
 
 export function ConnectedAccounts() {
   const whoami = useStore((s) => s.whoami);

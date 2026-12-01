@@ -261,7 +261,7 @@ describe("connected account to document source", () => {
     await screen.findByText("Using other@example.com.");
     await act(async () => resolve(parsedLinks([LINK, OTHER])));
     expect(screen.queryByRole("region", { name: "Content link preview" })).toBeNull();
-    expect(screen.getByText("The form changed since the check: check again.")).toBeVisible();
+    expect(screen.getByText("The account or form changed since the check: check again.")).toBeVisible();
     expect(screen.getByLabelText(/^Content links/)).toHaveValue(`${LINK}\n${OTHER}`);
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
     expect(addKnowledgeSource).not.toHaveBeenCalled();
@@ -273,8 +273,51 @@ describe("connected account to document source", () => {
     await check();
     fireEvent(window, new Event("focus"));
     await waitFor(() => expect(listConnections).toHaveBeenCalledTimes(2));
+    await act(async () => {});
     expect(screen.getByText(/Access checked for 2 items/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+  });
+
+  it("drops a check when a window focus cannot read the account", async () => {
+    open();
+    await fill();
+    await check();
+    vi.mocked(listConnections).mockRejectedValue(new Error("connection list unavailable"));
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText("Your account could not be confirmed: refresh it, then check again.")).toBeVisible();
+    expect(screen.getByRole("link", { name: /^Manage Google Drive connection/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  it("keeps the dialog open while an Add is pending, then reports the stored source", async () => {
+    let resolve!: (value: ReturnType<typeof result>) => void;
+    const onOpenChange = vi.fn();
+    const onAdded = vi.fn();
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={onOpenChange}
+        {...NS}
+        label="Team library"
+        allowShared={false}
+        onAdded={onAdded}
+      />,
+    );
+    await fill();
+    await check();
+    vi.mocked(addKnowledgeSource).mockImplementationOnce(
+      () =>
+        new Promise((yes) => {
+          resolve = yes;
+        }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled());
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    await act(async () => resolve(result(false)));
+    expect(onAdded).toHaveBeenCalledWith("selected");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("drops a check when a window focus finds another account", async () => {
@@ -286,7 +329,7 @@ describe("connected account to document source", () => {
     vi.mocked(listConnections).mockResolvedValue(other);
     fireEvent(window, new Event("focus"));
     await screen.findByText("Using other@example.com.");
-    expect(screen.getByText("The form changed since the check: check again.")).toBeVisible();
+    expect(screen.getByText("The account or form changed since the check: check again.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
   });
 

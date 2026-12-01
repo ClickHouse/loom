@@ -1,18 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { BusyButton } from "../components/ui/BusyButton";
-import {
-  canCallOwnConnections,
-  listConnections,
-  PROVIDER_LABELS,
-  type ConnectionEntry,
-  type ConnectionKind,
-} from "../api/connections";
+import { canCallOwnConnections, listConnections, type ConnectionEntry, type ConnectionKind } from "../api/connections";
 import { Alert } from "../components/ui/Alert";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { Loading } from "../components/ui/Loading";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
+import { PROVIDER_LABELS } from "../lib/connections";
 
 /** Refresh renews the stamp, and so invalidates a prior probe, even when consent returns
  *  the same display email. A re-read on window focus renews it only when the entry differs
@@ -63,8 +58,15 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
         if (quiet && JSON.stringify(entry) === JSON.stringify(prior.entry)) return;
         setState({ scope, entry, reading: false, version: quiet ? ++sequence.current : version });
       } catch (error) {
+        // A failed re-read keeps the entry it had, so the account still reads as itself.
         if (live() && currentScope.current === scope)
-          setState({ scope, error, reading: false, version: quiet ? ++sequence.current : version });
+          setState({
+            scope,
+            entry: quiet ? prior.entry : undefined,
+            error,
+            reading: false,
+            version: quiet ? ++sequence.current : version,
+          });
       }
     },
     [scope, nonce],
@@ -72,13 +74,14 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
   const current = state.scope === scope;
   const entry = current ? state.entry : undefined;
   const reading = allowed && (!current || state.reading);
+  const error = current ? state.error : undefined;
   return {
     allowed,
     entry,
     reading,
     reload,
-    error: current ? state.error : undefined,
-    ready: allowed && current && !reading && entry?.connected === true && entry.connect_available !== false,
+    error,
+    ready: allowed && current && !reading && !error && entry?.connected === true && entry.connect_available !== false,
     stamp: JSON.stringify([scope, state.version]),
   };
 }

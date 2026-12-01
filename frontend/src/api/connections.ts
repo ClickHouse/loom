@@ -4,13 +4,6 @@ import { CLAIM_RANK, RANK } from "../lib/canCall";
 export const CONNECTION_KINDS = ["gdrive", "notion", "linear"] as const;
 export type ConnectionKind = (typeof CONNECTION_KINDS)[number];
 
-/** Each provider a person connects their own account to, by name. */
-export const PROVIDER_LABELS: Record<ConnectionKind, string> = {
-  gdrive: "Google Drive",
-  notion: "Notion",
-  linear: "Linear",
-};
-
 /** The public connection.list entry; credentials never cross this boundary. */
 export interface ConnectionEntry {
   kind: ConnectionKind;

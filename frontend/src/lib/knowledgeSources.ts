@@ -4,7 +4,7 @@
  * shapes, the last sync in plain words, and the add form. Pure: no I/O, no React.
  */
 
-import { PROVIDER_LABELS } from "../api/connections";
+import { PROVIDER_LABELS } from "./connections";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -184,7 +184,7 @@ const CUT_SHORT = ["pass bound reached", "listing:"];
 /** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut
  *  short (the pass bound, an incomplete listing) it reads "Incomplete"; any other note (an
  *  item or a file it could not read) reads "Synced with a note". The next pass goes on. */
-export function syncBadge(sync: KnowledgeSourceSync): SyncBadge {
+export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): SyncBadge {
   switch (sync.status) {
     case "":
       return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
@@ -210,7 +210,10 @@ export function syncBadge(sync: KnowledgeSourceSync): SyncBadge {
       return {
         text: "Credential refused",
         tone: "danger",
-        tip: "The stored credential no longer works: rotate it.",
+        tip:
+          credentialMode === "connected"
+            ? "Reconnect your account in Connected accounts, then check this source again."
+            : "The stored credential no longer works: rotate it.",
       };
     case "failed":
       return {
@@ -289,10 +292,10 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
 };
 
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
-export const KIND_OPTIONS = SOURCE_KINDS.map((k) => {
-  const label = { ...PROVIDER_LABELS, recording: "Zoom transcripts" }[k];
-  return { value: k, label: label.charAt(0).toUpperCase() + label.slice(1) };
-});
+export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
+  value: k,
+  label: { ...PROVIDER_LABELS, recording: "Zoom transcripts" }[k],
+}));
 
 /** The file kinds a shared folder's `include` takes, with the words the form shows. */
 export const INCLUDE_OPTIONS = [
@@ -465,13 +468,29 @@ function idProblems(ids: string[], re: RegExp, what: string, notOne: string): st
   return problems;
 }
 
+function isHttpsLink(link: string): boolean {
+  try {
+    const url = new URL(link);
+    return url.protocol === "https:" && url.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
+/** Pasted content links, as the add form and the item editor both check them: within the
+ *  kind's item cap, and each a complete https address. */
+export function sourceLinkProblems(kind: string, links: string[]): string[] {
+  const max = kind === "gdrive" ? 300 : MAX_IDS;
+  const problems = links.length > max ? [`Use at most ${max} links.`] : [];
+  if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
+  return problems;
+}
+
 function configProblems(f: SourceForm): string[] {
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
-    const max = f.kind === "gdrive" ? 300 : MAX_IDS;
     const problems = links.length ? [] : ["Paste at least one content link."];
-    if (links.length > max) problems.push(`Use at most ${max} links.`);
-    if (links.some((link) => !/^https:\/\//i.test(link))) problems.push("Use complete https links, one per line.");
+    problems.push(...sourceLinkProblems(f.kind, links));
     if (f.kind === "gdrive" && !f.include.length) problems.push("Pick at least one file kind.");
     return problems;
   }

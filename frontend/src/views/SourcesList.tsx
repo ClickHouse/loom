@@ -71,9 +71,7 @@ type State =
 type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
-  const badge = syncBadge(s.sync);
-  if (s.credential_mode === "connected" && s.sync.status === "credential_invalid")
-    badge.tip = "Reconnect your account in Connected accounts, then check this source again.";
+  const badge = syncBadge(s.sync, s.credential_mode);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -186,6 +184,8 @@ function ScopedSourcesList({
   const [details, setDetails] = useState<string | null>(null);
   const id = { org, namespace };
   const reload = () => {
+    // A fresh read shows the source's current state, so the connection hint has done its job.
+    setConnectionKind(null);
     setReading(true);
     setNonce((n) => n + 1);
   };
@@ -219,7 +219,6 @@ function ScopedSourcesList({
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     const owned = !!subject && s.credential_mode === "connected" && s.owned_by_caller === true;
-    if (s.credential_mode === "connected" ? !(connectedManageable && owned) : !manageable) return [];
     const act = (verb: Verb) => () => setActing({ verb, source: s });
     const check: RowMenuItem = { label: "Check", icon: "check", onSelect: act("check") };
     const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
@@ -227,6 +226,12 @@ function ScopedSourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
+    const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: busy || reloadingItems }));
+    // The namespace's admin may sync or retire another person's connected source; only its
+    // owner checks it, edits its items or manages its connection.
+    if (s.credential_mode === "connected" && !(connectedManageable && owned))
+      return manageable ? disable(closed ? [retire] : [sync, retire]) : [];
+    if (s.credential_mode !== "connected" && !manageable) return [];
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && s.credential_mode !== "connected";
     const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
@@ -241,7 +246,7 @@ function ScopedSourcesList({
     if (!closed && manageable && ["gdrive", "notion", "linear"].includes(s.kind)) {
       items.splice(2, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
-    return items.map((item) => ({ ...item, disabled: busy || reloadingItems }));
+    return disable(items);
   };
   const close = (v: boolean) => {
     if (!v) setActing(null);
@@ -256,7 +261,7 @@ function ScopedSourcesList({
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
   if (section && (closedAndEmpty || nothingForReader || loading || failedForReader)) return null;
   const list = (
-    <section ref={listFocus} aria-label="Document sources" tabIndex={-1} className="space-y-1.5">
+    <section ref={listFocus} aria-label={`Document sources · ${place.label}`} tabIndex={-1} className="space-y-1.5">
       {reloadingItems && <p role="status">Refreshing source items…</p>}
       {state.kind === "loading" && (
         <LoadingSkeleton label={`Loading the ${place.noun}'s document sources`}>

@@ -76,7 +76,7 @@ export function SourceDetailsDialog({
                   {" · "}
                 </>
               )}
-              {syncBadge(detail.sync).text}
+              {syncBadge(detail.sync, detail.credential_mode).text}
             </MetaRow>
             {/* A failed turn's error, or why an ok turn stopped early. */}
             {detail.sync.error && (

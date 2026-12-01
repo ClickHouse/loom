@@ -213,7 +213,10 @@ function SourceRegistration({
   return (
     <DialogFrame
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(v) => {
+        // A pending Add cannot be dismissed: its answer reports the stored source.
+        if (v || busy !== "add") onOpenChange(v);
+      }}
       width={560}
       title={`Add a document source · ${label}`}
       description={
@@ -221,7 +224,7 @@ function SourceRegistration({
       }
       footer={
         <>
-          <CancelButton />
+          <CancelButton disabled={busy === "add"} />
           <Button
             type="secondary"
             htmlType="button"
@@ -266,7 +269,11 @@ function SourceRegistration({
         />
       )}
       {((checked && !passed) || (dropped && !checked)) && (
-        <p className="text-xs text-text-muted">The form changed since the check: check again.</p>
+        <p className="text-xs text-text-muted">
+          {accountReady
+            ? "The account or form changed since the check: check again."
+            : "Your account could not be confirmed: refresh it, then check again."}
+        </p>
       )}
       {preview?.fingerprint === fingerprint && <SourceLinkPreview links={preview.links} expectedKind={form.kind} />}
       {error && <ErrorNote>{error}</ErrorNote>}

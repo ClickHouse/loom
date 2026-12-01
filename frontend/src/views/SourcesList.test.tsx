@@ -243,15 +243,20 @@ describe("SourcesList", () => {
     expect(screen.queryByRole("button", { name: "Actions for private-selection" })).not.toBeInTheDocument();
   });
 
-  it("does not offer an admin mutation controls over another person's connected source", async () => {
+  it("lets an admin only sync or retire another person's connected source", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
       sources: [connectedSource("another-owner", "bob")],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
-    await screen.findByRole("button", { name: "another-owner" });
-    expect(screen.queryByRole("button", { name: "Actions for another-owner" })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for another-owner" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for another-owner" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sync now", "Retire"]);
   });
 
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
@@ -302,6 +307,8 @@ describe("SourcesList", () => {
     );
     expect(screen.getByText("Return here after connecting, then check the source again.")).toBeInTheDocument();
     expect(screen.queryByLabelText(/password|integration token|service account key/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: /Manage your connection/ })).toBeNull());
   });
 
   it.each(["connected", "shared"] as const)("uses stored mirrored policy for %s source retirement", async (mode) => {
@@ -447,7 +454,7 @@ describe("SourcesList", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
     const action = screen.getByRole("button", { name: "Actions for own-selection" });
-    await waitFor(() => expect(screen.getByRole("region", { name: "Document sources" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("region", { name: "Document sources · acme/docs" })).toHaveFocus());
     await userEvent.click(action);
     const edit = await screen.findByRole("menuitem", { name: "Edit items" });
     expect(edit).toHaveAttribute("aria-disabled", "true");
