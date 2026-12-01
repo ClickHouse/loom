@@ -213,13 +213,16 @@ It requires exactly one result and returns the name, parent PID and an exact UTC
 FILETIME creation marker. A blocked script host or WMI query supplies no checkout
 scope; the plugin does not enable components or change scripting policy.
 
-Each subprocess has a one-second timeout and a 16 KiB output limit. These queries
-read the process name, parent PID and creation marker, without collecting process
-command lines or environments. The header helper checks at most three ancestors,
-through known shells to the nearest client, and waits nominally 1.5 seconds for its
-checkout context; one process query can finish after that interval. SessionStart's
-cleanup queries the client of a context file over 12 hours old, at most three per start
-and each file at most twice a day. Codex's fixed MCP entry skips these process queries.
+Each subprocess has a one-second timeout and a 16 KiB output limit. These queries read
+the process name, parent PID and creation marker, without collecting process command
+lines or environments. The header helper checks at most three ancestors, through known
+shells to the nearest client, and waits nominally 1.5 seconds for its checkout context;
+one process query can finish after that interval. SessionStart's cleanup queries the
+client of a context file over 12 hours old, at most three per start and each file at
+most twice a day. A `node` launcher that starts Node as a child process instead of
+replacing itself puts a process the walk does not know between the client and the hooks;
+the context then matches nothing, and the connection gets no implicit code scope.
+Codex's fixed MCP entry skips these process queries.
 
 Two skills reach other services when you run them. `loom-status` can install
 Node.js after you agree: on Linux, as root or with passwordless sudo, it

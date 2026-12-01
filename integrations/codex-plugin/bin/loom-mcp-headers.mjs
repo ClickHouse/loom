@@ -46,7 +46,7 @@ import {
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
-import { claudeEndpoint, EndpointError } from "../lib/mcp-endpoint.mjs";
+import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, sessionContextOn } from "../lib/plugin-options.mjs";
 import { projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
@@ -66,14 +66,10 @@ export function headersFor(token, scope = null) {
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's endpoint on the plugin
  *  profile, {} for another profile, memory mode or an invalid endpoint. */
 export function loadingHeader(env = process.env) {
-  if (!claudeEntryInUse(env)) return {};
-  try {
-    const { schemaProfile, mode } = claudeEndpoint(env);
-    return schemaProfile === "plugin" && mode !== "memory" ? { "X-Loom-Tool-Loading": "on-demand" } : {};
-  } catch (error) {
-    if (!(error instanceof EndpointError)) throw error;
-    return {};
-  }
+  const endpoint = claudeEntryInUse(env) ? claudeEndpointOrNull(env) : null;
+  return endpoint?.schemaProfile === "plugin" && endpoint.mode !== "memory"
+    ? { "X-Loom-Tool-Loading": "on-demand" }
+    : {};
 }
 
 /** The session's indexed repository for the project directory `dir`: the

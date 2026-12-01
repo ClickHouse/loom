@@ -363,12 +363,12 @@ in.
   primer says to save the hooks' token in the config. There too,
   when that helper will send the config's token and the config names another
   server than the MCP entry's, the primer says so. The hook saves the control-plane
-  base of the endpoint in use, the `server_url` option's or the default's,
-  excluding `/mcp` and the query but keeping any proxy prefix. It also saves the
-  mode parsed from the endpoint, the prompt pointers setting, the
-  `prompt_context` and `prompt_recall` options as written, and whether it ran for the plugin. The
-  status script reads these from `loom-install-<hash>.json` because its shell
-  does not receive the install options.
+  base of the endpoint in use, the `server_url` option's or the default's, excluding
+  `/mcp` and the query but keeping any proxy prefix. It also saves the mode parsed
+  from the endpoint, the prompt pointers setting, the `prompt_context` and
+  `prompt_recall` options as written, and whether it ran for the plugin. The status
+  script reads these from `loom-install-<hash>.json` because its shell does not
+  receive the install options.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`

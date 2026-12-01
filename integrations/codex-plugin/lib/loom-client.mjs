@@ -6,7 +6,7 @@
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound; invalid plugin configuration refuses network work.
 
-import { claudeEndpoint, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -116,14 +116,7 @@ export const PLANES = ["memory", "code", "ledger"];
 /** The owned Claude endpoint's mode, which also determines its listing, and
  *  null when that endpoint is invalid. Other clients read LOOM_MODE. */
 export function pluginMode(env = process.env) {
-  if (claudeEntryInUse(env)) {
-    try {
-      return claudeEndpoint(env).mode;
-    } catch (error) {
-      if (!(error instanceof EndpointError)) throw error;
-      return null;
-    }
-  }
+  if (claudeEntryInUse(env)) return claudeEndpointOrNull(env)?.mode ?? null;
   const v = String(env.LOOM_MODE || "")
     .trim()
     .toLowerCase();

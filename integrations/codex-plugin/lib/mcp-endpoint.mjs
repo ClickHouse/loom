@@ -63,6 +63,16 @@ export function parseEndpoint(value) {
   }
 }
 
+/** `claudeEndpoint`, or null when the endpoint is invalid. */
+export function claudeEndpointOrNull(env = process.env) {
+  try {
+    return claudeEndpoint(env);
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    return null;
+  }
+}
+
 /** Defaults expand LOOM_BASE_URL in the manifest; explicit install values win. */
 export function claudeEndpoint(env = process.env) {
   return parseEndpoint(

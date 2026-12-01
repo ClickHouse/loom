@@ -16,7 +16,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { claudeEndpoint, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 
 import {
   agentMode,
@@ -149,14 +149,8 @@ export function endpointModeNotice(env = process.env) {
     .trim()
     .toLowerCase();
   if (!MODES.includes(asked)) return "";
-  let mode;
-  try {
-    mode = claudeEndpoint(env).mode;
-  } catch (error) {
-    if (!(error instanceof EndpointError)) throw error;
-    return "";
-  }
-  if (asked === mode) return "";
+  const mode = claudeEndpointOrNull(env)?.mode;
+  if (!mode || asked === mode) return "";
   return (
     `Loom: LOOM_MODE=${asked} does not change this Claude Code install, whose MCP endpoint selects ${mode}; ` +
     "set the mode in server_url instead (`schema_profile=plugin&mode=memory` or `mode=code`, no mode for both)."
@@ -216,11 +210,11 @@ export function hooksServerUrl({ tmp } = {}) {
 }
 
 /** For a command run from the agent's shell under Claude Code's plugin (a job
- *  replay, the status script): set LOOM_BASE_URL and LOOM_MODE to the base and
- *  mode the last SessionStart saved, so every lookup in this process,
- *  `resolveServerUrl` and `planeEnabled` included, reaches the hooks' server
- *  and runs their planes: a replay in a code-mode install captures no memory. A no-op where the entry is in use (the
- *  hooks' own copies) and with nothing saved (a hand-wired client); throws
+ *  replay, the status script): set LOOM_BASE_URL and LOOM_MODE to the base and mode
+ *  the last SessionStart saved, so every lookup in this process, `resolveServerUrl`
+ *  and `planeEnabled` included, reaches the hooks' server and runs their planes: a
+ *  replay in a code-mode install captures no memory. A no-op where the entry is in
+ *  use (the hooks' own copies) and with nothing saved (a hand-wired client); throws
  *  EndpointError for a saved invalid endpoint. */
 export function useHooksServer({ tmp } = {}) {
   if (claudeEntryInUse() || !claudeCodeHooks()) return;
