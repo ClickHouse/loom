@@ -17,12 +17,12 @@ export function GatedIconButton({
   className,
   ...rest
 }: Omit<ComponentProps<typeof IconButton>, "tooltip"> & { tooltip?: string; reason?: string | null }) {
-  // No Radix trigger wraps it (as one wraps IconButton), so `type` is only ever a variant.
   // `gated-icon` gives every variant, danger too, Click UI's icon-button disabled look.
   return (
     <Unavailable reason={reason} tip={tooltip ?? label}>
       <ClickIconButton
         {...rest}
+        // No Radix trigger wraps it (as one wraps IconButton), so `type` is only ever a variant.
         type={rest.type ?? "ghost"}
         htmlType="button"
         aria-label={label}

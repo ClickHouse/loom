@@ -23,13 +23,14 @@ _SERVER = pathlib.Path(__file__).resolve().parents[2] / "server"
 _EXTRACT = _SERVER / "code" / "domain" / "extract"
 
 # Inputs some grammars parse in quadratic time: each takes tens of seconds unbounded
+_SLOW_CPP = b"a" + b"a::<" * 8_000
 _SLOW = [
-    ("slow.cpp", b"a" + b"a::<" * 8_000),
+    ("slow.cpp", _SLOW_CPP),
     ("slow.sh", b"a=(" * 30_000),
     ("redirects.sh", b"a" + b"<a>" * 30_000),
 ]
 # A header the C++ grammar parses in tens of seconds
-_SLOW_HEADER = _SLOW[0][1].decode()
+_SLOW_HEADER = _SLOW_CPP.decode()
 # An input the Bash grammar parses in over a second
 _SECONDS = b"a=(" * 6_000
 
@@ -543,7 +544,7 @@ def test_a_parse_in_the_server_past_twice_the_deadline_stops(
     monkeypatch.setattr(bounded_parse, "_check_in_child", lambda *a: None)
     parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_cpp.language()))
     with pytest.raises(bounded_parse.ParseTimeout, match="in the server"):
-        bounded_parse.parse(parser, _SLOW[0][1])
+        bounded_parse.parse(parser, _SLOW_CPP)
 
 
 def test_a_child_on_a_descriptor_past_1024_answers() -> None:
