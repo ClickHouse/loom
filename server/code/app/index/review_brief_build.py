@@ -688,9 +688,10 @@ async def build_for_merge(
 
 async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
     """The ledger row's author, for a caller that has none; the row is one point read
-    and may not exist yet."""
+    and may not exist yet. The whole ledger: the ingest briefs a merge before it moves
+    the head to it, and every other caller has placed the merge inside the head."""
     try:
-        facts = await repo.pr_merge_facts(org, ns, pr_number=int(pr_number))
+        facts = await repo.pr_merge_facts(org, ns, pr_number=int(pr_number), within_head=False)
     except Exception as e:  # noqa: BLE001 — the prior falls back to the base rate
         logger.info("review_brief: ledger facts read failed for PR %s: %s", pr_number, e)
         facts = None

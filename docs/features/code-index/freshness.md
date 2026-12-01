@@ -78,14 +78,20 @@ A reviewer of a merged PR needs every tier to hold that merge. `code.index_statu
 | Field                   | Meaning                                                                                  |
 | ----------------------- | ---------------------------------------------------------------------------------------- |
 | `ready`                 | true once the fast tier and every compiler tier with a watermark have reached the commit |
-| `waiting_on`            | the tiers that have not                                                                  |
-| `in_mirror`             | whether the mirror holds the commit                                                      |
-| `fast`, `tiers[]`       | per tier: `covered` (null when the mirror lacks the commit) and `commits_since`          |
+| `waiting_on`            | the compiler tiers that have not, once the fast tier has                                 |
+| `in_mirror`             | whether the mirror holds the commit inside the indexed head                              |
+| `fast`, `tiers[]`       | per tier: `covered` (null until the fast tier reaches the commit) and `commits_since`    |
 | `commits_since`         | how far the fast tier has moved past the commit                                          |
 | `paths_changed_overlap` | with `paths=[…]`: which of those paths a later merge changed                             |
 
 Paths in `paths_changed_overlap` differ in the index from the commit; read them from
 your checkout.
+
+A commit the fast tier has not reached answers as a commit the mirror does not hold:
+`in_mirror` false, every `covered` null and one `waiting_on` entry that says so. A
+namespace says nothing about a commit outside its indexed head
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), so a poller
+reads `ready` and nothing else until it turns true.
 
 ```python
 st = await agent.code.index_status(namespace="code-myrepo", commit=merge_sha, paths=pr_files)
@@ -104,7 +110,8 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.coverage.watch" \
   -d '{"org":"<org>","namespace":"code-myrepo","commit":"'"$MERGE_SHA"'","inbox":"<your-inbox>"}'
 ```
 
-- `commit` is a full SHA or an abbreviation the mirror resolves. `inbox` is a task
+- `commit` is a full SHA, or an abbreviation of a commit the index has already
+  reached; a commit still to come is named in full. `inbox` is a task
   inbox (`inbox.register`). The caller needs viewer on the code namespace and writer on
   the inbox's owner namespace.
 - The `code_coverage_notify` worker (on by default, every

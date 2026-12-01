@@ -45,7 +45,7 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.index import gitrepo, merge_shas, mirrors
+from server.code.app.index import gitrepo, history_bound, merge_shas, mirrors
 from server.code.app.index.bootstrap import history_enabled
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.ttl_cache import TtlCache
@@ -151,20 +151,62 @@ async def _namespace_head(repo: CodeRepo, org: str, ns: str) -> str:
     return state_value(state, "git_head")
 
 
+class IndexedView:
+    """The commits a read through one namespace may answer about: those its indexed
+    head contains and, on the same mirror, those the indexed head of a namespace the
+    caller may read contains (a release-branch commit asked of the trunk, which that
+    branch's own namespace would answer too). The mirror's refs run ahead of an index
+    of an older commit; a commit outside the view reads as one the mirror lacks. The
+    other namespaces' heads are read once, and only when the own head does not hold
+    the commit."""
+
+    def __init__(
+        self,
+        repo: CodeRepo,
+        org: str,
+        ns: str,
+        git_dir: str,
+        siblings: list[Any],
+        *,
+        head: str | None = None,
+    ) -> None:
+        self._repo, self._org, self._ns, self._git_dir = repo, org, ns, git_dir
+        self._others = [c.namespace for c in siblings if c.namespace != ns]
+        self._head = head
+        self._other_heads: list[str] | None = None
+
+    async def holds(self, sha: str) -> bool:
+        if self._head is None:
+            self._head = await _namespace_head(self._repo, self._org, self._ns)
+        if await history_bound.contains(self._git_dir, self._head, sha):
+            return True
+        if self._other_heads is None:
+            readable, _skipped = await fanout.readable_subset(self._org, self._others)
+            heads = await asyncio.gather(
+                *(_namespace_head(self._repo, self._org, n) for n in readable)
+            )
+            self._other_heads = [h for h in heads if h]
+        for head in self._other_heads:
+            if await history_bound.contains(self._git_dir, head, sha):
+                return True
+        return False
+
+
 async def _resolve_ref(
-    repo: CodeRepo, org: str, git_dir: str, siblings: list[Any], text: str
+    repo: CodeRepo, org: str, git_dir: str, siblings: list[Any], text: str, view: IndexedView
 ) -> tuple[str, str]:
     """(sha, source) for one window end. A release minor resolves to the
     branch namespace's recorded head when one is configured, indexed and
     readable by the caller, else to the mirror's branch or `-new` tag; a
-    build to its tag; a sha through rev-parse."""
+    build to its tag; a sha through rev-parse. A commit read from the mirror
+    resolves only inside `view`: the first of a ref's candidates that is."""
     kind, value = br.classify_ref(text)
     if kind == "sha":
         try:
             out = await gitrepo.run(git_dir, "rev-parse", "--verify", "-q", f"{value}^{{commit}}")
-            return out.strip(), "sha"
         except gitrepo.GitError:
             return "", ""
+        return (out.strip(), "sha") if await view.holds(out.strip()) else ("", "")
     if kind == "minor":
         branch_ns = next((c.namespace for c in siblings if c.git_branch == value), "")
         if branch_ns:
@@ -181,8 +223,10 @@ async def _resolve_ref(
         text_out = await gitrepo.run(git_dir, "for-each-ref", "--format=%(objectname)", *patterns)
     except gitrepo.GitError:
         return "", ""
-    shas = [line.strip() for line in text_out.splitlines() if line.strip()]
-    return (shas[0], "mirror_ref") if shas else ("", "")
+    for sha in (line.strip() for line in text_out.splitlines()):
+        if sha and await view.holds(sha):
+            return sha, "mirror_ref"
+    return "", ""
 
 
 async def _branch_points(git_dir: str) -> list[tuple[str, int, str]]:
@@ -215,10 +259,12 @@ async def _resolve_window(
     inp: Any,
     head: str | None = None,
 ) -> Window:
-    """The blame window; `head`, when read already, is the namespace's indexed head."""
+    """The blame window; `head`, when read already, is the namespace's indexed head. An
+    end outside what the namespace's index holds does not resolve (`IndexedView`)."""
     w = Window(from_ref=inp.from_sha or inp.from_version, to_ref=inp.to_sha or inp.to_version)
+    view = IndexedView(repo, org, ns, git_dir, siblings, head=head)
     if w.to_ref:
-        w.to_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.to_ref)
+        w.to_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.to_ref, view)
         w.sources["to"] = src
     else:
         w.to_sha = head if head is not None else await _namespace_head(repo, org, ns)
@@ -233,10 +279,12 @@ async def _resolve_window(
         w.error = f"to did not resolve: {w.to_ref or '(namespace head)'}"
         return w
     if w.from_ref:
-        w.from_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.from_ref)
+        w.from_sha, src = await _resolve_ref(repo, org, git_dir, siblings, w.from_ref, view)
         w.sources["from"] = src
     else:
         points = await _branch_points(git_dir)
+        if points and not await view.holds(points[0][2]):
+            points = []  # the oldest release cut is later than this index
         w.from_sha = points[0][2] if points else ""
         w.from_ref = f"v{points[0][0]}.1.1-new" if points else ""
         w.sources["from"] = "default"
