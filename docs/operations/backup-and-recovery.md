@@ -259,8 +259,9 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment. For a cell step 3 closed, reopen it with
-   `loom cell limit --cell <cell> --open`; when restore reported `resume_attach`, reopen it
-   once attach reaches `serving`.
+   `loom cell limit --cell <cell> --open` from a Job that carries the router operator
+   credential; when restore reported `resume_attach`, reopen it once attach reaches
+   `serving`.
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
    and a dataset's rows live in ClickHouse alone.
@@ -292,10 +293,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
    spec, so it has the release's environment, Secret and Postgres CA, its own component
    label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
-   first run the migrations and close the cell as step 3 of
-   [restoring one store](#restoring-one-store) does, each in the same kind of Job, then run
-   `loom cell restore` in the same kind of Job, with the router operator credential added
-   from a Secret, while every process stays stopped:
+   first run `loom router migrate` where the router runs, with its configuration, and
+   `loom migrate` in the same kind of Job. Then run `loom cell limit --cell <cell> --closed`
+   if the cell is open, and `loom cell restore`, each in the same kind of Job with the
+   router operator credential (`LOOM_ROUTER_OPERATOR_TOKEN`) added from a Secret, while
+   every process stays stopped:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
