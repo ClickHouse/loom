@@ -214,6 +214,7 @@ markers = [
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
+  "deleted_value_check: a unit test that runs an extraction write's read of the refusal policy (off by default in unit)",
 ]
 
 [tool.mypy]
