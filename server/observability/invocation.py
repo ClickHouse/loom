@@ -167,7 +167,7 @@ def mcp_call(
     meta = meta if isinstance(meta, dict) else {}
     values = _header_values(headers)
     supplied = meta.get("loom")
-    if isinstance(supplied, Mapping):
+    if isinstance(supplied, dict):
         values.update(supplied)
     with bind({**parse(values), "transport": "mcp"}):
         carrier = _trace_context(headers, meta)

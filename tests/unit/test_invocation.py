@@ -1030,6 +1030,13 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
         {"jsonrpc": "2.0", "id": 2, "method": "ping"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": call},
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"},
+        },
+        {"jsonrpc": "2.0", "id": 5, "method": "resources/list"},
     ]
     with instrumented(monkeypatch, app) as exporter:
         with TestClient(app) as client:
@@ -1244,4 +1251,17 @@ def test_a_hidden_loom_op_target_is_labelled_loom_op(monkeypatch, spans, mcp_cli
     mcp_client.post("/mcp", json=call)
     root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
     assert root.attributes["loom.operation"] == "loom_op"
+    assert root.attributes["loom.call.outcome"] == "refusal"
+
+
+def test_a_hidden_tool_called_directly_is_labelled_tools_call(monkeypatch, spans, mcp_client):
+    from server.transport import mcp_op
+
+    monkeypatch.setattr(mcp_op, "is_hidden", lambda name: name == "memory.get")
+    monkeypatch.setattr("server.transport.mcp.is_hidden", mcp_op.is_hidden)
+    tool = mcp_op.OPERATIONS_BY_NAME["memory.get"].mcp_tool_name
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool}}
+    mcp_client.post("/mcp", json=call)
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert root.attributes["loom.operation"] == "tools/call"
     assert root.attributes["loom.call.outcome"] == "refusal"

@@ -88,7 +88,7 @@ from server.transport.mcp_identity import (
     _resolve_client_name,
     new_session_id,
 )
-from server.transport.mcp_op import LOOM_OP_TOOL_NAME, TOOLS_BY_NAME, target_label
+from server.transport.mcp_op import LOOM_OP_TOOL_NAME, TOOLS_BY_NAME, is_hidden, target_label
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
@@ -147,7 +147,7 @@ def _call_operation(params: dict[str, Any]) -> str:
         return _LOOM_ACTIVATE_TOOL_NAME
     if name != LOOM_OP_TOOL_NAME:
         op = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
-        return op.name if op else "tools/call"
+        return op.name if op and not is_hidden(op.name) else "tools/call"
     return target_label(params.get("arguments"))
 
 
