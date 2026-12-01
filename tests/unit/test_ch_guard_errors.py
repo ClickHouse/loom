@@ -14,6 +14,7 @@ from server.core.ch import DEADLINE_MESSAGE, FENCE_MESSAGE
 from server.core.ch_errors import is_throw_if_refusal
 from server.core.errors import BackendUnavailableError
 from server.memory.store import records
+from tests.unit.ch_fake import server_error
 
 GUARDS = [FENCE_MESSAGE, DEADLINE_MESSAGE]
 URL = "http://db.invalid:8123"
@@ -40,35 +41,27 @@ def test_every_shape_of_a_native_refusal_is_recognized(
 @pytest.mark.parametrize(
     "error",
     [
+        pytest.param(lambda g: server_error(f"other SQL: {g}"), id="other_throw"),
+        pytest.param(lambda g: server_error(f"other SQL: {_refusal(g)}"), id="nested_code"),
+        pytest.param(lambda g: server_error(f"x. SQL: throwIf(1, '{g}')", code=60), id="echoed_60"),
+        pytest.param(lambda g: server_error(f"{g}.", code=60), id="wrong_code"),
         pytest.param(
-            lambda g: DatabaseError(f"Code: 395. DB::Exception: other SQL: {g}", code=395),
-            id="other_throw",
-        ),
-        pytest.param(
-            lambda g: DatabaseError(
-                f"Code: 395. DB::Exception: other SQL: {_refusal(g)}", code=395
+            lambda g: build_http_error(
+                500, "395", f"Code: 60. DB::Exception: {g}.", True, URL, False
             ),
-            id="nested_code",
+            id="wrong_body_code",
         ),
+        pytest.param(lambda g: server_error(f"{g}post."), id="suffix"),
+        pytest.param(lambda g: server_error(f"{g} extra."), id="extra_word"),
+        pytest.param(lambda g: server_error(g), id="no_ending"),
+        pytest.param(lambda g: RuntimeError(str(server_error(f"{g}."))), id="untyped"),
+        pytest.param(lambda g: DatabaseError(f"{_refusal(g)}.", code=395), id="no_driver_prefix"),
         pytest.param(
-            lambda g: DatabaseError(f"Code: 60. DB::Exception: x. SQL: throwIf(1, '{g}')", code=60),
-            id="echoed_60",
-        ),
-        pytest.param(lambda g: DatabaseError(_refusal(g), code=60), id="wrong_code"),
-        pytest.param(
-            lambda g: DatabaseError(f"Code: 60. DB::Exception: {g}", code=395), id="wrong_body_code"
-        ),
-        pytest.param(lambda g: DatabaseError(_refusal(g) + "post", code=395), id="suffix"),
-        pytest.param(lambda g: DatabaseError(_refusal(g) + " extra", code=395), id="extra_word"),
-        pytest.param(lambda g: RuntimeError(_refusal(g)), id="untyped"),
-        pytest.param(
-            lambda g: build_http_error(500, "395", _refusal(g), False, URL, False), id="generic"
+            lambda g: build_http_error(500, "395", f"{_refusal(g)}.", False, URL, False),
+            id="generic",
         ),
         pytest.param(lambda g: DatabaseError("", code=395), id="empty"),
-        pytest.param(
-            lambda g: DatabaseError("Code: 395. DB::Exception: rmt carry", code=395), id="truncated"
-        ),
-        pytest.param(lambda g: DatabaseError("SQL: " + _refusal(g), code=395), id="other_prefix"),
+        pytest.param(lambda g: server_error("rmt carry"), id="truncated"),
         pytest.param(
             lambda g: build_http_error(
                 500, None, f"Code: 395. DB::Exception: other SQL: {_refusal(g)}", True, URL, False
@@ -101,8 +94,7 @@ async def _tombstone(monkeypatch: pytest.MonkeyPatch, ch: RefusingCH) -> None:
 
 
 async def test_a_late_tombstone_becomes_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    body = f"{_refusal(DEADLINE_MESSAGE)}: while executing throwIf"
-    ch = RefusingCH(build_http_error(500, "395", body, "scrub", URL, False))
+    ch = RefusingCH(server_error(f"{DEADLINE_MESSAGE}: while executing throwIf"))
     with pytest.raises(BackendUnavailableError, match="too late"):
         await _tombstone(monkeypatch, ch)
     assert len(ch.sent) == 1
@@ -112,8 +104,7 @@ async def test_a_late_tombstone_becomes_a_retry(monkeypatch: pytest.MonkeyPatch)
 async def test_a_tombstone_error_echoing_the_guard_is_raised_as_itself(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    body = f"Code: 395. DB::Exception: other. SQL: throwIf(1, '{DEADLINE_MESSAGE}')"
-    native = build_http_error(500, "395", body, "scrub", URL, False)
+    native = server_error(f"other. SQL: throwIf(1, '{DEADLINE_MESSAGE}')")
     with pytest.raises(type(native)) as caught:
         await _tombstone(monkeypatch, RefusingCH(native))
     assert caught.value is native

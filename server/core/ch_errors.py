@@ -158,7 +158,7 @@ _DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
-    rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )?"
+    rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )"
     r"Code: 395\. DB::Exception: "
 )
 # What follows the thrown message: the end, or its `.`/`:` and the server's suffix.

@@ -17,12 +17,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from clickhouse_connect.driver._backend.httpcommon import build_http_error
 
 import server.memory.store.rows
 import server.memory.store.shared  # noqa: F401
 from server.core import ch as ch_mod
 from server.core import rmt_carry
+from tests.unit.ch_fake import server_error
 from tests.unit.schema_ddl import column_names, ddl
 
 TABLE = "loom.memory"
@@ -454,18 +454,12 @@ class _Driver:
         self.statements.append(first.prefix.decode())
         self.sent.append((ctx.table, dict(ctx.settings or {})))
         if getattr(self, "late", False):
-            raise _server_error(f"{ch_mod.DEADLINE_MESSAGE}: while executing throwIf")
+            raise server_error(f"{ch_mod.DEADLINE_MESSAGE}: while executing throwIf")
         if self.stray:
-            raise _server_error(f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
+            raise server_error(f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
         if self.error is not None:
             raise self.error
         return SimpleNamespace(written_rows=self.lands)
-
-
-def _server_error(message: str) -> Exception:
-    """A code 395 server error as the driver builds it."""
-    body = f"Code: 395. DB::Exception: {message}"
-    return build_http_error(500, "395", body, True, "http://db.invalid", False)
 
 
 def _fenced_client(monkeypatch: pytest.MonkeyPatch, before_send: Any) -> tuple[Any, _Driver]:
@@ -588,7 +582,7 @@ async def test_an_error_echoing_a_guard_keeps_the_native_error_and_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, driver = _fenced_client(monkeypatch, lambda: None)
-    native = _server_error(f"other. SQL: throwIf(1, '{ch_mod.FENCE_MESSAGE}')")
+    native = server_error(f"other. SQL: throwIf(1, '{ch_mod.FENCE_MESSAGE}')")
     driver.error = native
     before = TABLE_STATE.stored
     with pytest.raises(type(native)) as caught:

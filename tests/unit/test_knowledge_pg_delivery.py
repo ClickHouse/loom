@@ -10,7 +10,6 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, pg
 from server.core.ch import DEADLINE_MESSAGE, late_send
@@ -22,6 +21,7 @@ from server.knowledge.store import pg_documents
 from server.knowledge.workers import pg_delivery as worker
 from server.settings import settings
 from server.workers.registry import _WORKERS
+from tests.unit.ch_fake import server_error
 
 
 def _delivery(uri: str, *, targets: int, attempts: int = 0) -> pg_documents.Delivery:
@@ -50,7 +50,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
             raise documents_repo.OlderNotRetired(RuntimeError("refused"))
         if rows[0]["source_uri"] == "outlasts":  # a send the lease's end cut off
             late = late_send(
-                DatabaseError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}", code=395),
+                server_error(f"{DEADLINE_MESSAGE}: while executing throwIf"),
                 "a write",
             )
             assert late is not None

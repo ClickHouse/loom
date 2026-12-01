@@ -21,10 +21,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver._backend.httpcommon import build_http_error
+from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
 Rows = list[dict[str, Any]]
 Answer = Rows | Callable[[str, dict[str, Any]], Rows]
+
+
+def server_error(message: str, code: int = 395) -> DatabaseError:
+    """A ClickHouse server error as the HTTP driver raises it, `message` after the
+    server's `Code: <n>. DB::Exception: `."""
+    body = f"Code: {code}. DB::Exception: {message}"
+    return build_http_error(500, str(code), body, True, "http://db.invalid:8123", False)
 
 
 @dataclass(frozen=True)
