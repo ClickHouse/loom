@@ -474,13 +474,13 @@ labels: `tools/call` for an unknown tool, `loom_op` for an invalid or hidden
 A call span covers the call's gates, its handler and the rows written after
 it; op budgets measure the handler alone. The request span adds response
 serialization and the request's tail writes, which is what a client waits for.
-Over HTTP the call span opens before the token check. Over MCP it opens after
-the endpoint's own checks: an end-user token, an unsupported
-`MCP-Protocol-Version` header, an oversized batch (answered with HTTP 200), a
-bearer whose person is not provisioned or whose provisioning cannot be
-checked, and, outside open mode, a missing or invalid bearer or an unloaded
-revocation list record no call span, only the request span with its HTTP
-status. A call that fails with `error` or `timeout` sets the span status to
+Over HTTP the call span opens before the token check. Over MCP it opens when
+the endpoint dispatches a `tools/call` entry: a request the endpoint refuses
+before dispatching its entries (`mcp_endpoint` in `server/transport/mcp.py`:
+the bearer, the protocol header, the body, the batch size) records only its
+request span, with its HTTP status. A batch entry whose answer the endpoint
+replaces with "send this request individually" keeps the outcome of the call
+that ran. A call that fails with `error` or `timeout` sets the span status to
 `Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does
 not, so the error-rate panel leaves out load shedding. Count refusals by
 `loom.call.outcome`.

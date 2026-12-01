@@ -37,7 +37,7 @@ _ATTRIBUTES = {
     "benchmark_case_id": "loom.benchmark.case_id",
     "benchmark_variant": "loom.benchmark.variant",
 }
-_IDS = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
+_DECLARED = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
 # A caller cannot claim to be a worker: the server binds that origin itself.
 _ORIGINS = {"tool", "hook", "unknown"}
 _CALLERS = {"plugin", "sdk", "cli", "agent"}
@@ -53,7 +53,7 @@ def _identifier(value: Any) -> str:
 def parse(value: Any) -> dict[str, str]:
     """The caller metadata a request may declare, dropping anything malformed."""
     source = value if isinstance(value, Mapping) else {}
-    parsed = {key: _identifier(source.get(key)) for key in _IDS}
+    parsed = {key: _identifier(source.get(key)) for key in _DECLARED}
     caller = source.get("caller_type")
     if isinstance(caller, str) and caller in _CALLERS:
         parsed["caller_type"] = caller
@@ -63,7 +63,9 @@ def parse(value: Any) -> dict[str, str]:
 
 
 def _header_values(headers: Mapping[str, str]) -> dict[str, Any]:
-    values: dict[str, Any] = {key: headers.get("x-loom-" + key.replace("_", "-")) for key in _IDS}
+    values: dict[str, Any] = {
+        key: headers.get("x-loom-" + key.replace("_", "-")) for key in _DECLARED
+    }
     values["caller_type"] = headers.get("x-loom-caller-type")
     values["origin"] = headers.get("x-loom-call-origin")
     return values

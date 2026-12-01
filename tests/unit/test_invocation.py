@@ -336,7 +336,6 @@ def test_invocation_metadata_is_structured_and_does_not_copy_usage(spans):
 
 @pytest.mark.asyncio
 async def test_invocation_mcp_protocol_refusal_has_one_attempt_span(spans):
-
     result = await handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []})
     assert "error" in result
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
@@ -1162,4 +1161,35 @@ def test_authenticated_batch_request_span_carries_the_token_identity(
     assert "loom.namespace" not in request.attributes
     keep = otel_langfuse._LangfuseSpanFilter().keep
     assert [s.name for s in finished if keep(s)] == ["mcp.tool"]
+    provider.shutdown()
+
+
+def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client, capture_lookups):
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    from server.auth import bearer, jwt
+    from tests.unit.test_http_idempotency_after_auth import BODY
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
+    http_client, _rows, _ran = client
+    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
+    try:
+        answers = [
+            http_client.post("/v1/memory.unlock", json=BODY, headers={"Authorization": auth})
+            for auth in ("Bearer alice", "Bearer not-a-token")
+        ]
+    finally:
+        FastAPIInstrumentor.uninstrument_app(http_client.app)
+    assert [a.status_code for a in answers] == [200, 401]
+    finished = exporter.get_finished_spans()
+    calls = [s for s in finished if s.attributes.get("loom.call.root")]
+    requests = [s for s in finished if s.kind is trace.SpanKind.SERVER]
+    assert [s.attributes["loom.call.outcome"] for s in calls] == ["success", "refusal"]
+    for answer, call, request in zip(answers, calls, requests, strict=True):
+        assert answer.headers["X-Trace-Id"] == f"{call.context.trace_id:032x}"
+        assert answer.headers["X-Trace-Id"] != f"{request.context.trace_id:032x}"
     provider.shutdown()

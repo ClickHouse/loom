@@ -166,12 +166,7 @@ def _call_operation(params: dict[str, Any]) -> str:
 
 
 # JSON-RPC errors that refuse a malformed or unsupported request.
-_PROTOCOL_REFUSALS = (
-    INVALID_REQUEST,
-    METHOD_NOT_FOUND,
-    INVALID_PARAMS,
-    UNSUPPORTED_PROTOCOL_VERSION,
-)
+_PROTOCOL_REFUSALS = (INVALID_REQUEST, INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION)
 
 
 def _call_outcome(response: dict[str, Any]) -> str:
@@ -439,12 +434,10 @@ async def _dispatch_batch(
 ) -> list[dict[str, Any]]:
     """Each entry of a JSON-RPC batch in turn, its answers in order.
 
-    One span per entry: all entries share a single FastAPI server span, and
-    the per-call telemetry stamps loom.* / loom.search.* onto the *active*
-    span, so without a child span each call would overwrite the previous
-    one's attributes and only the last would survive (a batch whose first
-    search abstains would be recorded as not abstaining). A refusal the
-    entries repeat is ledgered once (`mcp_ledger.one_refusal_row_each`)."""
+    One span per entry: a call's tenant identity is stamped on the span it
+    runs under, so without an entry span every entry's namespace would land
+    on the shared batch request span. A refusal the entries repeat is
+    ledgered once (`mcp_ledger.one_refusal_row_each`)."""
     from server.observability import genai
     from server.observability.otel import traced
     from server.transport.mcp_ledger import one_refusal_row_each
