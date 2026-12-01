@@ -313,15 +313,6 @@ async def _point(
         raise _refuse()
 
 
-def _assertion(pem: bytes, target: dict[str, Any], endpoint: str) -> str:
-    automation, recovery = target["automation"], target["recovery"]
-    if automation["thumbprint"] == recovery["thumbprint"] or automation["name"] == recovery["name"]:
-        raise _refuse()
-    return bot_assertion(
-        pem, name=automation["name"], thumbprint=automation["thumbprint"], endpoint=endpoint
-    )
-
-
 def bot_signing_key(pem: bytes, thumbprint: str) -> tuple[Any, str]:
     """Load a bot's private key and its JWT algorithm; refuse a key whose public
     thumbprint is not `thumbprint`."""
@@ -432,7 +423,10 @@ async def _token(
     ):
         raise _refuse()
     pem = history.read_private(key_file, 65536)
-    assertion = _assertion(pem, target, endpoint)
+    automation = target["automation"]
+    assertion = bot_assertion(
+        pem, name=automation["name"], thumbprint=automation["thumbprint"], endpoint=endpoint
+    )
     issued = time.monotonic()
     status, answer = await request_json(
         client,
@@ -549,7 +543,8 @@ def _completion(
 
 def _result(action: str, value: Any, arguments: dict[str, Any]) -> None:
     """A completed mutation is its status and audit hashes; a read must also print."""
-    if type(value) is not dict or len(_encoded(value)) > _ACTION_LIMIT:
+    # request_json capped the answer's bytes at _ACTION_LIMIT, as the cell measured it.
+    if type(value) is not dict:
         raise _refuse()
     if action not in _READ_ROWS:
         return

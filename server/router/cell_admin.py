@@ -121,10 +121,6 @@ def target(row: Any) -> dict[str, Any]:
     return answer
 
 
-def census(rows: list[Any]) -> dict[str, Any]:
-    return census_targets([target(row) for row in rows])
-
-
 def census_targets(cells: list[dict[str, Any]]) -> dict[str, Any]:
     if not 1 <= len(cells) <= MAX_CELLS:
         raise InvalidAdministration("Administration census is empty or too large")

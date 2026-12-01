@@ -283,7 +283,13 @@ def test_wrong_automation_key_is_refused_before_signing(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(jwt, "encode", forbidden)
     with pytest.raises(ValueError):
-        client._assertion(pem, _target(), "https://alpha.example.com/oauth/token")
+        automation = _target()["automation"]
+        client.bot_assertion(
+            pem,
+            name=automation["name"],
+            thumbprint=automation["thumbprint"],
+            endpoint="https://alpha.example.com/oauth/token",
+        )
 
 
 def test_explicit_bot_assertion_keeps_the_selected_identity() -> None:
@@ -335,6 +341,20 @@ def test_historical_policy_display_does_not_apply_new_input_size_limits() -> Non
         client._result(
             "blacklist_global_list", {"rows": [row, row], "truncated": False}, {"limit": 1}
         )
+
+
+def test_a_read_within_the_cells_utf8_bound_is_not_measured_again_escaped() -> None:
+    """The cell bounds its answer as UTF-8; escaped, these rows pass 2 MiB."""
+    row = {
+        "pattern_id": "a046002d-c888-4b54-852b-167f1cb8a443",
+        "pattern": "\U0001f600" * 4096,
+        "pattern_type": "substring",
+        "created_at": "2026-01-01T00:00:00",
+    }
+    value = {"rows": [row] * 60, "truncated": False}
+    assert len(json.dumps(value, ensure_ascii=False).encode()) < client._ACTION_LIMIT
+    assert len(json.dumps(value).encode()) > client._ACTION_LIMIT
+    client._result("blacklist_global_list", value, {"limit": 100})
 
 
 @pytest.mark.asyncio

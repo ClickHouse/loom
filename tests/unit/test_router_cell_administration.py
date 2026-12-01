@@ -41,7 +41,7 @@ def _row(**changes: Any) -> dict[str, Any]:
 
 
 def test_census_includes_closed_later_cell_without_exposing_credentials() -> None:
-    answer = cell_admin.census([_row()])
+    answer = cell_admin.census_targets([cell_admin.target(_row())])
     target = answer["cells"][0]
     assert target["cell"] == "later"
     assert target["origin"] == "https://later.example.test"
@@ -91,12 +91,17 @@ def test_incomplete_or_ambiguous_public_metadata_refuses(metadata: str) -> None:
 )
 def test_unsafe_or_incomplete_target_is_never_silently_omitted(field: str, value: Any) -> None:
     with pytest.raises(cell_admin.InvalidAdministration):
-        cell_admin.census([_row(**{field: value})])
+        cell_admin.census_targets([cell_admin.target(_row(**{field: value}))])
 
 
 def test_distinct_cells_cannot_share_an_origin() -> None:
     with pytest.raises(cell_admin.InvalidAdministration):
-        cell_admin.census([_row(), _row(cell="other", deployment_id="other-deployment")])
+        cell_admin.census_targets(
+            [
+                cell_admin.target(_row()),
+                cell_admin.target(_row(cell="other", deployment_id="other-deployment")),
+            ]
+        )
 
 
 @pytest.mark.asyncio
