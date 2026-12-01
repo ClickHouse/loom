@@ -12,6 +12,7 @@ from server.cli import cell_restore
 from server.core import cell
 from server.router import directory
 from server.router import restore as protocol
+from server.router.limits import ATTACH_BATCH
 from tests.integration import test_cell_place as placement_tests
 from tests.integration.test_cell_place import ROUTER
 
@@ -113,7 +114,7 @@ async def test_index_seek_is_available_in_a_generic_prepared_plan(stores):
         await conn.execute("SET plan_cache_mode=force_generic_plan")
         await conn.execute(
             "PREPARE restore_keyset(text,text) AS SELECT org FROM loom_router.placements "
-            "WHERE cell=$1 AND org>$2 ORDER BY org LIMIT 501"
+            f"WHERE cell=$1 AND org>$2 ORDER BY org LIMIT {ATTACH_BATCH + 1}"
         )
         plan = await conn.fetchval(
             "EXPLAIN (FORMAT JSON) EXECUTE restore_keyset('first','org-1200')"

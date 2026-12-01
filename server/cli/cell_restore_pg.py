@@ -7,6 +7,7 @@ from typing import Any
 
 from server.cli import cell_attach_pg as apg
 from server.core import cell, pg
+from server.router.limits import ATTACH_BATCH
 from server.settings import settings
 
 
@@ -130,12 +131,12 @@ class LocalTenancy:
             found = await self.conn.fetch(
                 "SELECT org FROM loom.tenancy WHERE org NOT IN ('', '-', '*') "
                 + predicate
-                + " ORDER BY org LIMIT 500",
+                + f" ORDER BY org LIMIT {ATTACH_BATCH}",
                 *args,
             )
             self.rows = [r["org"] for r in found]
             self.index = 0
-            self.done = len(self.rows) < 500
+            self.done = len(self.rows) < ATTACH_BATCH
         return self.rows[self.index] if self.index < len(self.rows) else None
 
     def advance(self) -> None:

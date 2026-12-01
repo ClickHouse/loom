@@ -22,7 +22,7 @@ def endpoint(monkeypatch):
         calls.append(args)
         return {"descriptor": {}, "sha256": "a" * 64, "orgs": [], "done": True, "next": None}
 
-    monkeypatch.setattr(directory, "restore_read", read, raising=False)
+    monkeypatch.setattr(directory, "restore_read", read)
     monkeypatch.setattr(
         settings, "router_operator_sha256", hashlib.sha256(TOKEN.encode()).hexdigest()
     )

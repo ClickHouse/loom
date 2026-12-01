@@ -116,6 +116,8 @@ async def _admitted[T](work: Awaitable[T], cleanup: bool) -> T:
 
 def _refusal(status: int, answer: Any) -> ValueError:
     """The router's own refusal names its error and code; any other answer is unknown."""
+    if status == 404 and isinstance(answer, dict) and answer.get("code") != "NO_SUCH_CELL":
+        return RouterRefused("a router replica is not upgraded: it does not answer restore-read")
     if (
         status in cell_cli.OPERATOR_REFUSALS
         and isinstance(answer, dict)
@@ -164,7 +166,10 @@ async def _page(
                 raw.extend(part)
                 if len(raw) > protocol.MAX_RESPONSE_BYTES:
                     raise ValueError("restore response exceeds its byte bound")
-            answer = json.loads(raw)
+            try:
+                answer = json.loads(raw)
+            except ValueError:  # a gateway's page, not the router's answer
+                raise _refusal(response.status_code, None) from None
             if (
                 response.status_code == 409
                 and isinstance(answer, dict)

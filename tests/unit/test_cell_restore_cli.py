@@ -191,6 +191,29 @@ async def test_gateway_answer_is_not_a_router_refusal(monkeypatch):
     assert not isinstance(error.value, cell_restore.RouterRefused)
 
 
+async def test_router_without_the_route_is_named_not_upgraded(monkeypatch):
+    await _http(monkeypatch, 404, {"error": "the router answers no such path"})
+    with pytest.raises(cell_restore.RouterRefused, match="a router replica is not upgraded"):
+        await cell_restore._page(
+            httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
+        )
+
+
+async def test_non_json_gateway_page_is_not_a_router_answer(monkeypatch):
+    async def respond(request):
+        return httpx.Response(502, text="<html>bad gateway</html>")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(respond), **kw)
+    )
+    with pytest.raises(ValueError, match=re.escape("did not answer restore-read (502)")) as error:
+        await cell_restore._page(
+            httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
+        )
+    assert not isinstance(error.value, cell_restore.RouterRefused)
+
+
 def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
     from server.core import ch
 

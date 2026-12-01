@@ -34,6 +34,7 @@ from server.core import cell as cell_state
 from server.core import pg
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import fingerprints
+from server.router.limits import ATTACH_BATCH
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -932,7 +933,7 @@ async def _restore_page(
         rows = await conn.fetch(
             "SELECT org FROM loom_router.placements WHERE cell = $1 "
             + predicate
-            + " ORDER BY org LIMIT 501",
+            + f" ORDER BY org LIMIT {ATTACH_BATCH + 1}",
             *args,
         )
         answer = restore.page(descriptor, [r["org"] for r in rows])
