@@ -218,8 +218,8 @@ export PYTHONPATH=$PWD
 ```
 
 `--no-outcomes` keeps the harness from posting feedback based on the labels. Otherwise
-that feedback can influence later rankings. Enable it only in an isolated evaluation
-of the feedback loop.
+that feedback can influence later rankings. Post outcomes (omit `--no-outcomes`) only in
+an isolated evaluation of the feedback loop.
 
 The built-in fixture targets ClickHouse and is useful for checking a deployment. For a
 product decision, replace or extend it with your labelled questions and compare the same
