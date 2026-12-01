@@ -72,11 +72,12 @@ PLACE_MAX_S = _bound_s(PLACE_STATEMENTS)  # not a setting: derived
 # The longest limit/credential change has ten statements: begin, directory lock, row,
 # other row, WAL, credential check, update, audit, read-back and commit.
 OPERATOR_CHANGE_MAX_S = _bound_s(10)  # not a setting: derived from the bound above
-# Registration under the lock: begin, lock, row, six refusal reads (first cell, credential,
-# deployment id, host, bucket, reservations), three inserts, read-back, commit. The read
-# before the probe: the row, the first cell, then the credential, deployment id, host,
-# bucket and reservation reads. tests/unit/test_cell_register.py counts them.
-REGISTER_STATEMENTS, REFUSAL_READ_STATEMENTS = 14, 7
+# Registration under the lock: begin, lock, row, seven refusal reads (first cell,
+# credential, deployment id, host, bucket, reservations, placements), three inserts,
+# read-back, commit. The read before the probe: the row, the first cell, then the
+# credential, deployment id, host, bucket, reservation and placement reads.
+# tests/unit/test_cell_register.py counts them.
+REGISTER_STATEMENTS, REFUSAL_READ_STATEMENTS = 15, 8
 REGISTER_MAX_S = _bound_s(REGISTER_STATEMENTS)
 REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 # The attach calls' statements, which tests/unit/test_router_attach.py counts against the
@@ -537,11 +538,12 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     Refused: stores holding tenancy or state rows, a later cell whose bucket prefix holds
     objects or whose processes run without its LOOM_CELL, a second first cell, a later cell
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
-    any cell holds as current or next, a deployment id or host another cell holds, and a
-    bucket prefix that shares objects with another cell's in a bucket of the same name.
-    A later cell also publishes its verified current/next reservation in this transaction;
-    exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
-    old reservation."""
+    any cell holds as current or next, a deployment id or host another cell holds, a
+    bucket prefix that shares objects with another cell's in a bucket of the same name, and
+    a later cell's pair naming a configured org placed in another cell. A later cell also
+    publishes its verified current/next reservation in this transaction; exact reruns
+    retain that pair and its root-secret fingerprint, and never fill a missing old
+    reservation."""
     async with _reading(), _connection() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         held = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1 FOR UPDATE", reg.cell)
@@ -776,6 +778,18 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             pair = [value for value in (other["current_fp"], other["next_fp"]) if value is not None]
             if reason := fingerprints.reservation_refusal(accepted, pair):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
+        # `update_configuration` refuses a configured org placed in another cell, so a
+        # pair naming one would register and then never update.
+        orgs = sorted(
+            {org for value in accepted for org in value["fields"].get("configured_orgs", [])}
+        )
+        placed = await conn.fetchrow(
+            "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
+            "ORDER BY org LIMIT 1",
+            orgs,
+        )
+        if placed is not None:
+            raise OperatorRefused(f"org {placed['org']!r} is placed in cell {placed['cell']!r}")
 
 
 async def first_cell() -> Cell | None:
