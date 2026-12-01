@@ -270,9 +270,11 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
-  on one thread, as many side by side in a process as the CPUs it may use (its affinity,
-  lowered by a CPU quota) divided by the workers the run starts, at least one. The files in flight
-  (`--concurrency`) feed those streams, so a file of many chunks is embedded across all
+  on one thread. The command's own process embeds only when the run starts no worker,
+  and then runs as many inferences side by side as the CPUs it may use (its affinity,
+  lowered by a CPU quota). In a run with workers, each worker runs that count divided by
+  the workers started, at least one. The files in flight (`--concurrency`) feed those
+  streams, so a file of many chunks is embedded across all
   of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
   model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
   `--phase embed` and a hosted model embed as before: one batched call at a time for
@@ -304,7 +306,20 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
   default) the command sizes it: one worker for every two CPUs it may use, one per GiB
   of memory still free on the host and under the container's limit, at most 8, and one
-  per 50 files. It stays at one where free memory cannot be read (no `/proc/meminfo` and
+  per 50 files. With `--embed` and a local model, a namespace's first backfill and a
+  run under a twin label (`--embedding-model-suffix`) have one worker for every eight
+  CPUs, so they stay in the command's own process below 16 CPUs: embedding is then
+  nearly all of the work, one process already runs it on every CPU, and workers divide
+  those streams into shares that idle whenever a worker's batch has less to embed than
+  another's. Only the count on 8 CPUs is measured; above that the rule gives each
+  worker eight CPUs (2 workers on 16, 4 on 32). A run that embeds few of its chunks
+  keeps one worker for every two CPUs, as does a run without `--embed`: a later
+  backfill of a namespace already indexed, which embeds only the chunks with no row
+  yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
+  holds. Where such a run still embeds most of its chunks (that namespace holds few of
+  them, or the embedding model changed since the namespace was indexed), pass
+  `--workers 1` below 16 CPUs.
+  It stays at one where free memory cannot be read (no `/proc/meminfo` and
   no cgroup memory limit, as on a host that is not Linux): nothing there says a second
   worker fits, so `--workers N` or the setting names the count. It stays at one when a
   hosted embedder embeds inline: each worker sends
@@ -326,9 +341,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   it, unless batches were written side by side by this run or by an earlier run that
   left the pass owed).
   The run records that it owes the pass before its first batch and clears the record
-  once the pass is done, so a resumed run, or a rerun after an interrupted pass, still
-  runs it. `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect
-  their directory agrees on.
+  once the pass has run to its end with every write landed, so a resumed run, or a rerun
+  after an interrupted pass, still runs it. A file that fails in the pass is named on
+  stderr and counted in `errors`, and does not keep the pass owed, whatever made it fail
+  (its own content, or a read that timed out) and also when the errors make the command
+  exit 1. A full rerun runs the pass again, as `--edges-second-pass` does on any run; a
+  rerun with `--no-edges-second-pass` skips it. `--dialect-folder-pass` lets SQL files
+  of undecided dialect take the dialect their directory agrees on.
 - A failed insert of rows the index phase buffered, for example one that ran past
   `LOOM_CH_TIMEOUT_WRITE_S`, stops the run. The round of files that write belongs to
   finishes, no later round or batch starts (under `--workers`, the batches already

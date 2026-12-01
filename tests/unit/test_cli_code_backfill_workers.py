@@ -751,39 +751,53 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, cpus: int, free_gib: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("cpus", "free_gib", "files", "workers"),
+    ("cpus", "free_gib", "files", "workers", "embedding"),
     [
-        (32, 60, 50_000, 8),  # at most 8
-        (8, 60, 50_000, 4),  # one per two CPUs
-        (2, 60, 50_000, 1),
-        (1, 60, 50_000, 1),
-        (32, 3, 50_000, 3),  # one per GiB of free memory
-        (32, 0, 50_000, 1),
-        (32, 60, 99, 1),  # a small repair stays in this process
-        (32, 60, 120, 2),  # one per 50 files
-        (32, 60, 0, 1),
+        (64, 60, 50_000, 8, 8),  # at most 8
+        (32, 60, 50_000, 8, 4),
+        (16, 60, 50_000, 8, 2),
+        (15, 60, 50_000, 7, 1),
+        (8, 60, 50_000, 4, 1),  # one per two CPUs, one per eight that embed
+        (2, 60, 50_000, 1, 1),
+        (1, 60, 50_000, 1, 1),
+        (32, 3, 50_000, 3, 3),  # one per GiB of free memory
+        (32, 0, 50_000, 1, 1),
+        (32, 60, 99, 1, 1),  # a small repair stays in this process
+        (32, 60, 120, 2, 2),  # one per 50 files
+        (32, 60, 0, 1, 1),
     ],
 )
 def test_a_run_that_names_no_count_is_sized_from_the_host_and_its_files(
-    monkeypatch: pytest.MonkeyPatch, cpus: int, free_gib: int, files: int, workers: int
+    monkeypatch: pytest.MonkeyPatch,
+    cpus: int,
+    free_gib: int,
+    files: int,
+    workers: int,
+    embedding: int,
 ) -> None:
+    """`embedding` is the count when a local model embeds the run's chunks inline: a
+    worker is started only for eight CPUs of its own to embed on."""
     _host(monkeypatch, cpus=cpus, free_gib=free_gib)
-    assert pool.sized(files, hosted=False) == workers
-    assert pool.sized(files, hosted=True) == 1  # workers would multiply provider calls
+    assert pool.sized(files, hosted=False, local=False) == workers
+    assert pool.sized(files, hosted=False, local=True) == embedding
+    assert pool.sized(files, hosted=True, local=False) == 1  # would multiply provider calls
 
 
 @pytest.mark.parametrize(
-    ("flag", "setting", "model", "edge_pass", "workers"),
+    ("flag", "setting", "model", "reused", "edge_pass", "workers"),
     [
-        (None, 0, "local:bge-small", True, 8),  # sized from the host
-        (None, 0, None, True, 8),  # no inline embedding: no provider call to multiply
-        (None, 0, "text-embedding-3-small", True, 1),  # a hosted embedder
-        (None, 0, "local:bge-small", False, 1),  # workers would add an edge pass
-        (None, 3, "local:bge-small", True, 3),  # the operator's setting
-        (None, 3, "text-embedding-3-small", False, 3),
-        (2, 3, "local:bge-small", True, 2),  # the flag wins
-        (1, 3, "local:bge-small", True, 1),
-        (12, 0, "text-embedding-3-small", False, 12),
+        (None, 0, "local:bge-small", False, True, 4),  # sized for the model's streams
+        (None, 0, "local:bge-small", True, True, 8),  # vectors copied: sized for extraction
+        (None, 0, None, False, True, 8),  # no inline embedding: no provider call to multiply
+        (None, 0, "text-embedding-3-small", False, True, 1),  # a hosted embedder
+        (None, 0, "text-embedding-3-small", True, True, 1),  # it embeds what is not copied
+        (None, 0, "local:bge-small", False, False, 1),  # workers would add an edge pass
+        (None, 3, "local:bge-small", False, True, 3),  # the operator's setting
+        (None, 3, "text-embedding-3-small", False, False, 3),
+        (2, 3, "local:bge-small", False, True, 2),  # the flag wins
+        (1, 3, "local:bge-small", True, True, 1),
+        (12, 0, "local:bge-small", False, True, 12),
+        (12, 0, "text-embedding-3-small", False, False, 12),
     ],
 )
 def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
@@ -791,6 +805,7 @@ def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
     flag: int | None,
     setting: int,
     model: str | None,
+    reused: bool,
     edge_pass: bool,
     workers: int,
 ) -> None:
@@ -804,7 +819,8 @@ def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
     monkeypatch.setattr(settings, "embedding_provider", "")
     embedder = SimpleNamespace(model_name=model) if model else None
     args = argparse.Namespace(workers=flag)
-    assert _worker_count(args, 50_000, embedder, edge_pass=edge_pass) == workers
+    count = _worker_count(args, 50_000, embedder, edge_pass=edge_pass, reused=reused)
+    assert count == workers
 
 
 def test_the_command_names_no_worker_count_by_default() -> None:

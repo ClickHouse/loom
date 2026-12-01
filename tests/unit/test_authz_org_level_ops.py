@@ -126,6 +126,38 @@ def test_no_viewer_starts_an_index_or_changes_who_reads_one() -> None:
         assert op.required_role >= Role.WRITER and not op.read_only, name
 
 
+def test_a_tracker_source_write_takes_a_writer_of_the_org() -> None:
+    """The tracker source writes name no namespace. `add` stores a credential and makes
+    the source's namespaces and their first admin grant; the others change what every
+    namespace of the source reads. A token whose own role is viewer is refused at the
+    gate, before the handler reads a grant that would raise it inside a namespace or
+    connects anywhere; so are a writer of another org and a scoped token. A member's
+    sign-in is a writer's and passes to the handler's own checks, as a platform admin
+    does. The reads of a source stay a viewer's."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    for name in (
+        "tracker.source.add",
+        "tracker.source.set_mapping",
+        "tracker.source.rotate",
+        "tracker.source.remove",
+    ):
+        assert not OPERATIONS_BY_NAME[name].read_only, name
+        for refused in (_flat("acme", Role.VIEWER), _flat("other", Role.WRITER)):
+            with pytest.raises(PermissionError):
+                _gate(name, refused)
+        with pytest.raises((IdentityIncompleteError, PermissionError)):
+            _gate(name, _scoped("acme"))
+        for admitted in (
+            _flat("acme", Role.WRITER),
+            _flat("acme", Role.ADMIN),
+            _flat("other", Role.PLATFORM_ADMIN),
+        ):
+            _gate(name, admitted)
+    for read in ("tracker.source.list", "tracker.source.check", "tracker.source.inspect"):
+        _gate(read, _flat("acme", Role.VIEWER))
+
+
 def test_row_in_scope_hides_a_foreign_namespace_and_a_foreign_org(monkeypatch) -> None:
     async def _no_grant(org, namespace, subject):
         return None

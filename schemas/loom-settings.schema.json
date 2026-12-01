@@ -625,7 +625,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host: one per two CPUs and per GiB of free memory, at most 8, one per 50 files, and one when a hosted embedder embeds inline or the host's free memory cannot be read (no /proc/meminfo and no cgroup memory limit). Set it on a host the backfill shares with a busy server."
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
