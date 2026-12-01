@@ -79,7 +79,7 @@ def spawned(monkeypatch: pytest.MonkeyPatch) -> _Spawned:
         seen.argv, seen.env = list(argv), dict(env)
         return object()
 
-    async def _result(proc: object, job: Any) -> sandbox.JobResult:
+    async def _result(proc: object, job: Any, secrets: object) -> sandbox.JobResult:
         return sandbox.JobResult(0, b"", b"")
 
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _exec)
@@ -93,7 +93,7 @@ def _git_fails_saying(monkeypatch: pytest.MonkeyPatch, said: str) -> None:
     async def _exec(*_argv: str, **_kw: Any) -> object:
         return object()
 
-    async def _result(proc: object, job: Any) -> sandbox.JobResult:
+    async def _result(proc: object, job: Any, secrets: object) -> sandbox.JobResult:
         return sandbox.JobResult(128, b"", said.encode())
 
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _exec)

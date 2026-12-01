@@ -17,6 +17,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from server.code.app.index.compiler_tier import forwarded_values
 from server.code.app.index.gitrepo import auth_env
 from server.code.app.index.sandbox import run_job
 from server.code.app.index.tier_health import ToolOutputError, error_text
@@ -194,6 +195,7 @@ async def prepare_dependencies(
                 cwd=root,
                 network=True,
                 merge_stderr=True,
+                forwarded=forwarded_values(install_env),
             )
         except TimeoutError:
             raise ToolOutputError(

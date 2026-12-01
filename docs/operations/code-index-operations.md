@@ -670,9 +670,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   any signed-in org member can add one. A name the tier sets itself keeps the tier's
   value, and the sandbox then replaces `HOME`, `TMPDIR` and, in a network job, the proxy
   variables. Empty by default: nothing is forwarded. A forwarded value of 8 or more
-  characters that the job prints reads `<forwarded-value>` in the server log, the
-  tier-health record and `code.index_status`; a shorter one is left as printed, since
-  masking it would mask the same characters anywhere in the output. A repository's
+  characters reads `<forwarded-value>` in the server log, the tier-health record and
+  `code.index_status` wherever the job prints it: as it is, URL- or form-encoded, or
+  base64-encoded, alone or inside a Basic pair. In a Basic pair the base64 character
+  at each end of the value also carries a byte around it and stays as printed. A
+  shorter value is left as printed, since masking it would mask the same characters
+  anywhere in the output. A repository's
   `.npmrc` or `.yarnrc.yml` decides which host receives a named token, and its build
   files can read a named value and send it on in any form, so a named variable is as
   readable as the repository's own files are writable: name only a credential scoped to
@@ -1069,8 +1072,8 @@ reach. An entry in `LOOM_CODE_REPOS_JSON` needs no such setting.
 **The password.** It is in the environment of the one git process that uses it, read
 from the file for that job: not in an argument, a remote URL, a stored git config, a
 build's environment or a sandboxed job. Loom masks it in what git prints (as the file
-holds it, percent-encoded and in the header's base64 form) before that output is logged
-or recorded. That keeps it out of a build's sight, not out of its reach: on a host that
+holds it, URL- or form-encoded, and base64-encoded, the header's Basic pair whole)
+before that output is logged or recorded. That keeps it out of a build's sight, not out of its reach: on a host that
 uses the proxy, repository jobs are plain processes, so a compiler tier's build runs as
 Loom's user and can read the token file. Run compiler tiers there only for repositories
 you trust.

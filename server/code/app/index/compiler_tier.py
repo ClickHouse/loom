@@ -696,26 +696,29 @@ def passthrough_env(cfg: RepoConfig) -> dict[str, str]:
     """The worker's own values of the variables `code_tier_env_passthrough` names, for
     an operator's entry; unset ones left out. Any other entry gets none: a self-registered
     repository is chosen by an org member, and its files would read them. A tier spreads
-    it first, so a variable the tier sets keeps the tier's value. `run_job` masks these
-    values in the job's output (`forwarded_values`)."""
+    it first, so a variable the tier sets keeps the tier's value. A job that carries
+    them passes `forwarded_values` to `run_job`, which masks them in its output."""
     if cfg.source != "config":
         return {}
     return {n: os.environ[n] for n in sorted(_passthrough_names()) if n in os.environ}
 
 
-def forwarded_values(env: Mapping[str, str]) -> tuple[bytes, ...]:
+def forwarded_values(env: Mapping[str, str]) -> tuple[str, ...]:
     """The values in a job's `env` of the variables `code_tier_env_passthrough` names
     that are the worker's own (`passthrough_env` forwarded them; a value the tier set
-    itself is not one) and at least `_FORWARDED_MIN_CHARS` long, for `run_job` to mask.
-    Longest first, so no value is cut by a shorter one."""
-    values = {
-        env[name]
-        for name in _passthrough_names()
-        if name in env
-        and env[name] == os.environ.get(name)
-        and len(env[name]) >= _FORWARDED_MIN_CHARS
-    }
-    return tuple(sorted((v.encode() for v in values), key=len, reverse=True))
+    itself is not one) and at least `_FORWARDED_MIN_CHARS` long: what a job that
+    carries `env` passes `run_job` as `forwarded`, to be masked in its output."""
+    return tuple(
+        sorted(
+            {
+                env[name]
+                for name in _passthrough_names()
+                if name in env
+                and env[name] == os.environ.get(name)
+                and len(env[name]) >= _FORWARDED_MIN_CHARS
+            }
+        )
+    )
 
 
 async def run_harness(
@@ -746,6 +749,7 @@ async def run_harness(
             readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
             network=network,
             merge_stderr=True,
+            forwarded=forwarded_values(env),
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None

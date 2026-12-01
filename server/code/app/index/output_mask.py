@@ -1,0 +1,52 @@
+"""The spellings of a secret a repository job could print, and their masking.
+
+A job that holds a secret in its environment can print it as it is, URL- or
+form-encoded, or base64-encoded: alone, or inside a Basic pair whose user is not
+known. `spellings` covers those forms; `sandbox.run_job` replaces each with a mask
+before a caller logs or records the output.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+from collections.abc import Sequence
+from urllib.parse import quote, quote_plus
+
+# The shortest base64 run `spellings` gives. A shorter one (from a secret of a few
+# bytes) is a handful of letters that any output may contain.
+_MIN_BASE64_CHARS = 8
+
+
+def spellings(secret: str, *, user: str = "") -> tuple[bytes, ...]:
+    """The spellings of `secret` a child could print: as the environment holds it
+    (`os.fsencode`, so a value that is not UTF-8 is its own bytes), percent-encoded
+    whole, form-encoded, and base64 in the standard and URL-safe alphabets. A base64
+    copy inside longer encoded text, such as a Basic pair, shares its first and last
+    characters with the bytes around it, so for each of the three offsets a byte can
+    have in a base64 group the spelling is the run of characters that only the secret
+    determines. With `user`, also the whole Basic pair `user:secret`. Longest first,
+    so no spelling is cut by a shorter one."""
+    raw = os.fsencode(secret)
+    if not raw:
+        return ()
+    forms = {raw, quote(raw, safe="").encode(), quote_plus(raw).encode()}
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        forms.add(encode(raw))
+        if user:
+            forms.add(encode(os.fsencode(user) + b":" + raw))
+        for offset in range(3):
+            run = encode(bytes(offset) + raw)[(offset * 8 + 5) // 6 : (offset + len(raw)) * 8 // 6]
+            if len(run) >= _MIN_BASE64_CHARS:
+                forms.add(run)
+    return tuple(sorted(forms, key=len, reverse=True))
+
+
+def redact(output: bytes, secrets: Sequence[bytes], mask: bytes) -> bytes:
+    """`output` with every spelling in `secrets` replaced by `mask`."""
+    for secret in secrets:
+        output = output.replace(secret, mask)
+    return output
+
+
+__all__ = ["redact", "spellings"]

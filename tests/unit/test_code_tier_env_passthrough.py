@@ -5,11 +5,13 @@ forwarded value the job prints is masked before the server logs or records its o
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import quote, quote_plus
 
 import pytest
 
@@ -213,7 +215,11 @@ async def test_a_sandboxed_job_is_masked_as_well(monkeypatch: pytest.MonkeyPatch
         sandbox, "run_sandboxed", AsyncMock(return_value=sandbox.JobResult(1, printed, b""))
     )
     done = await sandbox.run_job(
-        ["npm", "ci"], env={"NPM_TOKEN": _FORWARDED}, timeout_s=1, merge_stderr=True
+        ["npm", "ci"],
+        env={"NPM_TOKEN": _FORWARDED},
+        timeout_s=1,
+        merge_stderr=True,
+        forwarded=(_FORWARDED,),
     )
     assert done.stdout == b"npm error 401 Unauthorized, token " + sandbox.FORWARDED_MASK + b"\n"
 
@@ -234,6 +240,112 @@ def test_only_the_worker_values_of_named_variables_are_masked(
         "PATH": "/usr/bin:/bin",  # the tier's own value, not the worker's
         "OTHER_TOKEN": "not-a-named-variable",
     }
-    assert compiler_tier.forwarded_values(env) == (_FORWARDED.encode(),)
+    assert compiler_tier.forwarded_values(env) == (_FORWARDED,)
     monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "")
     assert compiler_tier.forwarded_values(env) == ()
+
+
+# A forwarded value with characters that URL and form encoding change.
+_ODD = "tok/en+with:odd chars%@-4f9c2"
+
+
+def _forward(monkeypatch: pytest.MonkeyPatch, value: str) -> dict[str, str]:
+    """The worker forwards NPM_TOKEN holding `value`; a job environment that carries it."""
+    monkeypatch.setenv("NPM_TOKEN", value)
+    monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "NPM_TOKEN")
+    return {**compiler_tier.passthrough_env(repo_config()), "PATH": os.defpath}
+
+
+def _encoded_copies(value: bytes) -> dict[str, bytes]:
+    """The copies of `value` a build can print without printing it as it is."""
+    copies = {
+        "percent-encoded": quote(value, safe="").encode(),
+        "form-encoded": quote_plus(value).encode(),
+        "base64": base64.b64encode(value),
+        "base64url": base64.urlsafe_b64encode(value),
+    }
+    # A Basic pair puts the value at each of the three offsets a base64 group has.
+    for user in ("a", "ab", "abc"):
+        copies[f"basic {user}:"] = base64.b64encode(user.encode() + b":" + value)
+    return copies
+
+
+@pytest.mark.parametrize("form", sorted(_encoded_copies(b"-")))
+async def test_an_encoded_copy_of_a_forwarded_value_is_masked(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    env = _forward(monkeypatch, _ODD)
+    copy = _encoded_copies(_ODD.encode())[form]
+    done = await sandbox.run_job(
+        ["printf", "auth=%s\\n", copy.decode()],
+        env=env,
+        timeout_s=30,
+        merge_stderr=True,
+        forwarded=compiler_tier.forwarded_values(env),
+    )
+    assert copy not in done.stdout
+    assert done.stdout.startswith(b"auth=") and sandbox.FORWARDED_MASK in done.stdout
+
+
+@pytest.mark.parametrize("before", range(6))
+@pytest.mark.parametrize("after", range(3))
+def test_a_base64_copy_is_masked_wherever_it_sits(before: int, after: int) -> None:
+    """All of the copy but the characters that also carry a neighbouring byte."""
+    from server.code.app.index import output_mask
+
+    value = _ODD.encode()
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        copy = encode(b"u" * before + value + b"v" * after)
+        masked = output_mask.redact(copy, output_mask.spellings(_ODD), sandbox.FORWARDED_MASK)
+        left = masked.replace(sandbox.FORWARDED_MASK, b"")
+        assert len(copy) - len(left) >= 4 * (len(value) - 4) // 3
+
+
+async def test_a_forwarded_value_that_is_not_utf8_is_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """os.environ holds such a value surrogate-escaped; the job prints its bytes."""
+    env = _forward(monkeypatch, os.fsdecode(b"tok\xffen-not-utf8-4f9c2"))
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    harness = _printing_tool(tmp_path / "harness", "run.sh")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    returncode, output = await compiler_tier.run_harness(
+        harness, checkout, [], env, out_dir=out_dir, timeout_s=60, readonly=[harness.parent]
+    )
+    assert returncode == 1
+    assert output == "npm error 401 Unauthorized, token <forwarded-value>\n"
+
+
+async def test_a_forwarded_value_is_masked_in_stdout_the_caller_parses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _forward(monkeypatch, _FORWARDED)
+    done = await sandbox.run_job(
+        ["printf", "%s\\n", _FORWARDED],
+        env=env,
+        timeout_s=30,
+        keep_stdout=True,
+        forwarded=compiler_tier.forwarded_values(env),
+    )
+    assert done.stdout == sandbox.FORWARDED_MASK + b"\n"
+
+
+async def test_the_tail_cut_drops_a_forwarded_value_it_would_split(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the last _TAIL_BYTES of a stream are kept; a cut inside the value would
+    leave its end unmasked at the head of the tail."""
+    env = _forward(monkeypatch, _FORWARDED)
+    monkeypatch.setattr(sandbox, "_TAIL_BYTES", 32)
+    printed = "x" * 100 + _FORWARDED + "y" * 20
+    done = await sandbox.run_job(
+        ["printf", "%s\\n", printed],
+        env=env,
+        timeout_s=30,
+        merge_stderr=True,
+        forwarded=compiler_tier.forwarded_values(env),
+    )
+    assert done.stdout == b"y" * 20 + b"\n"
