@@ -23,6 +23,16 @@ def ordinary(path):
     )
 
 
+def index_roots(roots):
+    if (
+        not isinstance(roots, (list, tuple))
+        or not roots
+        or not all(ordinary(root) and "\0" not in root for root in roots)
+    ):
+        raise PermissionError("Pin the public commit and index roots")
+    return tuple(str(PurePosixPath(root)) for root in roots)
+
+
 def git(repo, *args, data=None):
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-C", str(repo), *args],
@@ -34,17 +44,18 @@ def git(repo, *args, data=None):
 
 
 def source_files(repo, commit, roots):
-    if (
-        not re.fullmatch(r"[0-9a-f]{40}", commit)
-        or not roots
-        or not all(ordinary(root) for root in roots)
-    ):
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise PermissionError("Pin the public commit and index roots")
+    roots = index_roots(roots)
+    # Roots name concrete paths; Git must not expand pattern characters.
+    paths = () if "." in roots else roots
     if git(repo, "rev-parse", commit + "^{commit}").decode().strip() != commit:
         raise PermissionError("Git source commit differs")
     output = {}
     total = 0
-    for record in git(repo, "ls-tree", "-rz", commit, "--", *roots).split(b"\0"):
+    for record in git(repo, "--literal-pathspecs", "ls-tree", "-rz", commit, "--", *paths).split(
+        b"\0"
+    ):
         if not record:
             continue
         metadata, raw = record.split(b"\t", 1)

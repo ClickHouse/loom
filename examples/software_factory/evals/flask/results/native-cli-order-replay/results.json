@@ -6,14 +6,8 @@
     "suite": {
       "id": "flask",
       "repository_url": "https://github.com/pallets/flask.git",
-      "languages": [
-        "python"
-      ],
-      "source_roots": [
-        "src/flask",
-        "tests",
-        "docs"
-      ]
+      "languages": ["python"],
+      "source_roots": ["src/flask", "tests", "docs"]
     },
     "model": {
       "id": "claude-opus-5-5",
@@ -2565,9 +2559,7 @@
       "supplemental_records": []
     },
     "dependencies": {
-      "base_images": [
-        "python@sha256:726d304906fa5eb468e5531e366548d1903286352f5adb54ef508ac01fbd80c6"
-      ],
+      "base_images": ["python@sha256:726d304906fa5eb468e5531e366548d1903286352f5adb54ef508ac01fbd80c6"],
       "tasks": [
         {
           "task_id": "pallets__flask-4544",
@@ -2740,9 +2732,7 @@
         {
           "name": "click",
           "version": "8.1.2",
-          "sha256": [
-            "24e1a4a9ec5bf6299411369b208c1df2188d9eb8d916302fe6bf03faed227f1e"
-          ]
+          "sha256": ["24e1a4a9ec5bf6299411369b208c1df2188d9eb8d916302fe6bf03faed227f1e"]
         },
         {
           "name": "iniconfig",

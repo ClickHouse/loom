@@ -4,11 +4,11 @@ import hashlib
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from examples.software_factory.factory.model import digest
+from examples.software_factory.factory.model import Task, digest
 from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.runtime import task_inputs
 from examples.software_factory.harbor.scopes import binding_for, selected_scopes
@@ -86,7 +86,7 @@ class RuntimeBindings(unittest.TestCase):
             "suite": {"adapter": "examples.software_factory.evals.flask.profile"},
             "schedule": self.slots,
             "attempt_scopes": bindings,
-            "tasks": {"task": {"base_commit": "a" * 40}},
+            "tasks": {"task": {"base_commit": "a" * 40, "source_roots": ["src", "tests", "docs"]}},
             "server_commit": "b" * 40,
             "loom_url": "http://unused",
             "index_certificate_file": str(certificate),
@@ -98,11 +98,14 @@ class RuntimeBindings(unittest.TestCase):
                 }
             },
         }
-        self.task = SimpleNamespace(
+        self.task = Task(
             task_id="task",
+            kind="fixture",
             namespace="code",
             repository="owner/repo",
             base_commit="a" * 40,
+            problem="Public issue",
+            symbol="public",
             files=self.files,
             source_sha256=digest(self.files),
         )
@@ -135,16 +138,138 @@ class RuntimeBindings(unittest.TestCase):
                 self.protocol["attempt_scopes"]["2"],
             )
 
-    def test_code_certificate_and_task_source_cannot_be_substituted(self):
-        self.task.files = {**self.files, "tests/hidden.py": "private"}
-        self.task.source_sha256 = digest(self.task.files)
+    def test_code_certificate_and_memory_scope_cannot_be_substituted(self):
         from examples.software_factory.harbor.native_environment import mcp_settings
 
-        with self.assertRaises(PermissionError):
+        path = Path(self.protocol["index_certificate_file"])
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        with self.assertRaisesRegex(PermissionError, "Frozen artifact bytes changed"):
             mcp_settings(self.protocol, self.slots[1])
+        path.write_bytes(original)
         self.protocol["attempt_scopes"]["2"]["memory_namespace"] = "code"
         with self.assertRaises(PermissionError):
             binding_for(self.protocol, self.slots[2])
+
+    def test_loaded_task_source_must_match_the_certified_indexed_roots(self):
+        readonly = {
+            "docs/public.md": "Public docs",
+            "docs/nul.txt": "\0binary",
+            "README.md": "Outside index roots",
+        }
+        self.task = replace(self.task, read_only_files=readonly)
+        indexed = {**self.files, "docs/public.md": readonly["docs/public.md"]}
+
+        def certify(roots, expected):
+            self.protocol["tasks"]["task"]["source_roots"] = roots
+            self.source.update(
+                source_sha256=digest(expected),
+                paths_sha256=digest(sorted(expected)),
+                file_count=len(expected),
+            )
+            certificate = Path(self.protocol["index_certificate_file"])
+            value = json.loads(certificate.read_text())
+            value["scopes"]["task:treesitter"]["source_scope"] = self.source
+            certificate.write_text(json.dumps(value))
+            self.protocol["index_certificate_sha256"] = hashlib.sha256(
+                certificate.read_bytes()
+            ).hexdigest()
+
+        public = self.root / "public.json"
+        public.write_text(json.dumps({"tasks": [{"task_id": "task", "base_commit": "a" * 40}]}))
+        evaluation = self.root / "evaluation.json"
+        evaluation.write_text(json.dumps({"base_commit": "a" * 40}))
+        self.protocol["historical_manifest"] = str(public)
+        self.protocol["tasks"]["task"].update(
+            source_git="public.git", symbol="public", evaluation_file=str(evaluation)
+        )
+        source = Mock()
+        source.task.return_value = self.task
+        with patch(
+            "examples.software_factory.evals.flask.profile.FrozenSource", return_value=source
+        ):
+            for roots, expected in [
+                (["src", "tests", "docs"], indexed),
+                (["src/", "tests/./", "docs//"], indexed),
+                (
+                    ["."],
+                    {
+                        **self.files,
+                        "docs/public.md": "Public docs",
+                        "README.md": "Outside index roots",
+                    },
+                ),
+            ]:
+                with self.subTest(roots=roots):
+                    certify(roots, expected)
+                    loaded = task_inputs(self.protocol, "task", "treesitter", slot=self.slots[1])[2]
+                    self.assertEqual(loaded.files, self.files)
+                    self.assertEqual(loaded.read_only_files, readonly)
+            for root in ("src/*", ":(glob)src/**"):
+                with self.subTest(literal_root=root):
+                    literal = {root + "/literal.py": "Concrete path"}
+                    source.task.return_value = replace(
+                        self.task, read_only_files={**readonly, **literal}
+                    )
+                    certify([root], literal)
+                    loaded = task_inputs(self.protocol, "task", "treesitter", slot=self.slots[1])[2]
+                    self.assertEqual(loaded.read_only_files[root + "/literal.py"], "Concrete path")
+            certify(["src", "tests", "docs"], indexed)
+            source.task.return_value = self.task
+            changes = [
+                {"files": {**self.files, "tests/hidden.py": "private"}},
+                {"files": {"src/public.py": "Changed implementation"}},
+                {"read_only_files": {**readonly, "docs/public.md": "Changed public docs"}},
+                {"source_sha256": "e" * 64},
+            ]
+            for change in changes:
+                with self.subTest(change=change):
+                    altered = replace(self.task, **change)
+                    if "files" in change:
+                        altered = replace(altered, source_sha256=digest(altered.files))
+                    source.task.return_value = altered
+                    with self.assertRaisesRegex(
+                        PermissionError, "Task source differs from its certified code scope"
+                    ):
+                        task_inputs(self.protocol, "task", "treesitter", slot=self.slots[1])
+
+    def test_source_export_uses_normalized_literal_roots(self):
+        from examples.software_factory.harbor.source_tree import source_files
+
+        commit = "a" * 40
+        oid = "b" * 40
+        for roots, expected_paths in [
+            (["src/", "tests/./", "docs//"], ("src", "tests", "docs")),
+            ([".", "src"], ()),
+            (["src/*", ":(glob)src/**"], ("src/*", ":(glob)src/**")),
+        ]:
+            with self.subTest(roots=roots):
+                output = f"100644 blob {oid}\tsrc/public.py\0".encode()
+                with patch(
+                    "examples.software_factory.harbor.source_tree.git",
+                    side_effect=[(commit + "\n").encode(), output, b"7", b"content"],
+                ) as git:
+                    self.assertEqual(
+                        source_files("public.git", commit, roots), {"src/public.py": "content"}
+                    )
+                    self.assertEqual(
+                        git.call_args_list[1],
+                        call(
+                            "public.git",
+                            "--literal-pathspecs",
+                            "ls-tree",
+                            "-rz",
+                            commit,
+                            "--",
+                            *expected_paths,
+                        ),
+                    )
+        for roots in (["src/../private"], [".private"], ["src\0"], []):
+            with self.subTest(refused_roots=roots):
+                with patch("examples.software_factory.harbor.source_tree.git") as git:
+                    with self.assertRaises(PermissionError):
+                        source_files("public.git", commit, roots)
+                    git.assert_not_called()
 
     def test_snapshot_groups_org_and_selects_only_requested_code_scopes(self):
         from examples.software_factory.harbor.index import (

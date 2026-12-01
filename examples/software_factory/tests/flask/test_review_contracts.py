@@ -14,6 +14,11 @@ class ReviewContracts(unittest.TestCase):
         lock = json.loads(Path("examples/software_factory/evals/flask/suite.lock.json").read_text())
         protocol = {
             "server_commit": "a" * 40,
+            "loom_mcp": {
+                "schema_profile": "standard",
+                "tool_catalog_sha256": "1" * 64,
+                "standard_catalog_sha256": "1" * 64,
+            },
             "controller_source_identity": {
                 "commit": "b" * 40,
                 "dirty": False,
@@ -52,6 +57,7 @@ class ReviewContracts(unittest.TestCase):
             protocol["historical_manifest"] = str(manifest)
             public = public_reproduction(lock, protocol)
         implementation = public["implementation"]
+        self.assertEqual(public["loom_mcp"], protocol["loom_mcp"])
         self.assertEqual(implementation["controller_commit"], "b" * 40)
         self.assertEqual(implementation["server_commit"], "a" * 40)
         self.assertFalse(implementation["controller_dirty"])
@@ -65,6 +71,7 @@ class ReviewContracts(unittest.TestCase):
         )
         public["pricing"]["source"] = "https://platform.claude.com/docs/en/about-claude/pricing"
         self.assertEqual(public_metadata(public)["implementation"], implementation)
+        self.assertEqual(public_metadata(public)["loom_mcp"], protocol["loom_mcp"])
         public["implementation"]["controller_files"] = {"/private/token.env": "a" * 64}
         with self.assertRaises(ValueError):
             public_metadata(public)

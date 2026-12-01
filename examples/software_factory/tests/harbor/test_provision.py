@@ -492,6 +492,7 @@ class ProvisioningContracts(unittest.TestCase):
             for part in (
                 "factory/model.py",
                 "harbor/native_setup.py",
+                "harbor/index.py",
                 "harbor/anchors.py",
                 "harbor/compiler_parity.py",
                 "harbor/index_setup.py",

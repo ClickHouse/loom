@@ -5,9 +5,11 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 from examples.software_factory.evals.flask.memory import historical
+from examples.software_factory.factory.model import digest
 
 
 class HistoricalCorpus(unittest.TestCase):
@@ -27,21 +29,39 @@ class HistoricalCorpus(unittest.TestCase):
         tasks = [
             {"task_id": case["case_id"], "base_commit": case["base_commit"]} for case in self.cases
         ]
+        files = {path: "Synthetic public source" for path in sorted(self.paths)}
         with TemporaryDirectory() as directory:
             assets = Path(directory)
             (assets / "assets.json").write_text(json.dumps({"source_git": str(assets)}))
             (assets / "historical.json").write_text(json.dumps({"tasks": tasks}))
             with (
                 patch.object(historical, "git", return_value=b"false"),
-                patch.object(historical, "source_files", return_value=sorted(self.paths)),
+                patch.object(
+                    historical,
+                    "FrozenSource",
+                    side_effect=lambda mirror, commit: SimpleNamespace(
+                        mirror=mirror, commit=commit
+                    ),
+                ) as frozen,
+                patch.object(historical, "source_files", return_value=files) as exported,
                 patch.object(historical, "verify_sources", return_value={}),
             ):
                 result = historical.materialize_cases(assets, assets / "output")
+            self.assertEqual(
+                frozen.call_args_list,
+                [call(assets, task["base_commit"]) for task in tasks],
+            )
+            roots = json.loads(historical.LOCK.read_text())["source_roots"]
+            self.assertEqual(
+                exported.call_args_list,
+                [call(assets, task["base_commit"], roots) for task in tasks],
+            )
             for task in tasks:
                 path = Path(result["fixtures"][task["task_id"]]["fixture_file"])
                 fixture = json.loads(path.read_text())
                 self.assertEqual(fixture["kind"], "historical-snapshot")
                 self.assertEqual(fixture["revisions"], {"B": {"commit": task["base_commit"]}})
+                self.assertEqual(fixture["source_sha256"], {"B": digest(files)})
                 writes = fixture["history_events"]
                 self.assertEqual(len(writes), 30)
                 self.assertEqual(sum(bool(write["files"]) for write in writes), 14)

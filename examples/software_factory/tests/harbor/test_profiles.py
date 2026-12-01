@@ -47,10 +47,13 @@ class ProfileContracts(unittest.TestCase):
 
     def test_staged_python_grader_imports_without_the_host_source_tree(self):
         source_files = {"src/flask/a.py": "value = 1\n"}
-        source = Mock()
+        source = Mock(mirror=Path("/frozen-source"))
         source.fixtures.return_value = {}
         task = SimpleNamespace(
-            source_sha256=digest(source_files), read_only_files={}, read_only_roots=[]
+            base_commit="a" * 40,
+            source_sha256=digest(source_files),
+            read_only_files={},
+            read_only_roots=[],
         )
         config = dict(
             image="pinned-dependency",
@@ -69,7 +72,9 @@ class ProfileContracts(unittest.TestCase):
                     return_value=(config, source, task, {"test_patch": "patch"}),
                 ),
                 patch.object(profile, "HistoricalGrader", return_value=historical),
-                patch.object(profile, "git"),
+                patch.object(
+                    profile, "git", return_value=(task.base_commit + "\n").encode()
+                ) as run_git,
             ):
                 spec, images = profile.stage_task(
                     {"visible_test_call_limit": None},
@@ -79,27 +84,31 @@ class ProfileContracts(unittest.TestCase):
                 )
             self.assertEqual(set(images), {"agent", "verifier"})
             self.assertEqual(spec["source_sha256"], task.source_sha256)
-            for kind in ["agent", "verifier"]:
-                files = output / "builds/public-task" / kind / "factory"
-                self.assertTrue(
-                    (files / "lib/examples/software_factory/factory/patterns.py").is_file()
-                )
-                script = (
-                    "import runpy; d=runpy.run_path("
-                    + repr(str(files / "grader.py"))
-                    + "); assert callable(d['validate_candidate'])"
-                )
-                result = subprocess.run(
-                    [sys.executable, "-c", script],
-                    cwd=output,
-                    env={
-                        "PATH": os.defpath,
-                        "PYTHONPATH": str(files / "lib"),
-                        "PYTHONDONTWRITEBYTECODE": "1",
-                    },
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                self.assertEqual(result.returncode, 0)
-                self.assertFalse((files / "lib/examples/software_factory/tests").exists())
+            workspace = output / "builds/public-task/agent/workspace"
+            run_git.assert_any_call(
+                workspace, "fetch", "--quiet", "--depth=1", str(source.mirror), task.base_commit
+            )
+            run_git.assert_any_call(workspace, "rev-parse", "HEAD")
+            self.assertTrue(workspace.is_dir())
+            self.assertFalse((workspace.parent / "factory").exists())
+            files = output / "builds/public-task/verifier/factory"
+            self.assertTrue((files / "lib/examples/software_factory/factory/patterns.py").is_file())
+            script = (
+                "import runpy; d=runpy.run_path("
+                + repr(str(files / "grader.py"))
+                + "); assert callable(d['validate_candidate'])"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=output,
+                env={
+                    "PATH": os.defpath,
+                    "PYTHONPATH": str(files / "lib"),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse((files / "lib/examples/software_factory/tests").exists())

@@ -68,7 +68,9 @@ function addFirstPrompt(cell, valueFor) {
   const read = format(valueFor("first_cache_read_tokens"), "count");
   const write = format(valueFor("first_cache_write_tokens"), "count");
   const uncached = format(valueFor("first_uncached_input_tokens"), "count");
-  cell.append(node("small", finite(total) ? `First prompt ${format(total, "count")} input tokens` : "First prompt input"));
+  cell.append(
+    node("small", finite(total) ? `First prompt ${format(total, "count")} input tokens` : "First prompt input"),
+  );
   cell.append(node("small", `${read} read · ${write} written · ${uncached} uncached`));
 }
 function aggregate(rows, arm, metric) {
@@ -146,14 +148,7 @@ function summary(rows, plannedRows) {
     const tokens = (key) => aggregate(rows, arm, { key, kind: "count" }).value;
     const issues = node("td", tried.size ? `${solved.size} / ${tried.size} tried` : empty, "numeric");
     if (tried.size < planned.size) issues.append(node("small", `${planned.size} issues scheduled`));
-    row.append(
-      issues,
-      node(
-        "td",
-        observed.length ? `${passes} / ${observed.length}` : empty,
-        "numeric",
-      ),
-    );
+    row.append(issues, node("td", observed.length ? `${passes} / ${observed.length}` : empty, "numeric"));
     for (const [index, metric] of metrics.entries()) {
       const value = aggregate(rows, arm, metric);
       const cell = node("td", value.n ? format(value.value, metric.kind) : empty, "numeric");
@@ -163,7 +158,9 @@ function summary(rows, plannedRows) {
       if (metric === cost && observed.length) {
         const spend = aggregate(rows, arm, { key: cost.key, kind: "count" }).value;
         const perSolve = passes && finite(spend) ? spend / passes : null;
-        cell.append(node("small", passes ? `Spend per verified solve ${format(perSolve, "cost")}` : "0 verified solves"));
+        cell.append(
+          node("small", passes ? `Spend per verified solve ${format(perSolve, "cost")}` : "0 verified solves"),
+        );
         addFirstPrompt(cell, tokens);
       }
       row.append(cell);
@@ -216,15 +213,15 @@ function issuesTable(rows, plannedRows) {
 function chart(rows, plannedRows) {
   const key = byId("chart-metric").value;
   const metric =
-    (key === "cost"
+    key === "cost"
       ? costMetric
       : key === "agent_seconds"
         ? timeMetric()
-        : { key: "resolved", title: "Attempts passed", kind: "rate" });
+        : { key: "resolved", title: "Attempts passed", kind: "rate" };
   const sums = Object.fromEntries(arms.map((arm) => [arm, aggregate(rows, arm, metric)]));
   const maximum = metric.kind === "rate" ? 1 : Math.max(...Object.values(sums).map((x) => x.value ?? 0), 0) * 1.1 || 1;
-  const measuredCost = metric === costMetric &&
-    rows.every((row) => row.generation_cost_source === "claude-code-reported");
+  const measuredCost =
+    metric === costMetric && rows.every((row) => row.generation_cost_source === "claude-code-reported");
   const target =
     metric.kind === "rate"
       ? 1
@@ -377,7 +374,8 @@ function render() {
   byId("run-notice").hidden = !["interrupted", "failed", "unqualified"].includes(status);
   const verificationFailures = [];
   if (data.fairness_verified === false) verificationFailures.push("Trial configuration failed the fairness audit.");
-  if (data.prompt_cache_verified === false) verificationFailures.push("Provider receipts failed the configured prompt-cache verification.");
+  if (data.prompt_cache_verified === false)
+    verificationFailures.push("Provider receipts failed the configured prompt-cache verification.");
   byId("run-notice").textContent =
     status === "unqualified"
       ? verificationFailures.join(" ")

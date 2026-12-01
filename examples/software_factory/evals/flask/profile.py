@@ -11,6 +11,7 @@ from pathlib import Path
 from examples.software_factory.evals.flask.historical import FrozenSource, HistoricalGrader, git
 from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor.runtime import read, write
+from examples.software_factory.harbor.source_tree import index_roots, ordinary
 
 from .full_suite import regressions as full_suite_regressions
 from .grading import validate_candidate
@@ -105,6 +106,37 @@ def freeze_plan(prepared, setup, output, **kwargs):
     return freeze(prepared, setup, output, **kwargs)
 
 
+def _verify_task_source(task, binding, roots):
+    proof = binding.get("source_scope")
+    if not isinstance(proof, dict):
+        raise PermissionError("Task source requires a complete certified scope")
+    roots = index_roots(roots)
+    # The index covers declared roots, including read-only public files.
+    files = {**task.read_only_files, **task.files}
+    indexed = {
+        name: text
+        for name, text in files.items()
+        if ordinary(name)
+        and "\0" not in text
+        and any(root == "." or name == root or name.startswith(root + "/") for root in roots)
+    }
+    expected = {
+        "base_commit": task.base_commit,
+        "source_sha256": digest(indexed),
+        "paths_sha256": digest(sorted(indexed)),
+        "file_count": len(indexed),
+    }
+    if (
+        not indexed
+        or proof.get("verified") is not True
+        or type(proof.get("file_count")) is not int
+        or binding.get("base_commit") != task.base_commit
+        or task.source_sha256 != digest(task.files)
+        or any(proof.get(key) != value for key, value in expected.items())
+    ):
+        raise PermissionError("Task source differs from its certified code scope")
+
+
 def task_inputs(protocol, task_id, *, binding=None):
     config = protocol["tasks"][task_id]
     public = next(
@@ -122,6 +154,8 @@ def task_inputs(protocol, task_id, *, binding=None):
     private = read(config["evaluation_file"])
     if private["base_commit"] != task.base_commit:
         raise PermissionError("Evaluator and task bases differ")
+    if binding is not None:
+        _verify_task_source(task, binding, config.get("source_roots"))
     return config, source, task, private
 
 

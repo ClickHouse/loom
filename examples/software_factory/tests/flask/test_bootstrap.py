@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from examples.software_factory.evals.flask import bootstrap
 from examples.software_factory.factory.model import digest
+from examples.software_factory.harbor.source import server_identity
 
 
 class BootstrapTests(unittest.TestCase):
@@ -189,9 +190,12 @@ class BootstrapTests(unittest.TestCase):
             with patch(
                 "examples.software_factory.harbor.source.command",
                 return_value=b'{"server/a.py":"wrong"}',
-            ):
-                with self.assertRaises(PermissionError):
-                    bootstrap.server_identity(source, "owned-server", "/app")
+            ) as command:
+                with self.assertRaisesRegex(
+                    PermissionError, "Host runtime source differs from the serving container"
+                ):
+                    server_identity(source, "owned-server", "/app")
+                command.assert_called_once()
 
     def test_scip_tier_requires_real_python_rows_and_exact_watermark(self):
         status = {

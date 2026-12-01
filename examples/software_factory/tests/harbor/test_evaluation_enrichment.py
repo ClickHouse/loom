@@ -19,16 +19,10 @@ class EvaluationEnrichment(unittest.TestCase):
         self.result = {
             "task_id": "issue",
             "generation_cost_usd": 0.02,
-            "provider_logical_requests": 1,
-            "provider_failed_requests": 0,
-            "provider_usage": [
-                {
-                    "input_tokens": 100,
-                    "output_tokens": 10,
-                    "cache_read_input_tokens": 0,
-                    "cache_creation_input_tokens": 0,
-                }
-            ],
+            "model_input_tokens": 100,
+            "model_output_tokens": 10,
+            "model_total_tokens": 110,
+            "solver_token_source": "anthropic-reported",
             "full_suite": {"valid": True, "tests": {"old": "FAILED", "kept": "PASSED"}},
             "hidden_grade": {"state": "candidate"},
         }
@@ -54,7 +48,7 @@ class EvaluationEnrichment(unittest.TestCase):
             )
         )
 
-    def test_measured_tokens_and_regressions_do_not_treat_old_failures_as_new(self):
+    def test_native_tokens_are_preserved_and_only_new_suite_failures_are_regressions(self):
         self.baseline()
         enrich_evaluations(self.protocol, self.entries, "live")
         self.assertEqual(self.result["model_total_tokens"], 110)
@@ -63,6 +57,26 @@ class EvaluationEnrichment(unittest.TestCase):
         enrich_evaluations(self.protocol, self.entries, "live")
         self.assertEqual(self.result["full_suite_regressions"], 1)
         self.assertEqual(self.result["full_suite_regression_tests"], ["kept"])
+
+    def test_enrichment_preserves_unknown_and_zero_native_usage(self):
+        for value in (None, 0):
+            with self.subTest(value=value):
+                self.result.update(
+                    model_input_tokens=value,
+                    model_output_tokens=value,
+                    model_total_tokens=value,
+                    generation_cost_usd=value,
+                )
+                enrich_evaluations(self.protocol, self.entries, "live")
+                for key in (
+                    "model_input_tokens",
+                    "model_output_tokens",
+                    "model_total_tokens",
+                    "generation_cost_usd",
+                ):
+                    self.assertIs(self.result[key], value)
+                self.assertIsNone(self.result["total_paid_llm_tokens"])
+                self.assertIsNone(self.result["total_provider_cost_usd"])
 
     def test_missing_suite_or_judge_is_unknown_and_judge_must_match_candidate(self):
         enrich_evaluations(self.protocol, self.entries, "live")
