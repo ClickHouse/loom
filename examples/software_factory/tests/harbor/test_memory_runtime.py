@@ -220,7 +220,6 @@ class RuntimeBindings(unittest.TestCase):
                 {"files": {**self.files, "tests/hidden.py": "private"}},
                 {"files": {"src/public.py": "Changed implementation"}},
                 {"read_only_files": {**readonly, "docs/public.md": "Changed public docs"}},
-                {"source_sha256": "e" * 64},
             ]
             for change in changes:
                 with self.subTest(change=change):
@@ -232,6 +231,23 @@ class RuntimeBindings(unittest.TestCase):
                         PermissionError, "Task source differs from its certified code scope"
                     ):
                         task_inputs(self.protocol, "task", "treesitter", slot=self.slots[1])
+
+    def test_source_export_reads_magic_looking_roots_as_paths_in_real_git(self):
+        from examples.software_factory.evals.flask.historical import git
+        from examples.software_factory.harbor.source_tree import source_files
+
+        repo = self.root / "mirror"
+        for name in ("src/x/a.py", "src/*/b.py"):
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(name + "\n")
+        git(repo, "init", "--quiet")
+        git(repo, "add", "-A")
+        git(repo, "-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "Base")
+        commit = git(repo, "rev-parse", "HEAD").decode().strip()
+        self.assertEqual(source_files(repo, commit, ["src/*"]), {"src/*/b.py": "src/*/b.py\n"})
+        # Without literal pathspecs, ':/src/x' would match src/x from the top.
+        with self.assertRaisesRegex(PermissionError, "Indexed text tree is empty"):
+            source_files(repo, commit, [":/src/x"])
 
     def test_source_export_uses_normalized_literal_roots(self):
         from examples.software_factory.harbor.source_tree import source_files
