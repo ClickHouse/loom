@@ -15,10 +15,10 @@ Cursor gets Loom in three pieces:
 | Piece              | What it gives                                      | How                                                                                                                                                     |
 | ------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | MCP tools          | the `loom_*` tools in Cursor's agent               | the [plugin](#plugin), the [install link](#mcp-tools) for a local single-user server, or `loom install --client cursor` ([MCP clients](mcp-clients.md)) |
-| Skills             | the `loom` and `loom-code` skills                  | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-code`                                                                       |
+| Skills             | the root [skills](standalone-skills.md)            | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`                                               |
 | Transcript capture | each conversation's turns in `conversation.append` | the `sessionEnd` hook `integrations/cursor/cursor-session-hook.sh`                                                                                      |
 
-The Cursor plugin carries the MCP entry and the `loom` and `loom-code` skills, and has no
+The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and `loom-status` skills, and has no
 hooks: no code shunt and no capture of tool calls, runs or working memory; the
 [Claude Code](claude-code.md) and [Codex](codex.md) plugins have those.
 

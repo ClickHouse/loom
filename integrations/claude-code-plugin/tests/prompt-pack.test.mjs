@@ -1,11 +1,41 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accept, renderPack, searchBody, searchQuery, shouldAsk, codeLookup, lookupBody } from "../lib/prompt-pack.mjs";
+import { readFileSync } from "node:fs";
+import {
+  DOC_WORDS,
+  INTENT_HEAD_LEXEMES,
+  ISSUE_MIN_WORDS,
+  ISSUE_WORD_PREFIXES,
+  LONG_QUERY_LEXEMES,
+  LONG_RANGE_LINES,
+  PICK,
+  TEST_WORDS,
+  accept,
+  asksForDocs,
+  asksForTests,
+  checkPointer,
+  codeLookup,
+  issueShaped,
+  lookupBody,
+  memoryRequested,
+  pickHolds,
+  places,
+  renderPack,
+  searchBody,
+  searchQuery,
+  shouldAsk,
+  shouldRecall,
+} from "../lib/prompt-pack.mjs";
+
+// What the hook's rule shares with the index, checked against the server by
+// tests/unit/test_plugin_code_query_contract.py.
+const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
   retrieval_confidence: 0.81,
+  retrieval_risk: "low",
   results: [
     { path: "src/A.cpp", start_line: 10, end_line: 40, symbol: "DB::A::run", signature: "void run()" },
     { path: "src/B.cpp", start_line: 5, end_line: 9, symbol: "DB::B::go", signature: "" },
@@ -20,26 +50,427 @@ test("shouldAsk skips short prompts and slash commands", () => {
   assert.equal(shouldAsk("where do we retry s3 uploads"), true);
 });
 
-test("accept follows the index's own abstain and confidence", () => {
+test("accept follows the index's own abstain and risk label, or a named confidence", () => {
   assert.equal(accept(RES), true);
   assert.equal(accept({ ...RES, abstain: true }), false);
-  assert.equal(accept({ ...RES, retrieval_confidence: 0.3 }), false);
+  // The label is the deployment's own band: a confidence the plugin would
+  // call high is not sent when the index rates the answer a risk.
+  for (const risk of ["medium", "high", "abstain", undefined])
+    assert.equal(accept({ ...RES, retrieval_risk: risk }), false, String(risk));
+  assert.equal(accept({ ...RES, retrieval_confidence: 0.3 }), true);
+  // A threshold the caller names replaces the label.
+  assert.equal(accept({ ...RES, retrieval_confidence: 0.45, retrieval_risk: "medium" }, 0.4), true);
+  assert.equal(accept({ ...RES, retrieval_confidence: 0.3 }, 0.4), false);
   assert.equal(accept({ ...RES, results: [] }), false);
   assert.equal(accept(null), false);
+});
+
+const unit = (kind, path) => ({ path, start_line: 1, end_line: 9, kind });
+// The suffixes of the languages the hook holds to definitions.
+const HELD = INTENT.definition_source_paths.map((path) => path.slice(path.lastIndexOf(".")).toLowerCase());
+const ASK = "where do we retry s3 uploads";
+/** The pointers the hook sends of `results` for `prompt`: tests are read from the query the hook sent. */
+const sent = (results, prompt = ASK, cap = 3) =>
+  places({ results }, { query: searchBody({ org: "o", namespace: "n" }, prompt).query, text: prompt, cap });
+/** Whether the hook sends any pointer of `results` for `prompt`. */
+const speaks = (results, prompt = ASK) => sent(results, prompt).length > 0;
+
+test("in source held to definitions a definition speaks, and its preamble and module-level code do not", () => {
+  for (const kind of INTENT.definition_kinds) assert.equal(speaks([unit(kind, "src/io/retry.py")]), true, kind);
+  for (const path of INTENT.definition_source_paths)
+    for (const kind of ["other", "file_header"]) assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
+  const silent = [unit("file_header", "src/io/retry.py"), unit("other", "setup.py"), unit("other", "src/io/retry.h")];
+  assert.equal(speaks(silent), false);
+  // What is not a place does not ride along with what is: the block carries the definition alone.
+  const definition = unit("function", "src/io/retry.py");
+  assert.deepEqual(sent([...silent, definition]), [definition]);
+  assert.equal(speaks([]), false);
+  assert.deepEqual(places({}, { query: ASK }), []);
+  assert.deepEqual(places(null, { query: ASK }), []);
+  assert.equal(speaks([{ path: "src/io/retry.py", start_line: 1 }]), false);
+  assert.equal(speaks([{ start_line: 1, kind: "function" }]), false);
+});
+
+test("a unit of any other file speaks with no definition in the answer", () => {
+  for (const path of INTENT.other_paths)
+    for (const kind of ["other", "file_header", "comment_block", "function"]) {
+      assert.equal(speaks([unit(kind, path)]), true, `${kind} ${path}`);
+      assert.equal(speaks([unit("other", "setup.py"), unit(kind, path)]), true, `${kind} ${path}`);
+    }
+});
+
+// The documents of the fixture: by suffix or place, and by a change-log name the index's ranking reads too.
+const DOCUMENTS = [...INTENT.document_paths, ...INTENT.change_log_paths];
+
+test("a file a fix is not made in is a place only for a prompt that names it", () => {
+  for (const path of [...DOCUMENTS, ...INTENT.not_source_paths])
+    for (const kind of ["function", "class_skeleton", "comment_block", "other"]) {
+      assert.equal(speaks([unit(kind, path)]), false, `${kind} ${path}`);
+      assert.equal(speaks([unit(kind, path)], "add a test for the s3 retry"), false, `${kind} ${path}`);
+      // Named, the file is a place as source is: in a language held to definitions, by its definitions.
+      const named = unit(kind, path);
+      const place = INTENT.definition_kinds.includes(kind) || !HELD.some((suffix) => path.endsWith(suffix));
+      // A name is a path, or a base name with an extension: a bare word such as CHANGES names no file.
+      // A bare word the index reads as asking for documentation (ChangeLog, Readme) keeps a document.
+      for (const name of [path, path.split("/").pop()]) {
+        const prompt = `the s3 retry in ${name} is wrong`;
+        const asked = DOCUMENTS.includes(path) && asksForDocs(prompt);
+        const kept = place && (name.includes("/") || name.includes(".") || asked) ? [named] : [];
+        assert.deepEqual(sent([named], prompt), kept, `${kind} ${name}`);
+      }
+    }
+  // A name that only looks like one of them is source: a framework's migration code, a module named for news.
+  for (const path of INTENT.source_paths) assert.equal(speaks([unit("function", path)]), true, path);
+  // The measured answers: a numbered migration, a release script and module-level code filled a slot each.
+  const field = { path: "pkg/db/models/fields/__init__.py", start_line: 968, end_line: 1028, symbol: "CharField" };
+  const form = { path: "pkg/forms/fields.py", start_line: 206, end_line: 237, symbol: "CharField" };
+  const migration = { path: "pkg/contrib/admin/migrations/0001_initial.py", start_line: 6, end_line: 47 };
+  assert.deepEqual(
+    sent(
+      [
+        { ...migration, symbol: "Migration", kind: "class_skeleton" },
+        { ...field, kind: "class_skeleton" },
+        { ...form, kind: "class_skeleton" },
+      ],
+      "makemigrations writes a wrong path for an inner class of CharField",
+    ).map((u) => u.path),
+    [field.path, form.path],
+  );
+  const solver = {
+    path: "pkg/solvers/solver.py",
+    start_line: 212,
+    end_line: 351,
+    symbol: "solve_all",
+    kind: "function",
+  };
+  assert.deepEqual(
+    sent(
+      [
+        solver,
+        { path: "release/fabfile.py", start_line: 172, end_line: 197, symbol: "gitrepos", kind: "function" },
+        { path: "pkg/core/symbol.py", start_line: 18, end_line: 31, symbol: "", kind: "other" },
+      ],
+      "solve_all with permute=True still drops a solution",
+    ),
+    [solver],
+  );
+  // Another file's path that ends in the same base name names another file, and so does a longer name.
+  const page = unit("comment_block", "docs/howto/retry.rst");
+  assert.equal(speaks([page], "the example in guides/retry.rst is wrong"), false);
+  assert.equal(speaks([page], "the example in retry.rst.in is wrong"), false);
+  assert.equal(speaks([page], "the example in my_retry.rst is wrong"), false);
+  assert.equal(speaks([page], "see /work/checkout/docs/howto/retry.rst, the example is wrong."), true);
+  // A tail of the path names the file under any directory: a checkout prefix cannot be told from another one.
+  assert.equal(speaks([page], "the example in other/howto/retry.rst is wrong"), true);
+  // A file at the top of the repository is named by its bare name, not by a path that ends in it.
+  const packaging = unit("function", "setup.py");
+  assert.equal(speaks([packaging], "the build in examples/demo/setup.py fails on the s3 extra"), false);
+  assert.equal(speaks([packaging], "setup.py drops the s3 extra"), true);
+  assert.equal(speaks([packaging], "the build in ./setup.py drops the s3 extra"), true);
+  // A longer path names its own file, not the file a part of it spells.
+  assert.equal(speaks([unit("other", "notes/CHANGES")], "the list in notes/CHANGES/1.2.rst is stale"), false);
+  assert.equal(speaks([unit("other", "CHANGES")], "BREAKING CHANGES in the retry default are not applied"), false);
+  // A named file lifts the rule on its path, not the rule on definitions, and a named test needs no request for tests.
+  assert.equal(speaks([unit("file_header", "src/io/retry.py")], "fix the retry in src/io/retry.py"), false);
+  assert.equal(speaks([unit("function", "specs/retry_cases.py")], "the s3 upload fails"), false);
+  assert.equal(speaks([unit("function", "specs/retry_cases.py")], "specs/retry_cases.py fails on the s3 upload"), true);
+  assert.equal(
+    speaks([unit("file_header", "specs/retry_cases.py")], "specs/retry_cases.py fails on the s3 upload"),
+    false,
+  );
+  // Of a documentation directory only the text files are documents by their place: source kept there is source.
+  for (const path of [
+    "docs/_ext/retry_directive.py",
+    "app/controllers/docs/pages_controller.rb",
+    "docs/api/uploads.yaml",
+  ])
+    assert.equal(speaks([unit("function", path)]), true, path);
+  // A file with no document suffix outside those directories is the file's content.
+  assert.equal(speaks([unit("other", "requirements.txt")], "which version of the s3 client do we pin"), true);
+  assert.equal(speaks([unit("other", "docs/requirements.txt")], "which version of the docs builder do we pin"), true);
+  // A script named history is source, though the index's ranking reads the name as a change log in any case.
+  assert.equal(speaks([unit("function", "bin/history")], "the history command drops the last entry"), true);
+  // A migration is a Python file named by its number: one written by hand in another language is source.
+  for (const path of ["db/migrate/20240101120000_add_uploads.rb", "schemas/migrations/042_uploads.sql"])
+    assert.equal(speaks([unit("other", path)], "add a column for the upload deadline"), true, path);
+  // What is kept under a test directory is a test: sent when the prompt asks for tests, whatever it is.
+  for (const path of ["tests/README.md", "tests/migrations/test_squashed/0001_initial.py"]) {
+    assert.equal(speaks([unit("class_skeleton", path)]), false, path);
+    assert.equal(speaks([unit("class_skeleton", path)], "which test fixtures cover squashed migrations"), true, path);
+  }
+  // A tail of two or more segments of the path names the file; after `./` so does a name with no extension.
+  const numbered = unit("function", "app/migrations/0003_add_index.py");
+  assert.equal(speaks([numbered], "the index added in migrations/0003_add_index.py has the wrong column order"), true);
+  assert.equal(speaks([numbered], "the index added in 0003_add_index has the wrong column order"), false);
+  assert.equal(speaks([unit("other", "CHANGES")], "add an entry for the retry default to ./CHANGES"), true);
+  assert.equal(speaks([unit("other", "CHANGES")], "add an entry for the retry default to ../CHANGES"), false);
+});
+
+test("a document is a place for a prompt that asks for documentation as the index reads it", () => {
+  const pages = [unit("comment_block", "docs/howto/retry.rst"), unit("other", "CHANGES")];
+  const asks = "update the documentation for the retry default";
+  for (const path of DOCUMENTS)
+    for (const kind of ["comment_block", "other"]) assert.equal(speaks([unit(kind, path)], asks), true, path);
+  // The index ranked the documents first on purpose: they are sent in its order, beside source.
+  const definition = unit("function", "src/io/retry.py");
+  assert.deepEqual(sent([pages[0], definition, pages[1]], asks), [pages[0], definition, pages[1]]);
+  // A request to change a page that holds none of those words asks for none, and names no file.
+  assert.equal(speaks(pages, "update the retry settings page to mention the new default"), false);
+  // The other files a fix is not made in stay out, and so does a document under a top-level extern or release directory.
+  for (const path of [...INTENT.not_source_paths, "extern/raster/README.md", "release/notes.rst"])
+    assert.equal(speaks([unit("function", path)], asks), false, path);
+  // A document kept with the tests is a test: the index demotes it unless the prompt asks for tests.
+  assert.equal(speaks([unit("comment_block", "tests/README.md")], asks), false);
+  // A document's preamble counts as the rest of it does; a preamble of held source does not.
+  assert.equal(speaks([unit("file_header", "src/io/retry.py")], asks), false);
+});
+
+const at = (symbol, start_line, end_line, path = "pkg/ops/models.py") => ({
+  path,
+  start_line,
+  end_line,
+  symbol,
+  kind: symbol.includes("::") ? "function" : "class_skeleton",
+});
+
+test("a class and its own methods send one pointer, the innermost the prompt names", () => {
+  const cls = at("RenameIndex", 879, 1025);
+  const forwards = at("RenameIndex::database_forwards", 934, 969);
+  const describe = at("RenameIndex::describe", 990, 998);
+  const symbols = (prompt, results = [cls, forwards, describe]) => sent(results, prompt).map((u) => u.symbol);
+  const orders = [
+    [cls, forwards, describe],
+    [cls, describe, forwards],
+    [forwards, describe, cls],
+    [describe, cls, forwards],
+  ];
+  // The measured answer: three slots for one place. The prompt names the class alone.
+  for (const results of orders)
+    assert.deepEqual(symbols("RenameIndex crashes when an unnamed index moves backward", results), ["RenameIndex"]);
+  // No name in the prompt: the one ranked first, whichever it is.
+  assert.deepEqual(symbols("the rename operation crashes when an index moves backward"), ["RenameIndex"]);
+  assert.deepEqual(symbols("the rename operation crashes", [forwards, cls, describe]), [
+    "RenameIndex::database_forwards",
+  ]);
+  // A method the prompt names stands for its class, whatever the order of the answer.
+  for (const results of orders) {
+    assert.deepEqual(symbols("RenameIndex: describe() returns the old name", results), ["RenameIndex::describe"]);
+    assert.deepEqual(symbols("database_forwards crashes on an unnamed index", results), [
+      "RenameIndex::database_forwards",
+    ]);
+  }
+  // Two methods the prompt names are two places.
+  assert.deepEqual(symbols("database_forwards and describe disagree on the name"), [
+    "RenameIndex::database_forwards",
+    "RenameIndex::describe",
+  ]);
+  // Methods of a class the answer does not hold are apart: each is a place.
+  assert.deepEqual(sent([forwards, describe], "the rename operation crashes"), [forwards, describe]);
+  // A range in another file, or beside it in the same file, is another place.
+  const other = at("RenameIndex", 879, 1025, "pkg/ops/fields.py");
+  const next = at("RenameModel", 1030, 1100);
+  assert.deepEqual(sent([cls, other, next], "the rename operation crashes"), [cls, other, next]);
+  // The same range twice is one pointer, and the cap counts places.
+  assert.deepEqual(sent([cls, { ...cls }, next], "the rename operation crashes"), [cls, next]);
+  assert.deepEqual(sent([cls, forwards, describe, other, next], "the rename operation crashes", 2), [cls, other]);
+  // Ranges that overlap without one holding the other: a unit inside both stands for one of them only.
+  const left = at("Alpha", 1, 100, "b.py");
+  const right = at("Beta", 50, 150, "b.py");
+  const shared = at("Beta::part", 60, 90, "b.py");
+  assert.deepEqual(sent([shared, left, right], "Alpha drops the last item"), [left]);
+});
+
+test("a range over the stated length gives way to what ranks first inside it", () => {
+  // The names are read first, the length second: the class the prompt names is chosen, and being
+  // long it gives way to the method the search matched inside it, named or not.
+  const long = at("Permutation", 643, 1014, "pkg/combinatorics/permutations.py");
+  const product = at("Permutation::__mul__", 900, 930, "pkg/combinatorics/permutations.py");
+  const cycles = at("Permutation::cyclic_form", 940, 975, "pkg/combinatorics/permutations.py");
+  for (const results of [
+    [long, product, cycles],
+    [product, long, cycles],
+  ])
+    assert.deepEqual(sent(results, "Permutation multiplication gives the wrong order"), [product]);
+  assert.deepEqual(sent([long, product, cycles], "Permutation.cyclic_form drops fixed points"), [cycles]);
+  assert.deepEqual(sent([long], "Permutation multiplication gives the wrong order"), [long]);
+  // So does a long range inside a long range: the definition matched is the innermost.
+  const nested = [
+    at("Outer", 1, 400, "a.py"),
+    at("Outer::Middle", 10, 300, "a.py"),
+    at("Outer::Middle::leaf", 20, 30, "a.py"),
+  ];
+  assert.deepEqual(sent(nested, "the rename operation crashes"), [nested[2]]);
+  assert.deepEqual(sent(nested, "Middle drops the last item"), [nested[2]]);
+  assert.deepEqual(sent(nested.slice(0, 2), "the rename operation crashes"), [nested[1]]);
+  // A class of 200 lines or fewer keeps its pointer when the prompt names it.
+  const short = at("Permutation", 880, 1079, "pkg/combinatorics/permutations.py");
+  assert.deepEqual(sent([short, product, cycles], "Permutation multiplication gives the wrong order"), [short]);
+});
+
+test("a picked answer is sent only when its first result is a place", () => {
+  const first = {
+    path: "pkg/contrib/admin/migrations/0001_initial.py",
+    start_line: 6,
+    end_line: 47,
+    symbol: "Migration",
+  };
+  const second = {
+    path: "pkg/solvers/solver.py",
+    start_line: 212,
+    end_line: 351,
+    symbol: "solve_all",
+    kind: "function",
+  };
+  const query = "solve_all drops a solution";
+  // The server's confidence is in its first pick: the results below it are not sent in its place.
+  assert.deepEqual(places({ results: [{ ...first, kind: "class_skeleton" }, second] }, { query, picked: true }), []);
+  assert.deepEqual(places({ results: [{ ...first, kind: "class_skeleton" }, second] }, { query }), [second]);
+  assert.deepEqual(places({ results: [second, { ...first, kind: "class_skeleton" }] }, { query, picked: true }), [
+    second,
+  ]);
+  assert.deepEqual(places({ results: [] }, { query, picked: true }), []);
+  // The pick was measured on its first results: what is dropped among them is not replaced from below.
+  const third = { path: "pkg/solvers/other.py", start_line: 1, end_line: 9, symbol: "later", kind: "function" };
+  const ranked = [second, { ...first, kind: "class_skeleton" }, third];
+  assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [second]);
+  assert.deepEqual(places({ results: ranked }, { query, cap: 2 }), [second, third]);
+});
+
+test("a range over the stated length is pointed at by its first line and its length", () => {
+  assert.equal(LONG_RANGE_LINES, 200);
+  const line = (unit) => renderPack({ results: [unit] }).text.split("\n")[1];
+  const cls = { path: "pkg/combinatorics/permutations.py", start_line: 643, end_line: 1014, symbol: "Permutation" };
+  assert.equal(line(cls), "- pkg/combinatorics/permutations.py:643 Permutation (372 lines)");
+  assert.equal(
+    line({ ...cls, signature: "class Permutation(Atom):" }),
+    "- pkg/combinatorics/permutations.py:643 Permutation (372 lines) — class Permutation(Atom):",
+  );
+  // A long function the fix is in keeps its range: 140 lines and 200 lines are read whole.
+  const solver = { path: "pkg/solvers/solver.py", start_line: 212, end_line: 351, symbol: "solve_all" };
+  assert.equal(line(solver), "- pkg/solvers/solver.py:212-351 solve_all");
+  assert.equal(line({ ...solver, end_line: 411 }), "- pkg/solvers/solver.py:212-411 solve_all");
+  assert.equal(line({ ...solver, end_line: 412 }), "- pkg/solvers/solver.py:212 solve_all (201 lines)");
+});
+
+test("a unit of a test file counts only when the prompt asks for tests", () => {
+  const tests = [
+    "tests/test_retry.py",
+    "src/io/tests/retry.py",
+    "pkg/retry_test.go",
+    "web/retry.test.ts",
+    "web/__tests__/retry.ts",
+    "spec/retry_spec.rb",
+    "src/RetryTest.java",
+    "src/gtest_retry.cpp",
+    "src/retry-test.cpp",
+  ];
+  for (const path of tests) {
+    assert.equal(speaks([unit("function", path)]), false, path);
+    assert.equal(speaks([unit("function", path)], "add a test for the s3 retry"), true, path);
+    assert.equal(speaks([unit("function", path)], "why is the stateless suite flaky for the s3 retry"), true, path);
+  }
+  // A test with no definition in the answer (a SQL test) is still what the prompt asked for.
+  const sql = [unit("other", "tests/queries/0_stateless/01234_retry.sql")];
+  assert.equal(speaks(sql, "which stateless tests cover the s3 retry"), true);
+  assert.equal(speaks(sql), false);
+  // A directory named for tests reads as tests whatever it holds.
+  assert.equal(speaks([unit("function", "django/test/client.py")]), false);
+  // A name that only contains the word is a source file.
+  for (const path of ["src/contest.py", "src/latest/retry.py", "src/attestation.go", "src/testing_utils.py"])
+    assert.equal(speaks([unit("function", path)]), true, path);
+});
+
+test("module-level code of held source counts when the prompt asks for tests", () => {
+  // The index chunks a pytest fixture and a CI definition written as assignments as
+  // module-level code, on paths that are not test paths.
+  const fixture = "which pytest fixture builds the temporary database";
+  const workflow = "which CI workflow runs the integration suite";
+  for (const kind of INTENT.test_intent_kinds) {
+    assert.equal(speaks([unit(kind, "conftest.py"), unit(kind, "src/app/conftest.py")], fixture), true, kind);
+    assert.equal(speaks([unit(kind, "ci/workflows/pull_request.py")], workflow), true, kind);
+    for (const path of INTENT.definition_source_paths) {
+      assert.equal(speaks([unit(kind, path)], fixture), true, path);
+      assert.equal(speaks([unit(kind, path)]), false, path);
+    }
+  }
+  // Leading comments and imports name no fixture, whatever the prompt asks for.
+  assert.equal(speaks([unit("file_header", "conftest.py")], fixture), false);
+  assert.equal(speaks([{ path: "conftest.py", start_line: 1 }], fixture), false);
+});
+
+test("the hook reads whether a query asks for tests or for documentation as the index does", () => {
+  assert.deepEqual([...TEST_WORDS].sort(), INTENT.test_words);
+  assert.deepEqual([...DOC_WORDS].sort(), INTENT.doc_words);
+  assert.equal(LONG_QUERY_LEXEMES, INTENT.long_query_lexemes);
+  assert.equal(INTENT_HEAD_LEXEMES, INTENT.intent_head_lexemes);
+  for (const { query, tests, docs } of INTENT.intent) {
+    assert.equal(asksForTests(query), tests, query);
+    assert.equal(asksForDocs(query), docs, query);
+  }
+});
+
+test("the wrapped request is the query that is read", () => {
+  const onlyTests = [unit("function", "tests/test_upload.py")];
+  assert.equal(speaks(onlyTests, "<task>fix the bucket name check</task> Then run the tests."), false);
+  assert.equal(speaks(onlyTests, "<task>fix the bucket name check and its tests</task>"), true);
 });
 
 test("renderPack caps and deduplicates one answer without hiding later evidence", () => {
   const reply = { ...RES, results: [RES.results[0], ...RES.results] };
   const first = renderPack(reply, { cap: 3 });
-  assert.match(first.text, /confidence 0\.81/);
+  // The confidence says the index holds an answer, not that these pointers are it: not shown.
+  assert.doesNotMatch(first.text, /confidence|0\.81/);
   assert.match(first.text, /- src\/A.cpp:10-40 DB::A::run — void run\(\)/);
-  assert.equal(first.text.split("\n").length, 5);
+  assert.equal(first.text.split("\n").length, 4);
   assert.equal(first.text.match(/src\/A.cpp/g).length, 1);
-  assert.match(first.text, /do not run the search again/);
+  // Candidates under a prefix the server knows as Loom's own words; nothing tells the model to stop looking.
+  assert.match(
+    first.text,
+    /^Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n/,
+  );
+  assert.doesNotMatch(first.text, /do not|search again/i);
+  assert.equal(
+    renderPack(reply, { cap: 1, header: "Callers:" }).text,
+    "Callers:\n- src/A.cpp:10-40 DB::A::run — void run()",
+  );
   assert.doesNotMatch(first.text, /src\/D.cpp/);
   const changed = structuredClone(reply);
   changed.results[0].signature = "void run(bool strict)";
   assert.match(renderPack(changed).text, /void run\(bool strict\)/);
+});
+
+test("the test line is about the file of the first pointer whose definition the prompt names", () => {
+  const unit = (path, symbol, start_line = 10) => ({ path, start_line, end_line: start_line + 9, symbol });
+  const solver = unit("pkg/solvers/solver.py", "pkg.solvers.solver::solve_all");
+  const file = (results, prompt) => checkPointer(results, prompt);
+  assert.equal(file([solver], "solve_all(x, permute=True) drops a solution"), "pkg/solvers/solver.py");
+  // A method is named by its own name, and a dotted name by its last part.
+  assert.equal(
+    file([unit("pkg/ops.py", "pkg.ops::RenameIndex::describe")], "describe() returns the old name"),
+    "pkg/ops.py",
+  );
+  assert.equal(file([unit("src/parser.py", "Parser.parse_record")], "parse_record loses a prefix"), "src/parser.py");
+  // A pointer with no definition, and a definition the prompt does not name, say nothing.
+  assert.equal(file([unit("pkg/solvers/solver.py", "")], "solve_all drops a solution"), "");
+  assert.equal(file([solver], "the solver drops a solution"), "");
+  // A whole word: not a part of a longer name, and as the definition spells it.
+  assert.equal(file([solver], "resolve_all_pending drops a solution"), "");
+  assert.equal(file([solver], "solve_all_twice drops a solution"), "");
+  assert.equal(file([solver], "Solve_All drops a solution"), "");
+  // A name under four characters is a word of too many prompts.
+  assert.equal(file([unit("pkg/core/add.py", "pkg.core.add::Add")], "Add drops a term"), "");
+  // A test file and a file of another language have no pytest test named after them.
+  assert.equal(file([unit("tests/test_solver.py", "tests.test_solver::test_solve_all")], "test_solve_all fails"), "");
+  assert.equal(file([unit("pkg/solver_test.py", "solve_all")], "solve_all fails"), "");
+  assert.equal(file([unit("src/Solver.cpp", "DB::Solver::solve_all")], "solve_all fails"), "");
+  // The first named pointer decides: an unnamed one before it is passed over, a later one is not tried.
+  const unnamed = unit("pkg/base.py", "pkg.base::Basic", 30);
+  assert.equal(file([unnamed, solver], "solve_all drops a solution"), "pkg/solvers/solver.py");
+  const other = unit("src/fields/Fields.cpp", "DB::CharField");
+  assert.equal(file([other, solver], "CharField and solve_all"), "");
+  // A name with characters a pattern reads is matched as text.
+  assert.equal(file([unit("pkg/ops.py", "pkg.ops::a+b$")], "why does a+b$ fail"), "pkg/ops.py");
+  for (const none of [null, undefined, []]) assert.equal(checkPointer(none, "solve_all"), "");
 });
 
 test("shared qualification skips self-contained tasks while keeping memory and mixed questions", () => {
@@ -107,6 +538,157 @@ test("the index is asked about the request, not about how to answer it", () => {
   );
 });
 
+test("a prompt that opens as a card of labelled lines is searched by its request field", () => {
+  const report = "Float value formatting in FITS header\n\nA float is written with more digits than it was read with.";
+  const card =
+    "Fix this bug to solve the issue based on ../manual.yaml:\n" +
+    "  instance_id: project__project-1\n" +
+    "  repo: project/project\n" +
+    "  base_commit: a3f4ae6cd24d5ecdf49f213d77b3513dd509a06c\n" +
+    `  problem_statement: ${report}`;
+  const query = "Float value formatting in FITS header A float is written with more digits than it was read with.";
+  assert.equal(searchQuery(report), query);
+  assert.equal(searchQuery(card), query);
+  assert.equal(searchBody({ org: "o", namespace: "n" }, card).query, query, "the request the hook sends");
+  assert.equal(searchQuery(`\n\nrepo: project/project\nIssue: ${report}`), query, "no lead-in line");
+  assert.equal(
+    searchQuery(`repo: project/project\ntask description:\n${report}`),
+    query,
+    "the value starts on the next line",
+  );
+  assert.equal(
+    searchQuery(`repo: project/project\ntask: T-123\nproblem_statement: ${report}`),
+    query,
+    "a request label with a one-word value is a field",
+  );
+  assert.equal(searchQuery(card.replace(/\n/g, "\r\n")), query, "CRLF line ends");
+  // The lead-in's file path is relative or absolute, a file mention or under a variable or a
+  // drive, with any characters in its directory names. A URL with no scheme reads as one.
+  for (const path of [
+    "./manual.yaml",
+    "tasks/manual.yaml",
+    "/work/tasks/manual.yaml",
+    "~/tasks/manual.yaml",
+    "@../manual.yaml",
+    "@tasks/manual.yaml",
+    "$HOME/tasks/manual.yaml",
+    "${WORKSPACE}/manual.yaml",
+    "C:/work/manual.yaml",
+    "app/[id]/manual.yaml",
+    "pages/(group)/manual.yaml",
+    "c++/manual.yaml",
+    "node_modules/@scope/pkg/manual.yaml",
+    "données/manual.yaml",
+    "example.org/v2/openapi.json",
+    "www.example.org/lib.js",
+  ])
+    assert.equal(searchQuery(card.replace("../manual.yaml", () => path)), query, path);
+  // A YAML block marker after the label, and quotes around the whole value, are not request text.
+  for (const [open, close] of [
+    ["|\n    ", ""],
+    [">-\n    ", ""],
+    ['"', '"'],
+    ["'", "'"],
+  ])
+    assert.equal(searchQuery(`repo: project/project\nproblem_statement: ${open}${report}${close}`), query, open);
+  // Quotes that do not enclose the whole value stay: an opening quote that closes early,
+  // and a first and a last word each in quotes of their own.
+  for (const asWritten of [
+    '"No such part" is raised when the merge selector runs',
+    '"No such part" is raised when the selector reads "small"',
+    "'MergeSelector::select' is not called by 'MergeTask::run'",
+  ])
+    assert.equal(searchQuery(`repo: project/project\nissue: ${asWritten}`), asWritten, asWritten);
+  // Inside a quoted value a double quote is escaped and a single quote is doubled.
+  for (const [quoted, inside] of [
+    [
+      '"The selector raises \\"No such part\\" after a restart"',
+      'The selector raises \\"No such part\\" after a restart',
+    ],
+    ["'The selector''s merge skips small parts'", "The selector''s merge skips small parts"],
+  ])
+    assert.equal(searchQuery(`repo: project/project\nissue: ${quoted}`), inside, quoted);
+  // A wrapper block too short to search with leaves the card's request as the search text.
+  const tagged = "The <task>build</task> element of a pipeline file is dropped when it is read back.";
+  assert.equal(searchQuery(`repo: project/project\nissue: ${tagged}`), tagged);
+  // Not a card: one labelled line, a labelled line of prose above the request, a first
+  // line that is no lead-in (a question that ends in a colon, in a dotted name that is
+  // no path or in a word that opens with `//` or has a colon before its first slash, a
+  // labelled line, with or without a file name), labelled lines below a question, no
+  // request field, and a request too short to search with.
+  for (const prose of [
+    "Task: why does the merge selector skip small parts?",
+    "Context: the merge selector skips small parts.\nTask: find where it decides and say why.",
+    "Why does this pipeline step not run when I push:\nname: build\nimage: node:20\ntask: compile the frontend and upload artifacts",
+    "Why does this workflow not trigger on Node.js:\nname: build\non: push\ntask: compile the frontend and upload artifacts",
+    "Why does this step not run in ci.yml:\nname: build\non: push\ntask: compile the frontend and upload artifacts",
+    "Why does the client fail against https://example.org:\nrepo: a/b\ntask: find where it retries",
+    "Why does the client fail against https://example.org/v1.2:\nrepo: a/b\ntask: find where it retries",
+    "Why does the client fail against https://example.org/v2/openapi.json:\nrepo: a/b\ntask: find where it retries",
+    "Why does the client fail against http://localhost:8080/v2/openapi.json:\nrepo: a/b\ntask: find where it retries",
+    "Why is the setting not read from file:///etc/app/config.yaml:\nrepo: a/b\ntask: find where it retries",
+    "Why does the page not load //cdn.example.org/lib.js:\nrepo: a/b\ntask: find where it retries",
+    "Why does the clone fail for git@example.org:team/app.git:\nrepo: a/b\ntask: find where it retries",
+    "Context: the selector skips small parts, see config:\nrepo: a/b\nTask: find where it decides",
+    "Context: the selector skips small parts, see config.yaml:\nrepo: a/b\nTask: find where it decides",
+    "why does this job fail on the merge selector?\n\nname: build\ntask: compile the merge selector",
+    "repo: project/project\nbranch: main\nwhere is the merge selector decided?",
+    "repo: project/project\nissue: fix it",
+  ])
+    assert.equal(searchQuery(prose), prose.replace(/\s+/g, " "), prose);
+  // `never run` makes the one sentence of this prompt an instruction, so it comes back as
+  // written; read as a card it would come back as the `task:` value.
+  const neverRun =
+    "Why does this pipeline step never run when I push:\nname: build\nimage: node:20\ntask: compile the frontend and upload artifacts";
+  assert.equal(searchQuery(neverRun), neverRun);
+});
+
+test("a card is asked about, recalled for and looked up as its request field reads", () => {
+  const card = (request) => `Solve the task in ../task.yaml:\n  repo: project/project\n  task: ${request}`;
+  const supplied = card("Use only the provided source. What does the merge selector return?");
+  assert.equal(shouldAsk(supplied), false);
+  assert.equal(codeLookup(supplied), null);
+  for (const asksMemory of [false, true]) assert.equal(shouldRecall(supplied, asksMemory), false);
+  for (const marked of ["|\n    Use only the provided source.", '"Use only the provided source."'])
+    assert.equal(shouldAsk(card(marked)), false, marked);
+  const saved = card("Remember how we name the merge selector settings.");
+  assert.equal(memoryRequested(saved), true);
+  assert.equal(codeLookup(saved), null, "a memory request gets no code pointers");
+  assert.equal(shouldRecall(saved, true), true);
+  assert.deepEqual(codeLookup(card("Where is MergeSelector::select defined?")), {
+    op: "code.symbol",
+    name: "MergeSelector::select",
+    includeBody: false,
+  });
+  const report = card("the merge selector skips small parts after a restart");
+  assert.equal(memoryRequested(report), false);
+  assert.equal(codeLookup(report).op, "code.search");
+  assert.equal(shouldRecall(report, false), true);
+});
+
+test("a long run of labelled lines, colons, dotted words, slashes, quotes or whitespace is matched in linear time", () => {
+  const prompts = [
+    "k: v\n".repeat(20000) + "issue: why does the merge selector skip parts?",
+    "a: ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    " ".repeat(20000) + "repo: project/project\n" + "issue:" + " ".repeat(20000),
+    "repo: " + "x".repeat(20000) + " y\nissue: why does the merge selector skip parts?",
+    "a.b ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "/a.".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "/" + "a.".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a/b.c ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "a/".repeat(20000) + "b\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "https://a.b/c.d ".repeat(20000) + "\nrepo: project/project\nissue: why does the merge selector skip parts?",
+    "repo: project/project\nissue: |\n" + " ".repeat(20000),
+    'repo: project/project\nissue: "' + '" '.repeat(20000) + "x",
+    'repo: project/project\nissue: "' + "\\".repeat(20001),
+    "repo: project/project\nissue: '" + "''".repeat(20000) + "x",
+  ];
+  const start = performance.now();
+  for (const prompt of prompts) searchQuery(prompt);
+  assert.ok(performance.now() - start < 500, "the card match backtracks over the run");
+});
+
 test("a wrapper tag followed by a long whitespace run and no close tag is matched in linear time", () => {
   const prompt = "please look at this <task>" + " ".repeat(2000) + "why";
   const start = performance.now();
@@ -141,4 +723,33 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.top_k, 2);
   assert.equal(body.namespace, "code-x");
   assert.equal(body.include_lessons, false); // the hook renders pointers only
+});
+
+test("the hook reads a bug report as the search does", () => {
+  assert.equal(ISSUE_MIN_WORDS, INTENT.issue_min_words);
+  assert.deepEqual(ISSUE_WORD_PREFIXES, INTENT.issue_word_prefixes);
+  for (const { query, issue } of INTENT.issue) assert.equal(issueShaped(query), issue, query);
+});
+
+test("the pick is asked for a bug report with the option on, and its answer is held to its confidence", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const report = "why does the upload crash on an empty bucket name";
+  const plain = searchBody(repo, report, { token: "" });
+  // off, the request is the one sent without the option
+  assert.equal("rerank" in plain, false);
+  assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
+  const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
+  assert.deepEqual(asked, { ...plain, rerank: PICK });
+  // a question is not a bug report: the server would not pick for it
+  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  // a typed lookup has no pick
+  const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
+  assert.equal("rerank" in typed, false);
+
+  assert.equal(pickHolds(asked, { ...RES, pick_confidence: "high" }), true);
+  for (const word of ["medium", "low", "", undefined])
+    assert.equal(pickHolds(asked, { ...RES, pick_confidence: word }), false, String(word));
+  assert.equal(pickHolds(asked, null), false);
+  // an answer the pick was not asked for is not held to it
+  assert.equal(pickHolds(plain, RES), true);
 });

@@ -815,7 +815,17 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
         "session_values": [
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v
         ][:100],
+        "changed_files": _changed_files(input),
     }
+
+
+def _changed_files(input: Any) -> list[tuple[str, str, tuple[str, ...]]] | None:
+    """The checkout's changed files a session capture reports, each with the time it was
+    last written and the definitions it names there; None when the request names none."""
+    files = getattr(input, "changed_files", None)
+    if files is None:
+        return None
+    return [(f.path, f.modified_at, tuple(f.definitions)) for f in files]
 
 
 def _extract_cache_fields(state: Any) -> dict[str, Any]:

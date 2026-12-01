@@ -35,12 +35,14 @@ from server.code.app.spans import (
     with_stage_ms,
 )
 from server.code.domain import deadline as code_deadline
+from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
 from server.core.ch import caller_shaped
 from server.core.llm_free import reads_llm_free
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -87,16 +89,20 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         )
         return not_covered
 
+    scope = _scope_of(input)
+
     # A continuation is a point read of the pool an earlier call ranked: no thresholds, no
     # embedder, no legs. When the pool row is gone (not landed, expired) the page is
     # re-searched and says so.
     if input.cursor:
-        page, fallback, offset = await _serve_search_page(input, org, ns, repo, started)
+        page, fallback, offset = await _serve_search_page(
+            input, org, ns, repo, started, scope=scope
+        )
         if page is not None:
             return page
         return await _page_by_research(input, offset=offset, reason=fallback)
 
-    abstain_threshold, noise_floor = await resolve_code_thresholds(org, ns)
+    abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
 
     embedder, embedding_model = _search_embedder(input)
 
@@ -139,19 +145,16 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     # served units are annotated from them below
     prefetch = code_risk.RiskPrefetch(repo, org, ns, top_k=input.top_k) if annotate else None
 
-    # Constrained search: validated once here; unset fields give the empty scope and the
-    # legs' statements are unchanged.
-    scope = _scope_of(input)
-
     # A repeated search is a point read: the key covers every field that shapes the result; a
     # hit replays the stored response with the current freshness block and the memo's own
     # commit disclosed.
     from server.code.app import search_memo as memo
 
+    rerank = await _request_rerank(input, org, ns)
     memo_key = memo.key_for(
         input.model_copy(update={"bodies": bodies}),
         embedding_model=embedding_model,
-        rerank=input.rerank,
+        rerank=rerank,
         token_budget=token_budget,
         recent_dirs=recent_dirs,
     )
@@ -182,13 +185,14 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         path_prefix=input.path_prefix,
         exclude_unit_ids=input.exclude_unit_ids or None,
         user_recent_dirs=recent_dirs or None,
-        rerank_endpoint=input.rerank,
+        rerank_endpoint=rerank,
         embedder=embedder,
         abstain_threshold=abstain_threshold,
         kind_prior=input.kind_prior,
         pr_leg_before=input.pr_leg_before,
         embedding_model=embedding_model,
         noise_floor=noise_floor,
+        confident_similarity=confident_similarity,
         bodies=bodies,
         min_fan_in=input.min_fan_in,
         sort_by=input.sort_by,
@@ -230,7 +234,26 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         started=started,
         embedding_model=embedding_model,
         memo_key=memo_key if memo_on else None,
+        scope=scope,
     )
+
+
+async def _request_rerank(input: CodeSearchInput, org: str, ns: str) -> str:
+    """The request's `rerank`, or "none" for a listwise pick that would call its model in
+    a namespace over its LLM cap: the pick is a model call the request names, as `expand`
+    is, and the answer is the one a request for no reranker gets and shares its memo."""
+    from server.code.app.search.rerank import _pick_client
+    from server.code.app.search.shape import classify_query_shape
+
+    if (
+        input.rerank != BUILTIN_PICK
+        or _pick_client(issue=classify_query_shape(input.query) == "issue") is None
+    ):
+        return input.rerank
+    from server.observability.budget import namespace_over_cap
+
+    over = await namespace_over_cap(org, ns, user_id=input.user_id or "")
+    return "none" if over else input.rerank
 
 
 def _served_model_name(embedder: Any) -> str:
@@ -280,6 +303,7 @@ async def _finish_search(
     started: float,
     embedding_model: str,
     memo_key: str | None,
+    scope: SearchScope,
 ) -> CodeSearchOutput:
     """The trace row, the span, the cursor and the output of a searched answer; memoized
     under `memo_key` unless it is transient."""
@@ -330,6 +354,7 @@ async def _finish_search(
         run_id=trace_run_id,
         embedding_model=embedding_model,
         indexed_commit=str(as_of.get("commit") or ""),
+        scope=scope,
     )
     out = CodeSearchOutput(
         results=res.units,
@@ -342,6 +367,7 @@ async def _finish_search(
         abstain_reason=res.abstain_reason,
         retrieval_risk=res.retrieval_risk,  # type: ignore[arg-type]
         retrieval_confidence=res.retrieval_confidence,
+        pick_confidence=res.pick_confidence,  # type: ignore[arg-type]
         route_agreement=res.route_agreement,
         calibration_explanation=res.calibration_explanation,
         tokens_returned=res.tokens_returned,
@@ -361,10 +387,12 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
-    # a failed history read, a failed leg and a deadline-cut answer are transient: never replay
+    # a failed history read, a failed leg, a failed pick and a deadline-cut answer are
+    # transient: never replay
     if (
         memo_key is not None
         and not (res.history or {}).get("failed")
+        and not res.retrieval_work.get("pick_failed")
         and not out.partial
         and not res.epistemic
     ):
@@ -501,6 +529,7 @@ def _issue_search_cursor(
     run_id: str,
     embedding_model: str,
     indexed_commit: str,
+    scope: SearchScope,
 ) -> str:
     """Store the ranked pool (fire-and-forget) and return the cursor for
     the page after the served one; "" when nothing remains, the search
@@ -513,6 +542,8 @@ def _issue_search_cursor(
     if not paging.enabled() or res.abstain or res.failure_reason or len(pool) <= served:
         return ""
     ph = _search_params_hash(input, embedding_model)
+    # Older replicas carry the opaque pool id through to the next cursor.
+    pool_id = f"{run_id}.{paging.search_scope_digest(scope)}"
     payload = paging.search_pool_payload(
         query=input.query,
         route=res.route,
@@ -532,18 +563,18 @@ def _issue_search_cursor(
     paging.put_pool(
         org,
         ns,
-        paging.pool_key("s", run_id),
+        paging.pool_key("s", pool_id),
         payload,
         indexed_commit=indexed_commit,
         route=res.route,
     )
     return paging.encode(
-        kind="s", run_id=run_id, offset=served, params=ph, indexed_commit=indexed_commit
+        kind="s", run_id=pool_id, offset=served, params=ph, indexed_commit=indexed_commit
     )
 
 
 async def _serve_search_page(
-    input: CodeSearchInput, org: str, ns: str, repo: CodeRepo, started: float
+    input: CodeSearchInput, org: str, ns: str, repo: CodeRepo, started: float, *, scope: SearchScope
 ) -> tuple[CodeSearchOutput | None, str, int]:
     """(page, "", offset) served from the pool row, or (None, reason, offset)
     when the row could not be read — the caller re-searches and discloses
@@ -560,11 +591,17 @@ async def _serve_search_page(
         fields = paging.decode(input.cursor, kind="s", params=ph)
     except paging.CursorError as e:
         raise ValidationError(f"invalid cursor: {e}") from e
+    pool_id = str(fields["r"])
+    saved_scope = pool_id.partition(".")[2]
+    if not saved_scope:
+        return None, "search_scope_unrecorded", 0
+    if saved_scope != paging.search_scope_digest(scope):
+        raise ValidationError("invalid cursor: it was issued with different search filters")
     offset = int(fields["o"])
     if paging.expired(fields):
         return None, "expired", offset
     with code_span("search.page_read"):
-        row = await _read_pool_settling(org, ns, paging.pool_key("s", str(fields["r"])), fields)
+        row = await _read_pool_settling(org, ns, paging.pool_key("s", pool_id), fields)
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
@@ -603,7 +640,7 @@ async def _serve_search_page(
     if has_more:
         next_cursor = paging.encode(
             kind="s",
-            run_id=str(fields["r"]),
+            run_id=pool_id,
             offset=next_offset,
             params=ph,
             indexed_commit=row["indexed_commit"],
@@ -713,8 +750,13 @@ async def _page_by_research(
         bodies=plan.bodies,
     )
     out.tokens_returned += history_tokens
+    if offset:
+        out.pick_confidence = ""  # the pick's word is of the first unit, on the first page
     out.route = f"{out.route}+page_fallback"
     out.as_of = paging.disclose(out.as_of, page_commit="", offset=offset, fallback=reason)
+    if reason == "search_scope_unrecorded":
+        restart = "Pagination restarted at the first page using the supplied search filters."
+        out.note = f"{out.note}\n{restart}" if out.note else restart
     set_code_span_attributes(page_offset=offset, page_fallback=reason)
     return out
 

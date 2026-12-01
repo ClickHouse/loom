@@ -14,14 +14,22 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.index.test_conventions import is_test_unit_path, sibling_test_paths, snake
+from server.code.domain.index.test_conventions import (
+    is_test_unit_path,
+    mirror_stem,
+    mirror_test_paths,
+    sibling_test_paths,
+    snake,
+)
 from server.code.domain.symbol_body import retained_source_window
 from server.code.store.index import CodeRepo
 from server.embedding.embedder import served_model_label
@@ -31,6 +39,67 @@ if TYPE_CHECKING:
     from server.code.domain.units import CodeUnit
 
 logger = logging.getLogger(__name__)
+
+type _ExampleWindow = tuple[int, int, str]
+type _ExampleWindowKey = tuple[str, str, str, str, str, int, int, int]
+
+
+class _EditExampleReads:
+    def __init__(self, group: asyncio.TaskGroup) -> None:
+        self.group = group
+        self.windows: dict[_ExampleWindowKey, asyncio.Task[_ExampleWindow | None]] = {}
+        self.closed = False
+
+    async def read(
+        self,
+        key: _ExampleWindowKey,
+        load: Callable[[], Awaitable[_ExampleWindow | None]],
+    ) -> _ExampleWindow | None:
+        while not self.closed:
+            task = self.windows.get(key)
+            if task is None or (task.done() and (task.cancelled() or task.result() is None)):
+                return await asyncio.shield(self._start(key, load))
+            # The batch owns the read. A shared miss leaves this target's attempt available.
+            window = await asyncio.shield(task)
+            if window is not None:
+                return window
+        return None
+
+    def _start(
+        self, key: _ExampleWindowKey, load: Callable[[], Awaitable[_ExampleWindow | None]]
+    ) -> asyncio.Task[_ExampleWindow | None]:
+        task = self.group.create_task(self._load(load))
+        self.windows[key] = task
+        return task
+
+    @staticmethod
+    async def _load(load: Callable[[], Awaitable[_ExampleWindow | None]]) -> _ExampleWindow | None:
+        return await bounded(load(), None)
+
+    def close(self) -> None:
+        self.closed = True
+        for task in self.windows.values():
+            if not task.done():
+                task.cancel()
+        self.windows.clear()
+
+
+_EDIT_EXAMPLE_READS: ContextVar[_EditExampleReads | None] = ContextVar(
+    "_EDIT_EXAMPLE_READS", default=None
+)
+
+
+@asynccontextmanager
+async def share_edit_example_reads() -> AsyncIterator[None]:
+    """Own verified test-source reads for one edit batch."""
+    async with asyncio.TaskGroup() as group:
+        reads = _EditExampleReads(group)
+        token = _EDIT_EXAMPLE_READS.set(reads)
+        try:
+            yield
+        finally:
+            _EDIT_EXAMPLE_READS.reset(token)
+            reads.close()
 
 
 async def bounded[T](coro: Awaitable[T], fallback: T, seconds: float | None = None) -> T:
@@ -73,8 +142,12 @@ async def usage_examples(
     tests_only: bool = False,
     ready: list[dict[str, Any]] | None = None,
     related_names: tuple[str, ...] = (),
+    mirror_paths: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Call sites of the symbol, optionally restricted to indexed tests."""
+    """Call sites of the symbol, optionally restricted to indexed tests. `mirror_paths`
+    are the test modules named after the definition's module: their call sites are read
+    into the candidate cut first, so the cut does not drop a module's own tests before
+    they are ranked."""
     with_context = bool(context_lines and settings.embedding_model)
     edges = await bounded(
         repo.edges_for_symbols(
@@ -85,6 +158,7 @@ async def usage_examples(
             limit=settings.code_enrich_example_candidate_limit,
             with_revision=with_context,
             tests_only=tests_only,
+            first_paths=mirror_paths,
         ),
         [],
     )
@@ -256,9 +330,15 @@ async def indirect_test_examples(
         ready,
         related_names=related_names,
     )
-    if len(bridges) != 1:
+    aliases = list(bridges.values())
+    bridge = aliases[0]
+    # Keep every ID for incoming test edges. Both tiers can index one call site.
+    if len(aliases) > 1 and (
+        len(aliases) != 2
+        or {edge["tier"] for edge in aliases} != {"treesitter", "scip"}
+        or _via_caller(bridge) != _via_caller(aliases[1])
+    ):
         return await verified
-    bridge = next(iter(bridges.values()))
     if lang_for_path(str(bridge["path"])) != "python":
         return await verified
     reference_lookup = bounded(
@@ -501,9 +581,16 @@ async def _repeated_test_reference(
     _, _, bare = str(bridge["from_qualified_name"]).rpartition("::")
     if not bare.isidentifier():
         return None
-    siblings = {*sibling_test_paths(path), f"tests/test_{PurePosixPath(path).stem}.py"}
-    test_paths = sorted(path for path in siblings if is_test_unit_path(path))
     with code_span("enrich.indirect_test_reference"):
+        # the test file beside the source, and the test modules named after it elsewhere
+        stem = mirror_stem(path)
+        named = await repo.test_paths_named(org, ns, [stem]) if stem else []
+        candidates = {
+            *sibling_test_paths(path),
+            f"tests/test_{PurePosixPath(path).stem}.py",
+            *mirror_test_paths(path, named),
+        }
+        test_paths = sorted(p for p in candidates if is_test_unit_path(p))
         rows = await repo.live_call_misses_for_names(org, ns, [bare], paths=test_paths)
         sites = _related_test_reference_sites(rows, bare, revision, radius)
         if not sites:
@@ -636,16 +723,20 @@ async def _example_context(
     if line <= 0 or not revision:
         return site
     start, end = max(1, line - radius), line + radius
-    with code_span("enrich.example_context"):
-        rows = await bounded(
-            repo.source_chunks_for_span(
-                org, ns, site["path"], start, end, model, with_revision=True
-            ),
-            [],
+    path = site["path"]
+
+    async def load() -> _ExampleWindow | None:
+        rows = await repo.source_chunks_for_span(
+            org, ns, path, start, end, model, with_revision=True
         )
-    if len(rows) > 400:
-        return site
-    window = retained_source_window(rows, start, end, anchor=line, revision=revision)
+        if len(rows) > 400:
+            return None
+        return retained_source_window(rows, start, end, anchor=line, revision=revision)
+
+    reads = _EDIT_EXAMPLE_READS.get()
+    key = (org, ns, path, model, revision, start, end, line)
+    with code_span("enrich.example_context"):
+        window = await bounded(reads.read(key, load) if reads is not None else load(), None)
     if window is None:
         return site
     start, end, text = window
@@ -663,6 +754,8 @@ async def lessons_for_symbol(
     paths: list[str],
     extra_namespaces: list[str],
     limit: int = 3,
+    fresh_at_commit: str = "",
+    seconds: float | None = None,
 ) -> list[dict[str, Any]] | None:
     """The memories linked to the symbol, from the caller's lesson scope: the readable
     `extra_namespaces` the call names (over MCP its memory home) and the repository's
@@ -681,6 +774,7 @@ async def lessons_for_symbol(
             paths=paths,
             namespaces=nss,
             limit=limit,
+            fresh_at_commit=fresh_at_commit,
         )
 
-    return await bounded(read(), None)
+    return await bounded(read(), None, seconds)

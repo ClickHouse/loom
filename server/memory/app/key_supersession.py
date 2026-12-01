@@ -20,11 +20,14 @@ from server.core import pg
 from server.core.naming import is_anonymous_user, session_spellings
 from server.identity.domain.read_scope import scope_and
 from server.memory.app import conflicts
+from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     SAME_KEY_NEWEST_WINS,
     Follow,
     RetirementTracker,
+    kept_entries,
     owe_retirements,
+    refuse_outranked,
     settle_retirements,
 )
 from server.memory.domain import lock
@@ -272,8 +275,10 @@ async def supersede_same_key_rows(
         victims = same_key_victims(new_rows, live)
         if not victims:
             return 0
-        # The tracker also refuses a row retired since the read (it is not re-pointed).
-        tracker = RetirementTracker(lock.refuses_retirement)
+        # The tracker also refuses a row retired since the read (it is not re-pointed),
+        # and one whose standing is above the new row's: that pair goes to review.
+        behind = await row_standing.behind(org, namespace, victims, ch=ch, known=new_rows)
+        tracker = RetirementTracker(lock.refuses_retirement, behind=behind)
         planned = [{**v, "superseded_by_key": v["memory_key"]} for v in victims]
         intent = await owe_retirements(
             org=org, namespace=namespace, victims=planned, reason=SAME_KEY_NEWEST_WINS, agent=agent
@@ -302,6 +307,12 @@ async def supersede_same_key_rows(
                 follows=follows,
                 agent=agent,
                 intent=intent,
+            )
+            await refuse_outranked(
+                org=org,
+                namespace=namespace,
+                kept=kept_entries(tracker.outranked, planned),
+                path=SAME_KEY_NEWEST_WINS,
             )
         log.info(
             "same-key supersession (%s): %d older rows retired behind %d keys in %s/%s",

@@ -197,6 +197,19 @@ def hub_block(count_floor: int) -> dict[str, Any]:
     return {"count_floor": int(count_floor), "skipped": "hub", "epistemic": "lower_bound"}
 
 
+def unread_block(reason: str = "read_failed") -> dict[str, Any]:
+    """The block of a read that gave no sites to count: its `note` keeps it apart from
+    the block of a read that found none."""
+    return {
+        "count": 0,
+        "files": 0,
+        "top": [],
+        "truncated": False,
+        "epistemic": "lower_bound",
+        "note": "name is not searched" if reason == "unsearchable_name" else "uses read failed",
+    }
+
+
 def _count_floor(
     edges: list[dict[str, Any]], misses: list[dict[str, Any]], seeds: list[dict[str, Any]]
 ) -> int:
@@ -250,8 +263,10 @@ def build_block(
     }
 
 
+# (lines, truncated, why there is no list): the lines are None when the read gave none
 MentionLeg = Callable[
-    [Any, str, str, list[dict[str, Any]]], Awaitable[tuple[list[dict[str, Any]], bool]]
+    [Any, str, str, list[dict[str, Any]]],
+    Awaitable[tuple[list[dict[str, Any]] | None, bool, str]],
 ]
 
 
@@ -267,7 +282,7 @@ async def uses_brief(
     concurrently — or, for a type, the mention read (`mention_leg`, the `uses: true`
     grep, handed in by the handler). Returns (block, stats) — the stats are
     handed on so the definitions' `fan_in` field does not read the table
-    twice. Never raises: a failed read yields an empty lower bound."""
+    twice. Never raises: a read that did not answer yields the noted block."""
     from server.code.app import fan_in as code_fan_in
 
     ids = [str(r.get("symbol_id") or "") for r in rows if r.get("symbol_id")]
@@ -282,10 +297,12 @@ async def uses_brief(
         return hub_block(fan_in), stats
     if mention_leg is not None and is_type(rows):
         try:
-            lines, truncated = await mention_leg(repo, org, ns, rows)
+            lines, truncated, skipped = await mention_leg(repo, org, ns, rows)
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             logger.debug("code.symbol uses mention leg failed: %s", e)
-            lines, truncated = [], False
+            lines, truncated, skipped = None, False, "read_failed"
+        if lines is None:
+            return unread_block(skipped), stats
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:
@@ -295,14 +312,7 @@ async def uses_brief(
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.symbol uses leg failed: %s", e)
-        return {
-            "count": 0,
-            "files": 0,
-            "top": [],
-            "truncated": False,
-            "epistemic": "lower_bound",
-            "note": "uses read failed",
-        }, stats
+        return unread_block(), stats
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)

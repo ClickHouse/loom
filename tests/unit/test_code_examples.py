@@ -5,12 +5,14 @@ calls is an abstaining empty answer rather than an error."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from server.code.api.models_navigation import CodeExamplesInput
+from server.code.app import enrich
 from server.code.app.enrich import (
     _example_context,
     bounded,
@@ -58,6 +60,7 @@ class _Repo:
         self.seeds, self.edges, self.tested = seeds, edges, list(tested)
         self._store = CodeRepo(_CH(bodies or {}))  # type: ignore[arg-type]
         self.edge_reads: list[list[str]] = []
+        self.first_paths: list[list[str]] = []
         self.tests_only = tests_only
 
     async def innermost_chunk_at(self, org: str, ns: str, path: str, line: int) -> str | None:
@@ -79,11 +82,13 @@ class _Repo:
         limit: int,
         with_revision: bool,
         tests_only: bool,
+        first_paths: Any = (),
     ) -> list[dict[str, Any]]:
         assert direction == "callers"
         assert not with_revision
         assert tests_only == self.tests_only
         self.edge_reads.append(list(ids))
+        self.first_paths.append(list(first_paths))
         return self.edges[:limit]
 
     async def test_map_for(self, org: str, ns: str, paths: list[str]) -> list[dict[str, Any]]:
@@ -188,6 +193,39 @@ def test_indexed_test_examples_prefer_named_tests_and_distinct_callers() -> None
     examples = asyncio.run(usage_examples(repo, "org", "code", ["s"], tests_only=True))  # type: ignore[arg-type]
 
     assert [site["line"] for site in examples] == [25, 10, 40]
+
+
+def test_the_module_named_after_the_definitions_module_is_read_into_the_cut_first() -> None:
+    edges = [
+        _edge("tests/test_async.py", 8, "tests.test_async::test_async_context"),
+        _edge("tests/test_async.py", 9, "tests.test_async::test_async_context"),
+        _edge("tests/test_blueprints.py", 30, "tests.test_blueprints::make_blueprint"),
+        _edge("tests/test_blueprints.py", 40, "tests.test_blueprints::test_nested"),
+        _edge("tests/test_cli.py", 5, "tests.test_cli::test_blueprint_register"),
+    ]
+    for edge in edges:
+        edge["to_qualified_name"] = "web.blueprints::Blueprint::register"
+    repo = _Repo(seeds=[], edges=edges, tests_only=True)
+    mirrors = ["tests/test_blueprints.py"]
+
+    examples = asyncio.run(
+        usage_examples(repo, "org", "code", ["s"], tests_only=True, mirror_paths=mirrors)  # type: ignore[arg-type]
+    )
+
+    # the read takes the mirror module's sites into the candidate cut first
+    assert repo.first_paths == [mirrors]
+    # the rank of the sites read is the same with and without them: the test named for
+    # the target, then the test with more call sites
+    plain = asyncio.run(usage_examples(repo, "org", "code", ["s"], tests_only=True))  # type: ignore[arg-type]
+    assert repo.first_paths == [mirrors, []]
+    assert [(site["path"], site["line"]) for site in examples] == [
+        ("tests/test_cli.py", 5),
+        ("tests/test_async.py", 8),
+        ("tests/test_blueprints.py", 40),
+    ]
+    assert [(site["path"], site["line"]) for site in plain] == [
+        (site["path"], site["line"]) for site in examples
+    ]
 
 
 def test_edit_examples_prefer_a_test_named_for_the_related_target() -> None:
@@ -295,6 +333,77 @@ async def test_edit_read_sources_verify_a_shared_root_once(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["treesitter", "scip"])
+@pytest.mark.parametrize("competing", [False, True])
+async def test_edit_reads_verify_one_static_forwarding_target(monkeypatch, tier, competing):
+    from server.code.app.symbol import edit_reads
+
+    revision = "a" * 40
+    caller = CodeUnit(
+        path="src/entry.py",
+        symbol="src.entry::dispatch",
+        unit_id="entry",
+        kind="symbol",
+        start_line=5,
+        end_line=7,
+        body='@checked\ndef dispatch(handler: "Handler"):\n    return handler.run()\n',
+    )
+    target = {
+        "path": "src/handlers.py",
+        "qualified_name": "src.handlers::Handler::run",
+        "symbol_id": "run",
+        "indexed_commit": revision,
+        "kind": "function",
+        "start_line": 12,
+        "end_line": 13,
+    }
+    edge = {
+        "path": caller.path,
+        "line": 7,
+        "from_qualified_name": caller.symbol,
+        "to_qualified_name": target["qualified_name"],
+        "to_symbol_id": target["symbol_id"],
+        "indexed_commit": revision,
+        "tier": tier,
+    }
+
+    class Repo:
+        async def symbol_ids_for_names(self, org, ns, names):
+            assert (org, ns, names) == ("org", "scope", [caller.symbol])
+            return {caller.symbol: ["entry"]}
+
+        async def edges_for_symbols(self, org, ns, ids, *, edge_kinds, **_):
+            if edge_kinds == ["reads"]:
+                return []
+            conflict = {**edge, "to_qualified_name": "src.other::Handler::run"}
+            return [edge, conflict] if competing else [edge]
+
+        async def symbols_by_ids(self, org, ns, ids):
+            assert ids == ["run"]
+            return [target]
+
+        async def file_rows_for_paths(self, org, ns, paths):
+            return {path: {"indexed_commit": revision} for path in paths}
+
+    async def body(repo, org, ns, row, *, expected_commit):
+        assert (org, ns, expected_commit) == ("org", "scope", revision)
+        return caller.body if row["path"] == caller.path else "def run(self):\n    pass\n"
+
+    monkeypatch.setattr(
+        edit_reads, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=())
+    )
+    monkeypatch.setattr(edit_reads, "symbol_body", body)
+    repo: Any = Repo()
+    sources = await edit_reads.edit_read_sources(repo, "org", "scope", [caller], {0})
+    if competing:
+        assert sources == []
+    else:
+        (source,) = sources
+        assert (source.qualified_name, source.commit) == (target["qualified_name"], revision)
+        assert [(site.path, site.line) for site in source.sites] == [(caller.path, 7)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stale_setup", [False, True])
 async def test_test_examples_keep_current_fallbacks_when_top_callers_are_stale(
     monkeypatch, stale_setup
@@ -342,6 +451,59 @@ async def test_test_examples_keep_current_fallbacks_when_top_callers_are_stale(
     current = [site for site in examples if site.get("context", {}).get("commit") == revision]
     expected = names[:2] if stale_setup else names
     assert [site["caller"] for site in current] == [f"test_other_{name}" for name in expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tier", "path", "line", "reference_expected"),
+    [
+        ("scip", "web/app.py", 9, True),
+        ("scip", "web/other.py", 9, False),
+        ("scip", "web/app.py", 10, False),
+        ("treesitter", "web/app.py", 9, False),
+    ],
+)
+async def test_indirect_test_reference_counts_distinct_call_sites(
+    monkeypatch, tier, path, line, reference_expected
+) -> None:
+    revision = "a" * 40
+    target = {
+        "path": "web/blueprints.py",
+        "kind": "method",
+        "qualified_name": "Blueprint::register",
+    }
+    caller = "web.app::App::register_blueprint"
+    edge = {
+        **_edge("web/app.py", 9, caller),
+        "tier": "treesitter",
+        "from_symbol_id": "tree",
+        "to_qualified_name": target["qualified_name"],
+        "indexed_commit": revision,
+    }
+    alias = {**edge, "tier": tier, "path": path, "line": line, "from_symbol_id": "alias"}
+    reference = {
+        "path": "tests/test_routes.py",
+        "caller": "test_routes",
+        "evidence": "name_reference",
+    }
+
+    class Repo:
+        async def edges_for_symbols(self, *_args, **_options):
+            return [edge, alias]
+
+    async def verified(_repo, _org, _ns, bridges, *_args, **_options):
+        assert set(bridges) == {"tree", "alias"}
+        return []
+
+    async def repeated(*_args):
+        return reference
+
+    monkeypatch.setattr(settings, "embedding_model", "fake-ngram-3072")
+    monkeypatch.setattr(enrich, "_verified_indirect_examples", verified)
+    monkeypatch.setattr(enrich, "_repeated_test_reference", repeated)
+    repo: Any = Repo()
+    examples = await indirect_test_examples(repo, "org", "code", ["register"], target, revision, 2)
+    assert examples == ([reference] if reference_expected else [])
 
 
 @pytest.mark.asyncio
@@ -494,9 +656,10 @@ async def test_edit_context_keeps_optional_caller_source_when_aliases_share_defi
         "text": "def run():\n    value()",
     }
 
-    async def read(request):
+    async def read(_request, target, *, in_batch):
+        assert in_batch
         via = {"symbol": "src.action::run", "path": "src/action.py", "line": 2}
-        if request.name == names[source_position]:
+        if target.name == names[source_position]:
             via["context"] = context
         unit = CodeUnit(
             path="src/value.py",
@@ -506,7 +669,7 @@ async def test_edit_context_keeps_optional_caller_source_when_aliases_share_defi
         )
         return CodeSymbolOutput(definitions=[unit])
 
-    monkeypatch.setattr(symbol, "_single_edit_context", read)
+    monkeypatch.setattr(symbol, "_edit_context_for_target", read)
     monkeypatch.setattr(symbol, "_symbol_trace", lambda *args, **kwargs: "")
     answer = await symbol._batched_edit_context(
         CodeEditContextInput(org="test-org", namespace="test-ns", names=names)

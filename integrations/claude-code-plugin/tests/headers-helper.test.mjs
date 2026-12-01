@@ -1,6 +1,6 @@
-// The plugin's MCP block authenticates from the same places
-// its hooks do. The helper is run the way Claude Code runs it — as a process,
-// stdout is one JSON object — under each token source and under none.
+// The plugin's MCP block authenticates from the places its hooks do that
+// reach the helper. The helper is run the way Claude Code runs it — as a
+// process, stdout is one JSON object — under each token source and under none.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,8 +10,16 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
-import { checkoutScope, headersFor, hookToken, projectDir } from "../bin/loom-mcp-headers.mjs";
-import { cachePathFor, scopeHeader } from "../lib/repo-scope.mjs";
+import {
+  checkoutScope,
+  entryMode,
+  headersFor,
+  hookToken,
+  loadingHeader,
+  projectDir,
+} from "../bin/loom-mcp-headers.mjs";
+import { instructionBlock } from "../lib/agent-instructions.mjs";
+import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
@@ -74,8 +82,12 @@ test("the plugin's .mcp.json uses the helper and a localhost default URL", () =>
   const block = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../.mcp.json", import.meta.url)), "utf8"));
   const loom = block.mcpServers.loom;
   assert.equal(loom.type, "http");
-  // the toolset is a setting; the fragment carries the project directory to the helper
-  assert.equal(loom.url, "${user_config.server_url}/mcp?toolset=${user_config.toolset}#${CLAUDE_PROJECT_DIR}");
+  // the profile is the plugin's own listing and instructions, the mode the planes it carries;
+  // the fragment carries the project directory to the helper
+  assert.equal(
+    loom.url,
+    "${user_config.server_url}/mcp?toolset=coding&schema_profile=plugin&mode=${user_config.mode}#${CLAUDE_PROJECT_DIR}",
+  );
   assert.equal(loom.headersHelper, 'node "${CLAUDE_PLUGIN_ROOT}/bin/loom-mcp-headers.mjs"');
   assert.equal(loom.headers, undefined, "no static header: the helper supplies it");
 });
@@ -117,6 +129,9 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
     Authorization: "Bearer env.tok",
     "X-Loom-Code-Scope": "clickhouse/code-example-private-26-5",
   });
+  // The helper notes the scope it gave the connection, for the SessionStart hook to read.
+  const sent = { indexed: true, org: "clickhouse", namespace: "code-example-private-26-5" };
+  assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), true);
   // a stale entry is not trusted; the helper's own lookup has no server here → bearer only
   fs.writeFileSync(
     cachePathFor(repo, box.tmp),
@@ -130,6 +145,8 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_BASE_URL: "http://127.0.0.1:9" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });
+  // A connection given no scope is noted as one, over the note of the one before.
+  assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), false);
   // off switch, and outside a repository: bearer only
   fs.writeFileSync(
     cachePathFor(repo, box.tmp),
@@ -166,10 +183,59 @@ test("the helper names the project directory in its URL's fragment, not the chec
   assert.equal(run(codex, box).parsed["X-Loom-Code-Scope"], "clickhouse/code-plugin");
 });
 
+test("the plugin's entry asks for its tool schemas on demand, whatever the project's instruction file holds", () => {
+  const ON_DEMAND = { "X-Loom-Tool-Loading": "on-demand" };
+  const plugin = (dir, mode = "both") => ({
+    CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
+  });
+  const repo = gitRepo();
+  // Nothing asks for a first Loom call, so no schema is read on every request.
+  assert.deepEqual(loadingHeader(plugin(repo)), ON_DEMAND);
+  assert.deepEqual(loadingHeader(plugin(repo, "code")), ON_DEMAND);
+  // an entry on another profile, or with none (Codex's): the server's own loading
+  assert.deepEqual(loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${repo}` }), {});
+  assert.deepEqual(loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?schema_profile=compact#${repo}` }), {});
+  assert.deepEqual(loadingHeader({}), {});
+  // memory mode lists no code tool and loads none up front
+  assert.deepEqual(loadingHeader(plugin(repo, "memory")), {});
+  // The helper, run as Claude Code runs it, sends the header beside the bearer:
+  // with the block setup writes in the project's file, with none, and outside a checkout.
+  const sent = (dir) => run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off", ...plugin(dir) }).parsed;
+  const expected = { Authorization: "Bearer env.tok", ...ON_DEMAND };
+  assert.deepEqual(sent(repo), expected);
+  fs.writeFileSync(path.join(repo, "CLAUDE.md"), `# Project\n\n${instructionBlock()}\n`);
+  assert.deepEqual(sent(repo), expected);
+  for (const dir of [sandbox().cwd, "", "${CLAUDE_PROJECT_DIR}"]) assert.deepEqual(sent(dir), expected, dir);
+});
+
 test("projectDir: the fragment as it is, whatever the path holds", () => {
   const dir = `/home/me/odd #50% $(id) \`x\` "q" it's`;
   assert.equal(projectDir({ CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${dir}` }), dir);
   assert.equal(projectDir({}), process.cwd());
+});
+
+test("an entry in memory mode names no repository and looks none up", async () => {
+  const at = (url, env = {}) => entryMode({ CLAUDE_CODE_MCP_SERVER_URL: url, ...env });
+  assert.equal(at("http://h/mcp?toolset=coding&schema_profile=plugin&mode=memory#/p"), "memory");
+  // the fragment is the project directory, whatever it holds
+  assert.equal(at("http://h/mcp?mode=code#/p?mode=memory"), "code");
+  assert.equal(at("http://h/mcp?mode=${user_config.mode}#/p"), "both");
+  // a URL that names none (the Codex entry): the hooks' own setting
+  assert.equal(at("http://h/mcp?toolset=coding", { LOOM_MODE: "memory" }), "memory");
+  assert.equal(at("http://h/mcp?toolset=coding"), "both");
+  const { tmp } = sandbox();
+  const repo = gitRepo();
+  const calls = [];
+  const post = async (op) => {
+    calls.push(op);
+    return null;
+  };
+  const env = { CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?mode=memory#${repo}` };
+  assert.equal(await withTmpdir(tmp, () => checkoutScope(repo, { env, token: "t", post })), null);
+  assert.deepEqual(calls, []);
+  const code = { CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?mode=code#${repo}` };
+  await withTmpdir(tmp, () => checkoutScope(repo, { env: code, token: "t", post }));
+  assert.equal(calls[0], "code.repos");
 });
 
 test("checkoutScope: cache miss → one bounded lookup that also fills the cache", async () => {
@@ -273,6 +339,7 @@ test("no token, sign-up reachable → the helper signs up and sends the bearer",
             TMPDIR: box.tmp,
             LOOM_BASE_URL: url,
             LOOM_MCP_CODE_SCOPE: "off",
+            LOOM_MCP_HOOK_WAIT_MS: "0",
           }),
         },
         (e, so) => (e ? reject(e) : resolve(so)),
@@ -281,6 +348,51 @@ test("no token, sign-up reachable → the helper signs up and sends the bearer",
     assert.deepEqual(JSON.parse(out), { Authorization: "Bearer fresh.tok" });
     const cfg = JSON.parse(fs.readFileSync(path.join(box.home, ".loom", "config.json"), "utf8"));
     assert.equal(cfg.token, "fresh.tok");
+  } finally {
+    srv.close();
+  }
+});
+
+// Claude Code gives a plugin's helper neither LOOM_API_KEY nor the install
+// option: the SessionStart hook, which has them, saves the token, and the
+// helper waits for it even when it knows the server to sign up with.
+test("a known server and no token yet → the helper sends the token the hook saves and signs nobody up", async () => {
+  const http = await import("node:http");
+  let signups = 0;
+  const srv = http.createServer((req, res) => {
+    signups += 1;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ token: "stray.tok", namespace: "agent-x", org: "dev", claim_code: "C" }));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const box = sandbox();
+  try {
+    const { execFile } = await import("node:child_process");
+    const done = new Promise((resolve, reject) =>
+      execFile(
+        process.execPath,
+        [HELPER],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          cwd: box.cwd,
+          env: hostEnv({
+            PATH: process.env.PATH,
+            HOME: box.home,
+            TMPDIR: box.tmp,
+            LOOM_BASE_URL: `http://127.0.0.1:${srv.address().port}`,
+            LOOM_MCP_CODE_SCOPE: "off",
+          }),
+        },
+        (e, so) => (e ? reject(e) : resolve(so)),
+      ),
+    );
+    // The hook's save lands after the helper has started.
+    await new Promise((r) => setTimeout(r, 400));
+    fs.mkdirSync(path.join(box.home, ".loom"));
+    fs.writeFileSync(path.join(box.home, ".loom", "config.json"), JSON.stringify({ token: "given.tok" }));
+    assert.deepEqual(JSON.parse(await done), { Authorization: "Bearer given.tok" });
+    assert.equal(signups, 0);
   } finally {
     srv.close();
   }

@@ -110,8 +110,9 @@ def test_the_titler_counts_a_held_thread_as_no_error(monkeypatch, error) -> None
 @held
 def test_code_summaries_record_no_error_for_a_held_repository_or_file(monkeypatch, error) -> None:
     from server.code.workers import summary as w
+    from tests.unit.code_fixtures import repo_config
 
-    repos = [SimpleNamespace(org="acme", namespace="code-a")]
+    repos = [repo_config(org="acme", namespace="code-a")]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr(w, "_summarize_repo", _raise(error))
     result = w.CodeSummaryResult()
@@ -174,7 +175,7 @@ def test_a_summary_pass_held_at_one_file_leaves_the_rest_of_the_repository(
     monkeypatch.setattr(settings, "code_summary_concurrency", concurrency)
     result = w.CodeSummaryResult()
     with pytest.raises(type(error)):  # `_run` skips the repository on it
-        asyncio.run(w._summarize_repo("acme", "code-a", result, cap=100))
+        asyncio.run(w._summarize_repo("acme", "code-a", result, excluded=lambda _p: False, cap=100))
     assert result.errors == [] and result.cards_written == 0
     assert len(read) <= 2 * concurrency  # not every remaining file of the repository
 
@@ -361,7 +362,7 @@ def test_code_ingest_records_no_error_for_a_held_repository_or_leg(monkeypatch, 
     monkeypatch.setattr(ip, "selected_repos", lambda org, ns: repos)
     monkeypatch.setattr(ip, "_without_unsandboxed", lambda repos, result: repos)
     monkeypatch.setattr(ip, "prefetch_mirrors", nothing)
-    monkeypatch.setattr(ip, "ingest_oldest_first", nothing)
+    monkeypatch.setattr(ip, "ingest_round_robin", nothing)
     monkeypatch.setattr(ip, "_run_repo", _raise(error))
     result = ip.CodeIngestResult()
     asyncio.run(ip._run(result))
@@ -418,6 +419,8 @@ def test_a_held_link_judgement_leaves_the_link_due_with_no_backoff(monkeypatch, 
         "policy_due": 1,
         "path": "p.py",
         "fingerprint_version": 1,
+        "checked_hash": "h2",
+        "judged_hash": "",
     }
     result = SimpleNamespace(errors=[], suggested=0)
     out = asyncio.run(

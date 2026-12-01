@@ -5575,7 +5575,7 @@ FROM loom.code_symbols;
 
 -- loom.code_term_df_refresh
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.code_term_df_refresh
-REFRESH EVERY 1 HOUR TO loom.code_term_df
+REFRESH AFTER 1 HOUR TO loom.code_term_df
 (
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
@@ -5585,7 +5585,104 @@ REFRESH EVERY 1 HOUR TO loom.code_term_df
     `refreshed_at` DateTime
 )
 DEFINER = loom SQL SECURITY DEFINER
-AS SELECT
+AS WITH
+    toString(ifNull((
+        SELECT sipHash64(arraySort(groupArray((source, part, part_rows))))
+        FROM
+        (
+            SELECT
+                'code_term_freq' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_term_freq
+            GROUP BY _part
+            UNION ALL
+            SELECT
+                'code_doc_stats' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_doc_stats
+            GROUP BY _part
+        )
+    ), 0)) AS parts_now,
+    ifNull((
+        SELECT term
+        FROM loom.code_term_df
+        WHERE (org = '') AND (namespace = '')
+        LIMIT 1
+    ), '') AS parts_then
+SELECT
+    org,
+    namespace,
+    term,
+    df,
+    avgdl,
+    refreshed_at
+FROM loom.code_term_df
+WHERE parts_now = parts_then
+UNION ALL
+WITH
+    toString(ifNull((
+        SELECT sipHash64(arraySort(groupArray((source, part, part_rows))))
+        FROM
+        (
+            SELECT
+                'code_term_freq' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_term_freq
+            GROUP BY _part
+            UNION ALL
+            SELECT
+                'code_doc_stats' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_doc_stats
+            GROUP BY _part
+        )
+    ), 0)) AS parts_now,
+    ifNull((
+        SELECT term
+        FROM loom.code_term_df
+        WHERE (org = '') AND (namespace = '')
+        LIMIT 1
+    ), '') AS parts_then
+SELECT
+    toLowCardinality('') AS org,
+    toLowCardinality('') AS namespace,
+    parts_now AS term,
+    toUInt32(0) AS df,
+    toFloat32(0) AS avgdl,
+    now() AS refreshed_at
+WHERE parts_now != parts_then
+UNION ALL
+WITH
+    toString(ifNull((
+        SELECT sipHash64(arraySort(groupArray((source, part, part_rows))))
+        FROM
+        (
+            SELECT
+                'code_term_freq' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_term_freq
+            GROUP BY _part
+            UNION ALL
+            SELECT
+                'code_doc_stats' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_doc_stats
+            GROUP BY _part
+        )
+    ), 0)) AS parts_now,
+    ifNull((
+        SELECT term
+        FROM loom.code_term_df
+        WHERE (org = '') AND (namespace = '')
+        LIMIT 1
+    ), '') AS parts_then
+SELECT
     org,
     namespace,
     term,
@@ -5593,12 +5690,38 @@ AS SELECT
     toFloat32(0) AS avgdl,
     now() AS refreshed_at
 FROM loom.code_term_freq
-WHERE term != ''
+WHERE (term != '') AND (parts_now != parts_then)
 GROUP BY
     org,
     namespace,
     term
 UNION ALL
+WITH
+    toString(ifNull((
+        SELECT sipHash64(arraySort(groupArray((source, part, part_rows))))
+        FROM
+        (
+            SELECT
+                'code_term_freq' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_term_freq
+            GROUP BY _part
+            UNION ALL
+            SELECT
+                'code_doc_stats' AS source,
+                _part AS part,
+                count() AS part_rows
+            FROM loom.code_doc_stats
+            GROUP BY _part
+        )
+    ), 0)) AS parts_now,
+    ifNull((
+        SELECT term
+        FROM loom.code_term_df
+        WHERE (org = '') AND (namespace = '')
+        LIMIT 1
+    ), '') AS parts_then
 SELECT
     org,
     namespace,
@@ -5608,6 +5731,7 @@ SELECT
     now() AS refreshed_at
 FROM loom.code_doc_stats
 FINAL
+WHERE parts_now != parts_then
 GROUP BY
     org,
     namespace

@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -63,6 +64,10 @@ async def fan_out(inp: CodeSearchInput, single: SingleSearch) -> CodeSearchOutpu
     org, _ = resolve_code_identity(inp.org, namespaces[0])
     await authorize(org, namespaces)
     validate(inp, namespaces)
+    # The listwise pick's word is of one ranking's first unit, and its call takes most of
+    # the fan-out's deadline: the namespaces are searched without it.
+    if inp.rerank == BUILTIN_PICK:
+        inp = inp.model_copy(update={"rerank": "none"})
     timeout_ms = int(settings.code_search_fanout_timeout_ms)
     answered, dropped = await run_all(inp, namespaces, single, timeout_ms=timeout_ms)
     # The per-namespace searches noted their shape in their own tasks; the fan-out is
