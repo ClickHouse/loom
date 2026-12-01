@@ -501,9 +501,9 @@ response without the exact verified origin refuses. A rerun keeps the registered
 refuses a later cell whose origin is blank, and never fills or moves that address.
 
 A rerun of a later cell also refuses when its root-secret fingerprint differs from the one
-registration recorded: the cell runs with another root secret, and prepare and `loom cell
-update` refuse it until it runs with the original one again. A cell with no placements can
-instead be cleared, removed and prepared again, as below.
+registration recorded: the cell runs with another root secret, and prepare and
+`loom cell update` refuse it until it runs with the original one again. A cell with no
+placements can instead be cleared, removed and prepared again, as below.
 
 A later registration refuses a pair that names configured orgs: no attach places a later
 cell's orgs, so `loom cell update` could never update that pair.
@@ -512,11 +512,11 @@ A later cell whose directory row holds a blank origin and `keys_fp` and no pair 
 forward: a rerun and attach refuse it, `loom cell update` changes only its local pair, and
 `loom cell remove` deletes only the directory row, so a fresh prepare is then refused by the
 cell's own `loom.cell_first`, `loom.tenancy_mode` and `loom.cell_self` rows. Its recovery is
-the [fenced state
-cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state), which
-deletes those rows and `loom.tenancy` and drops the org triggers, then `loom cell remove
---cell <cell>`, then, with its processes running with `LOOM_CELL` again, `loom cell
-prepare`.
+the
+[fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
+which deletes those rows and `loom.tenancy` and drops the org triggers, then
+`loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL` again,
+`loom cell prepare`.
 
 The replica that answers a registration drops its cached credentials and routes: its next
 request starts a fresh read, and requests are answered from the previous table until that
@@ -818,13 +818,13 @@ things, in order:
    `loom cell credential new` makes it offline, printing the credential and its hash; boot
    and `loom doctor` refuse a `LOOM_CELL_ROUTER_TOKEN` of any other form. Prepare takes the
    hash as an argument, 64 lowercase hex characters, so no CLI needs the secret; any other
-   value, the credential or its 128-character secret included, is refused, naming `loom cell
-   credential new`, and stored nowhere. No other cell's row may hold the hash, as its
-   current or next one. A later registration also stores the verified current and next
+   value, the credential or its 128-character secret included, is refused, naming
+   `loom cell credential new`, and stored nowhere. No other cell's row may hold the hash, as
+   its current or next one. A later registration also stores the verified current and next
    fingerprint pair in that same transaction, after checking both values against every other
    cell's reservations; the first cell's registration names no pair and leaves it NULL. A
-   router that does not know the pair's fields refuses them ([preparing a
-   cell](#preparing-a-cell)).
+   router that does not know the pair's fields refuses them
+   ([preparing a cell](#preparing-a-cell)).
 3. **It writes the cell's rows**: the mode (`recording` on the first cell, `enforced` on
    a later one), the `first` row and `current`.
 
@@ -1079,9 +1079,9 @@ read-only scope, lists any tenancy row the directory does not place.
   with `Retry-After` (at most a minute), and its retry is admitted by the replica that
   answers it once the cell's calls there are under the rate. An org the cell already
   holds needs no call, so serving it never depends on the router.
-- **Placements are bounded per cell.** Each router replica rate-limits each cell's
-  placement calls per minute (`LOOM_ROUTER_PLACEMENTS_PER_MINUTE`), which bounds their pace
-  to that rate times the replicas, and a cell's directory row can carry a placement quota
+- **Placements are bounded per cell.** Each router replica rate-limits each cell's placement
+  calls per minute (`LOOM_ROUTER_PLACEMENTS_PER_MINUTE`), which bounds their pace to that
+  rate times the replicas, and a cell's directory row can carry a placement quota
   (`placements_max`, unset by default), which once set bounds their total, counted and
   inserted under a lock on the cell's directory row, so concurrent calls across router
   replicas never pass it; past the rate, every placement call of the cell answers 503 with
