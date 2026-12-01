@@ -930,6 +930,11 @@ module ClickHouse
       CODE = "UNKNOWN_ARGUMENT"
     end
 
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    class UnknownBranch < Error
+      CODE = "UNKNOWN_BRANCH"
+    end
+
     # `UNKNOWN_FIELD`: Server code
     class UnknownField < Error
       CODE = "UNKNOWN_FIELD"
@@ -970,7 +975,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (193 codes); a code not
+    # The Error subclass for each server code (194 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1158,6 +1163,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
+      "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
       "VALIDATION" => Validation,
       "VALIDATION_FAILED" => ValidationFailed,

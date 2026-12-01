@@ -26,6 +26,7 @@ from server.core import llm_free
 from server.core.errors import (
     LoomServerError,
     SessionProtectionRequiredError,
+    UnknownBranchError,
     WrongCellError,
     unverified_class,
 )
@@ -286,10 +287,11 @@ async def _call_tool(
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = _validated_input(
+    validated = await _named_input(
         req_id,
         op,
-        gates.with_resolved_org(op, arguments, auth),
+        arguments,
+        auth,
         request_id,
         toolset=toolset,
         include_example=not explicit_identity,
@@ -778,6 +780,32 @@ async def _idempotency_gate(
         }
         return _ok(req_id, result), replay.scope, replay.body_hash
     return None, replay.scope, replay.body_hash
+
+
+async def _named_input(
+    req_id: Any,
+    op: Operation,
+    arguments: dict[str, Any],
+    auth: Any,
+    request_id: str,
+    *,
+    toolset: str | None = None,
+    include_example: bool = True,
+) -> BaseModel | dict[str, Any]:
+    """Phase 4 of `_call_tool` on the arguments as the gate reads them
+    (`gates.with_resolved_org`) with a `<repository>@<branch>` namespace resolved to
+    its branch's (`gates.with_branch_name`, as HTTP does). Returns the input model, or
+    the refusal response: UNKNOWN_BRANCH for a branch the caller cannot read, else
+    `_validated_input`'s."""
+    try:
+        resolved = gates.with_resolved_org(op, arguments, auth)
+        named = await gates.with_branch_name(op, resolved, auth)
+    except UnknownBranchError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return _ok(req_id, refusal_result(e))
+    return _validated_input(
+        req_id, op, named, request_id, toolset=toolset, include_example=include_example
+    )
 
 
 def _validated_input(

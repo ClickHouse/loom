@@ -121,7 +121,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
-    from server.code.domain.index.repos import configured_repos, docs_namespaces
+    from server.code.domain.index.repos import configured_repos, repo_members
 
     await refresh_db_repos()
     auth = current_auth()
@@ -171,7 +171,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         ),
         return_exceptions=True,
     )
-    docs_ns = docs_namespaces()  # every entry, not only the listed ones
+    every = list(configured_repos())  # every entry, not only the listed ones
     bound = await _bound_trackers()
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
@@ -184,6 +184,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         if readable:
             st = await _repo_status_cached(cfg)
             stage = st.state.get(STAGE_KEY) or {}
+            members = repo_members(cfg.org, repo_key(cfg.repo, cfg.git_remote), every)
+            trunk_ns = members[0].namespace if members else ""
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -215,8 +217,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     embedding_coverage=st.embedding_coverage,
                     searchable=is_searchable(st.embedding_coverage),
                     has_maintainer=has_maintainer,
-                    docs_namespace=docs_ns.get((cfg.org, cfg.repo), ""),
-                    primary_namespace=docs_ns.get((cfg.org, cfg.repo), ""),
+                    docs_namespace=trunk_ns,
+                    primary_namespace=trunk_ns,
                     # The links as they are, said only to the maintainer
                     bound_trackers=(
                         bound(cfg.org, cfg.namespace) if roles.get(key, "") == "admin" else None

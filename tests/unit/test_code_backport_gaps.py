@@ -48,6 +48,7 @@ class _Cfg:
     org: str = ORG
     repo: str = "ClickHouse/ClickHouse"
     git_dir: str = "var/code_repos/clickhouse.git"
+    git_remote: str = ""
     classification: str = "standard"
     source: str = "config"
 

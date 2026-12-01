@@ -95,33 +95,23 @@ async def _settle(tasks: Any, wall_ms: int) -> set[asyncio.Future[Any]]:
 # ---- branches ----------------------------------------------------------------------
 
 
-def release_namespaces(org: str, code_ns: str) -> list[tuple[str, str]]:
-    """[(namespace, version)] of the release-branch namespaces configured
-    for the repository `code_ns` indexes, newest first; the trunk itself
-    never. Operator configuration, not a guess from names."""
-    from server.code.domain.index.repos import configured_repos, repo_for_namespace
-
-    me = repo_for_namespace(org, code_ns)
-    if me is None:
-        return []
-    out: list[tuple[str, str]] = []
-    for r in configured_repos():
-        if r.org != org or r.namespace == code_ns or r.repo != me.repo:
-            continue
-        v = bp.version_key(r.git_branch)
-        if v is None:
-            continue
-        out.append((r.namespace, f"{v[0]}.{v[1]}"))
-    out.sort(key=lambda x: bp.version_key(x[1]) or (0, 0), reverse=True)
-    return out
-
-
 def resolve_branches(org: str, code_ns: str, wanted: list[str]) -> list[tuple[str, str]]:
     """The caller's `branches` — a namespace (`code-clickhouse-26-4`) or a
     release (`26.4`) each — against the configuration; an entry the
     configuration does not know keeps its name and, when it parses as a
-    release, that version. Empty → every configured release branch."""
-    configured = release_namespaces(org, code_ns)
+    release, that version. Empty → every configured release branch, newest
+    first: the other namespaces of the repository `code_ns` indexes whose
+    branch is a release, never the trunk. Operator configuration, not a guess
+    from names."""
+    from server.code.domain.index.repos import entry_repo_key, repo_for_namespace, repo_members
+
+    me = repo_for_namespace(org, code_ns)
+    configured: list[tuple[str, str]] = []
+    for r in repo_members(org, entry_repo_key(me.repo, me.git_remote)) if me else []:
+        v = bp.version_key(r.git_branch)
+        if r.namespace != code_ns and v is not None:
+            configured.append((r.namespace, f"{v[0]}.{v[1]}"))
+    configured.sort(key=lambda x: bp.version_key(x[1]) or (0, 0), reverse=True)
     if not wanted:
         return configured[:MAX_BRANCHES]
     by_ns = dict(configured)
@@ -535,15 +525,15 @@ async def _fix_stage(
 def branch_refs(org: str, code_ns: str) -> tuple[str, dict[str, str]]:
     """(the repository's bare mirror, branch namespace → its git ref) from the
     configuration: what the history leg reads the release branches with."""
-    from server.code.domain.index.repos import configured_repos, repo_for_namespace
+    from server.code.domain.index.repos import entry_repo_key, repo_for_namespace, repo_members
 
     me = repo_for_namespace(org, code_ns)
     if me is None:
         return "", {}
     return me.git_dir, {
         r.namespace: r.git_branch
-        for r in configured_repos()
-        if r.org == org and r.repo == me.repo and r.namespace != code_ns
+        for r in repo_members(org, entry_repo_key(me.repo, me.git_remote))
+        if r.namespace != code_ns
     }
 
 

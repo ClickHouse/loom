@@ -75,6 +75,7 @@ def test_a_slow_fix_blame_stops_at_the_deadline_not_its_own_budget(
     from server.code.app import blame as code_blame
     from server.code.app.index import gitrepo
     from server.code.domain.index import fix_blame as fb
+    from server.code.domain.index import repos
 
     class Repo:
         async def merge_commit_of(self, org: str, ns: str, pr: int) -> str:
@@ -87,7 +88,7 @@ def test_a_slow_fix_blame_stops_at_the_deadline_not_its_own_budget(
         await asyncio.sleep(30)
 
     monkeypatch.setattr(gitrepo, "run", run)
-    monkeypatch.setattr(code_blame, "repo_siblings", lambda org, ns: (None, None))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: None)
     monkeypatch.setattr(code_blame, "handle_code_blame_range", slow_blame)
     monkeypatch.setattr(
         fb, "pre_image_ranges", lambda diff: [SimpleNamespace(path="src/a.cpp", start=1, end=2)]

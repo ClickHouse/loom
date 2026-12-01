@@ -26,7 +26,12 @@ ORG = "acme"
 
 
 def _cfg(ns: str, repo: str, branch: str) -> Any:
-    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_branch=branch)
+    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_remote="", git_branch=branch)
+
+
+def _docs_namespace(repo: str) -> str:
+    """The first of the repository's members: the namespace its documents live in."""
+    return repos.repo_members(ORG, repos.entry_repo_key(repo, ""))[0].namespace
 
 
 ENTRIES = [
@@ -81,18 +86,16 @@ def _repos(monkeypatch):
 
 
 def test_the_docs_namespace_is_the_trunk_branchs_the_page_order() -> None:
-    assert repos.docs_namespaces() == {
-        (ORG, "Acme/kj"): "code-kj",  # master first
-        (ORG, "Acme/w"): "code-w-26-1",  # then release branches, newest first
-        (ORG, "Acme/z"): "code-z-a",  # then by name
-    }
+    assert _docs_namespace("Acme/kj") == "code-kj"  # master first
+    assert _docs_namespace("Acme/w") == "code-w-26-1"  # then release branches, newest first
+    assert _docs_namespace("Acme/z") == "code-z-a"  # then by name
     # every branch of a repository reads one namespace, its trunk's
     trunk = repo_scope.trunk_namespace_of(ORG, "code-kj-26-7")
     assert trunk == "code-kj"
     assert repo_scope.trunk_namespace_of(ORG, "memory-ns") == ""
     ENTRIES.append(_cfg("code-kj-27-1", "Acme/kj", "27.1"))
     try:
-        assert repos.docs_namespaces()[(ORG, "Acme/kj")] == "code-kj"
+        assert _docs_namespace("Acme/kj") == "code-kj"
         assert repos._trunk_rank("26.10") < repos._trunk_rank("26.7")  # numeric, not lexical
     finally:
         ENTRIES.pop()

@@ -675,7 +675,7 @@ async def test_bisect_marks_say_why_there_is_no_mirror_instead_of_running_git(
             return {}
 
     monkeypatch.setattr(bootstrap, "clone_and_pin", _clone)
-    monkeypatch.setattr(blame, "repo_siblings", lambda org, ns: (cfg, [cfg]))
+    monkeypatch.setattr(bisect, "repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr(blame, "diff_kind", _no_git)
     pool = [bi.Candidate(pr_number=1, title="a", author="", merged_at="", minor_version="")]
     _out, stage = await bisect._mark_stage(_Repo(), "o", "code-r", pool, frames=[], paths=["a.c"])  # type: ignore[arg-type]
@@ -687,7 +687,8 @@ async def test_bisect_marks_say_why_there_is_no_mirror_instead_of_running_git(
 async def test_fix_blame_says_why_there_is_no_mirror_instead_of_a_git_error(
     monkeypatch, tmp_path
 ) -> None:
-    from server.code.app import bisect_fix, blame
+    from server.code.app import bisect_fix
+    from server.code.domain.index import repos
 
     cfg = _Cfg(str(tmp_path / "r.git"))
 
@@ -699,7 +700,7 @@ async def test_fix_blame_says_why_there_is_no_mirror_instead_of_a_git_error(
             return "m" * 40
 
     monkeypatch.setattr(bootstrap, "clone_and_pin", _clone)
-    monkeypatch.setattr(blame, "repo_siblings", lambda org, ns: (cfg, [cfg]))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg)
     _out, summary = await bisect_fix._fix_blame_stage(_Repo(), "o", "code-r", [], 5)  # type: ignore[arg-type]
     assert summary["skipped"].startswith("no_git_mirror: o/code-r: clone failed")
 

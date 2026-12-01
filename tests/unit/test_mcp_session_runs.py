@@ -296,7 +296,7 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
 
     call = inspect.getsource(mcp_call._call_tool)
     stamp_at = call.index("_stamp_session_run(op, arguments, defaults, mcp_session_id)")
-    validate_at = call.index("_validated_input(")
+    validate_at = call.index("_named_input(")
     admitted_at = call.index("refused = await _admission_refusal(call)")
     begin_at = call.index("await _bind_session_run(op, defaults, mcp_session_id, run_caller)")
     handler_at = call.index("result = await op.handler(input_obj)")

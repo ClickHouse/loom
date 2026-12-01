@@ -169,7 +169,6 @@ async def test_admin_listing_returns_actual_heads_and_counts(
 
     repository[(ORG, NS)] = replace(repository[(ORG, NS)], classification=level)
     monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock(return_value=[]))
-    monkeypatch.setattr(repos, "docs_namespaces", lambda: {})
     monkeypatch.setattr(listing.CodeRepo, "all_state_many", AsyncMock(return_value={}))
     monkeypatch.setattr(
         listing,

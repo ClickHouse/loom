@@ -30,8 +30,9 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
-    docs_namespaces,
+    entry_repo_key,
     repo_for_namespace,
+    repo_members,
 )
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -49,7 +50,8 @@ def trunk_namespace(org: str, namespace: str) -> str:
     cfg = repo_for_namespace(org, namespace)
     if cfg is None:
         return ""
-    return docs_namespaces().get((org, cfg.repo), namespace)
+    members = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote))
+    return members[0].namespace if members else namespace
 
 
 def namespace_for_tags(org: str, tags: list[str]) -> str:

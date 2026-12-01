@@ -11,6 +11,9 @@ here, once:
   the request's, else the op's plane default (code.* / tracker.*), else the
   verified token's own org. A namespace is never authorized without an org:
   that is a refusal (IDENTITY_INCOMPLETE), not a flat-role pass.
+- `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>` becomes
+  the namespace of that branch, before validation, so the gate below authorizes the
+  namespace it names exactly as it does any other.
 - `with_single_user_identity`: on a single-user server, a call with no token
   gets the install's org, and on the everyday memory and search ops
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
@@ -178,6 +181,49 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
         if namespace and namespace != args["namespace"]:
             update["namespace"] = namespace
     return {**args, **update} if update else args
+
+
+async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
+    """(allowed, unverified): whether the gate admits `auth` to read (org, namespace)
+    — the claim, a grant (or an inheriting service account's creator's), the
+    org-readable code rule and the restricted two-factor check, decided by
+    `check_authorized` alone — and, for a refusal, whether it was made
+    because a read it needed failed (server.auth.fail_closed): still
+    refused, but the server's failure."""
+    from server.auth.authz import check_authorized
+    from server.operations.base import Role
+
+    try:
+        await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except PermissionError as e:
+        return False, bool(getattr(e, "unverified", False))
+    except IdentityIncompleteError:
+        return False, False
+    return True, False
+
+
+async def with_branch_name(
+    op: Operation, args: dict[str, Any], auth: AuthInfo | None
+) -> dict[str, Any]:
+    """The arguments with a code op's `namespace` spelled `<repository or
+    namespace>@<branch>` replaced by the namespace that indexes that branch
+    (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
+    the gate authorizes the namespace it names, as it authorizes any other. A name
+    that is not that form, or names no repository, is left for the gate to refuse.
+    Raises UnknownBranchError for a branch the caller cannot read. A copy."""
+    name = args.get("namespace")
+    if not (isinstance(name, str) and "@" in name and op.name.startswith("code.")):
+        return args
+    org = resolve_org(op, args.get("org"), auth)
+    if org is None:
+        return args
+    from server.transport import namespace_resolve as nr
+
+    async def readable(ns: str) -> bool:
+        return auth is None or (await may_read(auth, org, ns))[0]
+
+    resolved = await nr.resolve_branch(org, name.strip(), readable)
+    return {**args, "namespace": resolved} if resolved else args
 
 
 # Ops whose namespace a no-token single-user call may leave out, mapped to the agent

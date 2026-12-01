@@ -9,6 +9,9 @@ elsewhere, so:
   ("clickhouse") or a code namespace without its prefix resolves to that
   repository's code namespace. The call runs there, and the result says so
   (`namespace_resolved`).
+- `<repository or namespace>@<branch>` names the namespace that indexes that branch of
+  the repository (`resolve_branch`), on HTTP as on MCP. A branch the repository does
+  not index answers UNKNOWN_BRANCH with the branches the caller reads.
 - A code namespace named with a longer or shorter commit hash than the
   indexed one resolves the same way, when the caller reads exactly one such
   namespace (`revision_matches`).
@@ -24,7 +27,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from typing import Any
 
@@ -90,6 +93,61 @@ def match(name: str, known: dict[str, str], *, default_branch: set[str] | None =
 
 # A code namespace that ends in a commit hash: (the name up to it, the hash).
 _REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
+
+
+async def resolve_branch(
+    org: str, name: str, may_read: Callable[[str], Awaitable[bool]]
+) -> str | None:
+    """The namespace `<repository or namespace>@<branch>` names, for a code call on
+    any transport. None when `name` is not that form, names no configured repository,
+    or the caller reads none of the repository's branches: the gate then refuses it
+    as the namespace it literally is. `@` is not a namespace character
+    (`server.core.naming`), so the form never collides with a name; a configured
+    namespace that does hold one (an operator entry is not checked against the rule)
+    is the name it spells, never a branch.
+
+    A branch the repository does not index, or that the caller may not read, raises
+    UnknownBranchError naming the branches the caller reads: one answer for both, so
+    it confirms no branch the caller cannot read. The gate still authorizes the
+    namespace this returns."""
+    from server.code.domain.index.repos import (
+        RegistryUnread,
+        entry_repo_key,
+        repo_for_namespace,
+        repo_members,
+    )
+    from server.core.errors import UnknownBranchError
+
+    repository, sep, branch = name.partition("@")
+    repository, branch = repository.strip(), branch.strip()
+    if not (sep and repository and branch):
+        return None
+    try:
+        known = known_namespaces(org)
+        if name in known:  # an operator entry is not checked against the name rule
+            return None
+        via = match(repository, known, default_branch=default_branches(org))
+        cfg = repo_for_namespace(org, via) if via else None
+        if cfg is None:
+            return None
+        members = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote))
+    except RegistryUnread:
+        return None
+    readable = [m for m in members if m.git_branch and await may_read(m.namespace)]
+    if not readable:
+        return None
+    hit = next((m for m in readable if m.git_branch == branch), None)
+    if hit is None:
+        names = [m.git_branch for m in readable]
+        raise UnknownBranchError(
+            f"{cfg.repo!r} indexes no branch {branch!r} that you can read. "
+            f"Readable branches: {', '.join(names)}.",
+            repository=cfg.repo,
+            branch=branch,
+            branches=names,
+        )
+    RESOLVED.set({"from": name, "to": hit.namespace})
+    return hit.namespace
 
 
 def revision_matches(name: str, known: Iterable[str]) -> list[str]:

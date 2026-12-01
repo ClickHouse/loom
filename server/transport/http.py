@@ -36,6 +36,7 @@ from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
     LoomServerError,
+    UnknownBranchError,
     handler_failure_detail,
     unverified_class,
 )
@@ -367,6 +368,24 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any, auth: AuthI
             },
         ) from e
     return payload
+
+
+async def _resolve_branch_name(
+    op: Operation, call: _HttpCall, args: dict[str, Any]
+) -> dict[str, Any]:
+    """The arguments with a `<repository>@<branch>` namespace resolved
+    (`gates.with_branch_name`); a branch the caller cannot read is a 404
+    UNKNOWN_BRANCH naming those it can."""
+    try:
+        return await gates.with_branch_name(op, args, call.auth)
+    except UnknownBranchError as e:
+        raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except LoomServerError as e:
+        # A read the check could not make past its cache (a 503): counted against the
+        # server, then answered as raised.
+        body = _refused_body(call.raw_body, call.auth)
+        _emit_event(op, call.request_id, body, 0, success=False, error_code=e.code, error=e)
+        raise
 
 
 def _refused_body(raw_body: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
@@ -809,9 +828,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         body = await _read_body(op, request, request_id, auth)
         call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
-        payload = _validate_payload(
-            op, request_id, gates.with_resolved_org(op, raw_body, auth), auth
-        )
+        args = await _resolve_branch_name(op, call, gates.with_resolved_org(op, raw_body, auth))
+        payload = _validate_payload(op, request_id, args, auth)
         payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
         call.raw_body = raw_body
 

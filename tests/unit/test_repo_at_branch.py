@@ -1,0 +1,485 @@
+"""A code call names a branch as `<repository or namespace>@<branch>`.
+
+HTTP and MCP resolve the form alike, before the gate: the gate then authorizes the
+namespace the name resolves to, as it authorizes any other. A branch the repository
+does not index, or the caller cannot read, answers UNKNOWN_BRANCH and names the branches
+the caller can read. `repo_members` is the one derivation of a repository's entries: the
+docs namespace, the release set and the history siblings read it, and each answers as
+the derivation it replaced.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+import server.auth.bearer as bearer_mod
+import server.transport.mcp_call as mcp_call
+import server.transport.mcp_outcome as mcp_outcome
+from server.auth.jwt import AuthInfo, TokenError
+from server.code.domain.index import repos
+from server.operations.base import Operation, Role
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.transport import gates
+from server.transport import namespace_resolve as nr
+from tests.unit.code_fixtures import repo_config
+
+ORG = "acme"
+
+
+def _entry(ns: str, repo: str, branch: str, **kw: Any) -> repos.RepoConfig:
+    return repo_config(org=kw.pop("org", ORG), namespace=ns, repo=repo, git_branch=branch, **kw)
+
+
+ENTRIES = [
+    _entry("code-kj-26-7", "Acme/kj", "26.7", git_dir="/m/kj"),
+    _entry("code-kj-26-10", "Acme/kj", "26.10", git_dir="/m/kj"),
+    _entry("code-kj", "Acme/kj", "master", git_dir="/m/kj"),
+    _entry("code-other", "Acme/other", "main", git_dir="/m/other"),
+    _entry("code-kj", "Acme/kj", "master", org="elsewhere", git_dir="/e/kj"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(ENTRIES))
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+
+
+def _readable(unreadable: set[str] = frozenset()):  # type: ignore[assignment]
+    async def may_read(ns: str) -> bool:
+        return ns not in unreadable
+
+    return may_read
+
+
+def _resolve(name: str, unreadable: set[str] = frozenset()) -> str | None:  # type: ignore[assignment]
+    return _resolved(name, unreadable)[0]
+
+
+def _resolved(name: str, unreadable: set[str] = frozenset()) -> tuple[str | None, Any]:  # type: ignore[assignment]
+    """(the namespace, the note the resolution left): both read in the task that set it."""
+
+    async def run() -> tuple[str | None, Any]:
+        nr.RESOLVED.set(None)
+        got = await nr.resolve_branch(ORG, name, _readable(unreadable))
+        return got, nr.RESOLVED.get()
+
+    return asyncio.run(run())
+
+
+def _unknown_branch(name: str, unreadable: set[str] = frozenset()) -> Any:  # type: ignore[assignment]
+    from server.core.errors import UnknownBranchError
+
+    with pytest.raises(UnknownBranchError) as e:
+        _resolve(name, unreadable)
+    return e.value
+
+
+# ------------------------------------------------------------------ the resolver
+
+
+@pytest.mark.parametrize(
+    ("name", "want"),
+    [
+        ("Acme/kj@26.7", "code-kj-26-7"),  # the repository
+        ("acme/kj@26.10", "code-kj-26-10"),
+        ("kj@master", "code-kj"),  # its name
+        ("code-kj@26.7", "code-kj-26-7"),  # a namespace of it, any branch's
+        ("code-kj-26-10@master", "code-kj"),
+        (" kj @ 26.7 ", "code-kj-26-7"),
+    ],
+)
+def test_a_repository_or_namespace_with_a_branch_names_that_branchs_namespace(
+    name: str, want: str
+) -> None:
+    assert _resolved(name) == (want, {"from": name, "to": want})
+
+
+@pytest.mark.parametrize(
+    "name", ["kj", "code-kj", "@me", "@26.7", "kj@", "kj@ ", "nosuch@master", "memory-ns@x"]
+)
+def test_a_name_that_is_no_branch_of_a_repository_is_left_for_the_gate(name: str) -> None:
+    assert _resolve(name) is None
+
+
+def test_a_configured_namespace_that_holds_an_at_sign_is_the_name_it_spells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    odd = _entry("code-kj@26.7", "Acme/odd", "main", git_dir="/m/odd")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [*ENTRIES, odd])
+    assert _resolve("code-kj@26.7") is None
+    assert _resolve("kj@26.7") == "code-kj-26-7"
+
+
+def test_the_branches_of_another_org_never_resolve() -> None:
+    from server.core.errors import UnknownBranchError
+
+    assert asyncio.run(nr.resolve_branch("elsewhere", "kj@master", _readable())) == "code-kj"
+    with pytest.raises(UnknownBranchError) as e:  # that org indexes the repository's trunk only
+        asyncio.run(nr.resolve_branch("elsewhere", "kj@26.7", _readable()))
+    assert e.value.extra["branches"] == ["master"]
+
+
+def test_an_unindexed_branch_names_the_branches_the_caller_can_read() -> None:
+    err = _unknown_branch("Acme/kj@26.9")
+    assert err.code == "UNKNOWN_BRANCH" and err.status_code == 404
+    assert err.extra["repository"] == "Acme/kj" and err.extra["branch"] == "26.9"
+    assert err.extra["branches"] == ["master", "26.10", "26.7"]  # the page's branch order
+    assert "26.9" in err.message and "master, 26.10, 26.7" in err.message
+
+
+def test_a_branch_the_caller_cannot_read_is_refused_as_an_unindexed_one() -> None:
+    """One answer for both: a branch the caller cannot read is not confirmed to exist, and
+    is not listed."""
+    hidden = {"code-kj-26-7"}
+    unreadable = _unknown_branch("kj@26.7", hidden)
+    unindexed = _unknown_branch("kj@26.9", hidden)
+    assert unreadable.extra["branches"] == unindexed.extra["branches"] == ["master", "26.10"]
+    assert unreadable.message.replace("26.7", "X") == unindexed.message.replace("26.9", "X")
+
+
+def test_a_repository_the_caller_reads_no_branch_of_is_left_for_the_gate_to_refuse() -> None:
+    everything = {"code-kj", "code-kj-26-7", "code-kj-26-10"}
+    assert _resolve("kj@26.7", everything) is None
+
+
+def test_a_registry_not_yet_read_resolves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unread() -> list[Any]:
+        raise repos.RegistryUnread("not read")
+
+    monkeypatch.setattr(repos, "configured_repos", unread)
+    assert _resolve("kj@26.7") is None
+
+
+# ------------------------------------------------------------------ repo_members
+
+
+def test_repo_members_lists_one_repository_of_one_org_in_the_pages_branch_order() -> None:
+    key = repos.entry_repo_key("Acme/kj", "")
+    got = repos.repo_members(ORG, key)
+    assert [c.namespace for c in got] == ["code-kj", "code-kj-26-10", "code-kj-26-7"]
+    assert [c.namespace for c in repos.repo_members("elsewhere", key)] == ["code-kj"]
+    assert repos.repo_members(ORG, repos.entry_repo_key("Acme/nope", "")) == []
+    # a snapshot handed in is the one read
+    assert repos.repo_members(ORG, key, ENTRIES[:1]) == ENTRIES[:1]
+
+
+# ------------------------------------------------------------------ both transports
+
+
+class _In(BaseModel):
+    org: str = ""
+    namespace: str = ""
+
+
+class _Out(BaseModel):
+    ok: bool = True
+
+
+TOOL = "loom_code_test_branch_probe"
+
+
+@pytest.fixture
+def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """One code op on both transports; the gate records the (org, namespace) it
+    authorizes and refuses subject "intruder"; the read check refuses `unreadable`."""
+    import server.code.app.member_writes as member_writes
+    from server.transport import http as http_mod
+
+    seen: dict[str, Any] = {"authz": [], "ran": [], "ledger": [], "unreadable": set()}
+
+    async def _handler(inp: Any) -> _Out:
+        seen["ran"].append(inp.namespace)
+        return _Out()
+
+    op = Operation(
+        name="code.test_branch_probe",
+        input_model=_In,
+        output_model=_Out,
+        handler=_handler,
+        idempotent=False,
+        required_role=Role.VIEWER,
+    )
+
+    async def _authorize_op(auth: Any, op_: Any, *, org: Any, namespace: Any, **_k: Any) -> None:
+        seen["authz"].append((org, namespace))
+        if auth.subject == "intruder":
+            raise PermissionError("not a member")
+
+    async def _may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return ns not in seen["unreadable"], False
+
+    async def _noop(*_a: Any, **_k: Any) -> None:
+        return None
+
+    tokens = {
+        "alice": AuthInfo(
+            subject="alice",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.WRITER,),
+            is_service_account=True,
+        ),
+        "intruder": AuthInfo(
+            subject="intruder",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.WRITER,),
+            is_service_account=True,
+        ),
+    }
+
+    def _verify(token: str) -> AuthInfo:
+        if token not in tokens:
+            raise TokenError("bad token")
+        return tokens[token]
+
+    monkeypatch.setattr(member_writes, "authorize_op", _authorize_op)
+    monkeypatch.setattr(gates, "may_read", _may_read, raising=False)
+    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
+    monkeypatch.setattr(settings, "code_org", ORG)
+    monkeypatch.setattr(settings, "code_namespace", "code-kj")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 10_000)
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))
+    monkeypatch.setattr(
+        http_mod, "_emit_event", lambda *a, **k: seen["ledger"].append(("http", k["error_code"]))
+    )
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    seen["http"] = TestClient(app)
+    seen["tokens"] = tokens
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+
+    async def _no_defaults(auth: Any, client_name: str | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _no_defaults)
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(
+            mod,
+            "_emit_mcp_event",
+            lambda *a, **k: seen["ledger"].append(("mcp", k.get("error_code", ""))),
+        )
+    return seen
+
+
+def _http(seen: dict[str, Any], who: str, namespace: str) -> Any:
+    return seen["http"].post(
+        "/v1/code.test_branch_probe",
+        json={"org": ORG, "namespace": namespace},
+        headers={"Authorization": f"Bearer {who}"},
+    )
+
+
+def _mcp(seen: dict[str, Any], who: str, namespace: str) -> dict[str, Any]:
+    params = {"name": TOOL, "arguments": {"org": ORG, "namespace": namespace}}
+    return asyncio.run(mcp_call._call_tool(1, params, auth=seen["tokens"][who]))["result"]  # type: ignore[no-any-return]
+
+
+def test_both_transports_authorize_and_run_on_the_namespace_a_branch_name_resolves_to(
+    probe: dict[str, Any],
+) -> None:
+    r = _http(probe, "alice", "Acme/kj@26.7")
+    assert r.status_code == 200, r.text
+    out = _mcp(probe, "alice", "Acme/kj@26.7")
+    assert out["isError"] is False
+    want = (ORG, "code-kj-26-7")
+    assert probe["authz"] == [want, want]
+    assert probe["ran"] == ["code-kj-26-7", "code-kj-26-7"]
+
+
+def test_the_gate_still_refuses_the_resolved_namespace_to_a_caller_it_does_not_admit(
+    probe: dict[str, Any],
+) -> None:
+    r = _http(probe, "intruder", "kj@26.7")
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    out = _mcp(probe, "intruder", "kj@26.7")
+    assert out["isError"] and out["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert probe["authz"] == [(ORG, "code-kj-26-7")] * 2  # the namespace it names, not the form
+    assert probe["ran"] == []
+
+
+def test_an_unreadable_or_unindexed_branch_is_refused_before_the_gate_on_both(
+    probe: dict[str, Any],
+) -> None:
+    probe["unreadable"] = {"code-kj-26-7"}
+    for name in ("kj@26.7", "kj@26.9"):
+        r = _http(probe, "alice", name)
+        detail = r.json()["detail"]
+        assert r.status_code == 404 and detail["code"] == "UNKNOWN_BRANCH", r.text
+        assert detail["branches"] == ["master", "26.10"]
+        out = _mcp(probe, "alice", name)
+        assert out["isError"] and out["structuredContent"]["code"] == "UNKNOWN_BRANCH"
+        assert out["structuredContent"]["branches"] == ["master", "26.10"]
+    assert probe["authz"] == [] and probe["ran"] == []
+    assert probe["ledger"] == [("http", "UNKNOWN_BRANCH"), ("mcp", "UNKNOWN_BRANCH")] * 2
+
+
+def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
+    for name in ("code-kj", "nosuch@master"):
+        _http(probe, "alice", name)
+        _mcp(probe, "alice", name)
+    assert probe["authz"] == [
+        (ORG, "code-kj"),
+        (ORG, "code-kj"),
+        (ORG, "nosuch@master"),
+        (ORG, "nosuch@master"),
+    ]
+
+
+def test_only_a_code_op_reads_the_form() -> None:
+    args = {"org": ORG, "namespace": "kj@26.7"}
+    for name, want in (
+        ("code.search", "code-kj-26-7"),
+        ("memory.search", "kj@26.7"),
+        ("tracker.item", "kj@26.7"),
+    ):
+        got = asyncio.run(gates.with_branch_name(OPERATIONS_BY_NAME[name], args, None))
+        assert got["namespace"] == want, name
+    assert args["namespace"] == "kj@26.7"  # a copy
+
+
+# ------------------------------------------------------------------ the MCP screen
+
+
+class _Auth:
+    org = ORG
+    subject = "sa:agent-x"
+
+    def can_access(self, org: str, ns: str) -> bool:
+        return True
+
+
+def _screen(monkeypatch: pytest.MonkeyPatch, tool: str, namespace: str, unreadable: set[str]):  # type: ignore[no-untyped-def]
+    from server.transport import mcp_auth
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return ns not in unreadable, False
+
+    monkeypatch.setattr(gates, "may_read", may_read, raising=False)
+    args = {"namespace": namespace, "query": "q"}
+    req = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": args},
+    }
+
+    async def run() -> tuple[Any, Any]:
+        refused = await mcp_auth._screen_tool_call(req, _Auth())  # type: ignore[arg-type]
+        return refused, nr.RESOLVED.get()
+
+    refused, note = asyncio.run(run())
+    return refused, args, note
+
+
+def test_the_mcp_screen_rewrites_a_branch_name_and_notes_the_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refused, args, note = _screen(monkeypatch, "loom_code_search", "Acme/kj@26.10", set())
+    assert refused is None and args["namespace"] == "code-kj-26-10"
+    assert note == {"from": "Acme/kj@26.10", "to": "code-kj-26-10"}
+
+
+def test_the_mcp_screen_answers_unknown_branch_for_an_unreadable_or_unindexed_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("kj@26.7", "kj@26.9"):
+        refused, args, _ = _screen(monkeypatch, "loom_code_search", name, {"code-kj-26-7"})
+        assert refused is not None and refused["id"] == 7
+        body = refused["result"]["structuredContent"]
+        assert body["code"] == "UNKNOWN_BRANCH" and body["branches"] == ["master", "26.10"]
+        assert args["namespace"] == name  # nothing was rewritten
+
+
+def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    refused, args, note = _screen(monkeypatch, "loom_tracker_search", "kj@26.7", set())
+    assert args["namespace"] == "kj@26.7" and note is None
+    assert refused is None  # the form is a code call's: the tracker gate reads the name as given
+
+
+# ------------------------------------------------------------------ the callers keep their answers
+#
+# The three derivations `repo_members` replaced, as they were: each caller's answer on one
+# configuration must equal theirs.
+
+
+def _was_docs_namespaces(entries: list[Any]) -> dict[tuple[str, str], str]:
+    best: dict[tuple[str, str], Any] = {}
+    for c in entries:
+        key = (c.org, c.repo)
+        rank = (repos._trunk_rank(str(c.git_branch or "")), c.namespace)
+        cur = best.get(key)
+        if cur is None or rank < (repos._trunk_rank(str(cur.git_branch or "")), cur.namespace):
+            best[key] = c
+    return {k: c.namespace for k, c in best.items()}
+
+
+def _was_release_namespaces(entries: list[Any], org: str, ns: str) -> list[tuple[str, str]]:
+    from server.tracker.domain import backport as bp
+
+    me = next((c for c in entries if (c.org, c.namespace) == (org, ns)), None)
+    if me is None:
+        return []
+    out = []
+    for r in entries:
+        if r.org != org or r.namespace == ns or r.repo != me.repo:
+            continue
+        v = bp.version_key(r.git_branch)
+        if v is not None:
+            out.append((r.namespace, f"{v[0]}.{v[1]}"))
+    out.sort(key=lambda x: bp.version_key(x[1]) or (0, 0), reverse=True)
+    return out
+
+
+def _was_repo_siblings(entries: list[Any], org: str, ns: str) -> list[str]:
+    mine = next((c for c in entries if (c.org, c.namespace) == (org, ns)), None)
+    if mine is None:
+        return []
+    return sorted(c.namespace for c in entries if c.org == org and c.git_dir == mine.git_dir)
+
+
+def test_the_docs_namespace_the_release_set_and_the_siblings_answer_as_they_did() -> None:
+    from server.code.app import backport, memory_links, repo_scope
+
+    entries = [
+        *ENTRIES,
+        _entry("code-w-dev", "Acme/w", "dev", git_dir="/m/w"),
+        _entry("code-w-26-1", "Acme/w", "26.1", git_dir="/m/w"),
+        _entry("code-w-26-3", "Acme/w", "release/26.3", git_dir="/m/w"),
+        _entry("code-z-b", "Acme/z", "beta", git_dir="/m/z"),
+        _entry("code-z-a", "Acme/z", "alpha", git_dir="/m/z"),
+        _entry("code-w-elsewhere", "Acme/w", "26.9", org="elsewhere", git_dir="/e/w"),
+    ]
+    docs = _was_docs_namespaces(entries)
+    ENTRIES_BEFORE = list(ENTRIES)
+    ENTRIES[:] = entries
+    try:
+        for c in entries:
+            assert repo_scope.trunk_namespace_of(c.org, c.namespace) == docs[(c.org, c.repo)]
+            assert memory_links.trunk_namespace(c.org, c.namespace) == docs[(c.org, c.repo)]
+            assert (
+                backport.resolve_branches(c.org, c.namespace, [])
+                == _was_release_namespaces(entries, c.org, c.namespace)[: backport.MAX_BRANCHES]
+            )
+            key = repos.entry_repo_key(c.repo, c.git_remote)
+            assert sorted(m.namespace for m in repos.repo_members(c.org, key)) == (
+                _was_repo_siblings(entries, c.org, c.namespace)
+            )
+        assert repo_scope.trunk_namespace_of(ORG, "code-nosuch") == ""
+        assert backport.resolve_branches(ORG, "code-nosuch", []) == []
+    finally:
+        ENTRIES[:] = ENTRIES_BEFORE

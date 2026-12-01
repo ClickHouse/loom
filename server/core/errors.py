@@ -97,6 +97,25 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class UnknownBranchError(LoomServerError):
+    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
+    branch the caller can read. `branches` lists the ones the caller can read; retry
+    with one of them."""
+
+    code = "UNKNOWN_BRANCH"
+    status_code = 404
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        repository: str = "",
+        branch: str = "",
+        branches: list[str] | None = None,
+    ) -> None:
+        super().__init__(message, repository=repository, branch=branch, branches=branches or [])
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
     the definition's text, or an erasure that landed while a `namespace.restore` ran. A

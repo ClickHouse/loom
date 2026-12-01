@@ -13,8 +13,8 @@ from fastapi import Request, Response
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
-    IdentityIncompleteError,
     LoomServerError,
+    UnknownBranchError,
     WrongCellError,
     classified,
     unverified_class,
@@ -37,22 +37,10 @@ if TYPE_CHECKING:
 
 
 async def _may_read(auth: AuthInfo, org: str, ns: str) -> tuple[bool, bool]:
-    """(allowed, unverified): whether the gate admits `auth` to read (org, ns)
-    — the claim, a grant (or an inheriting service account's creator's), the
-    org-readable code rule and the restricted two-factor check, decided by
-    `check_authorized` alone — and, for a refusal, whether it was made
-    because a read it needed failed (server.auth.fail_closed): still
-    refused, but the server's failure."""
-    from server.auth.authz import check_authorized
-    from server.operations.base import Role
+    """(allowed, unverified): `gates.may_read`, the one check both transports make."""
+    from server.transport import gates
 
-    try:
-        await check_authorized(auth, Role.VIEWER, org=org, namespace=ns)
-    except PermissionError as e:
-        return False, bool(getattr(e, "unverified", False))
-    except IdentityIncompleteError:
-        return False, False
-    return True, False
+    return await gates.may_read(auth, org, ns)
 
 
 # Where a person asks for a memory namespace's grant in the dashboard, in the namespace
@@ -468,6 +456,39 @@ async def _screen_tool_call(
         raise
 
 
+async def _branch_namespace(
+    req: dict[str, Any],
+    tool_name: Any,
+    args: dict[str, Any],
+    auth: AuthInfo,
+    target_org: str,
+    req_ns: str,
+    consumer: str,
+) -> str | dict[str, Any] | None:
+    """For a code tool's `namespace` spelled `<repository>@<branch>` (as
+    `gates.with_branch_name` reads it on every transport): the namespace of that
+    branch, written into `args`; the UNKNOWN_BRANCH result, ledgered, for a branch the
+    caller cannot read; None for any other name."""
+    from server.transport import namespace_resolve as nr
+
+    if "@" not in req_ns or not str(tool_name or "").startswith("loom_code_"):
+        return None
+
+    async def readable(ns: str) -> bool:
+        return (await _may_read(auth, target_org, ns))[0]
+
+    try:
+        to = await nr.resolve_branch(target_org, req_ns.strip(), readable)
+    except UnknownBranchError as e:
+        from server.transport.mcp_refusals import refusal_result
+
+        _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
+        return _ok(req.get("id"), refusal_result(e))
+    if to:
+        args["namespace"] = to
+    return to
+
+
 async def _screen_namespace(
     req: dict[str, Any],
     tool_name: Any,
@@ -480,6 +501,10 @@ async def _screen_namespace(
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
     the refusal, ledgered."""
+    branch = await _branch_namespace(req, tool_name, args, auth, target_org, req_ns, consumer)
+    if isinstance(branch, dict):
+        return branch  # UNKNOWN_BRANCH
+    req_ns = branch or req_ns
     allowed, given_unverified = await _may_read(auth, target_org, req_ns)
     if not allowed:
         # A code/tracker tool's `namespace` that is not a namespace resolves

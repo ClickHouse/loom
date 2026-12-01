@@ -83,6 +83,24 @@ an entry (`code/app/index/retire.py`) deactivates its rows, runs an erasure saga
 every `code_*` table for the namespace, and removes the mirror when no other entry uses
 it on the host that served the call; every other host's sweep removes its own copy.
 
+### A repository's branches
+
+The entries of one org that name the same repository (`remote.repo_key`) are the
+repository's members, and `repo_members(org, repo_key)` in
+`code/domain/index/repos.py` is the one place that lists them. They come in the
+Repositories page's branch order: `master` or `main` first, then release branches newest
+first, then the rest by name. The first is the repository's trunk, and its namespace is
+the repository's documents namespace, so every branch reads one set of documents under
+the repository's own access rules.
+
+A request names a branch as `<repository or namespace>@<branch>` in `namespace`
+(`namespace_resolve.resolve_branch`, run by the HTTP and MCP admission sequences alike).
+`@` is not a namespace character (`server/core/naming.py`), so the form never collides
+with a namespace name. The gate then authorizes the namespace the name resolves to,
+exactly as it authorizes a namespace named directly, and a branch the repository does not
+index, or the caller cannot read, answers `UNKNOWN_BRANCH` naming the branches the caller
+can read.
+
 ## Git mirrors on every replica
 
 Every serving process can answer a history read (blame, bisect, citations, PR

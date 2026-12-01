@@ -956,6 +956,10 @@ Raised in `server/identity/app/me_service_accounts.py`.
 
 Raised in `server/transport/arg_check.py`. What to do: [common errors](#common-errors-and-what-to-do).
 
+#### `UNKNOWN_BRANCH`
+
+HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read. Category `input`, retryable: no.
+
 #### `UNKNOWN_FIELD`
 
 Raised in `server/memory/domain/record_values.py`.

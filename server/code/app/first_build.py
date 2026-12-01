@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.code.api.models_history import CodeFirstBuildOutput
-from server.code.app.blame import IndexedView, history_git_dir, repo_siblings
+from server.code.app.blame import IndexedView, history_git_dir
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -43,6 +43,7 @@ from server.code.app.index import gitrepo
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import first_build as fb
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.repos import entry_repo_key, repo_for_namespace, repo_members
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 
@@ -197,7 +198,8 @@ async def handle_code_first_build(input: Any) -> Any:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    cfg, siblings = repo_siblings(org, ns)
+    cfg = repo_for_namespace(org, ns)
+    siblings = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote)) if cfg else []
     git_dir, gap = await history_git_dir(cfg, "code.first_build")
     sub = Subject(sha=fb.normalize_sha(input.sha), pr_number=int(input.pr_number or 0))
     # Shape complaints come after the gate (the transport already ran it on org/namespace),

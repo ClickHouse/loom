@@ -34,6 +34,7 @@ failure on one repo never blocks the others (each is wrapped by the caller).
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -771,15 +772,29 @@ def _trunk_rank(branch: str) -> tuple[int, Any]:
     return (2, branch)
 
 
-def docs_namespaces(entries: list[RepoConfig] | None = None) -> dict[tuple[str, str], str]:
-    """(org, repo) → the one namespace the repository's documents live in — its trunk
-    branch's (the first in the page's branch order), so every branch of the repository
-    reads the same docs and they carry the repository's own access rules."""
-    best: dict[tuple[str, str], RepoConfig] = {}
-    for c in configured_repos() if entries is None else entries:
-        key = (c.org, c.repo)
-        rank = (_trunk_rank(str(c.git_branch or "")), c.namespace)
-        cur = best.get(key)
-        if cur is None or rank < (_trunk_rank(str(cur.git_branch or "")), cur.namespace):
-            best[key] = c
-    return {k: c.namespace for k, c in best.items()}
+@functools.lru_cache(maxsize=4096)
+def entry_repo_key(repo: str, git_remote: str) -> str:
+    """`remote.repo_key` of an entry, memoized: a listing keys every entry against every
+    other."""
+    from server.code.domain.index.remote import repo_key
+
+    return repo_key(repo, git_remote)
+
+
+def repo_members(
+    org: str, repo_key: str, entries: Iterable[RepoConfig] | None = None
+) -> list[RepoConfig]:
+    """Every configured entry of the repository `repo_key` (`remote.repo_key`) in `org`,
+    in the Repositories page's branch order: the trunk first, then the release branches
+    newest first, then the rest by name. The first is the repository's trunk, whose
+    namespace holds its documents, so every branch reads the same docs under the
+    repository's own access rules. `entries` is one snapshot to read, default the
+    configured entries."""
+    return sorted(
+        (
+            c
+            for c in (configured_repos() if entries is None else entries)
+            if c.org == org and entry_repo_key(c.repo, c.git_remote) == repo_key
+        ),
+        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+    )

@@ -19,6 +19,12 @@ name, or an indexed namespace's name with a longer or shorter commit hash, when 
 caller can read exactly one match. The result says so in `namespace_resolved`
 ([MCP reference](../../reference/mcp.md#sessions-and-identity)).
 
+On every surface, a code call's `namespace` may name a branch as
+`<repository or namespace>@<branch>` (`ClickHouse/ClickHouse@26.4`). It runs on the
+namespace that indexes that branch of the repository, and authorization runs on that
+namespace as on any other. A branch the repository does not index, or the caller cannot
+read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read.
+
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
