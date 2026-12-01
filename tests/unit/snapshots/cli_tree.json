@@ -430,7 +430,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "files ingested at once (default: 4)",
            "metavar": null
           },
           {
@@ -666,7 +666,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most distinct chunk commits checked (default: 1000); past it the stale count is a lower bound",
            "metavar": null
           },
           {
@@ -681,7 +681,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "check the clone's current tip without fetching upstream",
            "metavar": null
           },
           {
@@ -1345,7 +1345,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "read traffic from the last N days (default: 90)",
            "metavar": null
           },
           {
@@ -1454,7 +1454,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "how many months back to fetch merged PRs (default: the code_pr_backfill_months setting)",
            "metavar": null
           },
           {
@@ -1469,7 +1469,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "stop after this many PRs",
            "metavar": null
           }
          ]
@@ -1564,7 +1564,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "repack PRs merged in the last N days (default: 60)",
            "metavar": null
           },
           {
@@ -1579,7 +1579,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most PRs to repack (default: 400)",
            "metavar": null
           },
           {
@@ -1594,7 +1594,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print each pack's symbol and token counts and write nothing",
            "metavar": null
           }
          ]
@@ -1691,7 +1691,7 @@
            "nargs": null,
            "type": "builtins:float",
            "required": false,
-           "help": null,
+           "help": "percent of files, ranked by PageRank, whose chunks are described (default: 20)",
            "metavar": null
           },
           {
@@ -1751,7 +1751,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "files read and described at once (default: 8)",
            "metavar": null
           }
          ]
@@ -2993,7 +2993,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "fewest merged PRs a file pair must have changed together in (default: 4)",
            "metavar": null
           },
           {
@@ -3008,7 +3008,7 @@
            "nargs": null,
            "type": "builtins:float",
            "required": false,
-           "help": null,
+           "help": "lowest confidence a pair needs: PRs that changed both files / PRs that changed the source file (default: 0.5)",
            "metavar": null
           },
           {
@@ -3023,7 +3023,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most co-changing files listed per source file (default: 6)",
            "metavar": null
           },
           {
@@ -3068,7 +3068,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print the pairs as JSON instead of markdown",
            "metavar": null
           }
          ]
@@ -13524,7 +13524,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": "pathlib:Path",
+           "type": "pathlib._local:Path",
            "required": false,
            "help": "Nonsecret version: 1 settings YAML overlaid on this CLI's effective settings; does not install the file",
            "metavar": null
