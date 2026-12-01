@@ -82,12 +82,9 @@ async def read_selected_live(
                     raise WorkerReadRefused("denied")
 
                 async def validate() -> None:
-                    if await resolve() != scope or worker(scope.worker_id) is not channel:
+                    if await resolve() != scope:
                         raise WorkerReadRefused("denied")
 
-                # The channel's last step rechecked authority; only the route is new.
-                if worker(scope.worker_id) is not channel:
-                    raise WorkerReadRefused("denied")
                 document = LiveDocument(
                     scope.source_id,
                     scope.resource_id,
