@@ -1288,7 +1288,37 @@ def test_an_assistant_tool_is_named_after_its_op_even_when_refused(spans, mcp_cl
     # Hidden from every other listing, the assistant toolset calls it directly.
     op = OPERATIONS_BY_NAME[next(n for n in sorted(MCP_ASSISTANT_OPS) if is_hidden(n))]
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": op.mcp_tool_name}}
-    mcp_client.post("/mcp?toolset=assistant", json=call)
+    response = mcp_client.post("/mcp?toolset=assistant", json=call)
+    # The tool resolves, then a later gate refuses it.
+    body = response.json()["result"]["structuredContent"]
+    assert body["code"] not in ("UNKNOWN_OP", "OP_NOT_ON_MCP")
     root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
-    assert root.attributes["loom.call.outcome"] != "success"
+    expected = invocation.classify(body["code"], body.get("status"), body.get("category"))
+    assert root.attributes["loom.call.outcome"] == expected
     assert root.attributes["loom.operation"] == op.name
+
+
+def test_a_screen_refusal_keeps_the_tool_op_name(monkeypatch, client, spans, capture_lookups):
+    from server.auth import bearer, jwt
+    from server.transport import mcp
+    from server.transport.mcp_op import OPERATIONS_BY_NAME
+
+    http_client, _rows, _ran = client
+    monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
+    mcp.attach(http_client.app)
+    tool = OPERATIONS_BY_NAME["memory.get"].mcp_tool_name
+    params = {"name": tool, "arguments": {"namespace": "not-granted", "memory_key": "k"}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    response = http_client.post("/mcp", json=call, headers={"Authorization": "Bearer alice"})
+    assert response.json()["result"]["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert root.attributes["loom.operation"] == "memory.get"
+    assert root.attributes["loom.call.outcome"] == "refusal"
+
+
+def test_a_nested_call_does_not_take_its_parent_call_as_request_span(spans):
+    with tool_call({}) as outer:
+        with tool_call({}):
+            assert invocation.enclosing_span() is None
+    assert "loom.call.enclosing" not in spans.get_finished_spans()[-1].attributes
+    assert spans.get_finished_spans()[-1].context.span_id == outer.get_span_context().span_id

@@ -22,11 +22,9 @@ _ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 _current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
 )
-_enclosing: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "loom_invocation_enclosing", default=None
-)
-_active: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "loom_invocation_active", default=None
+# The active call's span and the span it runs under.
+_active: contextvars.ContextVar[tuple[Any, Any]] = contextvars.ContextVar(
+    "loom_invocation_active", default=(None, None)
 )
 _ATTRIBUTES = {
     "origin": "loom.call.origin",
@@ -97,7 +95,7 @@ def stamp(span: Any) -> None:
 def enclosing_span() -> Any:
     """The span the current call runs under (the request span, or the batch
     entry span in a batch), or None."""
-    return _enclosing.get()
+    return _active.get()[1]
 
 
 def mark_batch_request(auth: Any) -> None:
@@ -210,7 +208,7 @@ def _call_span(
             yield None
             return
         span, outer = _start(name, carrier, attributes or {})
-        enclosing, active = _enclosing.set(outer), _active.set(span)
+        active = _active.set((span, outer))
         try:
             with _as_current(span):
                 try:
@@ -228,12 +226,11 @@ def _call_span(
                     raise
         finally:
             _active.reset(active)
-            _enclosing.reset(enclosing)
 
 
 def name_call(operation: str) -> None:
     """Name the current call's span after the operation it resolved to."""
-    span = _active.get()
+    span = _active.get()[0]
     if span is None:
         return
     try:
@@ -280,7 +277,9 @@ def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str])
         )
     except Exception:  # noqa: BLE001 — optional tracing must not fail a call
         return None, None
-    if not outer.is_recording():
+    # A call made inside another call (the assistant's tools) runs under no
+    # request span of its own.
+    if not outer.is_recording() or outer is _active.get()[0]:
         return span, None
     # Langfuse drops the span the call runs under: the call's trace replaces it.
     outer.set_attribute("loom.call.enclosing", True)
@@ -294,18 +293,14 @@ def _as_current(span: Any) -> Iterator[None]:
     if span is None:
         yield
         return
-    try:
-        from opentelemetry import context, trace
+    from opentelemetry import context, trace
 
-        token = context.attach(trace.set_span_in_context(span))
-    except Exception:  # noqa: BLE001 — optional tracing must not fail a call
-        token = None
+    token = context.attach(trace.set_span_in_context(span))
     try:
         yield
     finally:
         try:
-            if token is not None:
-                context.detach(token)
+            context.detach(token)
             span.end()
         except Exception:  # noqa: BLE001 — closing telemetry must not fail a call
             pass
