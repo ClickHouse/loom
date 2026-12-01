@@ -15,7 +15,8 @@ with no session capture or code shunt; the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins have those.
 
 The Copilot steps below follow the linked VS Code documentation. No Copilot session has
-been run against Loom, so whether the harness offers the tools to the model is untested;
+been run against Loom, so the token expansion in its configuration file and whether the
+harness offers the tools to the model are untested;
 [verify the connection](#verify-the-connection) before relying on it.
 
 **Check for an existing entry first.** Select the **Copilot** harness in the chat, run
@@ -32,11 +33,14 @@ Use the tokenless setup when the Copilot harness can reach your single-user Loom
 server the harness can reach.
 
 In a chat with the **Copilot** harness selected, run **Chat: Open Customizations**, open
-**MCP Servers**, and select **Add Server** in the **User** group. Choose HTTP and enter
-`http://localhost:7777/mcp`, or `http://localhost:7777/mcp?toolset=coding` if the session
-uses the code index ([choosing a toolset](mcp-clients.md#choosing-a-toolset)). Name the
-server `loom`, select **Global → Copilot Global**, and review and accept the server trust
-request when VS Code shows it. If **Copilot Global** is missing, check the
+**MCP Servers**, and select **Add Server** in the **User** group
+([adding an MCP server](https://code.visualstudio.com/docs/agent-customization/mcp-servers)).
+Choose HTTP and enter `http://localhost:7777/mcp`, or
+`http://localhost:7777/mcp?toolset=coding` if the session uses the code index
+([choosing a toolset](mcp-clients.md#choosing-a-toolset)). Name the server `loom`, select
+**Global → Copilot Global**, and review and accept the
+[server trust request](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers#_mcp-server-trust)
+when VS Code shows it. If **Copilot Global** is missing, check the
 [Copilot harness requirements](https://code.visualstudio.com/docs/agents/run/agent-harnesses#_requirements-and-setup).
 You can also use the [Copilot configuration file](#remote-or-authenticated-server) with
 the local URL and omit `headers` for a tokenless server.
@@ -102,10 +106,9 @@ configured in the repository's settings instead: see
 [hosted builders](mcp-clients.md#hosted-builders-and-chat-apps); for other providers, use
 that provider's MCP configuration.
 
-### Editor profile for the Local harness
+### Editor profile entry
 
-For the deprecated Local harness, `loom install` writes the literal bearer token into the
-editor's `mcp.json`:
+`loom install` writes the literal bearer token into the editor's `mcp.json`:
 
 ```bash
 loom install --client vscode --server-url https://loom.example.com --token "$LOOM_API_KEY" --toolset coding
@@ -135,8 +138,8 @@ the other entries in the file:
 }
 ```
 
-The `${input:loom-token}` form works in the Local harness. Editor entries that use input
-prompts cannot be forwarded to the Copilot harness.
+The `${input:loom-token}` form works only in the deprecated Local harness. Editor entries
+that use input prompts cannot be forwarded to the Copilot harness.
 
 ## Verify the connection
 
