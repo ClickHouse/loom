@@ -469,6 +469,22 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_deleted_value_read(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An extraction write reads the refusal policy for the values it is about to write
+    (`pipeline.drop_deleted_values`). The unit tests of that write stub `memory.bulk_set`
+    and hold no policy, so the read finds nothing deleted unless a test is marked
+    `deleted_value_check`."""
+    if request.node.get_closest_marker("deleted_value_check"):
+        return
+    from server.memory.app import pipeline
+
+    async def _none_deleted(*_a: object) -> bool:
+        return False
+
+    monkeypatch.setattr(pipeline, "_any_deleted", _none_deleted)
+
+
+@pytest.fixture(autouse=True)
 def _no_doctor_tier_read(request: pytest.FixtureRequest) -> Iterator[None]:
     """`loom doctor` reads the failing code-index tiers from ClickHouse with the server's
     client (`_doctor_tier_failures`): off in unit tests, which would otherwise reach a
