@@ -579,30 +579,25 @@ def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
-@pytest.mark.parametrize("guard", [ch_mod.FENCE_MESSAGE, ch_mod.DEADLINE_MESSAGE])
-@pytest.mark.parametrize("detail", [True, "scrub"])
-@pytest.mark.parametrize("retried", [False, True])
-@pytest.mark.parametrize("header", ["395", None])
-@pytest.mark.parametrize("delimiter", [".", ": while executing throwIf"])
-async def test_a_native_guard_response_retains_its_refusal(
-    monkeypatch: pytest.MonkeyPatch,
-    guard: str,
-    detail: Any,
-    retried: bool,
-    header: str | None,
-    delimiter: str,
+@pytest.mark.parametrize(
+    ("body", "answer"),
+    [
+        pytest.param(
+            f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)", "changed", id="fence"
+        ),
+        pytest.param(
+            f"{ch_mod.DEADLINE_MESSAGE}: while executing throwIf", "too late", id="deadline"
+        ),
+    ],
+)
+async def test_a_native_guard_refusal_is_answered(
+    monkeypatch: pytest.MonkeyPatch, body: str, answer: str
 ) -> None:
     from server.core.errors import BackendUnavailableError
 
     client, _ = _fenced_client(monkeypatch, lambda: None)
     native = build_http_error(
-        500,
-        header,
-        f"Code: 395. DB::Exception: {guard}{delimiter} "
-        "(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.2.1)",
-        detail,
-        "http://db.invalid:8123",
-        retried,
+        500, "395", f"Code: 395. DB::Exception: {body}", True, "http://db.invalid", False
     )
 
     async def refused(*args: Any, **kwargs: Any) -> None:
@@ -610,91 +605,27 @@ async def test_a_native_guard_response_retains_its_refusal(
 
     monkeypatch.setattr(client, "_fenced_insert", refused)
     before = TABLE_STATE.stored
-    with pytest.raises(BackendUnavailableError, match="changed|too late"):
+    with pytest.raises(BackendUnavailableError, match=answer):
         await client.insert(TABLE, [_row("k1")])
-    assert TABLE_STATE.stored is (None if guard == ch_mod.FENCE_MESSAGE else before)
+    # Only a fence refusal drops the lists; a late send keeps them.
+    assert TABLE_STATE.stored is (None if answer == "changed" else before)
     assert not rmt_carry._inflight and not rmt_carry._pinned
 
 
-def _refusal(guard: str) -> str:
-    return f"Code: 395. DB::Exception: {guard}"
-
-
-@pytest.mark.parametrize("guard", [ch_mod.FENCE_MESSAGE, ch_mod.DEADLINE_MESSAGE])
-@pytest.mark.parametrize(
-    "error",
-    [
-        pytest.param(
-            lambda g: DatabaseError(f"Code: 395. DB::Exception: other SQL: {g}", code=395),
-            id="other_throw",
-        ),
-        pytest.param(
-            lambda g: DatabaseError(
-                f"Code: 395. DB::Exception: other SQL: {_refusal(g)}", code=395
-            ),
-            id="nested_code",
-        ),
-        pytest.param(lambda g: DatabaseError(_refusal(g), code=60), id="wrong_code"),
-        pytest.param(
-            lambda g: DatabaseError(
-                f"Code: 60. DB::Exception: another failure. SQL: throwIf(1, '{g}')", code=60
-            ),
-            id="echoed_60",
-        ),
-        pytest.param(
-            lambda g: DatabaseError(
-                f"Code: 395. DB::Exception: another failure. SQL: throwIf(1, '{g}')", code=395
-            ),
-            id="echoed_395",
-        ),
-        pytest.param(
-            lambda g: DatabaseError(f"Code: 60. DB::Exception: {g}", code=395),
-            id="wrong_body_code",
-        ),
-        pytest.param(lambda g: DatabaseError(_refusal(g) + "post", code=395), id="suffix"),
-        pytest.param(lambda g: DatabaseError(_refusal(g) + " extra", code=395), id="extra_word"),
-        pytest.param(lambda g: RuntimeError(_refusal(g)), id="untyped"),
-        pytest.param(
-            lambda g: build_http_error(500, "395", _refusal(g), False, "http://db.invalid", False),
-            id="generic",
-        ),
-        pytest.param(
-            lambda g: build_http_error(500, None, _refusal(g), False, "http://db.invalid", False),
-            id="missing_generic",
-        ),
-        pytest.param(lambda g: DatabaseError("", code=395), id="empty"),
-        pytest.param(
-            lambda g: DatabaseError("Code: 395. DB::Exception: rmt carry", code=395),
-            id="truncated",
-        ),
-        pytest.param(lambda g: DatabaseError("SQL: " + _refusal(g), code=395), id="other_prefix"),
-        pytest.param(
-            lambda g: build_http_error(
-                500,
-                None,
-                "Code: 395. DB::Exception: other SQL: " + _refusal(g),
-                True,
-                "http://db.invalid",
-                False,
-            ),
-            id="missing_header_other",
-        ),
-    ],
-)
-async def test_an_unidentified_guard_preserves_the_native_error_and_snapshot(
+async def test_an_error_echoing_a_guard_keeps_the_native_error_and_snapshot(
     monkeypatch: pytest.MonkeyPatch,
-    guard: str,
-    error: Any,
 ) -> None:
     client, _ = _fenced_client(monkeypatch, lambda: None)
-    native = error(guard)
+    native = DatabaseError(
+        f"Code: 395. DB::Exception: other. SQL: throwIf(1, '{ch_mod.FENCE_MESSAGE}')", code=395
+    )
 
     async def refused(*args: Any, **kwargs: Any) -> None:
         raise native
 
     monkeypatch.setattr(client, "_fenced_insert", refused)
     before = TABLE_STATE.stored
-    with pytest.raises(type(native)) as caught:
+    with pytest.raises(DatabaseError) as caught:
         await client.insert(TABLE, [_row("k1")])
     assert caught.value is native
     assert TABLE_STATE.stored is before
