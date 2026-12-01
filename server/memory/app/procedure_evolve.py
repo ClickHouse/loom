@@ -51,9 +51,8 @@ def _apply_gate(
 
     A revision the success gate accepts is then asked what it cost: if its successful
     runs are more than `cost_tolerance` dearer than the accepted graph's, pooled over
-    every revision number it served under, with
-    `cost_min_samples` costed successes on each side, it is reverted with
-    `gate_reason="cost"`."""
+    every revision number it served under, with `cost_min_samples` costed successes
+    on each side, it is reverted with `gate_reason="cost"`."""
     from server.memory.domain.procedure_graph import (
         ProcedureGraph,
         RevisionCost,
@@ -65,8 +64,8 @@ def _apply_gate(
         live_steps,
     )
 
-    pend = value.get("pending_revision")
-    if not isinstance(pend, dict):
+    pend = _pending_revision(value)
+    if pend is None:
         return "none"
     if by_revision is None:
         return "undecided"  # ledger unavailable: no evidence, no verdict
@@ -156,6 +155,12 @@ def _apply_gate(
     # either judged side.
     _restore_accepted(value, current, pend, revisions, cur_rev + 1)
     return verdict
+
+
+def _pending_revision(value: dict[str, Any]) -> dict[str, Any] | None:
+    """The revision under test the row holds, or None (an empty record counts as none)."""
+    pend = value.get("pending_revision")
+    return pend if isinstance(pend, dict) and pend else None
 
 
 def _baseline_revisions(pend: dict[str, Any]) -> list[int]:
@@ -313,10 +318,9 @@ async def _evolve_ledger(
 ]:
     """Ledger rows not yet folded into the row, and — when a revision is on
     trial — the per-revision outcome and cost stats the gate reads, with the
-    baseline numbers the costs were pooled over. Fetched
-    once, outside the RMW; `mutate` re-filters against the watermark it
-    actually reads, so a concurrent evolve that already folded some of them
-    cannot double-count."""
+    baseline numbers the costs were pooled over. Fetched once, outside the RMW;
+    `mutate` re-filters against the watermark it actually reads, so a concurrent
+    evolve that already folded some of them cannot double-count."""
     from server.memory.app import procedure_ledger
 
     by_revision: dict[int, tuple[int, int]] | None = None
@@ -336,14 +340,14 @@ async def _evolve_ledger(
         memory_key=input.memory_key,
         since=str(probe.get("ledger_folded_through") or ""),
     )
-    if probe.get("pending_revision"):
+    pend = _pending_revision(probe)
+    if pend is not None:
         by_revision = await procedure_ledger.stats_by_revision(
             org=input.org,
             namespace=input.namespace,
             memory_key=input.memory_key,
         )
-        pend = probe["pending_revision"]
-        cost_pool = _baseline_revisions(pend) if isinstance(pend, dict) else None
+        cost_pool = _baseline_revisions(pend)
         cost_by_revision = await procedure_ledger.cost_by_revision(
             org=input.org,
             namespace=input.namespace,
@@ -581,21 +585,22 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     out: dict[str, Any] = {}
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
-        pend = value.get("pending_revision")
-        if not isinstance(pend, dict) or not pend:
-            pend = None
-        accepted = (
-            graph_digest(ProcedureGraph.model_validate(pend.get("graph") or {})) if pend else None
+        pend = _pending_revision(value)
+        # Proposing the accepted graph again withdraws the revision under test. That graph
+        # may carry a rejected digest (a forced retry that was accepted), so it is never
+        # refused as a rejected retry.
+        withdrawing = (
+            pend
+            if pend is not None
+            and graph_digest(ProcedureGraph.model_validate(pend.get("graph") or {})) == digest
+            else None
         )
-        # The accepted graph may carry a rejected digest (a forced retry that was
-        # accepted); proposing it again is a withdrawal, never a rejected retry.
-        withdrawn = accepted == digest
         for r in value.get("rejected") or []:
             if (
                 isinstance(r, dict)
                 and r.get("digest") == digest
                 and not input.force
-                and not withdrawn
+                and withdrawing is None
             ):
                 raise ValidationError(
                     f"this topology was rejected at revision {r.get('revision')} "
@@ -606,11 +611,11 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
             raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = int(value.get("revision", 1) or 1)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
-        if pend is not None and withdrawn:
-            _withdraw(value, current, pend, revisions, cur_rev, input)
+        if withdrawing is not None:
+            _withdraw(value, current, withdrawing, revisions, cur_rev, input)
             out.update(
                 revision=cur_rev + 1,
-                prior_revision=int(pend["prior_revision"]),
+                prior_revision=int(withdrawing["prior_revision"]),
                 steps=list(value["steps"]),
                 outcome="withdrawn",
             )

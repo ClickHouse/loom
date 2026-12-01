@@ -1103,3 +1103,46 @@ def test_list_leaves_out_an_expired_body(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr("server.memory.app.query.handle_memory_list", _list)
     out = asyncio.run(handle_procedure_list(ProcedureListInput(org="o", namespace="ns")))
     assert [(p.situation, p.tags) for p in out.procedures] == [("", ["ops"])]
+
+
+def test_add_refuses_an_invalid_graph_as_a_validation_error() -> None:
+    from server.memory.api.models_procedure import ProcedureAddInput
+    from server.memory.app.procedure import handle_procedure_add
+
+    graph = {"nodes": [{"id": "n1", "text": "a"}], "edges": [{"src": "n1", "dst": "missing"}]}
+    with pytest.raises(ValidationError, match="invalid procedure graph"):
+        asyncio.run(
+            handle_procedure_add(
+                ProcedureAddInput(
+                    org="o",
+                    namespace="ns",
+                    name="ship",
+                    situation="release day",
+                    steps=["a", "b"],
+                    graph=graph,
+                )
+            )
+        )
+
+
+def test_an_empty_pending_revision_counts_as_none_for_revise_and_evolve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_procedure import ProcedureEvolveInput, ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_evolve, handle_procedure_revise
+
+    row = _value("ship", graph=_graph_ab())
+    row["pending_revision"] = {}
+    _ledger_fixture(monkeypatch, row)
+    out = asyncio.run(
+        handle_procedure_evolve(ProcedureEvolveInput(org="o", namespace="ns", memory_key="p:ship"))
+    )
+    assert out.gate == "none"
+    opened = asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(
+                org="o", namespace="ns", memory_key="p:ship", graph=_graph_ab(extra=True)
+            )
+        )
+    )
+    assert opened.outcome == "opened" and opened.prior_revision == 1
