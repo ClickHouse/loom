@@ -441,18 +441,23 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
-    -- An installation that reports no window count (a build from before the count)
-    -- gives its peak daily users in the window: distinct users are at least that many.
+    -- Each installation's latest window count in the window. One whose build reports
+    -- none gives its peak daily users over days with successful requests: distinct
+    -- users are at least that many. One with neither stays unknown.
     measured AS (
         SELECT installation_id, range_days,
                coalesce(
-                   maxOrNullIf(multiIf(range_days = 30, active_accounts_30d,
-                                       range_days = 90, active_accounts_90d,
-                                       active_accounts_365d), day = today_utc - 1),
-                   maxOrNull(active_accounts)) AS period_accounts
-        FROM loom_product_analytics.loom_external_adoption_daily
-        ARRAY JOIN [30, 90, 365] AS range_days
-        WHERE day >= today_utc - range_days AND day < today_utc
+                   argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)),
+                   maxOrNullIf(active_accounts, successful_requests > 0)) AS period_accounts
+        FROM (
+            SELECT installation_id, day, active_accounts, successful_requests, range_days,
+                   multiIf(range_days = 30, active_accounts_30d,
+                           range_days = 90, active_accounts_90d,
+                           active_accounts_365d) AS window_accounts
+            FROM loom_product_analytics.loom_external_adoption_daily
+            ARRAY JOIN [30, 90, 365] AS range_days
+            WHERE day >= today_utc - range_days AND day < today_utc
+        )
         GROUP BY installation_id, range_days
     )
 SELECT

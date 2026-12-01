@@ -81,8 +81,9 @@ signup. Active users include service identities. Loom counts each authenticated 
 once per organization and installation in the reported window using its retained
 request history. The public totals add
 these counts across installations, so an identity shared by multiple installations
-can count more than once. An installation whose server does not report window counts adds
-its highest daily user count in the window, which is the lowest its window count can be.
+can count more than once. Each installation adds its latest window count in the window. One
+whose server does not report window counts adds its highest daily user count on a day with
+successful requests, which is the lowest its window count can be, and one with neither adds none.
 Serving process counts include web workers and can include more than one process when a
 server restarts during the day. A reporting installation with zero successful requests is idle
 for that window. A missing report leaves its activity unknown.

@@ -549,7 +549,8 @@ def test_public_adoption_query_preserves_attribution_without_daily_measurements(
     # Reports without a window count give their peak daily users in the window.
     long_running = ("2026-11-26", 11, 62, 2, "1.1.0", "2026-08-19", "2026-11-26")
     names_only = (None, None, 20, 1, "1.1.0", "2026-11-24", "2026-11-26")
-    quiet = ("2026-11-26", 0, 8, 1, "1.1.0", "2026-11-20", "2026-11-20")
+    # Its only reported user count is from an idle day, so its users stay unknown.
+    quiet = (None, None, 8, 1, "1.1.0", "2026-11-20", "2026-11-20")
     personal = ("2026-11-26", 1, 63, 1, "1.1.0", "2026-11-21", "2026-11-21")
     assert {key: value for key, value in company_metrics.items() if key[0] != 365} == {
         (30, "long-running.example"): long_running,
@@ -1104,14 +1105,15 @@ def test_public_directory_counts_window_users_and_reports_coverage() -> None:
         (row["range_days"], row["domain"]): row
         for row in map(json.loads, report["domain_accounts"])
     }
-    for range_days, count in [(30, 9), (90, 12), (365, 18)]:
+    # measured's window counts (9, 12, 18) plus v2-only's latest ones (4, 5, 6): its
+    # newest report is a half day without counts, so its earlier complete day stands.
+    for range_days, count in [(30, 13), (90, 17), (365, 24)]:
         assert accounts[range_days, "live.example"] == {
             "range_days": range_days,
             "domain": "live.example",
             "active_installations": 2,
             "successful_requests": 29,
             "active_accounts": count,
-            # v2-only reports no window count; its peak daily users (0) stand in.
             "account_reporting_installations": 2,
             "loom_version": "1.2.0",
             "clickhouse_versions": [["", "26.1.0"], ["oss", "26.1.0"]],
