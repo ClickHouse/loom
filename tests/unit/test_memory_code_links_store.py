@@ -1,6 +1,7 @@
 """The link store's statements against a recording client: an insert drops its rows
 again for memories an erasure removed meanwhile, writes that follow a read take the
-version after it, and each read is scoped as its callers rely on."""
+version after it, and each read is scoped as its callers rely on. Which memories the
+drop counts as holding no links is real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ from typing import Any
 import pytest
 
 from server.memory.store import code_links as store
+from server.settings import settings
+from tests.unit import clickhouse_local
+from tests.unit.clock_fake import ManualClock
 
 
 class _CH:
@@ -18,7 +22,7 @@ class _CH:
         self.sql: list[tuple[str, dict[str, Any]]] = []
         self.inserted: list[dict[str, Any]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.sql.append((sql, dict(params or {})))
         for key, queue in self.answers.items():
             if key in sql and queue:
@@ -120,8 +124,16 @@ async def test_reads_are_scoped_as_their_callers_rely_on() -> None:
             ["n"],
             ["changed"],
         )
-    await store.pending("o", "c", days=14, ch=ch)
-    assert ch.sql[-1][1]["days"] == 14
+    after = (42, "A" * 32)
+    assert await store.pending("o", "c", days=14, after=after, before=100, limit=2, ch=ch) == (
+        [],
+        None,
+    )
+    sql, params = ch.sql[-1]
+    assert "version < {before:UInt64}" in sql
+    assert "ORDER BY version, scan_digest" in sql
+    assert params["days"] == 14 and params["lim"] == 2 and params["before"] == 100
+    assert (params["after_version"], params["after_digest"]) == after
     assert await store.policy_due("o", "c", "v", limit=50, ch=ch) == ["m"]
     assert ch.sql[-1][1]["lim"] == 50
     assert await store.code_namespaces(ch=ch) == [("o", "c")]
@@ -135,6 +147,22 @@ async def test_reads_are_scoped_as_their_callers_rely_on() -> None:
     assert len(ch.sql[-1][1]["ids"]) == 1
     assert await store.memory_heads("o", [], ch=ch) == []
     assert await store.code_change_policies("o", [], ch=ch) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_path_hint_read_returns_no_metadata_above_the_configured_row_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [{"mid": str(i)} for i in range(3)]
+    ch = _CH({"FROM loom.memory_code_links": [rows[:2], rows]})
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(store, "time", ManualClock(t=10))
+    monkeypatch.setattr(settings, "code_result_path_hint_rows", 2)
+
+    revisions = [("a.py", "c1")]
+    assert await store.path_hint_links("o", ["n"], "c", revisions, until=11) == rows[:2]
+    assert await store.path_hint_links("o", ["n"], "c", revisions, until=11) == []
+    assert [params["lim"] for _, params in ch.sql] == [3, 3]
 
 
 @pytest.mark.asyncio
@@ -328,9 +356,42 @@ async def test_lesson_excerpts_are_read_only_from_the_lesson_namespaces() -> Non
     from server.memory.store import code_plane_reads
 
     ch = _CH()
-    mid = str(uuid.uuid4())
-    await code_plane_reads.served_excerpts("o", ["team", "me"], [mid], ch=ch)
+    memory = ("me", "a", "-", "-", "k", str(uuid.uuid4()))
+    await code_plane_reads.served_excerpts("o", ["team", "me"], [memory], limit=3, ch=ch)
     ((sql, params),) = ch.sql
     assert "namespace IN {nss:Array(String)}" in sql and params["nss"] == ["me", "team"]
-    assert await code_plane_reads.served_excerpts("o", [], [mid], ch=ch) == []
+    assert await code_plane_reads.served_excerpts("o", [], [memory], limit=3, ch=ch) == []
     assert len(ch.sql) == 1
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_drop_takes_the_links_of_a_raw_tool_observation_and_of_a_memory_gone(
+    tmp_path,
+) -> None:
+    keys = {
+        "lesson": "flask/json/default-serializer",
+        "observed": "obs:s1:0a1b2c3d",
+        "deleted": "flask/json/removed",
+        "erased": "flask/json/erased",
+    }
+    ids = {name: f"00000000-0000-0000-0000-00000000000{n}" for n, name in enumerate(keys, 1)}
+    ch = clickhouse_local.KeptCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_code_links")
+    )
+    for name in ("lesson", "observed", "deleted"):  # "erased" has no row left
+        await ch.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_id, value, status, tombstoned_at, version) VALUES "
+            f"('o', 'n', 'a', '-', '-', '{keys[name]}', '{ids[name]}', '\"`_default` text\"', "
+            f"'active', {'now()' if name == 'deleted' else 'NULL'}, 1)"
+        )
+    for name in keys:
+        await ch.execute(
+            "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+            "namespace, memory_id, memory_key, agent, state, version) VALUES ('o', 'c', "
+            f"'src/flask/app.py', 'f', 'n', '{ids[name]}', '{keys[name]}', 'a', 'fresh', 1)"
+        )
+    assert await store.drop_unlinkable("o", set(ids.values()), ch=ch) == 3
+    left = await ch.query_all(f"SELECT memory_key {store._LIVE} ORDER BY memory_key")
+    assert [r["memory_key"] for r in left] == [keys["lesson"]]

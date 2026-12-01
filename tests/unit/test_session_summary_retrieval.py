@@ -18,6 +18,15 @@ from server.memory.app.retrieval.summaries import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _qualified_sources(monkeypatch):
+    # These cases isolate ranking and hit mapping; source proof has its own suite.
+    async def qualified(ch, rows, **kwargs):
+        return rows
+
+    monkeypatch.setattr("server.memory.store.summary_sources.current_summary_sources", qualified)
+
+
 class StubCH:
     def __init__(self, returns: list[dict[str, Any]] | None = None, raise_on_query: bool = False):
         self.returns = returns or []
@@ -60,6 +69,30 @@ async def test_returns_summary_source_hits_with_label() -> None:
     assert h.valid_at == "2024-03-11 00:00:00"  # label parsed through, not a sort key
     assert abs(h.rank_score - 0.82) < 1e-9
     assert abs((1.0 - h.distance) - 0.82) < 1e-9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["bot", "*"])
+async def test_exact_summary_match_outranks_spare_candidates(agent: str) -> None:
+    ch = StubCH(
+        returns=[
+            {"session_id": "exact", "summary_text": "exact match", "distance": 0.0},
+            {"session_id": "near", "summary_text": "near match", "distance": 0.1},
+        ]
+    )
+    hits = await fetch_session_summaries(
+        ch,
+        org="o",
+        namespace="ns",
+        agent=agent,
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        n=1,
+    )
+    assert [hit.memory_key for hit in hits] == ["summary:exact"]
+    assert hits[0].distance == 0.0
+    assert hits[0].rank_score == 1.0
 
 
 @pytest.mark.asyncio
@@ -122,8 +155,8 @@ async def test_default_n_overfetches_and_dedups_in_python() -> None:
         ch, org="o", namespace="ns", agent="bot", user_id="u", query_vec=[0.1], embedding_model="m"
     )
     sql, params = ch.calls[0]
-    # An explicit agent is one row per session under FINAL: exactly N rows.
-    assert params["lim"] == _SESSION_SUMMARY_TOP_N
+    # An explicit agent still needs spare candidates for source-state exclusions.
+    assert params["lim"] == _SESSION_SUMMARY_TOP_N * _SESSION_SUMMARY_OVERFETCH
     assert "n" not in params
     # The wildcard can fold several agents' digests of one session: over-fetch.
     ch_star = StubCH(returns=[])

@@ -42,6 +42,7 @@ from server.memory.app.set_commit import (
     count_attribute_tags,
     count_write,
     finished,
+    set_peers,
     settled,
 )
 from server.memory.domain import lock as _lock
@@ -52,6 +53,7 @@ from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory
+from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.rows import next_version, version_over
 from server.settings import settings
@@ -739,10 +741,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if not is_embedded(w.input.memory_type, w.effective_sensitivity):
         return await finished(w, _set_plain_insert(w, ch))
 
-    # Searchable: build + insert the embedding row too. The two inserts
-    # hit different tables and don't depend on each other; parallelize to
-    # pay 1×RTT instead of 2 (RTT dominates on CH Cloud). A vector the coded
-    # table cannot take fails the write before the calls it pays for.
+    # Searchable: prepare the embedding too, validating its width before calling
+    # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
     await _set_embed(w, embedder)
 
@@ -784,9 +784,16 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             _set_build_memory_row(w)  # the next verdict stamps a fresh row
     if conflict_result.verdict == "clear":
         peers_out = []  # a conflict the mark found no live peer for: none to resolve
+    elif conflict_result.verdict == "conflict":
+        # As it landed: a refused substitution answers with the peers left live.
+        peers_out = set_peers(conflict_result)
 
     return await finished(
-        w, _set_after_write(w, ch, _cfg, conflict_result, duplicate_of_id, peers_out)
+        w,
+        finish_followups(
+            _set_after_write(w, ch, _cfg, conflict_result, duplicate_of_id, peers_out),
+            name="memory.set.after_write",
+        ),
     )
 
 
@@ -802,6 +809,7 @@ def _stamp_lifecycle(
         return dup
     if input.proposed:
         memory_row["status"] = "proposed"
+        memory_row["requires_review"] = 1
     return ""
 
 

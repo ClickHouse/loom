@@ -13,12 +13,13 @@ from typing import Any
 
 from server.cli._client import DEFAULT_BASE_URL, agent_mode, default_base_url, resolve_token
 from server.cli._paths import write_private
-from server.cli.jsonc_edit import JsoncEditError, upsert_object_key
+from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
 from server.identity.app.token_clients import (
     CODING_CLIENTS,
     CODING_TOOLSET,
     CONFIG_PATHS,
     config_key,
+    config_path_keys,
     mcp_entry,
 )
 
@@ -34,13 +35,26 @@ _CLAUDE_CODE_PROBE = {
     "linux": "~/.claude/settings.json",
     "win32": "%USERPROFILE%\\.claude\\settings.json",
 }
+# Kiro's IDE and CLI read one user-level file; its entry is the default `mcpServers`
+# shape (`url` + `headers`). The token mint's table has no row for it.
+_KIRO_CONFIG = {
+    "darwin": "~/.kiro/settings/mcp.json",
+    "linux": "~/.kiro/settings/mcp.json",
+    "win32": "%USERPROFILE%\\.kiro\\settings\\mcp.json",
+}
 # Per-client config file: the token mint's table, so its `clients` and `loom install`
-# name the same files.
-_INSTALL_CLIENTS: dict[str, dict[str, str]] = {**CONFIG_PATHS, "claude-code": _CLAUDE_CODE_PROBE}
+# name the same files, plus the `kiro` row, which only `loom install` has.
+_INSTALL_CLIENTS: dict[str, dict[str, str]] = {
+    **CONFIG_PATHS,
+    "claude-code": _CLAUDE_CODE_PROBE,
+    "kiro": _KIRO_CONFIG,
+}
 
 
 def _resolve_install_path(client: str) -> Path:
     """Map (client, current OS) → expanded config file path."""
+    if client == "opencode":
+        return _opencode_config_path()
     spec = _INSTALL_CLIENTS[client]
     osname = sys.platform
     # Unknown platforms fall back to the linux convention.
@@ -50,6 +64,31 @@ def _resolve_install_path(client: str) -> Path:
     raw = os.path.expanduser(raw)
     raw = os.path.expandvars(raw)
     return Path(raw)
+
+
+# The files OpenCode's `mcp add --global` looks for in its config directory, in its
+# order; with none there it creates the first.
+_OPENCODE_CONFIG_NAMES = (
+    "opencode.json",
+    "opencode.jsonc",
+    os.path.join(".opencode", "opencode.json"),
+    os.path.join(".opencode", "opencode.jsonc"),
+)
+
+
+def _opencode_config_path() -> Path:
+    """OpenCode's global config file: in $OPENCODE_CONFIG_DIR, else
+    $XDG_CONFIG_HOME/opencode, else ~/.config/opencode (Windows too), the first of
+    `_OPENCODE_CONFIG_NAMES` that exists, or opencode.json when none does."""
+    directory = os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
+        "opencode",
+    )
+    for name in _OPENCODE_CONFIG_NAMES:
+        candidate = Path(directory) / name
+        if candidate.is_file():
+            return candidate
+    return Path(directory) / _OPENCODE_CONFIG_NAMES[0]
 
 
 def _detect_installed_clients() -> list[str]:
@@ -245,13 +284,11 @@ def _codex_config_toml(*, name: str, mcp_url: str) -> str:
     return f'[mcp_servers.{name}]\nurl = "{mcp_url}"\nbearer_token_env_var = "{_CODEX_TOKEN_ENV}"\n'
 
 
-def _install_codex_mcp(
-    *, token: str, server_url: str, name: str, dry_run: bool, toolset: str
-) -> bool:
+def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: str) -> bool:
     """Wire Codex's MCP entry the way Codex itself does it: run `codex mcp add
     <name> --url … --bearer-token-env-var LOOM_API_KEY` when the `codex` binary
     is on PATH, else print that exact command; print the config.toml form
-    either way, and the `export LOOM_API_KEY=…` line Codex needs at launch.
+    either way, and an export placeholder for the token Codex needs at launch.
     Never edits config.toml directly — it is Codex's whole state file."""
     import shutil
     import subprocess
@@ -279,7 +316,8 @@ def _install_codex_mcp(
     print("  or put this in ~/.codex/config.toml:")
     print("    " + _codex_config_toml(name=name, mcp_url=mcp_url).replace("\n", "\n    ").rstrip())
     print(f"  Codex reads the token from ${_CODEX_TOKEN_ENV} at launch; add to your shell profile:")
-    print(f"    export {_CODEX_TOKEN_ENV}={_shell_words([token])}")
+    print(f'    export {_CODEX_TOKEN_ENV}="<token>"')
+    print("  Replace <token> with your Loom token before saving.")
     return ok
 
 
@@ -315,7 +353,7 @@ def _install_codex_capture(server_url: str, token: str, *, dry_run: bool) -> boo
     existing["token"] = token
     rendered = _json.dumps(existing, indent=2) + "\n"
     if dry_run:
-        _print_dry_run(path, {"url": existing["url"], "token": token}, token)
+        _print_dry_run(path, {"url": existing["url"], "token": "<token>"})
     else:
         write_private(path, rendered)
         try:
@@ -329,7 +367,7 @@ def _install_codex_capture(server_url: str, token: str, *, dry_run: bool) -> boo
     return True
 
 
-def _print_dry_run(path: Path, changes: dict[str, Any], token: str) -> None:
+def _print_dry_run(path: Path, changes: dict[str, Any]) -> None:
     """The preview of a config write: the keys this command sets, the token
     shown as `<token>`, never the whole merged file — it holds this token and
     whatever other credentials the file already carries (other servers'
@@ -337,80 +375,80 @@ def _print_dry_run(path: Path, changes: dict[str, Any], token: str) -> None:
     logs."""
     import json as _json
 
-    rendered = _json.dumps(changes, indent=2)
-    if token:
-        rendered = rendered.replace(token, "<token>")
     print(f"would write to: {path}")
-    print(rendered)
+    print(_json.dumps(changes, indent=2))
     print("  (every other key in the file is kept as it is)")
 
 
-def _print_zed_manual(
+def _print_jsonc_manual(
+    client: str,
     path: Path,
     section: str,
     name: str,
     entry: dict[str, Any],
-    token: str,
     reason: str,
-    *,
-    dry_run: bool,
 ) -> None:
     """The file stays as it was. The entry is what the user pastes by hand."""
     import json as _json
 
-    rendered = _json.dumps({name: entry}, indent=2)
-    if dry_run and token:
-        rendered = rendered.replace(token, "<token>")
+    preview = mcp_entry(client, str(entry["url"]), "<token>")
+    rendered = _json.dumps({name: preview}, indent=2)
     print(
-        f"ERROR (zed): {path} could not be merged ({reason}). The file was not changed.\n"
-        f'Add this under "{section}" in that file:\n{rendered}',
+        f"ERROR ({client}): {path} could not be merged ({reason}). The file was not changed.\n"
+        f'Add this under "{section}" in that file:\n{rendered}\n'
+        "Replace <token> with your Loom token before saving.",
         file=sys.stderr,
     )
 
 
-def _install_zed(
+def _install_jsonc(
+    client: str,
     cfg_path: Path,
-    section: str,
+    sections: tuple[str, ...],
     name: str,
     entry: dict[str, Any],
-    token: str,
     *,
     dry_run: bool,
 ) -> bool:
-    """Merge `context_servers` into Zed's settings.json without a full rewrite."""
+    """Merge the entry under `sections` (Zed's `context_servers`, OpenCode's
+    `mcp.servers`) without a full rewrite, so the file's comments and trailing
+    commas stay."""
     import json as _json
 
+    preview = mcp_entry(client, str(entry["url"]), "<token>") if dry_run else entry
+    changes: dict[str, Any] = {name: preview}
+    for key in reversed(sections):
+        changes = {key: changes}
+    section = ".".join(sections)
     if not cfg_path.exists():
-        rendered = _json.dumps({section: {name: entry}}, indent=2) + "\n"
+        rendered = _json.dumps(changes, indent=2) + "\n"
         if dry_run:
-            _print_dry_run(cfg_path, {section: {name: entry}}, token)
+            _print_dry_run(cfg_path, changes)
             return True
         write_private(cfg_path, rendered, newline="")
-        print(f"✓ zed: wrote {name} → {cfg_path}")
+        print(f"✓ {client}: wrote {name} → {cfg_path}")
         return True
     try:
         original = cfg_path.read_bytes().decode("utf-8")
     except (UnicodeDecodeError, OSError) as exc:
-        _print_zed_manual(
-            cfg_path, section, name, entry, token, f"could not read it ({exc})", dry_run=dry_run
-        )
+        _print_jsonc_manual(client, cfg_path, section, name, entry, f"could not read it ({exc})")
         return False
     try:
-        rendered, changed = upsert_object_key(original, section, name, entry)
+        rendered, changed = upsert_nested_key(original, sections, name, entry)
     except JsoncEditError as exc:
-        _print_zed_manual(cfg_path, section, name, entry, token, exc.reason, dry_run=dry_run)
+        _print_jsonc_manual(client, cfg_path, section, name, entry, exc.reason)
         return False
     if dry_run:
         if changed:
-            _print_dry_run(cfg_path, {section: {name: entry}}, token)
+            _print_dry_run(cfg_path, changes)
         else:
             print(f"unchanged: {cfg_path}")
         return True
     if not changed:
-        print(f"✓ zed: {name} already set → {cfg_path}")
+        print(f"✓ {client}: {name} already set → {cfg_path}")
         return True
     write_private(cfg_path, rendered, newline="")
-    print(f"✓ zed: wrote {name} → {cfg_path}")
+    print(f"✓ {client}: wrote {name} → {cfg_path}")
     return True
 
 
@@ -462,14 +500,16 @@ def _install_one(
         )
     if client == "codex":
         return _install_codex_mcp(
-            token=token, server_url=server_url, name=name, dry_run=dry_run, toolset=toolset
+            server_url=server_url, name=name, dry_run=dry_run, toolset=toolset
         )
     section = config_key(client)
     cfg_path = _resolve_install_path(client)
     mcp_url = _install_mcp_url(server_url, toolset)
     entry = mcp_entry(client, mcp_url, token)
-    if client == "zed":
-        return _install_zed(cfg_path, section, name, entry, token, dry_run=dry_run)
+    if client in ("zed", "opencode"):
+        return _install_jsonc(
+            client, cfg_path, config_path_keys(client), name, entry, dry_run=dry_run
+        )
 
     existing: dict[str, Any] = {}
     if cfg_path.exists():
@@ -492,8 +532,8 @@ def _install_one(
                     f"under {section!r} yourself (replace <token> with your Loom token):",
                     file=sys.stderr,
                 )
-                snippet = _json.dumps({name: entry}, indent=2)
-                print(snippet.replace(token, "<token>") if token else snippet, file=sys.stderr)
+                snippet = _json.dumps({name: mcp_entry(client, mcp_url, "<token>")}, indent=2)
+                print(snippet, file=sys.stderr)
                 return False
             print(
                 f"ERROR ({client}): {cfg_path} is not valid JSON ({e}); "
@@ -510,7 +550,7 @@ def _install_one(
     rendered = _json.dumps(existing, indent=2) + "\n"
 
     if dry_run:
-        _print_dry_run(cfg_path, {section: {name: entry}}, token)
+        _print_dry_run(cfg_path, {section: {name: mcp_entry(client, mcp_url, "<token>")}})
         return True
 
     write_private(cfg_path, rendered)
@@ -557,7 +597,9 @@ def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) 
     rendered = _json.dumps(existing, indent=2) + "\n"
 
     if dry_run:
-        _print_dry_run(path, {"env": {k: env[k] for k in ("LOOM_BASE_URL", "LOOM_API_KEY")}}, token)
+        _print_dry_run(
+            path, {"env": {"LOOM_BASE_URL": env["LOOM_BASE_URL"], "LOOM_API_KEY": "<token>"}}
+        )
     else:
         write_private(path, rendered)
         print(f"✓ claude-code capture: wrote LOOM_BASE_URL + LOOM_API_KEY → {path} (env)")

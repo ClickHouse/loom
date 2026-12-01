@@ -635,6 +635,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import blacklist as B
     from server.memory.store import conflicts as C
     from server.memory.store import lifecycle as L
+    from server.memory.store import reads as memory_reads
     from server.memory.store import redaction as R
 
     f = c["filters"]
@@ -649,6 +650,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_list(ORG, NS, ch=ch)
     await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
+    await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
+    # The lineage a `derived` row's standing is read from, before it retires another.
+    await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
     await C.lookup_keys_for_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.lookup_target(ORG, NS, _UUID, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
@@ -773,7 +777,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT
     )
-    await PL.cost_by_revision(org=ORG, namespace=NS, memory_key="k1")
+    await PL.cost_by_revision(org=ORG, namespace=NS, memory_key="k1", pool=[1])
     await PL.count_since(org=ORG, namespace=NS, memory_key="k1", since="2026-01-01")
     await PL.failure_notes(org=ORG, namespace=NS, memory_key="k1")
     await PL.stats_by_revision(org=ORG, namespace=NS, memory_key="k1")
@@ -890,6 +894,19 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
     await runs.run_cost(ch, ORG, NS, "s1", _DT, _DT)
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
+
+
+async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import session_briefs
+
+    scope = (
+        ReadFilters(scope="own_user", user_id="u1", session_id=None)
+        if c["bound"]
+        else WHOLE_NAMESPACE
+    )
+    await session_briefs.by_revision(
+        ch, ORG, NS, "handoff/example", 1, scope=scope, snapshot=c["snapshot"]
+    )
 
 
 async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1093,6 +1110,18 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
+async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`memory.proposals` lists or counts, each with and without its prefix and tags: the
+    handlers case fills `count_only`, which leaves the filtered listing undriven."""
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app.proposals_ops import handle_memory_proposals
+
+    filters: dict[str, Any] = {"prefix": "k", "tags": ["billing"]} if c["filters"] else {}
+    await handle_memory_proposals(
+        MemoryProposalsInput(org=ORG, namespace=NS, count_only=c["count_only"], **filters)
+    )
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.store import learnings
@@ -1132,6 +1161,15 @@ def cases() -> list[Case]:
             "server.knowledge.app.conversations",
             _conversation_threads,
             {"fields": (None, ["msg_count"], ["last_role"]), "agent": ("*", AGENT)},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "memory_proposals",
+            "server.memory.app.proposals_ops",
+            _proposals,
+            {"count_only": (False, True), "filters": (False, True)},
             rows=_HANDLER_ROWS,
         )
     )
@@ -1279,6 +1317,12 @@ def cases() -> list[Case]:
                     ]
                 }
             ),
+        ),
+        Case(
+            "session_brief_revision",
+            "server.memory.store.session_briefs",
+            _brief_revision,
+            {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
         ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),

@@ -3139,10 +3139,14 @@ async def test_an_undo_whose_restore_failed_does_not_hold_a_later_restatement(
     assert rows["office_location"]["superseded_by"] == rows["office_city"]["id"]
 
 
-async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(ch, wired, monkeypatch) -> None:
-    """Paris retired by Rome, Berlin written; a person attests the retired Paris row (a
-    copy, still retired), then undoes it. Paris was stated before Berlin, and Berlin's
-    update retires it."""
+@pytest.mark.parametrize(
+    "attest_successor", [True, False], ids=["equal-standing", "lower-standing"]
+)
+async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(
+    ch, wired, monkeypatch, attest_successor: bool
+) -> None:
+    """The restored Paris row predates Berlin even when attested later. Berlin retires
+    Paris at equal standing and flags it at lower standing."""
     from server.memory.api.models_crud import MemoryVerifyInput
     from server.memory.app import after_write, conflicts
     from server.memory.app.verify import handle_memory_verify
@@ -3162,6 +3166,18 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(ch, wired, m
         await _set(org, "s3", "office_site", "The office is in Berlin")
         await after_write.drain()
     await _place(ch, org, "s3", "office_site", _vec((2140, 0.9), (2142, 0.436)), owed=False)
+    if attest_successor:
+        await handle_memory_verify(
+            MemoryVerifyInput(
+                org=org,
+                namespace=NS,
+                agent="bot",
+                user_id=USER,
+                session_id="s3",
+                memory_key="office_site",
+                actor="human:alice",
+            )
+        )
     await _later()
     await handle_memory_verify(
         MemoryVerifyInput(
@@ -3177,11 +3193,19 @@ async def test_an_attest_of_a_retired_row_keeps_its_first_assertion(ch, wired, m
     assert (await _rows(ch, org))["office_city"]["status"] == "superseded"
     winner = (await _rows(ch, org))["office_location"]["id"]
     assert (await _undo(org, "office_city", winner)).restored
+    await after_write.drain(timeout_s=60.0)
+    assert after_write.pending() == 0, "verification mirrors still pending"
     await _place(ch, org, "s3", "office_site", _vec((2140, 0.9), (2142, 0.436)), owed=True)
     monkeypatch.setitem(_SCRIPT, "office_site", ("update", 0.98))
     out = await run_pass()
     rows = await _rows(ch, org)
-    assert rows["office_city"]["superseded_by"] == rows["office_site"]["id"], out
+    paris, berlin = rows["office_city"], rows["office_site"]
+    if attest_successor:
+        assert paris["superseded_by"] == berlin["id"], out
+    else:
+        assert paris["status"] == berlin["status"] == "conflicted", out
+        assert paris["superseded_by"] == ""
+        assert berlin["id"] in {str(peer) for peer in paris["conflict_with"]}
 
 
 async def test_an_undo_whose_insert_answer_was_lost_finishes(ch, wired, monkeypatch) -> None:
@@ -3253,14 +3277,16 @@ async def test_memory_statuses_says_which_retirements_still_stand(ch, wired) -> 
         MemoryStatusesInput(org=org, namespace="elsewhere", memory_ids=[loser])
     )
     assert other.rows == [], "another namespace holds none of them"
-    # A delete, then its restore: the row reads deleted, then live again.
+    # Explicit deletion remains deleted when restoration is refused.
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s2"}
     await handle_memory_delete(MemoryDeleteInput(**key, memory_key="office_location"))
     assert (await statuses())[winner][0] == "deleted"
-    assert (
+    from server.core.errors import ValidationError
+
+    with pytest.raises(ValidationError) as refused:
         await handle_memory_restore(MemoryRestoreInput(**key, memory_key="office_location"))
-    ).restored
-    assert (await statuses())[winner] == ("active", "")
+    assert refused.value.extra["reason"] == "forgotten"
+    assert (await statuses())[winner][0] == "deleted"
 
 
 async def test_a_retried_undo_finishes_a_restore_that_landed_after_its_503(
@@ -3710,6 +3736,28 @@ async def test_a_pass_stopped_by_the_lease_store_pauses_the_worker(ch, wired, mo
     assert len(llm.calls) > before, "the pause ended: rows are judged again"
 
 
+async def _undelete_after_uncertain_sends_settle(input: Any) -> Any:
+    from server.core import lease_writes, rmt_carry
+    from server.core.ch import write_limit_s
+    from server.core.lease_writes import FenceUnavailableError
+    from server.memory.app import restore
+    from tests.integration._eventually import eventually
+
+    async def retry() -> Any:
+        try:
+            return await restore.handle_memory_restore(input)
+        except FenceUnavailableError:
+            return None
+
+    # Visibility of the canonical row cannot certify that duplicate sends have ended.
+    return await eventually(
+        retry,
+        max_wait=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()) + 2 * write_limit_s(),
+        interval=1.0,
+        description="the uncertain restore's writers to settle",
+    )
+
+
 async def test_an_undelete_whose_insert_answer_was_lost_finishes(ch, wired, monkeypatch) -> None:
     """The undelete's insert lands with its answer lost: the re-read finds it, so the
     search row and the facts come back as on any undelete, and it answers restored."""
@@ -3717,24 +3765,26 @@ async def test_an_undelete_whose_insert_answer_was_lost_finishes(ch, wired, monk
 
     from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput
     from server.memory.app import restore
-    from server.memory.app.handlers import handle_memory_delete
+    from tests.integration._memory import retire_reversibly
 
     org, _ = wired
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
     await _set(org, "s1", "home2", "Ana lives in Porto", relations=[("ana", "lives_in", "porto")])
     await asyncio.sleep(1.0)
-    await handle_memory_delete(MemoryDeleteInput(**key, memory_key="home2"))
+    await retire_reversibly(MemoryDeleteInput(**key, memory_key="home2"))
     await asyncio.sleep(1.0)
-    real = lifecycle.insert_memory_versions
+    real = ch.insert
 
-    async def lands_then_fails(rows: Any, **kw: Any) -> None:
-        await real(rows, **kw)
-        raise RuntimeError("answer lost")
+    async def lands_then_fails(table: str, rows: Any, **kw: Any) -> None:
+        await real(table, rows, **kw)
+        if table == "loom.memory":
+            raise RuntimeError("answer lost")
 
     with monkeypatch.context() as m:
-        m.setattr(lifecycle, "insert_memory_versions", lands_then_fails)
+        m.setattr(ch, "insert", lands_then_fails)
         out = await restore.handle_memory_restore(MemoryRestoreInput(**key, memory_key="home2"))
     assert out.restored and out.from_status == "tombstoned"
+    await _undelete_after_uncertain_sends_settle(MemoryRestoreInput(**key, memory_key="home2"))
     search = await ch.query_all(
         "SELECT tombstoned_at FROM loom.memory_embeddings FINAL WHERE org = {o:String}"
         " AND memory_key = 'home2' SETTINGS select_sequential_consistency = 1",
@@ -3838,30 +3888,33 @@ async def test_an_undelete_whose_answer_and_reread_were_lost_finishes_on_retry(
     from server.core.errors import BackendUnavailableError
     from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput
     from server.memory.app import restore
-    from server.memory.app.handlers import handle_memory_delete
+    from tests.integration._memory import retire_reversibly
 
     org, _ = wired
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
     await _set(org, "s1", "home3", "Ana lives in Braga")
     await asyncio.sleep(1.0)
-    await handle_memory_delete(MemoryDeleteInput(**key, memory_key="home3"))
+    await retire_reversibly(MemoryDeleteInput(**key, memory_key="home3"))
     await asyncio.sleep(1.0)
-    real = lifecycle.insert_memory_versions
+    real = ch.insert
 
-    async def lands_then_fails(rows: Any, **kw: Any) -> None:
-        await real(rows, **kw)
-        raise RuntimeError("answer lost")
+    async def lands_then_fails(table: str, rows: Any, **kw: Any) -> None:
+        await real(table, rows, **kw)
+        if table == "loom.memory":
+            raise RuntimeError("answer lost")
 
     async def unread(*a: Any, **kw: Any) -> None:
         return None  # the re-read fails too: ClickHouse never settles a miss
 
     with monkeypatch.context() as m:
-        m.setattr(lifecycle, "insert_memory_versions", lands_then_fails)
+        m.setattr(ch, "insert", lands_then_fails)
         m.setattr(restore, "_restore_landed", unread)
         with pytest.raises(BackendUnavailableError) as lost:
             await restore.handle_memory_restore(MemoryRestoreInput(**key, memory_key="home3"))
         assert lost.value.extra["outcome_unknown"]
-    out = await restore.handle_memory_restore(MemoryRestoreInput(**key, memory_key="home3"))
+    out = await _undelete_after_uncertain_sends_settle(
+        MemoryRestoreInput(**key, memory_key="home3")
+    )
     assert out.restored and out.from_status == "tombstoned"
     search = await ch.query_all(
         "SELECT tombstoned_at FROM loom.memory_embeddings FINAL WHERE org = {o:String}"
@@ -3918,25 +3971,26 @@ async def test_a_high_row_restored_after_a_lost_undelete_answers_not_restored(
     from server.core.errors import BackendUnavailableError
     from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput
     from server.memory.app import restore
-    from server.memory.app.handlers import handle_memory_delete
+    from tests.integration._memory import retire_reversibly
 
     org, _ = wired
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
     await _set(org, "s1", "vault4", "The vault code is 4417", sensitivity="high")
     await asyncio.sleep(1.0)
-    await handle_memory_delete(MemoryDeleteInput(**key, memory_key="vault4"))
+    await retire_reversibly(MemoryDeleteInput(**key, memory_key="vault4"))
     await asyncio.sleep(1.0)
-    real = lifecycle.insert_memory_versions
+    real = ch.insert
 
-    async def lands_then_fails(rows: Any, **kw: Any) -> None:
-        await real(rows, **kw)
-        raise RuntimeError("answer lost")
+    async def lands_then_fails(table: str, rows: Any, **kw: Any) -> None:
+        await real(table, rows, **kw)
+        if table == "loom.memory":
+            raise RuntimeError("answer lost")
 
     async def unread(*a: Any, **kw: Any) -> None:
         return None  # the re-read fails too: ClickHouse never settles a miss
 
     with monkeypatch.context() as m:
-        m.setattr(lifecycle, "insert_memory_versions", lands_then_fails)
+        m.setattr(ch, "insert", lands_then_fails)
         m.setattr(restore, "_restore_landed", unread)
         with pytest.raises(BackendUnavailableError) as lost:
             await restore.handle_memory_restore(MemoryRestoreInput(**key, memory_key="vault4"))
