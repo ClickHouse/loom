@@ -262,9 +262,9 @@ def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """A file whose edges-only ingest raises is counted as an error, inside what a run
-    of this size may fail, and one that fails on its own content fails in every pass:
-    a pass that ran to its end with it is done, so the next run can decline the pass
-    and stay in one process."""
+    of this size may fail. A pass that ran to its end with it is done, whatever raised:
+    one that always fails would otherwise keep the pass owed by every later run. So
+    the next run can decline the pass and stay in one process."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     counts = _sized_host(monkeypatch)
     plan["edge_errors"] = 1

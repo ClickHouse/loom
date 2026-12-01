@@ -454,7 +454,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
         print(f"embedding inline with {embedder.model_name}")
-        _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     else:
         model = get_embedder().model_name
         print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
@@ -484,6 +483,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     second: dict[str, int] | None = None
     edge_batches = len(_cursor_batches(paths, size=size)) if owed else 0
     workers = await stack.enter_async_context(_workers_for(args, head, len(batches), edge_batches))
+    if workers is None:
+        _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     held = await _index_phase(
         run, paths, batches, workers, counters=counters, cursor_key=cursor_key, started=started
     )
@@ -512,8 +513,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         return 1
     if second is not None and not paths_file:
         # The pass ran to its end and every write landed. A file that failed in it is
-        # counted and named, and does not keep the pass owed: a file that fails on its
-        # own content fails in every pass.
+        # counted and named, and does not keep the pass owed, whatever raised (its own
+        # content, or a read that timed out) and whatever the exit code: a file that
+        # always fails would otherwise keep the pass owed by every later run. A full
+        # rerun owes the pass again; only `--no-edges-second-pass` then skips it.
         await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
