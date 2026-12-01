@@ -349,20 +349,24 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
   }
 });
 
-test("the token mismatch notice retains both literal proxy bases", () => {
+test("the token mismatch notice reads config.json's url as a CLI base and the endpoint's base literally", () => {
   const dir = tmp();
   const configPath = path.join(dir, "config.json");
   try {
-    for (const [saved, configured] of [
-      ["https://loom.test/proxy/", "https://loom.test/proxy"],
-      ["https://loom.test/proxy", "https://loom.test/proxy/"],
-      ["https://loom.test/", "https://loom.test"],
+    for (const [saved, configured, warns] of [
+      ["https://loom.test/proxy/", "https://loom.test/proxy", false],
+      ["https://loom.test/", "https://loom.test", false],
+      ["https://loom.test/proxy", "https://loom.test/proxy/", true],
     ]) {
       fs.writeFileSync(configPath, JSON.stringify({ url: saved, token: "cfg.tok" }));
       const env = { LOOM_CLIENT: "claude-code", CLAUDE_PLUGIN_OPTION_SERVER_URL: `${configured}/mcp` };
       const plan = applyPluginOptions(env, { configPath, tokenPath: path.join(dir, "absent-token") });
       assert.equal(plan.configUrl, saved);
       const notice = installTokenNotice(plan, env);
+      if (!warns) {
+        assert.equal(notice, "", `${saved} ${configured}`);
+        continue;
+      }
       assert.ok(notice.includes(`saved for ${saved},`), notice);
       assert.ok(notice.includes(`send to ${configured}.`), notice);
     }

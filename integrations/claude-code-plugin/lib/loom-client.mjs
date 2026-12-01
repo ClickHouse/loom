@@ -954,6 +954,9 @@ export async function requestJson(
   }
 }
 
+/** The op's URL on `serverUrl`, else on the hooks' server. Under Claude Code's
+ *  entry a caller's server must be the endpoint's base: the token goes to no
+ *  other, and an invalid endpoint throws before any request. */
 function opUrl(opName, serverUrl) {
   const configured = resolveServerUrl();
   if (claudeEntryInUse() && serverUrl && serverUrl !== configured) throw new EndpointError();
@@ -990,7 +993,6 @@ export async function postBounded(opName, body, opts = {}) {
 
 /** postBounded's answer with its status: 0 for no token, a timeout or a network error. */
 export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs } = {}) {
-  resolveServerUrl(); // Validate the installed endpoint even when a queued write saved a URL.
   const bearer = token || resolveToken();
   if (!bearer) return { status: 0, body: null };
   const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs();

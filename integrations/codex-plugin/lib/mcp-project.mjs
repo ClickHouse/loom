@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readJsonFile, tmpStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
+import { readJsonFile, STALE_STATE_MS, tmpStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const SHELLS = new Set(["sh", "dash", "bash", "zsh", "busybox", "cmd.exe", "powershell.exe", "pwsh.exe", "pwsh"]);
 const MAX_ANCESTORS = 3;
@@ -75,6 +75,31 @@ function contextPath(identity, tmp) {
 export function projectReceiptKey(project, endpoint) {
   if (!project?.identity || !project.session || !endpoint) return null;
   return JSON.stringify([project.identity.pid, project.identity.born, project.session, endpoint]);
+}
+
+/** Refresh the context files whose client still runs, so the stale-state sweep
+ *  after it removes only an exited client's: a session can keep one MCP
+ *  connection, and so never rerun its headers helper, for longer than the
+ *  sweep's age. Only files past half that age cost a process query. */
+export function keepLiveProjects({ tmp = os.tmpdir(), identity = processIdentity, now = Date.now() } = {}) {
+  let names = [];
+  try {
+    names = fs.readdirSync(tmp);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!/^loom-mcp-project-[0-9a-f]{12}\.json$/.test(name)) continue;
+    const file = path.join(tmp, name);
+    try {
+      if (now - fs.lstatSync(file).mtimeMs < STALE_STATE_MS / 2) continue;
+    } catch {
+      continue;
+    }
+    const client = readJsonFile(file, null)?.identity;
+    if (Number.isSafeInteger(client?.pid) && client.born && identity(client.pid)?.born === client.born)
+      touchPrivateFile(file);
+  }
 }
 
 /** The hook is a direct child of the client. Written before any network work. */

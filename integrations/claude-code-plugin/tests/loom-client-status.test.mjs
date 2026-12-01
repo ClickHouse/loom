@@ -134,7 +134,7 @@ test("the source line sits between token and auth, names the lookup, and warns w
   const warn = await run("config", "https://elsewhere/");
   const line = warn.checks.find((c) => c.name === "source");
   assert.equal(line.grade, "WARN");
-  assert.match(line.detail, /names https:\/\/elsewhere\/; this check uses https:\/\/loom\.test/);
+  assert.match(line.detail, /names https:\/\/elsewhere; this check uses https:\/\/loom\.test/);
   assert.ok(line.detail.includes(loomConfigPath()));
   assert.equal(warn.ok, true); // a WARN never fails the check
   assert.equal((await run("config", serverUrl)).checks[2].grade, "PASS");
@@ -153,11 +153,11 @@ test("the source line sits between token and auth, names the lookup, and warns w
   );
 });
 
-test("the source warning distinguishes literal proxy path separators", async () => {
-  for (const [configUrl, serverUrl] of [
-    ["https://loom.test/proxy/", "https://loom.test/proxy"],
-    ["https://loom.test/proxy", "https://loom.test/proxy/"],
-    ["https://loom.test/", "https://loom.test"],
+test("the source line reads config.json's url as a CLI base and the endpoint's base literally", async () => {
+  for (const [configUrl, serverUrl, warns] of [
+    ["https://loom.test/proxy/", "https://loom.test/proxy", false],
+    ["https://loom.test/", "https://loom.test", false],
+    ["https://loom.test/proxy", "https://loom.test/proxy/", true],
   ]) {
     const result = await clientStatus({
       serverUrl,
@@ -169,9 +169,11 @@ test("the source warning distinguishes literal proxy path separators", async () 
       configUrl,
     });
     const line = result.checks.find((c) => c.name === "source");
-    assert.equal(line.grade, "WARN");
-    assert.ok(line.detail.includes(`names ${configUrl};`), line.detail);
-    assert.ok(line.detail.includes(`uses ${serverUrl}`), line.detail);
+    assert.equal(line.grade, warns ? "WARN" : "PASS", `${configUrl} ${serverUrl}`);
+    if (warns) {
+      assert.ok(line.detail.includes(`names ${configUrl};`), line.detail);
+      assert.ok(line.detail.includes(`uses ${serverUrl}`), line.detail);
+    }
   }
 });
 

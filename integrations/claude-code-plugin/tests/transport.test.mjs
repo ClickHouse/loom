@@ -106,7 +106,7 @@ test("a fire-and-forget post carries a request id and returns before the answer"
   }
 });
 
-test("an installed endpoint refuses stale queued destinations and invalid origin-only values", async () => {
+test("an installed endpoint refuses another destination and invalid origin-only values", async () => {
   const configured = await server(json(200, {}));
   const stale = await server(json(200, {}));
   const old = process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;

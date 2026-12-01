@@ -24,6 +24,7 @@ import {
   hookClient,
   loomConfigPath,
   loomTokenPath,
+  MODES,
   normalizeUrl,
   pluginDefaults,
   pluginMode,
@@ -38,7 +39,7 @@ import { readJsonFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-sta
 /** The endpoint's control-plane base: an explicit install value, else
  *  the environment default. "" when neither names a server. */
 function namedServerUrl(env) {
-  if (entryIsFixed() || hookClient(process.argv, env) !== "claude-code") {
+  if (!claudeCodeHooks(env)) {
     return normalizeUrl(env.LOOM_BASE_URL || env.CLAUDE_PLUGIN_OPTION_SERVER_URL);
   }
   return env.CLAUDE_PLUGIN_OPTION_SERVER_URL || env.LOOM_BASE_URL ? claudeEndpoint(env).base : "";
@@ -47,6 +48,12 @@ function namedServerUrl(env) {
 /** The control-plane base of Claude Code's MCP endpoint. */
 export function mcpServerUrl(env = process.env) {
   return namedServerUrl(env) || "http://localhost:7777";
+}
+
+/** Whether these are Claude Code's hooks with its configurable entry, not
+ *  Codex's fixed one. */
+function claudeCodeHooks(env) {
+  return !entryIsFixed() && hookClient(process.argv, env) === "claude-code";
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which
@@ -94,7 +101,7 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  its plugin's. A session whose Claude entry is not in use removes a stale
  *  file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
-  if (entryIsFixed() || hookClient(process.argv, env) !== "claude-code") return;
+  if (!claudeCodeHooks(env)) return;
   if (!claudeEntryInUse(env)) {
     removeFile(installStatePath(tmp));
     return;
@@ -129,7 +136,7 @@ export function endpointModeNotice(env = process.env) {
   const asked = String(env.LOOM_MODE || "")
     .trim()
     .toLowerCase();
-  if (!["both", "memory", "code"].includes(asked)) return "";
+  if (!MODES.includes(asked)) return "";
   let mode;
   try {
     mode = claudeEndpoint(env).mode;
@@ -146,8 +153,7 @@ export function endpointModeNotice(env = process.env) {
 
 /** The live or last saved Claude endpoint selects the mode; Codex uses LOOM_MODE. */
 export function installMode(env = process.env, { tmp } = {}) {
-  if (entryIsFixed() || hookClient(process.argv, env) !== "claude-code" || claudeEntryInUse(env))
-    return pluginMode(env);
+  if (!claudeCodeHooks(env) || claudeEntryInUse(env)) return pluginMode(env);
   const saved = readJsonFile(installStatePath(tmp), {});
   if (saved.invalid) return null;
   return saved.mode || pluginMode(env);
@@ -274,7 +280,8 @@ export function installTokenNotice(plan, env = process.env) {
     );
   }
   if (plan.write || !plan.configHasToken) return "";
-  const saved = String(plan.configUrl || "").trim();
+  // config.json's url is a CLI base, written without a trailing slash.
+  const saved = normalizeUrl(plan.configUrl);
   const inUse = mcpServerUrl(env);
   if (!saved || sameServer(saved, inUse)) return "";
   const displaySaved = savedServerLabel(saved);

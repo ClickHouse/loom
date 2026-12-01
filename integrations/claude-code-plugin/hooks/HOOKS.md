@@ -346,9 +346,8 @@ in.
   returns its one identity, so there is no claim code and the primer just says it connected. The MCP
   headers helper receives neither the token install option nor `LOOM_API_KEY`
   or `LOOM_API_KEY_FILE` from Claude Code's plugin. Outside workload agent
-  mode, with no resolved credential, Claude Code's helper waits for this hook's
-  credential even when the endpoint is known. Codex's helper for its fixed MCP
-  entry waits only when neither `LOOM_BASE_URL` nor `config.json.url` names a server. The
+  mode, with no resolved credential, the helper waits for this hook's
+  credential, under Claude Code and under Codex alike. The
   wait is bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper
   limit), before the helper signs up through the same lock itself.
   `LOOM_AUTO_SIGNUP=off` disables
@@ -364,9 +363,10 @@ in.
   primer says to save the hooks' token in the config. There too,
   when that helper will send the config's token and the config names another
   server than the MCP entry's, the primer says so. The hook saves the control-plane
-  base of an explicit `server_url`, excluding `/mcp` and the query but keeping any
-  proxy prefix. It also saves the mode parsed from the endpoint, the
-  `prompt_recall` option as written, and whether it ran for the plugin. The
+  base of the endpoint in use, the `server_url` option's or the default's,
+  excluding `/mcp` and the query but keeping any proxy prefix. It also saves the
+  mode parsed from the endpoint, the prompt pointers setting, the
+  `prompt_context` and `prompt_recall` options as written, and whether it ran for the plugin. The
   status script reads these from `loom-install-<hash>.json` because its shell
   does not receive the install options.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the

@@ -7,7 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { processIdentity, projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
+import {
+  keepLiveProjects,
+  processIdentity,
+  projectReceiptKey,
+  publishProject,
+  sessionProject,
+} from "../lib/mcp-project.mjs";
 import { headerCarries, noteHeaderScope } from "../lib/repo-scope.mjs";
 
 test("a scope receipt belongs to one native process, session and endpoint", async () => {
@@ -45,6 +51,35 @@ test("a session that reads its context keeps the file fresh for the stale-state 
     fs.utimesSync(path.join(tmp, file), dayAgo, dayAgo);
     assert.equal((await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 })).session, "s");
     assert.ok(Date.now() - fs.statSync(path.join(tmp, file)).mtimeMs < 60 * 1000);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("before the stale-state sweep a live client's old context file is refreshed, an exited one's left to it", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-project-test-"));
+  const live = { pid: 10, parent: 1, born: "live", name: "claude" };
+  const gone = { pid: 20, parent: 1, born: "gone", name: "claude" };
+  const identity = (pid) => (pid === live.pid ? live : pid === gone.pid ? { ...gone, born: "reused" } : null);
+  try {
+    publishProject({ cwd: tmp, session_id: "a" }, { pid: live.pid, identity: () => live, tmp });
+    publishProject({ cwd: tmp, session_id: "b" }, { pid: gone.pid, identity: () => gone, tmp });
+    const files = fs.readdirSync(tmp).filter((name) => name.startsWith("loom-mcp-project-"));
+    const dayAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const name of files) fs.utimesSync(path.join(tmp, name), dayAgo, dayAgo);
+    let queried = 0;
+    keepLiveProjects({ tmp, identity: (pid) => (queried++, identity(pid)) });
+    assert.equal(queried, 2);
+    const fresh = (name) => Date.now() - fs.statSync(path.join(tmp, name)).mtimeMs < 60 * 1000;
+    const bySession = Object.fromEntries(
+      files.map((name) => [JSON.parse(fs.readFileSync(path.join(tmp, name))).session, name]),
+    );
+    assert.equal(fresh(bySession.a), true);
+    assert.equal(fresh(bySession.b), false);
+    // A recent file costs no process query.
+    queried = 0;
+    keepLiveProjects({ tmp, identity: (pid) => (queried++, identity(pid)) });
+    assert.equal(queried, 1);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
