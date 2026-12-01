@@ -1102,7 +1102,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
         async def replay(op, request, response, call, target, payload):
             return marker
 
-        async def telemetry(op, response, call):
+        def stamp(op, call):
             return marker
 
         async def handler(op, payload, call):
@@ -1118,7 +1118,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
             _authorize=authorize,
             _bind_context_and_policy=policy,
             _idempotency_gate=replay,
-            _start_telemetry=telemetry,
+            _stamp_admitted_tenant=stamp,
             _run_handler=handler,
             _finish_success=finish,
         )
@@ -1162,7 +1162,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
                     await http._idempotency_gate(marker, marker, marker, marker, marker, marker)
                     is marker
                 )
-                assert await http._start_telemetry(marker, marker, marker) is marker
+                assert http._stamp_admitted_tenant(marker, marker) is marker
                 assert await http._run_handler(marker, marker, marker) is marker
                 assert (
                     await http._finish_success(marker, marker, marker, marker, marker, marker)

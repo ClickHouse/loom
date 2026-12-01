@@ -132,7 +132,7 @@ def test_installed_http_boundaries_are_exact_and_restored(keeper_config_case):
         "_authorize",
         "_bind_context_and_policy",
         "_idempotency_gate",
-        "_start_telemetry",
+        "_stamp_admitted_tenant",
         "_run_handler",
         "_finish_success",
     )
