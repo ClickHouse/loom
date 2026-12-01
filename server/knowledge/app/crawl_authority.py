@@ -1,4 +1,4 @@
-"""Crawl checkouts retain exact registration, provider identity and refusal generations."""
+"""Crawl checkouts retain the exact registration and provider identity."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TypeVar
 
-from server.auth import person_erasure, scim, source_registration
+from server.auth import scim, source_registration
 from server.clients import gdrive
 from server.clients import google_workspace as google
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import CredentialRefused
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import own_write_reads
 from server.core.secrets_at_rest import unseal
-from server.knowledge.app import crawl_delegation, crawl_exclusions, crawl_expansion
+from server.knowledge.app import crawl_delegation, crawl_expansion
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.source_crawl import Expansion, Options, Person
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -36,17 +36,6 @@ _CURRENT: ContextVar[Checkout | None] = ContextVar("crawl_checkout", default=Non
 @dataclass(frozen=True)
 class Bounds:
     directory: crawl_expansion.Limits
-    lease_ttl_s: float
-    lease_wait_s: float
-
-    def __post_init__(self) -> None:
-        if (
-            not math.isfinite(self.lease_ttl_s)
-            or self.lease_ttl_s <= 0
-            or not math.isfinite(self.lease_wait_s)
-            or self.lease_wait_s < 0
-        ):
-            raise ValueError("crawl lease bounds refused")
 
 
 def configured_bounds() -> Bounds:
@@ -55,9 +44,7 @@ def configured_bounds() -> Bounds:
             settings.knowledge_crawl_directory_max_response_bytes,
             settings.knowledge_crawl_directory_max_pages,
             settings.knowledge_crawl_max_groups,
-        ),
-        settings.knowledge_crawl_lease_ttl_s,
-        settings.knowledge_crawl_lease_wait_s,
+        )
     )
 
 
@@ -153,10 +140,9 @@ async def resolve(
             source.approval_enc, scope(source), registrant=source.registrant_subject
         )
         await approval.validate()
-        index = await crawl_exclusions.Index.open(source.org, ch=get_client())
-        authority = Authority(source, approval, index, deadline, bounds, presenter=presenter)
+        authority = Authority(source, approval, deadline, bounds, presenter=presenter)
         await authority.validate()
-        # Credentials are touched only after the source, registrant and refusal proof.
+        # Credentials are touched only after the source and registrant proof.
         plain = unseal(source_ops._SECRET_PURPOSE, source.secret_enc, warn=False)
         if not plain or not secrets.compare_digest(
             hashlib.sha256(plain.encode()).hexdigest(), source.crawl_credential_hash
@@ -167,28 +153,24 @@ async def resolve(
         return authority
 
 
-async def validate_indexed(source: KnowledgeSource) -> str:
-    """Indexed reads require live local approval and the completed exclusion epoch.
+async def validate_indexed(source: KnowledgeSource) -> None:
+    """Indexed reads require live local approval.
 
     No provider request or source credential is needed to check an indexed copy.
     """
     _shape(source)
-    await person_erasure.require_settled(source.org, ch=get_client())
     approval = source_registration.load(
         source.approval_enc, scope(source), registrant=source.registrant_subject
     )
     await approval.validate(fresh=False)
     await source_ops._require_source_namespace(source.org, source.namespace)
     await source_ops._require_no_erasure(source.org, source.namespace)
-    index = await crawl_exclusions.Index.open(source.org, ch=get_client())
-    return await index.version()
 
 
 class Authority:
     __slots__ = (
         "source",
         "approval",
-        "exclusions",
         "deadline",
         "bounds",
         "_account",
@@ -203,13 +185,12 @@ class Authority:
         self,
         source: KnowledgeSource,
         approval: source_registration.Approval,
-        exclusions: crawl_exclusions.Index,
         deadline: float,
         bounds: Bounds,
         *,
         presenter: source_registration.AdminPermit | None = None,
     ) -> None:
-        self.source, self.approval, self.exclusions = source, approval, exclusions
+        self.source, self.approval = source, approval
         self._presenter = presenter
         self.deadline, self.bounds = deadline, bounds
         self._account: gdrive.ServiceAccount | None = None
@@ -244,11 +225,9 @@ class Authority:
             raise TimeoutError("crawl deadline elapsed")
         async with asyncio.timeout_at(self.deadline):
             _shape(self.source)
-            await person_erasure.require_settled(self.source.org, ch=get_client())
             await self.approval.validate(fresh=fresh)
             if self._presenter is not None:
                 await self._presenter.validate(self.source.org)
-            await self.exclusions.version()
             with own_write_reads():
                 current = await store.latest_source(
                     self.source.org, self.source.namespace, self.source.name
@@ -284,7 +263,6 @@ class Authority:
                 raise CredentialRefused("crawl registration changed")
             await source_ops._require_source_namespace(self.source.org, self.source.namespace)
             await source_ops._require_no_erasure(self.source.org, self.source.namespace)
-            await self.exclusions.version()
 
     def _service_account(self) -> gdrive.ServiceAccount:
         if self._account is None:
@@ -300,7 +278,6 @@ class Authority:
                         Options.parse(self.source.crawl_options),
                         self._service_account(),
                         standing=self,
-                        exclusions=self.exclusions,
                         limits=self.bounds.directory,
                         deadline=self.deadline,
                     )
@@ -318,11 +295,9 @@ class Authority:
                 return self._expansion
 
     async def _standing(self, *people: Person) -> None:
-        """Local standing, on every use: listed this turn, not excluded, not deactivated.
-        Batched, so a turn-wide checkout costs a few reads, not a few per person."""
+        """Local standing, on every use: listed this turn and not deactivated in SCIM.
+        Batched, so a turn-wide checkout costs one read, not one per person."""
         self._listed(people)
-        if await self.exclusions.any_excluded(people):
-            raise CredentialRefused("crawl person unavailable")
         if await scim.any_deactivated(sorted({a for p in people for a in p.addresses})):
             raise CredentialRefused("crawl person unavailable")
 
@@ -390,12 +365,7 @@ class Authority:
     async def publication_guard(self) -> AsyncIterator[None]:
         """No content, ACL, membership or freshness write outlives this exact authority."""
         await self.validate()
-        async with crawl_exclusions.org_lease(
-            self.source.org,
-            ttl_s=self.bounds.lease_ttl_s,
-            wait_s=self.bounds.lease_wait_s,
-        ):
-            async with source_ops.sources_lease(self.source.org, self.source.namespace):
-                await self.validate(fresh=True)
-                yield
-                await self.validate(fresh=True)
+        async with source_ops.sources_lease(self.source.org, self.source.namespace):
+            await self.validate(fresh=True)
+            yield
+            await self.validate(fresh=True)

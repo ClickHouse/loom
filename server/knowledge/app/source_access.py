@@ -309,13 +309,13 @@ async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
 async def _eligible_sources(
     plan: ReadPlan,
     sources: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[tuple[str, str], tuple[str, str]]]:
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str]]:
     from server.knowledge.app import crawl_authority
     from server.knowledge.app.connected_accounts import validate_indexed
     from server.knowledge.store import sources as source_store
 
     eligible = []
-    crawl_epochs: dict[tuple[str, str], tuple[str, str]] = {}
+    crawl_generations: dict[tuple[str, str], str] = {}
     for row in sources:
         key = row["namespace"], row["source_id"]
         mode = row.get("credential_mode", "shared")
@@ -344,10 +344,8 @@ async def _eligible_sources(
                 ):
                     continue
                 await check_authorized(plan._auth, Role.VIEWER, plan.org, row["namespace"])
-                crawl_epochs[key] = (
-                    await crawl_authority.validate_indexed(source),
-                    source.crawl_generation,
-                )
+                await crawl_authority.validate_indexed(source)
+                crawl_generations[key] = source.crawl_generation
                 eligible.append(row)
                 if not plan._scope_frozen:
                     plan._crawl_pins[key] = copy.deepcopy(source)
@@ -375,11 +373,11 @@ async def _eligible_sources(
                 plan._connected_pins[key] = copy.deepcopy(source)
         except Exception:  # noqa: BLE001 — one unverifiable connection admits no private leg
             continue
-    return eligible, crawl_epochs
+    return eligible, crawl_generations
 
 
 async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) -> None:
-    sources, crawl_epochs = await _eligible_sources(plan, sources)
+    sources, crawl_generations = await _eligible_sources(plan, sources)
     names = sorted({s["namespace"] for s in sources})
     mirrors = await mirrors_repo.mirrors_of(plan.org, names, live_only=True)
     by_original: dict[str, list[str]] = {}
@@ -399,9 +397,9 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         if (r["namespace"], r["source_id"]) in pairs
         and fresh(r["started_at"], now(), settings.knowledge_source_acl_stale_seconds)
         and (
-            (pairs[(r["namespace"], r["source_id"])], r["source_id"]) not in crawl_epochs
-            or (r.get("crawl_exclusion_generation"), r.get("crawl_generation"))
-            == crawl_epochs[(pairs[(r["namespace"], r["source_id"])], r["source_id"])]
+            (pairs[(r["namespace"], r["source_id"])], r["source_id"]) not in crawl_generations
+            or r.get("crawl_generation")
+            == crawl_generations[(pairs[(r["namespace"], r["source_id"])], r["source_id"])]
         )
     }
     plan.sources = {key: pairs[key] for key in plan.listing_starts}

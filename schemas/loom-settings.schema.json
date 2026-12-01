@@ -3351,25 +3351,6 @@
           "type": "integer",
           "description": "Bytes read from one delegated Directory or OAuth response; larger responses refuse."
         },
-        "knowledge_crawl_identity_capture_timeout_s": {
-          "default": 15.0,
-          "exclusiveMinimum": 0,
-          "maximum": 20.0,
-          "type": "number",
-          "description": "Whole pre-delete Directory identity capture across a person's existing crawl sources. It runs inside the SCIM user lease, whose work window is 24 s, so it stays below that."
-        },
-        "knowledge_crawl_lease_ttl_s": {
-          "default": 60.0,
-          "exclusiveMinimum": 0,
-          "type": "number",
-          "description": "Seconds the renewed org exclusion lease lives."
-        },
-        "knowledge_crawl_lease_wait_s": {
-          "default": 5.0,
-          "minimum": 0,
-          "type": "number",
-          "description": "Seconds a crawl control change waits for an existing org exclusion lease."
-        },
         "knowledge_crawl_max_files": {
           "default": 10000,
           "minimum": 1,
@@ -3382,24 +3363,18 @@
           "type": "integer",
           "description": "Groups across one complete crawl expansion; the total-person ceiling stays fixed."
         },
-        "knowledge_crawl_person_cleanup_timeout_s": {
-          "default": 60.0,
-          "exclusiveMinimum": 0,
-          "type": "number",
-          "description": "Whole local canonical-person crawl cleanup, including publisher fencing and residue."
-        },
         "knowledge_crawl_registry_page_size": {
           "default": 256,
           "maximum": 4096,
           "minimum": 1,
           "type": "integer",
-          "description": "Org control rows per root-secret reseal page."
+          "description": "Crawl sources per root-secret reseal page."
         },
         "knowledge_crawl_registry_scan_limit": {
           "default": 4096,
           "minimum": 1,
           "type": "integer",
-          "description": "Maximum full control-registry scan for cleanup; a larger scan refuses partial work."
+          "description": "Crawl registry rows one root-secret reseal or restore reads in all; a larger registry refuses instead of doing partial work."
         },
         "knowledge_gaps_enabled": {
           "default": false,

@@ -12333,7 +12333,6 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     add_links: NotRequired[list[str]]
     remove_items: NotRequired[list[dict[str, Any]]]
     remove_links: NotRequired[list[str]]
-    crawl_readmit: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
 
@@ -12348,7 +12347,6 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     add_links: NotRequired[list[str]]
     remove_items: NotRequired[list[dict[str, Any]]]
     remove_links: NotRequired[list[str]]
-    crawl_readmit: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
 

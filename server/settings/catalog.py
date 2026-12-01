@@ -2524,19 +2524,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_crawl_max_groups: int = Field(default=2000, ge=1)
     # Distinct files across every person's complete listing; a larger union publishes nothing.
     knowledge_crawl_max_files: int = Field(default=10000, ge=1)
-    # Maximum full control-registry scan for cleanup; a larger scan refuses partial work.
+    # Crawl registry rows one root-secret reseal or restore reads in all; a larger
+    # registry refuses instead of doing partial work.
     knowledge_crawl_registry_scan_limit: int = Field(default=4096, ge=1)
-    # Org control rows per root-secret reseal page.
+    # Crawl sources per root-secret reseal page.
     knowledge_crawl_registry_page_size: int = Field(default=256, ge=1, le=4096)
-    # Seconds the renewed org exclusion lease lives.
-    knowledge_crawl_lease_ttl_s: float = Field(default=60.0, gt=0)
-    # Seconds a crawl control change waits for an existing org exclusion lease.
-    knowledge_crawl_lease_wait_s: float = Field(default=5.0, ge=0)
-    # Whole pre-delete Directory identity capture across a person's existing crawl sources.
-    # It runs inside the SCIM user lease, whose work window is 24 s, so it stays below that.
-    knowledge_crawl_identity_capture_timeout_s: float = Field(default=15.0, gt=0, le=20.0)
-    # Whole local canonical-person crawl cleanup, including publisher fencing and residue.
-    knowledge_crawl_person_cleanup_timeout_s: float = Field(default=60.0, gt=0)
     # Seconds one connected-account OAuth request may take, including its response.
     # The caller's remaining deadline can shorten this bound.
     knowledge_connected_oauth_timeout_s: float = Field(default=30.0, gt=0)

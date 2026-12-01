@@ -52,7 +52,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
 
     # These cases isolate memory and erasure replay participants; their restored
-    # store contains no connected accounts or crawl registries.
+    # store contains no connected accounts or crawl sources.
     from server.knowledge.app import connected_restore, crawl_restore
 
     async def no_private_sources(*a: Any, **k: Any) -> None:

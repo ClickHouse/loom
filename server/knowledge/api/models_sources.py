@@ -341,14 +341,6 @@ class KnowledgeSourceUpdateInput(BaseModel):
             "the same id the source holds."
         ),
     )
-    crawl_readmit: list[str] = Field(
-        default_factory=list,
-        max_length=MAX_PEOPLE,
-        description=(
-            "Crawl only: readmit these Directory-verified people after SCIM reactivation; "
-            "default none."
-        ),
-    )
     crawl_options: KnowledgeSourceCrawlOptions | None = Field(
         None,
         description="Crawl only: replace the explicit delegation selectors; default unchanged.",

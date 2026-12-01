@@ -14,30 +14,37 @@ from server.auth import scim
 from server.clients._vendor import CredentialRefused, TooLarge, VendorError
 from server.knowledge.app import crawl_authority
 from server.knowledge.app.crawl_expansion import Limits, expand
-from server.knowledge.domain.source_crawl import Options, Person
+from server.knowledge.domain.source_crawl import Options
 from server.settings import settings
 from tests.unit.test_google_workspace import _http
 from tests.unit.test_google_workspace import account as account
 
 pytestmark = pytest.mark.asyncio
-_NATIVE_SCIM_READ = scim.deactivated
+_NATIVE_SCIM_READ = scim.any_deactivated
+
+
+class _ScimRows:
+    """loom.scim_users as the batched deactivation read sees it."""
+
+    def __init__(self) -> None:
+        self.ended: set[str] = set()
+        self.asked: list[list[str]] = []
+
+    async def query_one(self, sql: str, *, params: dict[str, Any]):
+        assert sql == (
+            "SELECT 1 AS x FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} "
+            "AND active = 0 LIMIT 1"
+        )
+        self.asked.append(params["ids"])
+        return {"x": 1} if self.ended.intersection(params["ids"]) else None
 
 
 @pytest.fixture(autouse=True)
-def scim_rows(monkeypatch: pytest.MonkeyPatch) -> set[str]:
-    ended: set[str] = set()
-
-    class Rows:
-        async def query_one(self, sql: str, *, params: dict[str, Any]):
-            assert sql == (
-                "SELECT 1 AS x FROM loom.scim_users FINAL WHERE id = {id:String} AND active = 0"
-            )
-            return {"x": 1} if params["id"] in ended else None
-
-    rows = Rows()
-    monkeypatch.setattr(scim, "deactivated", _NATIVE_SCIM_READ)
+def scim_rows(monkeypatch: pytest.MonkeyPatch) -> _ScimRows:
+    rows = _ScimRows()
+    monkeypatch.setattr(scim, "any_deactivated", _NATIVE_SCIM_READ)
     monkeypatch.setattr(scim, "get_client", lambda: rows)
-    return ended
+    return rows
 
 
 class _Standing:
@@ -46,21 +53,6 @@ class _Standing:
     async def validate(self) -> None:
         if not self.current:
             raise PermissionError("source authority ended")
-
-
-class _Exclusions:
-    epoch = "first"
-
-    def __init__(self) -> None:
-        self.denied: set[str] = set()
-        self.observed: list[Person] = []
-
-    async def version(self) -> str:
-        return self.epoch
-
-    async def contains(self, person: Person) -> bool:
-        self.observed.append(person)
-        return person.id in self.denied
 
 
 class _Directory:
@@ -119,7 +111,6 @@ async def _run(
     options: Options,
     account: Any,
     standing: _Standing,
-    exclusions: _Exclusions,
     *,
     limits: Limits | None = None,
 ):
@@ -127,23 +118,22 @@ async def _run(
         options,
         account[0],
         standing=standing,
-        exclusions=exclusions,
         limits=limits or Limits(body_bytes=16384, member_pages=10, groups=10),
         deadline=time.monotonic() + 10,
     )
 
 
 async def test_current_scim_deletion_excludes_a_person_and_every_group_entry(
-    monkeypatch: pytest.MonkeyPatch, account: Any, scim_rows: set[str]
+    monkeypatch: pytest.MonkeyPatch, account: Any, scim_rows: _ScimRows
 ) -> None:
     directory = _Directory()
-    scim_rows.add(scim.user_id("alias@example.com"))
+    # Deactivated under an alias only: every Workspace address of the person is read.
+    scim_rows.ended.add(scim.user_id("alias@example.com"))
     async with _http(monkeypatch, directory.answer):
         result = await _run(
             _options(("person", "one@example.com"), ("group", "team@example.com")),
             account,
             _Standing(),
-            _Exclusions(),
         )
     assert [person.id for person in result.people] == ["two"]
     assert all("one@example.com" not in members for _, members in result.groups)
@@ -154,13 +144,11 @@ async def test_complete_nested_groups_and_explicit_alias_share_stable_provider_i
     account: Any,
 ) -> None:
     directory = _Directory()
-    exclusions = _Exclusions()
     async with _http(monkeypatch, directory.answer) as calls:
         result = await _run(
             _options(("group", "team@example.com"), ("person", "alias@example.com")),
             account,
             _Standing(),
-            exclusions,
         )
     assert [(p.customer, p.id, p.email) for p in result.people] == [
         ("workspace", "one", "one@example.com"),
@@ -170,31 +158,36 @@ async def test_complete_nested_groups_and_explicit_alias_share_stable_provider_i
         "nested@example.com": ("two@example.com",),
         "team@example.com": ("one@example.com", "two@example.com"),
     }
-    assert result.exclusion_version == "first"
     assert sum(r.url.path.endswith("/users/one") for r in calls) == 1
     assert not any(r.url.path.endswith("/users/alias@example.com") for r in calls)
     assert "example.com" not in repr(result) and "example.com" not in repr(result.people[0])
 
 
-async def test_excluded_person_is_absent_from_direct_and_all_nested_membership(
+async def test_deactivated_person_is_absent_from_direct_and_all_nested_membership(
     monkeypatch: pytest.MonkeyPatch,
     account: Any,
+    scim_rows: _ScimRows,
 ) -> None:
-    directory, exclusions = _Directory(), _Exclusions()
-    exclusions.denied.add("two")
+    directory = _Directory()
+    scim_rows.ended.add(scim.user_id("two@example.com"))
     async with _http(monkeypatch, directory.answer):
         result = await _run(
             _options(("group", "team@example.com"), ("person", "two@example.com")),
             account,
             _Standing(),
-            exclusions,
         )
     assert [p.id for p in result.people] == ["one"]
     assert dict(result.groups) == {
         "nested@example.com": (),
         "team@example.com": ("one@example.com",),
     }
-    assert {p.id for p in exclusions.observed} == {"one", "two"}
+    # One batched read per person, over every Workspace address it has.
+    assert sorted(scim_rows.asked) == sorted(
+        [
+            sorted(scim.user_id(a) for a in ("one@example.com", "alias@example.com")),
+            [scim.user_id("two@example.com")],
+        ]
+    )
 
 
 @pytest.mark.parametrize("failure", ["cycle", "customer", "selected-external", "group-bound"])
@@ -221,7 +214,6 @@ async def test_unproven_or_incomplete_expansion_never_returns_partial_readers(
                 _options(subject or ("group", "team@example.com")),
                 account,
                 _Standing(),
-                _Exclusions(),
                 limits=limits,
             )
 
@@ -247,9 +239,7 @@ async def test_an_unavailable_group_member_is_left_out_of_the_readers(
         return httpx.Response(200, json=body)
 
     async with _http(monkeypatch, unavailable_two):
-        result = await _run(
-            _options(("group", "team@example.com")), account, _Standing(), _Exclusions()
-        )
+        result = await _run(_options(("group", "team@example.com")), account, _Standing())
     assert [p.id for p in result.people] == ["one"]
     assert dict(result.groups) == {
         "nested@example.com": (),
@@ -257,24 +247,19 @@ async def test_an_unavailable_group_member_is_left_out_of_the_readers(
     }
 
 
-@pytest.mark.parametrize("change", ["standing", "exclusion"])
 async def test_loss_during_directory_response_stops_before_another_provider_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     account: Any,
-    change: str,
 ) -> None:
-    directory, standing, exclusions = _Directory(), _Standing(), _Exclusions()
+    directory, standing = _Directory(), _Standing()
 
     def changed() -> None:
-        if change == "standing":
-            standing.current = False
-        else:
-            exclusions.epoch = "second"
+        standing.current = False
 
     directory.after_user = changed
     async with _http(monkeypatch, directory.answer) as calls:
-        with pytest.raises((PermissionError, VendorError)):
-            await _run(_options(("group", "team@example.com")), account, standing, exclusions)
+        with pytest.raises(PermissionError):
+            await _run(_options(("group", "team@example.com")), account, standing)
     assert len(calls) == 2  # Token and identity response; no members or person request.
 
 
@@ -292,19 +277,6 @@ async def test_directory_page_budget_is_global_across_selected_groups(
                 _options(("group", "team@example.com"), ("group", "other@example.com")),
                 account,
                 _Standing(),
-                _Exclusions(),
                 limits=crawl_authority.configured_bounds().directory,
             )
     assert sum("/groups/" in r.url.path for r in calls) == 1
-
-
-async def test_unavailable_exclusion_state_refuses_before_token_exchange(
-    monkeypatch: pytest.MonkeyPatch,
-    account: Any,
-) -> None:
-    exclusions = _Exclusions()
-    exclusions.epoch = ""
-    async with _http(monkeypatch, lambda r: pytest.fail("no HTTP admitted")) as calls:
-        with pytest.raises(VendorError, match="exclusions unavailable"):
-            await _run(_options(("person", "one@example.com")), account, _Standing(), exclusions)
-    assert calls == []

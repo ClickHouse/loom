@@ -806,8 +806,8 @@ async def handle_knowledge_source_update(
         from server.knowledge.app.crawl_sources import update
 
         return await update(src, input)
-    if input.crawl_options is not None or input.crawl_readmit:
-        raise BadConfigError("crawl_options and crawl_readmit require crawl credential mode")
+    if input.crawl_options is not None:
+        raise BadConfigError("crawl_options requires crawl credential mode")
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import update
 
@@ -1308,16 +1308,11 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
     """Which source changed and the items added and removed, never the credential."""
     if response.get("crawl_proof") is not None:
-        from server.knowledge.app.crawl_sources import audit_hash
-        from server.knowledge.domain.source_crawl import email
-
-        # A readmission reverses an erasure refusal, so it is named, as keyed hashes.
         return {
             "org": input.org,
             "namespace": input.namespace,
             "name": response["name"],
             "delegation": response["crawl_proof"],
-            "readmitted": [audit_hash("person", email(a)) for a in input.crawl_readmit],
             "items_added": len(response.get("added") or []),
             "items_removed": len(response.get("removed") or []),
         }

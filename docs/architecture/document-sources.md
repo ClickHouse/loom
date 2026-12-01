@@ -381,8 +381,8 @@ read lists at each turn, at most 2000 people (not a setting). For each person th
 exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`)
 and lists the source's items as them. A typical config is one `meet_recordings` item and
 a `filter` with `kinds: [docs]`, over a group: every member's meeting notes, without
-anyone connecting. Every list and members row the sync writes, a crawl's expansion
-included, leaves out the people an erasure excluded ([erasure](#erasure-and-audit)).
+anyone connecting. Each turn's expansion leaves out every person SCIM has deactivated or
+deleted ([erasure](#erasure-and-audit)).
 
 The probe checks that the delegation grants no write on what the crawl reads: it asks
 for each of the three scopes, which must be granted, and for
@@ -401,11 +401,10 @@ Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
 canonical registrant, exact selectors, items, credential hash, verified Workspace
 customer and source generation. Workers recheck that authority after provider and
-model waits and under the publication leases. An indexed read uses the same local
-approval and exclusion fence without opening a credential or contacting Google.
-Only a complete union listing stamped with both the source generation and current
-exclusion epoch admits copies; updating a registration cannot reuse its old listing.
-A check reports delegation standing without document titles or counts.
+model waits and under the source lease. An indexed read uses the same local approval
+without opening a credential or contacting Google. Only a complete union listing stamped
+with the source generation admits copies; updating a registration cannot reuse its old
+listing. A check reports delegation standing without document titles or counts.
 
 An approval lasts as long as the credential that registered it: it ends when that
 token expires, when its session or subject is revoked, or when its signing key
@@ -416,13 +415,12 @@ caller's credential. Once it has ended, an administrator renews it with
 long-lived administrator token, not a sign-in session's access token, for a crawl
 that must keep running.
 
-`knowledge.source.update.crawl_readmit` explicitly readmits named, Directory-verified
-people after SCIM reactivation. It requires the same current org and namespace
-administration, refuses a still-deactivated contact and advances the durable refusal
-epoch. It never republishes old copies: a complete subsequent crawl must establish
-their permissions and freshness. Ordinary selector edits do not readmit anyone.
-A dry run writes no registry or approval; an org whose refusal key has not been
-initialized must complete its first real registration before a dry-run probe.
+A person SCIM has deactivated or deleted is left out of the expansion: each person's
+Workspace addresses (primary and aliases) are checked against `scim_users` in one read,
+since a SCIM id is the uuid5 of the email. The same read runs at every checkout of that
+person's Drive grant, so a deactivation during a turn stops that person's reads and the
+publication that would follow them. A reactivated person is expanded again on the next
+turn; nothing needs readmitting.
 
 ## Access follows the source
 
@@ -1264,11 +1262,10 @@ statements and census keys against these, and its tests pin each one:
   failure reveals no special code or failed stage. Full internal evidence remains
   available for recovery and authorized
   platform-admin status reads.
-- A person's connected accounts, the sources they own with every mirrored copy those
-  wrote, and their entries in every crawl are erased when an org admin asks; afterwards
-  no source row, list or members row names them, and a crawl reads them again only once
-  an org admin readmits them. Canonical-person deletion runs from the required SCIM
-  lifecycle; it never infers that a memory `user_id` names a sign-in subject.
+- A person's connected accounts and the sources they own, with every mirrored copy those
+  wrote, are erased when an org admin asks; afterwards no source row names them.
+  Canonical-person deletion runs from the required SCIM lifecycle; it never infers that a
+  memory `user_id` names a sign-in subject.
 - Private canonical-owner cleanup uses the exact `(org, subject, kind)` key independently
   of namespace and end-user erasure. Disconnect and deactivation fence the generation,
   clear the current credential, queue every owned source for retirement, then physically
@@ -1279,33 +1276,16 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
-- Canonical-person deletion captures verified sign-in subject aliases and contact ties
-  before removing them. A bounded Directory lookup separately proves Workspace customer
-  and provider user ids; neither an email nor an end-user `user_id` is a canonical
-  subject. A required cleanup capsule fences the crawls of the orgs it names (all of
-  them until they are known) until raw document ACL, group membership, source selector,
-  approval and capsule histories have been scrubbed and their censuses pass. Only a
-  workspace with an active, approved crawl source is read for the proof: a removed
-  source's copies are retired with it, and a lapsed approval serves none and expands
-  again with the person excluded when renewed. An address the Directory has no active
-  person for (suspended, deleted or external) holds no provider id to clean. SCIM
-  deactivates the person first and writes the deletion's tombstone only once the capture
-  is prepared, so a retried DELETE can still prove the person and finish it. A retry
-  that finds the identity changed takes the fresh capture: the person was not yet
-  deleted. A reactivation before the capture is prepared ends that DELETE; a prepared
-  capture's erasure goes on and finishes from the reactivation. The scrub is keyed by
-  the person's contact emails across every crawl source the org has registered, and
-  finalization redacts every capsule the row has held. Other writers' content and the
-  registering administrator's service-account key remain intact. The capsule is
-  physically erased; only keyed refusal intent survives until explicit readmission.
-  Reactivation cannot clear it.
-- The canonical-person control registry is cross-namespace and uses its real identity
-  axes rather than inventing a namespace or memory `user_id`. SCIM capsules have an
-  identity-lease-protected history reseal; exclusion keys and pending manifests reseal
-  without changing the keyed identities, cleanup phase or Keeper fence. A deletion no
-  capture recorded (a build without crawls wrote it) fences nothing and guesses nothing
-  about whom an old email denoted: every crawl turn leaves a deactivated person out, so
-  their presence goes within one sync interval.
+- A crawl keeps no per-person record to erase. A person SCIM deactivates or deletes is
+  left out of every later crawl turn and cannot authenticate as a mirrored reader. The
+  copies only they presented drop out of the union, so the next complete turn writes an
+  empty permission list for them and they stop answering reads within one sync interval:
+  the same bound the crawl accepts for any permission change. They retire once the people
+  still selected confirm the files are gone. Copies other people still present keep the
+  permissions Drive reports for them. An earlier design captured the person's provider
+  identity in a sealed capsule at deletion and fenced the org's crawls until a scrub of
+  every raw history finished; its failure states could stop an org's crawls with no
+  repair, and deactivation-based exclusion gives the same one-sync-interval bound.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

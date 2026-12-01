@@ -141,11 +141,8 @@ async def turn(
     return result
 
 
-async def _permissions(authority: crawl_authority.Authority, file: File) -> access_list.AccessList:
-    denied = await authority.exclusions.excluded_addresses(file.access.emails)
-    return dataclasses.replace(
-        file.access, emails=tuple(e for e in file.access.emails if e not in denied)
-    )
+async def _permissions(file: File) -> access_list.AccessList:
+    return file.access
 
 
 async def _publish(
@@ -170,7 +167,7 @@ async def _publish(
     # Narrow every old ACL before fresh content or a complete-listing proof can land.
     lists = {copy["source_uri"]: access_list.UNREAD for copy in copies}
     for uri, file in listed.items():
-        permissions = await _permissions(authority, file)
+        permissions = file.access
         previous = next((copy for copy in copies if copy["source_uri"] == uri), None)
         if previous is not None and previous["source_revision"] != str(
             file.metadata.get("modifiedTime") or ""
@@ -186,7 +183,7 @@ async def _publish(
         selected = tuple(people[id] for id in file.presenters)
         async with authority.using(selected):
             token = await authority.drive(selected[0])
-            read_access = functools.partial(_permissions, authority, file)
+            read_access = functools.partial(_permissions, file)
             if not await sync.sync_file(
                 source,
                 token,
@@ -226,7 +223,6 @@ async def _publish(
             source.source_id,
             source.name,
             started,
-            crawl_exclusion_generation=await authority.exclusions.version(),
             crawl_generation=source.crawl_generation,
         )
 

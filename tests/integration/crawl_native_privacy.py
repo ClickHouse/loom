@@ -355,7 +355,7 @@ async def published_crawl(
     async def complete_listing() -> dict[str, Any] | None:
         assert not provider["unexpected"], provider["unexpected"]
         return await ch.query_one(
-            "SELECT crawl_generation, crawl_exclusion_generation "
+            "SELECT crawl_generation "
             "FROM loom.knowledge_source_listings FINAL WHERE org = {org:String} "
             "AND namespace = {ns:String} AND source_id = {id:String} LIMIT 1",
             params={"org": org, "ns": document["namespace"], "id": source["source_id"]},
@@ -363,7 +363,6 @@ async def published_crawl(
 
     listing = await eventually(complete_listing, max_wait=30, description="complete native listing")
     assert listing["crawl_generation"] == source["crawl_generation"]
-    assert listing["crawl_exclusion_generation"]
 
 
 async def test_native_crawl_canary_obeys_document_acl_and_tenant_scope(

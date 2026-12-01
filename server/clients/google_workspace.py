@@ -1,7 +1,7 @@
 """Delegated Google reads; provider identity is not Loom source or reader authority.
 
 The caller supplies finite I/O bounds. Crawl registration, registrant standing,
-complete expansion, exclusions and publication are outside this transport boundary.
+complete expansion and publication are outside this transport boundary.
 No request retries or follows redirects; provider errors retain no body or URL.
 """
 

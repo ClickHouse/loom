@@ -4764,8 +4764,6 @@ export interface KnowledgeSourceUpdateInput {
   remove_items?: Array<Record<string, unknown>>;
   /** Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. */
   remove_links?: string[];
-  /** Crawl only: readmit these Directory-verified people after SCIM reactivation; default none. */
-  crawl_readmit?: string[];
   /** Crawl only: replace the explicit delegation selectors; default unchanged. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. */

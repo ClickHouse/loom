@@ -3088,27 +3088,12 @@ settings:
   # nothing. [restart]
   # knowledge_crawl_max_files: 10000
 
-  # Maximum full control-registry scan for cleanup; a larger scan refuses partial work.
-  # [restart]
+  # Crawl registry rows one root-secret reseal or restore reads in all; a larger
+  # registry refuses instead of doing partial work. [restart]
   # knowledge_crawl_registry_scan_limit: 4096
 
-  # Org control rows per root-secret reseal page. [restart]
+  # Crawl sources per root-secret reseal page. [restart]
   # knowledge_crawl_registry_page_size: 256
-
-  # Seconds the renewed org exclusion lease lives. [restart]
-  # knowledge_crawl_lease_ttl_s: 60.0
-
-  # Seconds a crawl control change waits for an existing org exclusion lease. [restart]
-  # knowledge_crawl_lease_wait_s: 5.0
-
-  # Whole pre-delete Directory identity capture across a person's existing crawl
-  # sources. It runs inside the SCIM user lease, whose work window is 24 s, so it stays
-  # below that. [restart]
-  # knowledge_crawl_identity_capture_timeout_s: 15.0
-
-  # Whole local canonical-person crawl cleanup, including publisher fencing and residue.
-  # [restart]
-  # knowledge_crawl_person_cleanup_timeout_s: 60.0
 
   # Seconds one connected-account OAuth request may take, including its response. The
   # caller's remaining deadline can shorten this bound. [restart]

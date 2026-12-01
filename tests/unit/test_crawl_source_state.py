@@ -90,7 +90,7 @@ def _file(**changes: Any) -> dict[str, Any]:
 
 def test_one_person_absence_cannot_retire_another_persons_file() -> None:
     one, two = _people()
-    union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
+    union = Union(Expansion("customer", (one, two), ()), 100)
     union.add(one, [_file(owners=[{"me": True, "emailAddress": one.email}])], whole=True)
     with pytest.raises(ValueError, match="incomplete"):
         union.complete()
@@ -102,7 +102,7 @@ def test_one_person_absence_cannot_retire_another_persons_file() -> None:
 
 def test_complete_union_uses_explicit_permissions_not_link_only_listing_as_person() -> None:
     one, two = _people()
-    union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
+    union = Union(Expansion("customer", (one, two), ()), 100)
     union.add(
         one,
         [
@@ -133,7 +133,7 @@ def test_an_edit_during_the_union_keeps_only_the_newest_revision_and_its_access(
     newer_first: bool,
 ) -> None:
     one, two = _people()
-    union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
+    union = Union(Expansion("customer", (one, two), ()), 100)
     older, newer = (one, _shared(one)), (two, _shared(two, version="2"))
     for person, listed in (newer, older) if newer_first else (older, newer):
         union.add(person, [listed], whole=True)
@@ -145,7 +145,7 @@ def test_an_edit_during_the_union_keeps_only_the_newest_revision_and_its_access(
 
 def test_union_refuses_two_differing_observations_of_one_revision() -> None:
     one, two = _people()
-    union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
+    union = Union(Expansion("customer", (one, two), ()), 100)
     union.add(one, [_file(permissions=[])], whole=True)
     with pytest.raises(ValueError, match="changed"):
         union.add(two, [_file(permissions=[], name="renamed")], whole=True)
@@ -155,7 +155,7 @@ def test_union_refuses_two_differing_observations_of_one_revision() -> None:
 
 def test_truncated_listing_never_completes_or_publishes_a_partial_union() -> None:
     one, two = _people()
-    union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
+    union = Union(Expansion("customer", (one, two), ()), 100)
     with pytest.raises(ValueError, match="incomplete"):
         union.add(one, [_file()], whole=False)
     union.add(two, [], whole=True)
@@ -165,7 +165,7 @@ def test_truncated_listing_never_completes_or_publishes_a_partial_union() -> Non
 
 def test_global_file_bound_applies_to_the_union_not_each_person_separately() -> None:
     one, two = _people()
-    union = Union(Expansion("customer", (one, two), (), "exclusions"), 1)
+    union = Union(Expansion("customer", (one, two), ()), 1)
     union.add(one, [_file(id="first")], whole=True)
     with pytest.raises(ValueError, match="file bound"):
         union.add(two, [_file(id="second")], whole=True)

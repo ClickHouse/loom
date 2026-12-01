@@ -27943,12 +27943,6 @@ pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub crawl_readmit: Option<Vec<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub crawl_options: Option<Option<KnowledgeSourceCrawlOptions>>,
@@ -27969,7 +27963,6 @@ impl KnowledgeSourceUpdateInput {
             add_links: None,
             remove_items: None,
             remove_links: None,
-            crawl_readmit: None,
             crawl_options: None,
             include: None,
         }
@@ -28002,13 +27995,6 @@ impl KnowledgeSourceUpdateInput {
         remove_links: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.remove_links = Some(remove_links.into_iter().map(Into::into).collect());
-        self
-    }
-    pub fn crawl_readmit(
-        mut self,
-        crawl_readmit: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.crawl_readmit = Some(crawl_readmit.into_iter().map(Into::into).collect());
         self
     }
     pub fn crawl_options(mut self, crawl_options: KnowledgeSourceCrawlOptions) -> Self {

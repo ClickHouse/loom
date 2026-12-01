@@ -2,15 +2,15 @@
 each source's sync state (a `loom.code_index_state` row under
 `knowledge_source:<name>`).
 
-Ordinary writes use ReplacingMergeTree(version) rows; latest-version reads use
-FINAL. Canonical-person cleanup redacts raw history under the namespace lease.
-A registry row otherwise changes on add, update, rotate, remove
+Both tables are ReplacingMergeTree(version): every write is a full version row
+and every read uses FINAL. A registry row changes only on add, update, rotate, remove
 and the retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
 `collection.delete`, the erasure step `knowledge_sources.retire`), all under the
-namespace's lease. `loom secrets reseal` takes the same lease and reads the newest
-ciphertext before conditionally updating only that column across its history.
-Even a late statement cannot revive metadata removed by canonical-person cleanup.
-The sync state is a separate row, so a sync never rewrites the credential row.
+namespace's lease, and on `loom secrets reseal`. The reseal writes the row it read at
+version + 1, so any later write wins while the ClickHouse servers' clocks differ by
+less than the time between the two writes; a crawl approval is resealed in place
+across its raw versions, under the namespace's lease.
+The sync state is a separate row, so a sync never rewrites the row that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
@@ -31,7 +31,7 @@ from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
-from server.knowledge.domain.source_crawl import Options, without_selectors
+from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -124,45 +124,6 @@ async def reseal_crawl_approval(
         raise RuntimeError("crawl_approval_reseal_residue")
 
 
-async def reseal_source_ciphertext(
-    org: str,
-    namespace: str,
-    name: str,
-    source_id: str,
-    column: str,
-    before: str,
-    after: str,
-    *,
-    ch: _CHClient,
-) -> None:
-    if column not in {"credential_enc", "secret_enc"}:
-        raise ValueError("source ciphertext column refused")
-    where = (
-        "org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
-        f"AND source_id = {{id:String}} AND {column} = {{old:String}}"
-    )
-    params = {
-        "org": org,
-        "ns": namespace,
-        "name": name,
-        "id": source_id,
-        "old": before,
-        "new": after,
-    }
-    # Copy no metadata: a late statement cannot restore canonical-person data.
-    await ch.execute(
-        f"ALTER TABLE loom.knowledge_sources UPDATE {column} = {{new:String}} WHERE {where}",
-        params=params,
-        settings={"mutations_sync": 2},
-    )
-    residue = await ch.query_one(
-        f"SELECT count() AS n FROM loom.knowledge_sources WHERE {where}",
-        params=params,
-    )
-    if residue is None or residue["n"]:
-        raise RuntimeError("source_reseal_residue")
-
-
 async def crawl_history(
     org: str, *, maximum: int, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -183,6 +144,43 @@ async def crawl_history(
     return [_source(row) for row in rows]
 
 
+async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
+    """Every org with a crawl registration in raw history, retired ones included."""
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
+            "ORDER BY org LIMIT {limit:UInt32}",
+            params={"limit": maximum + 1},
+        )
+    orgs = [row["org"] for row in rows]
+    if (
+        maximum <= 0
+        or len(orgs) > maximum
+        or orgs != sorted(set(orgs))
+        or any(not isinstance(org, str) or not org or "\0" in org for org in orgs)
+    ):
+        raise RuntimeError("crawl_restore_inventory_unverified")
+    return orgs
+
+
+async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
+    """A restore never reactivates historical delegated source authority: every raw
+    crawl version of the org loses its approval and generation."""
+    where = "org = {org:String} AND credential_mode = 'crawl'"
+    stale = " AND (active OR approval_enc != '' OR crawl_generation != '')"
+    await ch.execute(
+        "ALTER TABLE loom.knowledge_sources UPDATE "
+        f"active = 0, approval_enc = '', crawl_generation = '' WHERE {where}",
+        params={"org": org},
+        settings={"mutations_sync": 2},
+    )
+    residue = await ch.query_one(
+        f"SELECT count() AS n FROM {TABLE} WHERE {where}{stale}", params={"org": org}
+    )
+    if residue is None or residue["n"]:
+        raise RuntimeError("crawl_restore_approval_residue")
+
+
 def _items(raw: str) -> list[dict[str, Any]]:
     """The stored items, or [] (the source's config names them)."""
     try:
@@ -196,11 +194,7 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
-    if row.get("active"):
-        return json_object(Options.parse(json.loads(raw)).stored())
-    # Retired rows may lack their directory subject or final person selector.
-    without_selectors(raw, frozenset())
-    return json_object(raw)
+    return json_object(Options.parse(json.loads(raw)).stored())
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:

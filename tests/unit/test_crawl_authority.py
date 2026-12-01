@@ -22,13 +22,11 @@ from server.clients import google_workspace as google
 from server.clients._vendor import CredentialRefused, VendorError
 from server.core.errors import ValidationError
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import crawl_authority, crawl_exclusions, crawl_expansion
+from server.knowledge.app import crawl_authority, crawl_expansion
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.source_crawl import Person
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import crawl_exclusions as exclusion_store
 from server.operations.base import Role
-from server.settings import settings
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 from tests.unit.test_crawl_registration import _token
@@ -36,20 +34,16 @@ from tests.unit.test_crawl_signing_authority import key_view as key_view
 from tests.unit.test_google_workspace import account as account
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap]
-_BOUNDS = crawl_authority.Bounds(crawl_expansion.Limits(16384, 10, 10), 60, 0)
-_NATIVE_SCIM_READ = scim.deactivated
+_BOUNDS = crawl_authority.Bounds(crawl_expansion.Limits(16384, 10, 10))
+_NATIVE_SCIM_READ = scim.any_deactivated
 
 
 class _World(_AuthorityWorld):
     def __init__(self, monkeypatch: pytest.MonkeyPatch, http: httpx.AsyncClient, account: Any):
         super().__init__(monkeypatch, http)
         self.grant = Role.ADMIN
-        self.exclusion_keys: dict[str, dict[str, Any]] = {}
-        self.exclusion_rows: dict[tuple[str, str], bool] = {}
         self.provider_calls: list[httpx.Request] = []
         self.claims_sent: list[dict[str, Any]] = []
-        self.storage_version = 0
-        self.person_erasure_pending = False
         self.ended_people: set[str] = set()
         self.account = account
         self.customer = "workspace"
@@ -58,8 +52,7 @@ class _World(_AuthorityWorld):
         self.after_native: Any = lambda: None
         monkeypatch.setattr(google, "get_client", lambda: http)
         monkeypatch.setattr(gdrive, "get_client", lambda: http)
-        monkeypatch.setattr(crawl_authority, "get_client", lambda: self)
-        monkeypatch.setattr(scim, "deactivated", _NATIVE_SCIM_READ)
+        monkeypatch.setattr(scim, "any_deactivated", _NATIVE_SCIM_READ)
         monkeypatch.setattr(scim, "get_client", lambda: self)
         service = account[0]
         self.credential = json.dumps(
@@ -91,55 +84,12 @@ class _World(_AuthorityWorld):
         )
 
     async def query_one(self, query: str, params: dict[str, Any] | None = None, **kwargs: Any):
-        if query.startswith("SELECT 1 AS pending FROM loom.scim_users FINAL"):
-            assert params == {"org": "team"}
-            return {"pending": 1} if self.person_erasure_pending else None
-        assert params is not None
-        if query.startswith("SELECT 1 AS x FROM loom.scim_users FINAL WHERE id = {id:String}"):
-            assert set(params) == {"id"}
-            ended = self.ended_people | ({"person@example.com"} if self.scim_ended else set())
-            return {"x": 1} if params["id"] in {scim.user_id(email) for email in ended} else None
         if query.startswith("SELECT 1 AS x FROM loom.scim_users FINAL WHERE id IN"):
-            assert set(params) == {"ids"}
+            assert params is not None and set(params) == {"ids"}
             ended = self.ended_people | ({"person@example.com"} if self.scim_ended else set())
             ids = {scim.user_id(email) for email in ended}
             return {"x": 1} if ids.intersection(params["ids"]) else None
-        if query.startswith("SELECT greatest(") and any(
-            f"FROM {table} " in query for table in (exclusion_store.KEYS, exclusion_store.REFUSALS)
-        ):
-            self.storage_version += 1
-            return {"v": self.storage_version}
-        if f"FROM {exclusion_store.KEYS} FINAL" in query:
-            return self.exclusion_keys.get(params["org"])
-        if f"FROM {exclusion_store.REFUSALS} FINAL" in query:
-            return next(
-                ({"digest": d} for org, d in self.exclusion_rows if org == params["org"]), None
-            )
         return await super().query_one(query, params, **kwargs)
-
-    async def query_all(self, query: str, params: dict[str, Any], **kwargs: Any):
-        if query.startswith("SELECT digest, excluded FROM loom.knowledge_crawl_exclusions FINAL"):
-            return [
-                {"digest": d, "excluded": self.exclusion_rows[params["org"], d]}
-                for d in params["digests"]
-                if (params["org"], d) in self.exclusion_rows
-            ]
-        if f"FROM {exclusion_store.REFUSALS} FINAL" in query:
-            return [
-                {"digest": d}
-                for d in params["digests"]
-                if self.exclusion_rows.get((params["org"], d))
-            ]
-        return await super().query_all(query, params, **kwargs)
-
-    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
-        assert self.holders.get(asyncio.current_task(), 0)
-        for row in rows:
-            if table == exclusion_store.KEYS:
-                self.exclusion_keys[row["org"]] = dict(row)
-            else:
-                assert table == exclusion_store.REFUSALS
-                self.exclusion_rows[row["org"], row["digest"]] = row["excluded"]
 
     async def setup(self) -> None:
         assert self.source is not None
@@ -151,8 +101,6 @@ class _World(_AuthorityWorld):
             self.source = dataclasses.replace(
                 self.source, registrant_subject=registrant, approval_enc=approval
             )
-            permit = await registration.current_permit(crawl_authority.scope(self.source))
-            await crawl_exclusions.initialize("team", authority=permit, ttl_s=60, wait_s=0, ch=self)
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         self.provider_calls.append(request)
@@ -301,7 +249,7 @@ async def test_provider_address_rebind_during_grant_stops_before_native_drive(
     assert not crawl_world.native_requests
 
 
-@pytest.mark.parametrize("loss", ["grant", "registration", "exclusion"])
+@pytest.mark.parametrize("loss", ["grant", "registration", "deactivation"])
 async def test_native_response_never_returns_after_current_authority_loss(
     crawl_world: _World, loss: str
 ) -> None:
@@ -315,7 +263,7 @@ async def test_native_response_never_returns_after_current_authority_loss(
                 crawl_world.source, crawl_generation="replacement"
             )
         else:
-            crawl_world.fences[crawl_exclusions._fence("team")] = "blocked:another-erasure"
+            crawl_world.ended_people.add("one@example.com")
 
     crawl_world.after_native = changed
     with pytest.raises((PermissionError, VendorError)):
@@ -383,22 +331,6 @@ async def test_ordinary_credential_selection_never_falls_back_to_a_crawl_key(
     assert not crawl_world.provider_calls
 
 
-async def test_unfinished_person_erasure_refuses_before_unsealing_or_provider_work(
-    crawl_world: _World,
-) -> None:
-    from server.core.errors import BackendUnavailableError
-
-    crawl_world.person_erasure_pending = True
-    assert crawl_world.source is not None
-    # Even an unusable provider key is never reached before the pending-person gate.
-    crawl_world.source = dataclasses.replace(crawl_world.source, secret_enc="unreadable-key")
-    with pytest.raises(BackendUnavailableError, match="canonical-person cleanup"):
-        await crawl_authority.resolve(
-            crawl_world.source, deadline=time.monotonic() + 10, bounds=_BOUNDS
-        )
-    assert not crawl_world.provider_calls and not crawl_world.native_requests
-
-
 async def test_retained_native_checkout_stops_when_target_person_is_deactivated(
     crawl_world: _World,
 ) -> None:
@@ -411,7 +343,7 @@ async def test_retained_native_checkout_stops_when_target_person_is_deactivated(
     assert len(crawl_world.provider_calls) == before and not crawl_world.native_requests
 
 
-async def test_configured_crawl_lease_ttl_reaches_the_real_publication_guard(
+async def test_the_publication_guard_holds_the_source_lease_and_rechecks_standing(
     crawl_world: _World,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -419,31 +351,18 @@ async def test_configured_crawl_lease_ttl_reaches_the_real_publication_guard(
 
     from server.core import leases
 
-    monkeypatch.setattr(settings, "knowledge_crawl_lease_ttl_s", 17)
-    original = leases.cluster_lease
-    acquired = []
-
-    @asynccontextmanager
-    async def record(key: str, **kwargs: Any):
-        acquired.append((key, kwargs["ttl_s"]))
-        async with original(key, **kwargs):
-            yield
-
     @asynccontextmanager
     async def holding(key: str, **kwargs: Any):
         assert key == "knowledge-source:team:shared-space"
         async with crawl_world.lease(key, **kwargs):
             yield True
 
-    monkeypatch.setattr(leases, "cluster_lease", record)
     monkeypatch.setattr(leases, "holding", holding)
-    assert crawl_world.source is not None
-    authority = await crawl_authority.resolve(
-        crawl_world.source,
-        deadline=time.monotonic() + 10,
-        bounds=crawl_authority.configured_bounds(),
-    )
+    authority, person = await _ready(crawl_world)
     async with authority.publication_guard():
-        assert crawl_world.holders.get(asyncio.current_task(), 0) == 2
-    assert (crawl_exclusions._fence("team"), 17) in acquired
+        assert crawl_world.holders.get(asyncio.current_task(), 0) == 1
     assert not crawl_world.holders.get(asyncio.current_task(), 0)
+    crawl_world.ended_people.add(person.email)
+    with pytest.raises(CredentialRefused, match="person unavailable"):
+        async with authority.using((person,)):
+            pytest.fail("a deactivated presenter opens no checkout")

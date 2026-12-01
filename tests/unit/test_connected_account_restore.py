@@ -46,10 +46,9 @@ class _RestoreWorld(_World):
         ]
 
     async def query_all(self, query, params, **kwargs):
-        if query.startswith("SELECT DISTINCT org FROM (SELECT org FROM loom.knowledge_sources "):
-            assert "WHERE credential_mode = 'crawl' UNION ALL " in query
-            assert "FROM loom.knowledge_crawl_exclusion_keys)" in query
-            return []  # This connection-only world contains no crawl source or refusal key.
+        if query.startswith("SELECT DISTINCT org FROM loom.knowledge_sources "):
+            assert "WHERE credential_mode = 'crawl' " in query
+            return []  # This connection-only world contains no crawl source.
         if "FROM loom.connected_accounts" in query:
             assert "FINAL" not in query
             assert "credential_enc" not in query and "account_email_enc" not in query

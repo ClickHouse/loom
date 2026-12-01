@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.knowledge.domain.access_list import (
     UNREAD,
     AccessList,
     from_drive_permissions,
-    from_json,
-    to_json,
 )
 
 # not a setting: the selector wire protocol caps the total people at 2000.
@@ -97,7 +95,6 @@ class Expansion:
     people: tuple[Person, ...]
     # Each selected or nested group has the entire eligible transitive membership.
     groups: tuple[tuple[str, tuple[str, ...]], ...]
-    exclusion_version: str
 
     def __repr__(self) -> str:
         return "Expansion(<redacted>)"
@@ -143,57 +140,6 @@ def union_access(left: AccessList, right: AccessList) -> AccessList:
         domains=(*left.domains, *right.domains),
         anyone=left.anyone or right.anyone,
     )
-
-
-def without_people(raw: str, addresses: frozenset[str]) -> str:
-    """Erase exact contact entries without changing another person's valid ACL or text."""
-    if not isinstance(raw, str):
-        raise ValueError("crawl permission history is unreadable")
-    try:
-        parsed = from_json(raw)
-    except RecursionError:
-        return ""
-    if parsed.unread or parsed.owner:
-        # A crawl never has a connected owner; malformed historical JSON proves no grant.
-        return ""
-    kept = tuple(value for value in parsed.emails if value not in addresses)
-    return raw if kept == parsed.emails else to_json(replace(parsed, emails=kept))
-
-
-def without_selectors(raw: str, addresses: frozenset[str]) -> str:
-    """A retired registration may have no directory subject or remaining selector."""
-    try:
-        value = json.loads(raw)
-        if not isinstance(value, dict) or set(value) != {"directory_subject", "subjects"}:
-            raise ValueError("crawl selector history refused")
-        directory = value["directory_subject"]
-        if directory:
-            directory = email(directory)
-        elif directory != "":
-            raise ValueError("crawl selector history refused")
-        subjects = value["subjects"]
-        if not isinstance(subjects, list) or len(subjects) > MAX_PEOPLE:
-            raise ValueError("crawl selector history refused")
-        checked = []
-        for subject in subjects:
-            if (
-                not isinstance(subject, dict)
-                or set(subject) != {"type", "email"}
-                or subject["type"] not in ("person", "group")
-            ):
-                raise ValueError("crawl selector history refused")
-            checked.append({"type": subject["type"], "email": email(subject["email"])})
-        kept = [s for s in checked if s["type"] != "person" or s["email"] not in addresses]
-        remaining = "" if directory in addresses else directory
-        if len(kept) == len(subjects) and remaining == directory:
-            return raw
-        return json.dumps(
-            {"directory_subject": remaining, "subjects": kept},
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-    except (TypeError, KeyError, RecursionError):
-        raise ValueError("crawl selector history refused") from None
 
 
 @dataclass(frozen=True, repr=False)

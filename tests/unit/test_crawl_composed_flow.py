@@ -1,4 +1,4 @@
-"""Real registration, native worker publication and indexed authority share one fence."""
+"""Real registration, native worker publication and indexed authority share one generation."""
 
 from __future__ import annotations
 
@@ -15,12 +15,7 @@ from server.clients import gdrive
 from server.core import instances, request_work
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceAddInput, KnowledgeSourceUpdateInput
-from server.knowledge.app import (
-    crawl_exclusions,
-    crawl_sources,
-    mirrors,
-    private_sync,
-)
+from server.knowledge.app import crawl_sources, mirrors, private_sync
 from server.knowledge.app import source_access as reads
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as ops
@@ -55,7 +50,6 @@ class _World(_CrawlWorld, _PublicationWorld):
         self.lose_during_proof = False
         self.unhandled_reads: list[tuple[str, tuple[str, ...]]] = []
         monkeypatch.setattr(crawl_sources, "get_client", lambda: self)
-        monkeypatch.setattr(crawl_exclusions, "get_client", lambda: self)
         monkeypatch.setattr(instances, "read_live", self.read_live)
         monkeypatch.setattr(mirrors, "mirrors_of", self.mirror_rows)
         monkeypatch.setattr(mirror_store, "_default_client", lambda: self)
@@ -76,10 +70,7 @@ class _World(_CrawlWorld, _PublicationWorld):
         assert values["org"] == "team" and values["namespace"] == _MIRROR
 
     def assert_storage_leases(self) -> None:
-        assert self.held.get(asyncio.current_task(), []) == [
-            crawl_exclusions._fence("team"),
-            "knowledge-source:team:shared-space",
-        ]
+        assert self.held.get(asyncio.current_task(), []) == ["knowledge-source:team:shared-space"]
 
     async def no_prior_document(self, org: str, namespace: str, uri: str, **kwargs: Any):
         assert (org, namespace) == ("team", _MIRROR)
@@ -332,8 +323,8 @@ async def test_actual_embedding_wait_cannot_publish_after_registrant_loses_names
     )
 
 
-@pytest.mark.parametrize("change", ["pending", "epoch", "generation"])
-async def test_indexed_evidence_is_removed_after_person_or_registration_fence_changes(
+@pytest.mark.parametrize("change", ["generation", "approval"])
+async def test_indexed_evidence_is_removed_after_the_registration_changes(
     world: _World, change: str
 ) -> None:
     await _register(world)
@@ -350,13 +341,11 @@ async def test_indexed_evidence_is_removed_after_person_or_registration_fence_ch
         checked = await plan.check([candidate], chunks=True)
         assert checked, world.unhandled_reads
         [admitted] = checked
-        if change == "pending":
-            world.person_erasure_pending = True
-        elif change == "epoch":
-            world.fences[crawl_exclusions._fence("team")] = "blocked:person-cleanup"
-        else:
-            assert world.source is not None
+        assert world.source is not None
+        if change == "generation":
             world.source = dataclasses.replace(world.source, crawl_generation="replaced")
+        else:
+            world.source = dataclasses.replace(world.source, approval_enc="replaced")
         assert await plan.check([candidate], chunks=True) == []
         assert not plan.current(admitted)
 
@@ -384,20 +373,15 @@ async def test_reapproved_generation_cannot_reuse_an_older_completed_listing(wor
         assert plan.sources == {} and await plan.check([candidate], chunks=True) == []
 
 
-async def test_reactivation_does_not_readmit_until_an_explicit_verified_update(
+async def test_a_deactivated_person_is_left_out_of_registration_and_presents_nothing(
     world: _World,
 ) -> None:
-    from server.knowledge.domain.source_crawl import Person
-
     await _register(world)
-    index = await crawl_exclusions.Index.open("team", ch=world)
-    person = Person("workspace", "provider-one", "one@example.com", ())
-    for digest in index.person_digests(person):
-        world.exclusion_rows["team", digest] = True
-    assert await index.contains(person)
-    before = await index.version()
+    assert (await _turn(world)).status == "ok"
+    published = len(world.document_writes), len(world.native_requests)
+    world.ended_people.add("one@example.com")
     with acting_as(verify_token(_token())):
-        ordinary = await ops.handle_knowledge_source_update(
+        update = await ops.handle_knowledge_source_update(
             KnowledgeSourceUpdateInput(
                 org="team",
                 namespace="shared-space",
@@ -405,40 +389,28 @@ async def test_reactivation_does_not_readmit_until_an_explicit_verified_update(
                 include=["docs", "pdf"],
             )
         )
-        assert ordinary.crawl_proof is not None and ordinary.crawl_proof.members == 0
-        assert await index.contains(
-            person
-        )  # Editing the selectors or signing in is no readmission.
-        explicit = await ops.handle_knowledge_source_update(
-            KnowledgeSourceUpdateInput(
-                org="team",
-                namespace="shared-space",
-                name="documents",
-                crawl_readmit=["one@example.com"],
-            )
-        )
-    current = await crawl_exclusions.Index.open("team", ch=world)
-    assert await current.version() != before and not await current.contains(person)
-    assert explicit.crawl_proof is not None and explicit.crawl_proof.members == 1
-    assert not world.listings and not world.document_writes  # No old content was republished.
-    assert "one@example.com" not in explicit.crawl_proof.model_dump_json()
-    assert set(explicit.crawl_proof.read_scopes) == {scope.value for scope in gdrive.ReadScope}
+    assert update.crawl_proof is not None and update.crawl_proof.members == 0
+    # The next turn expands to nobody: no Drive grant for the person, no new content.
+    claims = len(world.claims_sent)
+    turn = await _turn(world)
+    assert turn.status == "ok"
+    assert (len(world.document_writes), len(world.native_requests)) == published
+    assert all(claim["sub"] != "one@example.com" for claim in world.claims_sent[claims:])
 
 
-async def test_still_deactivated_person_cannot_be_explicitly_readmitted(world: _World) -> None:
+async def test_reactivation_readmits_the_person_on_the_next_registration_check(
+    world: _World,
+) -> None:
     await _register(world)
-    before = world.source
-    index = await crawl_exclusions.Index.open("team", ch=world)
-    epoch = await index.version()
     world.ended_people.add("one@example.com")
-    with acting_as(verify_token(_token())), pytest.raises(ValidationError):
-        await ops.handle_knowledge_source_update(
-            KnowledgeSourceUpdateInput(
-                org="team",
-                namespace="shared-space",
-                name="documents",
-                crawl_readmit=["one@example.com"],
-            )
+    with acting_as(verify_token(_token())):
+        update = KnowledgeSourceUpdateInput(
+            org="team", namespace="shared-space", name="documents", include=["docs", "pdf"]
         )
-    assert world.source == before and await index.version() == epoch
-    assert not world.native_requests and not world.document_writes and not world.listings
+        left_out = await ops.handle_knowledge_source_update(update)
+        world.ended_people.discard("one@example.com")
+        back = await ops.handle_knowledge_source_update(update)
+    assert left_out.crawl_proof is not None and left_out.crawl_proof.members == 0
+    assert back.crawl_proof is not None and back.crawl_proof.members == 1
+    assert "one@example.com" not in back.crawl_proof.model_dump_json()
+    assert set(back.crawl_proof.read_scopes) == {scope.value for scope in gdrive.ReadScope}
