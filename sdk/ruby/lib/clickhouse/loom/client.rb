@@ -204,10 +204,10 @@ module ClickHouse
           next if resend_after_answer?(response, error, spec, policy, state)
 
           raise error
+        rescue Error => e
+          @log.error("#{op} failed after #{elapsed_ms(state)} ms: #{describe(e)} (rid=#{state[:request_id]})")
+          raise
         end
-      rescue Error => e
-        @log.error("#{op} failed after #{elapsed_ms(state)} ms: #{describe(e)} (rid=#{state[:request_id]})")
-        raise
       end
 
       # The credential, first found wins: the token_provider: argument, the api_key:
