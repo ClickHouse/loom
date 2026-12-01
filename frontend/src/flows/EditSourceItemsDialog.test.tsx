@@ -100,6 +100,7 @@ describe("EditSourceItemsDialog", () => {
     await review();
     const summary = await screen.findByText(/1 item to remove/);
     expect(summary.textContent).not.toMatch(/link/);
+    expect(screen.queryByText(/links previewed/)).toBeNull();
   });
 
   it("saves only the reviewed incremental selection with labels and no credential or access override", async () => {

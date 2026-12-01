@@ -243,7 +243,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       {problems.length > 0 && <ErrorNote>{problems.join(" ")}</ErrorNote>}
       {review?.stamp === stamp && (
         <>
-          <SourceLinkPreview links={review.links} expectedKind={source.kind} />
+          {review.links.length > 0 && <SourceLinkPreview links={review.links} expectedKind={source.kind} />}
           {reviewed && (
             <p role="status" className="text-sm">
               {[

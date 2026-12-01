@@ -181,7 +181,7 @@ source's kind, last sync and counts, to anyone who reads the namespace (or the
 repository). The Library's button shows once the list answers; on a place that takes no
 new source (a person's own, or an inactive one) its list offers no Add, and it shows only
 while the place still holds a source; a reader who cannot add one sees no button on a
-place that holds none, nor when the list cannot be read, where an admin sees the error.
+place that holds none, nor when the list cannot be read, where a caller who can add a source sees the error.
 The table's role is the one each op needs: a shared-credential source also needs the
 namespace's admin, and a connected one its owner, or that admin for check, sync and
 retire. A caller with it gets the verbs: Add a source, Edit items, Check, Sync now, Rotate
