@@ -530,8 +530,9 @@ stops prepare before it writes locally; a rerun reads and verifies the row.
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
 forwards to it from registration on, but it holds and places no org.
 
-`loom cell update --probe-url` replaces a later cell's addresses under the directory
-lock after the same check and a fresh nonce echo. The first cell's probe and upstream
+`loom cell update --probe-url` replaces a later cell's probe address under the
+directory lock once the new probe listener reports the cell's deployment id and echoes a
+fresh nonce; the router refuses an upstream change. The first cell's probe and upstream
 addresses are copied from the router's configuration at registration, and
 `loom cell update` replaces them from it, once every router replica runs the new values,
 after the same probe and a check that the new upstream reports the cell's deployment id.
