@@ -109,19 +109,16 @@ def mark_batch_request(auth: Any) -> None:
     """Mark the current span as an MCP batch's request span: Langfuse drops it,
     and it carries the token's org and subject. Its calls may name different
     namespaces, so it names none."""
-    try:
-        from opentelemetry import trace
+    from opentelemetry import trace
 
-        span = trace.get_current_span()
-        if not span.is_recording():
-            return
-        span.set_attribute("loom.call.enclosing", True)
-        if auth is not None:
-            span.set_attribute("loom.org", auth.org)
-            span.set_attribute("loom.user_id", auth.subject)
-            span.set_attribute("enduser.id", auth.subject)
-    except Exception:  # noqa: BLE001 — request span metadata must not fail a batch
-        pass
+    span = trace.get_current_span()
+    if not span.is_recording():
+        return
+    span.set_attribute("loom.call.enclosing", True)
+    if auth is not None:
+        span.set_attribute("loom.org", auth.org)
+        span.set_attribute("loom.user_id", auth.subject)
+        span.set_attribute("enduser.id", auth.subject)
 
 
 def classify(code: Any, status: Any, category: Any = None) -> str:
@@ -138,16 +135,13 @@ def classify(code: Any, status: Any, category: Any = None) -> str:
 def record_outcome(span: Any, value: str) -> None:
     if span is None:
         return
-    try:
-        from opentelemetry.trace import StatusCode
+    from opentelemetry.trace import StatusCode
 
-        span.set_attribute("loom.call.outcome", value)
-        span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
-        # A refusal is a request Loom declined, not a failure to serve it.
-        if value in ("error", "timeout"):
-            span.set_status(StatusCode.ERROR)
-    except Exception:  # noqa: BLE001 — outcome telemetry must not fail a call
-        pass
+    span.set_attribute("loom.call.outcome", value)
+    span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
+    # A refusal is a request Loom declined, not a failure to serve it.
+    if value in ("error", "timeout"):
+        span.set_status(StatusCode.ERROR)
 
 
 @contextlib.contextmanager
@@ -217,13 +211,9 @@ def _call_span(
 def name_call(operation: str) -> None:
     """Name the current call's span after the operation it resolved to."""
     span = _active.get().call
-    if span is None:
-        return
-    try:
+    if span is not None:
         span.set_attribute("loom.operation", operation)
         span.set_attribute("langfuse.trace.name", operation)
-    except Exception:  # noqa: BLE001 — span metadata must not fail a call
-        pass
 
 
 def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:

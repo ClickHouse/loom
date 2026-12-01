@@ -940,7 +940,7 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     assert response.status_code == 200
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
-    call = next(s for s in finished if s.attributes.get("loom.call.root"))
+    call = call_roots(exporter)[0]
     assert call.context.trace_id != request.context.trace_id
     for span in (request, call):
         assert span.attributes["loom.org"] == "o"
@@ -949,6 +949,8 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     keep = otel_langfuse._LangfuseSpanFilter().keep
     assert not keep(request)
     assert keep(call)
+    # Nothing else the request opened, its tail writes included, reaches Langfuse.
+    assert [s.name for s in finished if keep(s)] == ["loom.http"]
 
 
 @pytest.mark.parametrize(
@@ -962,6 +964,7 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
         ({"code": "AUTH_INSUFFICIENT", "category": "dependency"}, 403, "error"),
         ({"code": "BACKEND_TIMEOUT"}, 504, "timeout"),
         ({"code": "SCHEMA_PENDING"}, 503, "error"),
+        ({"code": "EMBED_TIMEOUT"}, 503, "timeout"),
     ],
 )
 def test_one_failure_has_the_same_outcome_on_http_and_mcp(spans, detail, status, expected):
@@ -1053,7 +1056,7 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
             assert client.post("/mcp", json=batch).status_code == 200
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
-    calls = [s for s in finished if s.attributes.get("loom.call.root")]
+    calls = call_roots(exporter)
     assert len(calls) == 2
     assert request.attributes["loom.call.enclosing"] is True
     assert "loom.namespace" not in request.attributes
@@ -1186,7 +1189,7 @@ def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client,
         ]
     assert [a.status_code for a in answers] == [200, 401]
     finished = exporter.get_finished_spans()
-    calls = [s for s in finished if s.attributes.get("loom.call.root")]
+    calls = call_roots(exporter)
     requests = [s for s in finished if s.kind is trace.SpanKind.SERVER]
     assert [s.attributes["loom.call.outcome"] for s in calls] == ["success", "refusal"]
     for answer, call, request in zip(answers, calls, requests, strict=True):
@@ -1222,7 +1225,7 @@ def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
         assert http_client.post("/v1/memory.unlock", json=BODY, headers=headers).status_code == 200
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
-    call = next(s for s in finished if s.attributes.get("loom.call.root"))
+    call = call_roots(exporter)[0]
     assert request.parent.span_id == int("2" * 16, 16)
     assert call.parent is None
     assert {link.context.span_id for link in call.links} == {
@@ -1365,15 +1368,15 @@ def test_a_routed_loom_op_call_refused_after_routing_is_named_after_its_op(spans
     assert root.attributes["loom.call.outcome"] == "refusal"
 
 
-def test_a_handler_timeout_through_the_endpoint_is_a_timeout(monkeypatch, client, spans):
-    from fastapi import HTTPException
-
+def test_a_handler_timeout_through_the_endpoint_is_a_timeout(client, spans):
+    from server.core.errors import BackendTimeoutError
     from server.transport import http
 
-    async def times_out(*args):
-        raise HTTPException(504, detail={"code": "BACKEND_TIMEOUT", "message": "slow"})
+    async def times_out(payload):
+        raise BackendTimeoutError("slow")
 
-    monkeypatch.setattr(http, "_run_handler", times_out)
+    # The fixture builds this op for the one test; its handler is swapped in place.
+    object.__setattr__(http.ALL_OPERATIONS[0], "handler", times_out)
     http_client, _rows, _ran = client
     answer = http_client.post(
         "/v1/memory.unlock", json=BODY, headers={"Authorization": "Bearer alice"}

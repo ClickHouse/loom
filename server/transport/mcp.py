@@ -43,7 +43,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from server.core import request_tail, request_work
 from server.core.errors import classified
 from server.identity.app.caller_home import caller_org
-from server.observability import invocation, otel
+from server.observability import genai, invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
 from server.transport import gates, mcp_skills
@@ -419,8 +419,6 @@ async def _dispatch_batch(
     runs under, so without an entry span every entry's namespace would land
     on the shared batch request span. A refusal the entries repeat is
     ledgered once (`mcp_ledger.one_refusal_row_each`)."""
-    from server.observability import genai
-    from server.observability.otel import traced
     from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
@@ -433,7 +431,7 @@ async def _dispatch_batch(
             # before this entry's span opens. Each entry publishes its own.
             genai.set_identity()
             with request_tail.publication_group() as publication:
-                with traced("mcp.batch.entry", rpc_method=method, batch_index=i):
+                with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
                     resp = await dispatch(req)
                 marked = request_work.mirror_marked()
                 if marked:

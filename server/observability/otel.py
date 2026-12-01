@@ -633,7 +633,6 @@ def set_loom_attributes(
             # Name the trace explicitly: left implicit, a trace whose children
             # arrive before its root gets an empty name.
             span.set_attribute("langfuse.trace.name", op_name)
-            invocation.stamp(span)
     except Exception:  # noqa: BLE001 — trace attrs must never fail a request
         pass
 

@@ -535,10 +535,8 @@ def _record_failure(
     # empty for HTTP and every error-rate panel reads clean while the
     # dashboard's users see 500s. Same attribute set as the success
     # tick in _finish_success, so the two series divide.
-    from server.observability import otel as _otel
-
     try:
-        _otel.record_op(
+        otel.record_op(
             op.name,
             namespace=identity["namespace"],
             success=False,
@@ -559,15 +557,13 @@ def _start_telemetry(op: Operation, call: _HttpCall) -> None:
     effective_user_id = identity.get("user_id")
     if (not effective_user_id or effective_user_id == SENTINEL) and auth is not None:
         effective_user_id = auth.subject
-    from server.observability import otel as _otel
-
     # The payload session_id, not the tenant triple. SENTINEL ("-") means the
     # caller sent none, and must not become a literal session named "-".
     span_session_id = identity.get("session_id")
     if not span_session_id or span_session_id == SENTINEL:
         span_session_id = None
 
-    _otel.set_loom_attributes(
+    otel.set_loom_attributes(
         op_name=op.name,
         org=identity["org"],
         namespace=identity["namespace"],
@@ -670,7 +666,6 @@ async def _finish_success(
     the response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
-    from server.observability import otel as _otel
 
     _emit_event(
         op,
@@ -681,7 +676,7 @@ async def _finish_success(
         error_code="",
         result=result,
     )
-    _otel.record_op(
+    otel.record_op(
         op.name,
         namespace=identity["namespace"],
         success=True,
