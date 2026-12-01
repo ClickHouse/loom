@@ -132,6 +132,18 @@ async def test_an_identical_patch_does_not_rewrite_the_directory(store: Store) -
     assert not out.changed and not store.writes
 
 
+async def test_a_cap_is_compared_and_answered_as_the_float32_column_stores_it(
+    store: Store,
+) -> None:
+    stored = h._float32(0.1)
+    assert stored != 0.1
+    first = await h.handle_collection_budget_set(request(daily_cost_cap_usd=0.1))
+    assert first.changed and first.daily_cost_cap_usd == stored
+    again = await h.handle_collection_budget_set(request(daily_cost_cap_usd=0.1))
+    assert not again.changed and again.daily_cost_cap_usd == stored
+    assert len(store.writes) == 1
+
+
 async def test_foreign_or_missing_inbox_is_refused_without_changing_policy(store: Store) -> None:
     before = dict(store.row or {})
     with pytest.raises(ValidationError, match="owned by this collection"):

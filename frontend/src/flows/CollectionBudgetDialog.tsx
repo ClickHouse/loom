@@ -40,7 +40,8 @@ export function CollectionBudgetDialog({
           budget_alert_inbox: row.budget_alert_inbox ?? "",
         };
         setStored(policy);
-        setCap(String(policy.daily_cost_cap_usd));
+        // The collection cap is stored as a 32-bit float: show it at that precision.
+        setCap(String(Number(policy.daily_cost_cap_usd.toPrecision(7))));
         setUserCap(String(policy.daily_user_cost_cap_usd));
         setInbox(policy.budget_alert_inbox);
       } catch (e) {
@@ -69,7 +70,8 @@ export function CollectionBudgetDialog({
       setError("Caps must be finite, non-negative numbers");
       return;
     }
-    if (next.daily_cost_cap_usd !== stored.daily_cost_cap_usd) patch.daily_cost_cap_usd = next.daily_cost_cap_usd;
+    if (Math.fround(next.daily_cost_cap_usd) !== Math.fround(stored.daily_cost_cap_usd))
+      patch.daily_cost_cap_usd = next.daily_cost_cap_usd;
     if (next.daily_user_cost_cap_usd !== stored.daily_user_cost_cap_usd)
       patch.daily_user_cost_cap_usd = next.daily_user_cost_cap_usd;
     if (next.budget_alert_inbox !== stored.budget_alert_inbox) patch.budget_alert_inbox = next.budget_alert_inbox;
@@ -109,8 +111,8 @@ export function CollectionBudgetDialog({
           {stored && (
             <>
               <p id="collection-budget-help" className="text-sm text-text-muted">
-                Caps count spend over the last 24 hours. 0 inherits the server default. The collection cap also applies
-                to each named user.
+                Caps count spend over the last 24 hours. 0 inherits the server default. The collection cap still applies
+                to the collection as a whole.
               </p>
               <NumberField
                 id="collection-cost-cap"

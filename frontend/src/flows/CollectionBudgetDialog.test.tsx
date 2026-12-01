@@ -51,6 +51,21 @@ it("reads the collection policy and saves only changed budget fields to that col
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+it("shows a stored 32-bit cap as entered and saves nothing when it is unchanged", async () => {
+  vi.mocked(api.getNamespace).mockResolvedValueOnce({
+    namespace: "col-a",
+    daily_cost_cap_usd: Math.fround(0.1),
+    daily_user_cost_cap_usd: 1,
+    budget_alert_inbox: "owned",
+  } as api.NamespaceInfo);
+  const close = vi.fn();
+  render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={close} />);
+  expect(await screen.findByLabelText("Daily cost cap (USD)")).toHaveValue(0.1);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
+  expect(api.setCollectionBudget).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
 it("keeps a failed save open and sends no write before its policy read succeeds", async () => {
   vi.mocked(api.getNamespace).mockRejectedValueOnce(new TypeError("Failed to fetch"));
   const close = vi.fn();
