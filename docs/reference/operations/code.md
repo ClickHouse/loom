@@ -436,7 +436,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `pr_number` | `int` | `0` | A merged PR in the ledger: its title, labels and merge commit's diff are checked; 0 = none. |
-| `head_sha` | `str` | `''` | A commit the mirror holds: the diff from its merge-base with the branch tip is checked; falls back to the ledger's merge commit when the mirror lacks it. |
+| `head_sha` | `str` | `''` | A commit the mirror holds: the diff from its merge-base with the branch tip is checked; falls back to the ledger's merge commit when the mirror lacks it, or when it is of a change merged after the indexed head. |
 | `files` | `list[str]` | *(computed)* | An open PR's changed paths; with `diff` they replace any ledger file list. |
 | `diff` | `str` | `''` | An open PR's unified diff; its hunks are what the rules check (with `files`). |
 | `rules` | `list[str]` | *(computed)* | The rules to run (names from the conventions rule table); empty = every rule. |

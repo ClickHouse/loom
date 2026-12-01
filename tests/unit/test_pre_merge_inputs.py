@@ -266,7 +266,8 @@ async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_m
         with caplog.at_level(logging.INFO, logger="loom.code_index.pr_overlay"):
             ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
         assert ov == unknown and ov.disclosure()["overlay_head_sha"] == ""
-        assert [r.levelno for r in caplog.records] == logged  # a merged PR is no failure
+        levels = [r.levelno for r in caplog.records if r.name == "loom.code_index.pr_overlay"]
+        assert levels == logged  # a merged PR is no failure
     po.reset_cache_for_tests()
     ov = await po.load_pr_overlay(
         _Indexed(False), ORG, NS, git_dir="/g", pr_number=1, branch="master"
@@ -607,9 +608,9 @@ async def test_an_open_head_the_store_cannot_place_is_missing_and_logged(
     monkeypatch.setattr(gitrepo, "pull_head_sha", head)
     with caplog.at_level(logging.INFO, logger=h.logger.name):
         assert await h._open_head(_Unreachable(), ORG, NS, 1) == ("", po.HEAD_NOT_IN_MIRROR)
-    assert [(r.levelno, "the store did not answer" in r.getMessage()) for r in caplog.records] == [
-        (logging.WARNING, True)
-    ]
+    logged = [r for r in caplog.records if r.name == h.logger.name]
+    assert [r.levelno for r in logged] == [logging.WARNING]
+    assert "the store did not answer" in logged[0].getMessage()
 
 
 async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch) -> None:
