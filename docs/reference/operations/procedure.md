@@ -71,9 +71,9 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `gate` | `Literal['none', 'undecided', 'accept', 'revert']` | Acceptance gate on a pending revision: none (nothing pending), undecided (not enough runs yet), accept, revert. |
 | `gate_mode` | `str` | The gate mode used (`sprt` or `margin`); "" when no revision was pending. |
 | `gate_llr` | `float` | sprt: accumulated log-likelihood ratio (positive favours "the revision made things worse"); the verdict fires when it crosses a boundary. |
-| `gate_before` | `dict[str, int]` | {total, ok} prior revision |
+| `gate_before` | `dict[str, int]` | {total, ok} of the accepted graph, over every revision number it served under. |
 | `gate_after` | `dict[str, int]` | {total, ok} revision under test |
-| `gate_cost_before` | `dict[str, float]` | Median cost of successful runs per side, and why a revision that passed the success gate was still reverted ("cost"). |
+| `gate_cost_before` | `dict[str, float]` | Median cost of the accepted graph's successful runs, over every revision number it served under. |
 | `gate_cost_after` | `dict[str, float]` | Median cost of the successful runs on the revision under test. |
 | `gate_reason` | `str` | `success` or `cost` on a revert; "" otherwise. |
 | `dead_end_steps` | `list[str]` | Step texts no folded run ever traversed (demoted from the linear `steps`). |

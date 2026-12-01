@@ -284,10 +284,11 @@ class ProcedureEvolveOutput(BaseModel):
     # sprt: accumulated log-likelihood ratio (positive favours "the revision
     # made things worse"); the verdict fires when it crosses a boundary.
     gate_llr: float = 0.0
-    gate_before: dict[str, int] = Field(default_factory=dict)  # {total, ok} prior revision
+    # {total, ok} of the accepted graph, over every revision number it served under.
+    gate_before: dict[str, int] = Field(default_factory=dict)
     gate_after: dict[str, int] = Field(default_factory=dict)  # {total, ok} revision under test
-    # Median cost of successful runs per side, and why a
-    # revision that passed the success gate was still reverted ("cost").
+    # Median cost of the accepted graph's successful runs, over every revision number it
+    # served under.
     gate_cost_before: dict[str, float] = Field(default_factory=dict)
     # Median cost of the successful runs on the revision under test.
     gate_cost_after: dict[str, float] = Field(default_factory=dict)
