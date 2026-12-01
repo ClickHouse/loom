@@ -174,7 +174,10 @@ async def _expected_first(conn: Any) -> dict[str, str]:
                 "WHERE tgrelid='loom_first_probe'::regclass AND tgname=$1",
                 name,
             )
-            out[name] = definition.replace(" ON loom_first_probe ", " ON loom.cell_first ")
+            # The default form qualifies a temporary table as pg_temp.
+            out[name] = definition.replace(
+                " ON pg_temp.loom_first_probe ", " ON loom.cell_first "
+            ).replace(" ON loom_first_probe ", " ON loom.cell_first ")
         return out
     finally:
         await tx.rollback()

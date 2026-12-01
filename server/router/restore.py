@@ -59,9 +59,9 @@ def valid_fingerprint(value: Any) -> bool:
     while pending:
         item = pending.pop()
         if isinstance(item, str):
+            if "\0" in item:
+                return False
             try:
-                if "\0" in item:
-                    return False
                 item.encode()
             except UnicodeError:
                 return False

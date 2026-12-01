@@ -11,6 +11,11 @@ from server.router.limits import ATTACH_BATCH
 from server.settings import settings
 
 
+class NotRestored(ValueError):
+    """A definite refusal, never an unknown outcome: one before the control claim, the
+    router's own, or a repair refusal that a rerun meets again."""
+
+
 async def identity(conn: Any, descriptor: dict[str, Any] | None = None) -> dict[str, Any]:
     row = await conn.fetchrow("SELECT authority, epoch, deployment_id FROM loom.authority")
     if row is None or row["authority"] != "postgres" or not row["deployment_id"]:
@@ -162,7 +167,7 @@ class LocalTenancy:
             and descriptor["state"] == "attaching"
             and descriptor["sole_cell"]
         ):
-            raise ValueError(
+            raise NotRestored(
                 f"local tenancy {org!r} is absent from this cell's permanent placements"
             )
         self.extra += 1

@@ -749,3 +749,30 @@ def test_the_guards_function_is_read_from_its_migration() -> None:
     assert not rest and "IF TG_OP = 'UPDATE' AND OLD.org = NEW.org" in body
     assert "from a session that ran no tenancy check" in body and "$$" not in body
     assert config == ["search_path=pg_catalog, loom, pg_temp"]
+
+
+async def test_expected_first_reads_the_temporary_probe_as_postgres_prints_it():
+    # pg_get_triggerdef(oid) qualifies a session's temporary table as pg_temp.
+    class Transaction:
+        async def start(self):
+            pass
+
+        async def rollback(self):
+            pass
+
+    class Probe:
+        def transaction(self):
+            return Transaction()
+
+        async def execute(self, sql, *args):
+            pass
+
+        async def fetchval(self, sql, name):
+            return (
+                f"CREATE TRIGGER {name} BEFORE TRUNCATE ON pg_temp.loom_first_probe "
+                "FOR EACH STATEMENT EXECUTE FUNCTION loom.cell_first_immutable()"
+            )
+
+    expected = await cell_triggers._expected_first(Probe())
+    assert set(expected) == set(cell_triggers.CELL_FIRST_TRIGGERS)
+    assert all(" ON loom.cell_first " in definition for definition in expected.values())

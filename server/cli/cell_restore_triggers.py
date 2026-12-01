@@ -45,5 +45,7 @@ async def _tables(conn: Any, descriptor: dict[str, Any]) -> None:
             outcome = await cell_triggers.ensure_table(
                 conn, table, recording_first=True, attempts=1
             )
+        if outcome.answer == "denied":
+            raise local.NotRestored(f"loom.{table}: trigger repair denied; {outcome.holders}")
         if outcome.answer != "applied":
             raise ValueError(f"loom.{table}: trigger repair {outcome.answer}; {outcome.holders}")

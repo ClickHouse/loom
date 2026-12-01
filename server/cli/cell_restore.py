@@ -23,9 +23,7 @@ from server.router import directory
 from server.router import restore as protocol
 from server.settings import settings
 
-
-class NotRestored(ValueError):
-    """A refusal before the control claim, or the router's own: definite, never unknown."""
+NotRestored = local.NotRestored
 
 
 class RefusedAfterClaim(ValueError):
