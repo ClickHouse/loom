@@ -2501,7 +2501,7 @@ class KnowledgeSettings(BaseModel):
     # Bytes read from one live-search provider response, at most 256 KiB.
     # The document-source download limit may shorten this bound further.
     knowledge_live_search_response_max_bytes: int = Field(default=256 * 1024, ge=1, le=256 * 1024)
-    # Registered Drive items searched per source, from one to four; no pagination.
+    # Registered Drive items or Linear projects searched per source, from one to four.
     knowledge_live_search_max_items: int = Field(default=4, ge=1, le=4)
     # Native parent lookups per Notion membership check, from zero to three.
     # Zero accepts directly registered pages and database membership without parent fetches.

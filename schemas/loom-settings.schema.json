@@ -3454,7 +3454,7 @@
           "maximum": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Registered Drive items searched per source, from one to four; no pagination."
+          "description": "Registered Drive items or Linear projects searched per source, from one to four."
         },
         "knowledge_live_search_max_sources": {
           "default": 3,
