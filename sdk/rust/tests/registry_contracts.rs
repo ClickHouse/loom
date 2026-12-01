@@ -6916,6 +6916,16 @@ fn grants_unshare_agent() {
     );
 }
 #[test]
+fn collection_budget_set() {
+    let value: clickhouse_loom::CollectionBudgetSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionBudgetSetOutput = serde_json::from_str("{\"namespace\":\"sample\",\"changed\":false,\"daily_cost_cap_usd\":1.0,\"daily_user_cost_cap_usd\":1.0,\"budget_alert_inbox\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn collection_create() {
     let value: clickhouse_loom::CollectionCreateInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();

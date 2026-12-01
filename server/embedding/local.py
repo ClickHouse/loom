@@ -87,10 +87,10 @@ class LocalEmbedder:
         self._streams: ThreadPoolExecutor | None = None  # `one_thread_streams`
         self._lock = asyncio.Lock()
 
-    def one_thread_streams(self, processes: int) -> int:
+    def one_thread_streams(self, processes: int) -> None:
         """Embed one text per inference, each on one thread, as many side by side as
         this process's share of the CPUs when `processes` like it run together (at
-        least one). Returns how many. For a process that embeds in bulk, such as
+        least one), logged as it is set. For a process that embeds in bulk, such as
         `loom code backfill`: the texts of every call in flight share the streams, so
         a large file is not one serial call. A batch pads each text to its longest,
         which on one thread embeds half as many texts a second as one at a time, and
@@ -100,7 +100,12 @@ class LocalEmbedder:
         streams = max(1, cpu_limit() // max(1, processes))
         self._streams = ThreadPoolExecutor(streams, thread_name_prefix="loom-embed")
         self._embedder = None  # a session loaded before this holds every thread
-        return streams
+        log.info(
+            "local embedder %s embeds on one-thread streams (streams=%d, processes=%d)",
+            self.model_name,
+            streams,
+            processes,
+        )
 
     async def _ensure_loaded(self) -> None:
         if self._embedder is not None:
@@ -132,8 +137,9 @@ class LocalEmbedder:
 
         Through the query cache, as a hosted embedder's: the sections of one
         context.pack (memories, procedures) and the legs of one search embed the
-        same text at the same moment, and an inference holds every thread this
-        process has, so the second one waits for the first instead of running."""
+        same text at the same moment, and in a server process an inference holds
+        every thread the process has (`onnx_threads`), so the second one waits for the
+        first instead of running."""
         vec, _ = await cached_embed(self._cache_model, text, self._embed_one, dim=self.dim)
         return vec
 

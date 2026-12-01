@@ -127,7 +127,8 @@ class CodeConventionsOutput(BaseModel):
     # {coverage_symbol, ok, ran}: the coverage control rule 7 depends on
     control: dict[str, Any] = Field(default_factory=dict)
     # Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit
-    # not in the mirror, diff cut, supplied-diff pre-image; empty when none applies.
+    # not in the mirror, `head_sha` not placed against the indexed head (a state or record read
+    # failed), diff cut, supplied-diff pre-image; empty when none applies.
     notes: list[str] = Field(default_factory=list)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

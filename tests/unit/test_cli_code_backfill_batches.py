@@ -21,7 +21,7 @@ def _shape(batches: list[tuple[int, list[str]]]) -> list[tuple[int, int]]:
         (50_000, 8, 200),
         (450, 1, 113),
         (1000, 2, 125),
-        (300, 8, 25),  # never less than one round
+        (300, 8, 25),  # never fewer than 25 files
         (0, 1, 25),
     ],
 )

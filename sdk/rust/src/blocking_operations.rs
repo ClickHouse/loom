@@ -3829,6 +3829,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::GrantsUnshareAgentOutput>, crate::CallFailure> {
         self.call("grants.unshare_agent", &request, options)
     }
+    /// Call `collection.budget_set`.
+    pub fn collection_budget_set(
+        &self,
+        request: crate::CollectionBudgetSetInput,
+    ) -> Result<crate::CollectionBudgetSetOutput, crate::Error> {
+        self.collection_budget_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.budget_set` with per-request options and metadata.
+    pub fn collection_budget_set_with_options(
+        &self,
+        request: crate::CollectionBudgetSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionBudgetSetOutput>, crate::CallFailure> {
+        self.call("collection.budget_set", &request, options)
+    }
     /// Call `collection.create`.
     pub fn collection_create(
         &self,
