@@ -906,11 +906,6 @@ async def _execute(
 ) -> int:
     import httpx
 
-    if state is not None:
-        history.resume_read(state_path, state)
-    if state is not None and history.has_uncertainty(state):
-        print("UNSETTLED: an earlier action has no confirmed completion", file=sys.stderr)
-        return 1
     deadline = time.monotonic() + 3600
     router = _origin(router)
     manifest = _manifest(credentials)

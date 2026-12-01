@@ -87,17 +87,4 @@ def _locked(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Lock and inspect local history before any credential or HTTP facilities."""
-    raw = sys.argv[1:] if argv is None else argv
-    try:
-        if (
-            type(raw) is not list
-            or len(raw) + 3 > 256
-            or any(type(value) is not str or "\0" in value for value in raw)
-            or sum(len(value.encode("utf-8")) + 1 for value in raw) + len(b"loom\0cell\0each\0")
-            > 16384
-        ):
-            raise ValueError
-    except (ValueError, UnicodeError):
-        print("Invalid cell administration options", file=sys.stderr)
-        return 2
-    return _locked(_parser().parse_args(raw))
+    return _locked(_parser().parse_args(sys.argv[1:] if argv is None else argv))

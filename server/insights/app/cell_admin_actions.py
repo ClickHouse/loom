@@ -127,7 +127,7 @@ async def budget_set(
 ) -> dict[str, Any]:
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    if len(OPERATIONS_BY_NAME) > 4096 or input.op != "*" and input.op not in OPERATIONS_BY_NAME:
+    if input.op != "*" and input.op not in OPERATIONS_BY_NAME:
         raise BoundedReadError("Unsupported operation budget")
     async with _allowance(deadline) as deadline:
         result = await limit_changes.change_budget(
