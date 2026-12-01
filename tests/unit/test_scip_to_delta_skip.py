@@ -171,6 +171,32 @@ def test_a_document_that_fails_to_convert_is_skipped_and_listed(
     assert first.tail()["stats"]["skipped_failed"] == 1
 
 
+def test_failed_files_are_listed_as_skipped(tmp_path: Path) -> None:
+    """`--failed-files` names the files of a member whose indexer failed: they are
+    in no index, and the delta lists them as skipped so their rows stay, marked
+    stale. A window lists only its own."""
+    index = _index_with(tmp_path, "g")
+    failed = tmp_path / "failed.txt"
+    failed.write_text("pkg/b.ts\npkg/c.ts\n")
+    out = tmp_path / "delta.json"
+    proc = _run(index, out, "--failed-files", str(failed))
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp", "src/bad.cpp"]
+    assert delta["skipped_files"] == ["pkg/b.ts", "pkg/c.ts"]
+    assert delta["delta_version"] == 2
+    window = _converter().convert(
+        str(index),
+        {"src/a.cpp", "pkg/b.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root="",
+        failed=["pkg/b.ts", "pkg/c.ts"],
+    )
+    assert window["skipped_files"] == ["pkg/b.ts"]
+
+
 def test_a_window_lists_only_its_own_failed_documents(tmp_path: Path) -> None:
     """The index-wide passes meet a bad document the window does not hold: it is warned
     about and counted, but not listed, so the server marks only what the window asked."""

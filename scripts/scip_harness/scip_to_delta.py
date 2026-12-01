@@ -1273,10 +1273,13 @@ class DeltaStream:
         exclude_generated: bool = False,
         path_prefix: str = "",
         stop_on_failed_document: bool = False,
+        failed: list[str] | None = None,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
+        # files whose indexer run failed: in no index, their rows stay, marked stale
+        self._skips.paths.update(failed or ())
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
@@ -1349,6 +1352,7 @@ def convert(
     exclude_generated: bool = False,
     path_prefix: str = "",
     stop_on_failed_document: bool = False,
+    failed: list[str] | None = None,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -1370,6 +1374,7 @@ def convert(
         exclude_generated=exclude_generated,
         path_prefix=path_prefix,
         stop_on_failed_document=stop_on_failed_document,
+        failed=failed,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -1525,6 +1530,11 @@ def main() -> int:
         "of skipping it with a warning",
     )
     ap.add_argument(
+        "--failed-files",
+        help="newline list of files whose indexer run failed (a TypeScript member, say): "
+        "listed as skipped, so the server keeps their rows and marks them stale",
+    )
+    ap.add_argument(
         "--source-root",
         default=None,
         help="checkout to read source lines from for factory constructor calls; "
@@ -1560,6 +1570,7 @@ def main() -> int:
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
+        failed=_path_list(args.failed_files),
     )
 
     if args.dry_run:

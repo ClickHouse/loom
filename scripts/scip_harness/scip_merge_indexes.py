@@ -75,6 +75,18 @@ def _preferred_owner(projects: list[str], relpath: str) -> str | None:
     return tied[0]
 
 
+def owned_by(paths: list[str], members: list[str], known_projects: list[str]) -> list[str]:
+    """The paths whose document the merge would take from one of `members`: the
+    files of a member whose indexer failed, which no other part may stand in for."""
+    scopes = {project_scope(member) for member in members}
+    out = []
+    for path in paths:
+        owner = _preferred_owner(known_projects, path)
+        if owner is not None and project_scope(owner) in scopes:
+            out.append(path)
+    return out
+
+
 def merge_indexes(
     paths: list[Path],
     output: Path,
@@ -146,10 +158,24 @@ def main(argv: list[str] | None = None) -> int:
         "dropped when a more specific member owns it, even if that member "
         "was not indexed in this run",
     )
+    parser.add_argument(
+        "--failed-project",
+        action="append",
+        default=[],
+        help="a member whose indexer failed; with --paths, the paths it owns are "
+        "written to --failed-paths",
+    )
+    parser.add_argument("--paths", type=Path, help="newline list of candidate paths")
+    parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
     projects = args.project or None
     known = args.known_project or None
+    if args.failed_paths is not None:
+        lines = args.paths.read_text(encoding="utf-8").splitlines() if args.paths else []
+        candidates = [line for line in lines if line]
+        failed = owned_by(candidates, args.failed_project, known or args.failed_project)
+        args.failed_paths.write_text("".join(f"{path}\n" for path in failed), encoding="utf-8")
     merge_indexes(args.indexes, args.output, projects, known)
     return 0
 

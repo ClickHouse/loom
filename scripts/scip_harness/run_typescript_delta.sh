@@ -161,22 +161,53 @@ JSONEOF
     fi
     return
   fi
+  # A member whose indexer fails leaves the others: its files go to the converter
+  # as failed, so the server keeps their rows and marks them stale. With
+  # SCIP_STOP_ON_FAILED_DOCUMENT=1, or when every member failed, the pass fails.
+  local indexed=() failed=() rc
   for target in "${targets[@]}"; do
     part="$WORK/index.part.$i.scip"
+    rc=0
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2
-    parts+=("$part")
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2 || rc=$?
     i=$((i + 1))
+    if [[ $rc -ne 0 ]]; then
+      echo ">> member $target failed (exit $rc)" >&2
+      [[ "${SCIP_STOP_ON_FAILED_DOCUMENT:-0}" == "1" ]] && exit "$rc"
+      failed+=("$target")
+      continue
+    fi
+    parts+=("$part")
+    indexed+=("$target")
   done
+  if [[ ${#indexed[@]} -eq 0 ]]; then
+    echo ">> every member failed — no delta" >&2
+    exit 1
+  fi
   # Always merge so a single member that followed project references
   # also drops documents it does not own.
   local merge_args=() t
-  for t in "${targets[@]}"; do
+  for t in "${indexed[@]}"; do
     merge_args+=(--project "$t")
   done
   for t in "${ALL_PROJECTS[@]}"; do
     merge_args+=(--known-project "$t")
   done
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    # The candidates are the files the delta converts: the window's, or every
+    # TypeScript file when the converter reads whole indexes (a full pass or a
+    # config rebuild).
+    if [[ "$BASE" == "--full" || "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+      git_paths ls-files -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+    else
+      cp "$WORK/changed.txt" "$WORK/candidates.txt"
+    fi
+    for t in "${failed[@]}"; do
+      merge_args+=(--failed-project "$t")
+    done
+    merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
+    CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+  fi
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
     "${merge_args[@]}" "${parts[@]}"
 }

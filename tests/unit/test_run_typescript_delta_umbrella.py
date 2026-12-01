@@ -18,6 +18,12 @@ _FAKE_SCIP = """#!/usr/bin/env bash
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
+for a in "$@"; do
+  if [[ -n "${FAIL_TARGET:-}" && "$a" == "$FAIL_TARGET" ]]; then
+    echo "error TS5023: Unknown compiler option" >&2
+    exit 1
+  fi
+done
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
@@ -31,6 +37,12 @@ esac
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == --failed-files ]]; then
+    while IFS= read -r p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"${args[i + 1]}"
+  fi
+done
 while [[ $# -gt 0 ]]; do [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"; shift; done
 """
 
@@ -62,7 +74,17 @@ def _repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
+def _run(
+    tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
+) -> str:
+    proc, log = _run_status(tmp_path, repo, base, head, extra_env)
+    assert proc.returncode == 0, proc.stderr
+    return log
+
+
+def _run_status(
+    tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "calls"
@@ -84,14 +106,16 @@ def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
     }
     # Don't leak a parent SCIP_TS_PROJECTS into the test.
     env.pop("SCIP_TS_PROJECTS", None)
-    subprocess.run(
+    env.pop("SCIP_STOP_ON_FAILED_DOCUMENT", None)
+    env.update(extra_env or {})
+    proc = subprocess.run(
         ["bash", str(_SCRIPT), str(repo), base, head],
         env=env,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
-    return calls.read_text() if calls.exists() else ""
+    return proc, calls.read_text() if calls.exists() else ""
 
 
 def _runs(log: str) -> list[list[str]]:
@@ -132,6 +156,70 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["packages/app"]
+
+
+def _failed(log: str) -> list[str]:
+    return [line.split("\t", 1)[1] for line in log.splitlines() if line.startswith("failed\t")]
+
+
+def test_a_failing_member_leaves_the_others_and_lists_its_files(tmp_path: Path) -> None:
+    """A full pass: packages/lib's indexer exits non-zero. packages/app's index is
+    still merged and converted, and packages/lib's files go to the converter as
+    failed, so the server keeps their rows and marks them stale."""
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert "packages/lib failed (exit 1)" in proc.stderr
+    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert "--full" in _convert_args(log)
+
+
+def test_a_failing_member_in_a_delta_lists_only_its_window_files(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "packages/lib/src/c.ts").write_text("export const c = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add c")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "both")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert "--changed-files" in _convert_args(log)
+
+
+def test_a_pass_whose_every_member_failed_fails(tmp_path: Path) -> None:
+    """Nothing converted: the pass fails and the watermark stays, as before."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode != 0
+    assert not any(line.startswith("convert") for line in log.splitlines())
+    assert not (tmp_path / "delta.json").exists()
+
+
+def test_the_stop_switch_fails_the_pass_on_a_failing_member(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        {"FAIL_TARGET": "packages/app", "SCIP_STOP_ON_FAILED_DOCUMENT": "1"},
+    )
+    assert proc.returncode != 0
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_delta_with_shared_config_indexes_every_member(tmp_path: Path) -> None:

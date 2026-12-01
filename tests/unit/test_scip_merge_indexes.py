@@ -317,3 +317,13 @@ def test_merge_prefers_a_one_character_member_over_a_root_tsconfig(tmp_path: Pat
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
     assert docs == {"src/main.ts": "from-root", "a/src/a.ts": "from-a"}
+
+
+def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
+    """A nested member that indexed keeps its own paths; a generated target names
+    its directory's scope."""
+    known = ["src", "src/infra", "pkg", "tsconfig.repo.json"]
+    paths = ["src/main.ts", "src/infra/net.ts", "pkg/a.ts", "eslint.config.mjs", "x/y.ts"]
+    assert _MOD.owned_by(paths, ["src"], known) == ["src/main.ts"]
+    assert _MOD.owned_by(paths, ["pkg/tsconfig.scip.json"], known) == ["pkg/a.ts"]
+    assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
