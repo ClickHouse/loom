@@ -578,9 +578,9 @@ def set_loom_attributes(
 ) -> None:
     """Set loom.* attributes on the active span and the span a call runs under.
 
-    Called from `_make_endpoint` so every span carries enough identity
-    to filter in HyperDX by tenant or op. No-op when no span is
-    active (OTel disabled or exporter unconfigured).
+    Called by the transports for each call: stamps the call span and the span
+    it runs under, so both filter in HyperDX by tenant or op. No-op when no
+    span is active (OTel disabled or exporter unconfigured).
 
     Also publishes the identity to a ContextVar that the spans the request opens
     read (each model-call span, and with Langfuse configured every span).
