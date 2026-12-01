@@ -32,7 +32,7 @@ class KnowledgeReportsSubmitInput(BaseModel):
         default="", description="memory or document; empty for a missing-knowledge report."
     )
     target_key: str = Field(
-        default="", max_length=512, description="The memory key, or the document id."
+        default="", max_length=512, description="The memory key, or the document's source URI."
     )
     target_version: int = Field(
         default=0, ge=0, description="The memory version or document revision you read."

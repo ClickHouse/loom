@@ -4468,7 +4468,7 @@ export interface KnowledgeReportsSubmitInput {
   kind: "missing" | "incorrect" | "outdated";
   /** memory or document; empty for a missing-knowledge report. */
   target_kind?: "" | "memory" | "document";
-  /** The memory key, or the document id. */
+  /** The memory key, or the document's source URI. */
   target_key?: string;
   /** The memory version or document revision you read. */
   target_version?: number;

@@ -34,7 +34,7 @@ def check_target(kind: str, target_kind: str, target_key: str) -> None:
     """Incorrect and outdated reports name what is wrong; a missing-knowledge report may
     name nothing."""
     if target_kind and not target_key:
-        raise ReportRefused("a target names its memory key or document id")
+        raise ReportRefused("a target names its memory key or document source URI")
     if target_key and not target_kind:
         raise ReportRefused("a target key needs target_kind memory or document")
     if kind in ("incorrect", "outdated") and not target_kind:

@@ -625,7 +625,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `run_id` | `str` | `''` | The run that hit the problem. |
 | `kind` | `Literal['missing', 'incorrect', 'outdated']` | required |  |
 | `target_kind` | `Literal['', 'memory', 'document']` | `''` | memory or document; empty for a missing-knowledge report. |
-| `target_key` | `str` | `''` | The memory key, or the document id. |
+| `target_key` | `str` | `''` | The memory key, or the document's source URI. |
 | `target_version` | `int` | `0` | The memory version or document revision you read. |
 | `target_sha256` | `str` | `''` | Hash of the content you read, when you have it. |
 | `problem` | `str` | required | What is wrong or missing. |
