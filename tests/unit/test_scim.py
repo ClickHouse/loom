@@ -254,10 +254,10 @@ class _Table:
         if "max(version)" in sql:
             newest = self.newest(params["k0"])
             return {"v": max(time.time_ns(), newest["version"] + 1 if newest else 0)}
-        row = self.newest(params["id"]) if params else None
         if "active = 0" in sql:
-            return {"x": 1} if row and not row["active"] else None
-        return row
+            rows = [self.newest(uid) for uid in params["ids"]]
+            return {"x": 1} if any(row and not row["active"] for row in rows) else None
+        return self.newest(params["id"]) if params else None
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if sql == (

@@ -187,15 +187,7 @@ async def deactivated(email: str) -> bool:
     SCIM is turned off: a deactivated email with no account has no revocation,
     only this row, to keep it out. Raises `SignInUnavailable` when it cannot
     read: a sign-in must not pass unchecked."""
-    try:
-        with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
-            row = await get_client().query_one(
-                f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id = {{id:String}} AND active = 0",
-                params={"id": user_id(email)},
-            )
-    except Exception as e:  # a read that failed or ran out of time: retryable
-        raise login.SignInUnavailable from e
-    return row is not None
+    return await any_deactivated([email])
 
 
 async def any_deactivated(emails: list[str]) -> bool:

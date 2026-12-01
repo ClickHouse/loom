@@ -125,7 +125,8 @@ async def _directory_forbidden(response: httpx.Response, max_bytes: int, deadlin
     if isinstance(status, str) and status:
         reasons.append(status)
     if not reasons:
-        # An unreadable quota response is not evidence of a revoked credential.
+        # A 403 with no readable reason proves neither a rate limit nor a revoked
+        # credential; it refuses without naming either, as any unclassified answer does.
         raise VendorError("delegated read unavailable", status=403)
     classified = httpx.Response(403, json={"error": {"errors": [{"reason": r} for r in reasons]}})
     raise_for_status(classified, "delegated read")

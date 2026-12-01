@@ -391,15 +391,18 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     }
     rows = await store.listings(plan.org, list(pairs))
     plan.reader = await resolve_reader(plan.org, subject) if subject else None
+
+    def current(r: dict[str, Any]) -> bool:
+        # A fresh listing of a paired source; a crawl's must be of its current generation.
+        key = (r["namespace"], r["source_id"])
+        if key not in pairs or not fresh(
+            r["started_at"], now(), settings.knowledge_source_acl_stale_seconds
+        ):
+            return False
+        generation = crawl_generations.get((pairs[key], r["source_id"]))
+        return generation is None or r.get("crawl_generation") == generation
+
     plan.listing_starts = {
-        (r["namespace"], r["source_id"]): r["started_at"]
-        for r in rows
-        if (r["namespace"], r["source_id"]) in pairs
-        and fresh(r["started_at"], now(), settings.knowledge_source_acl_stale_seconds)
-        and (
-            (pairs[(r["namespace"], r["source_id"])], r["source_id"]) not in crawl_generations
-            or r.get("crawl_generation")
-            == crawl_generations[(pairs[(r["namespace"], r["source_id"])], r["source_id"])]
-        )
+        (r["namespace"], r["source_id"]): r["started_at"] for r in rows if current(r)
     }
     plan.sources = {key: pairs[key] for key in plan.listing_starts}

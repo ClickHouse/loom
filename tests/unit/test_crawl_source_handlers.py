@@ -198,7 +198,7 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
     errors: dict[str, Exception] = {
         "unreachable": _vendor.Unreachable("delegated read unavailable"),
         "rate-limited": _vendor.RateLimited("delegated read", status=429),
-        "server-error": _vendor.VendorError("delegated read refused", status=503),
+        "server-error": _vendor.VendorError("delegated read: http_503", status=503),
         "timeout": TimeoutError(),
         "refused": _vendor.CredentialRefused("delegated read refused", status=400),
         "invalid": _vendor.VendorError("invalid directory response"),
