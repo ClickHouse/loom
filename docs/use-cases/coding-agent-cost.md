@@ -1,9 +1,9 @@
 # Lower model cost for coding agents
 
-With the Loom plugin and code index, Claude Code answered three ClickHouse question sets at
-6% to 21% lower model cost and no lower answer quality. The cost is the Claude Code
-session's whole model bill. It excludes Loom's server-side model calls, hosting and
-indexing, so the result does not establish lower total cost.
+With the Loom plugin and code index, Claude Code answered three sets of ClickHouse code
+questions at 6% to 21% lower model cost and no lower answer quality. The cost is the
+Claude Code session's whole model bill. It excludes Loom's server-side model calls, hosting
+and indexing, so the result does not establish lower total cost.
 
 ## What was measured
 
