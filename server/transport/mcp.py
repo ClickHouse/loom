@@ -484,7 +484,7 @@ def attach(app: FastAPI) -> None:
 
         # `Mcp-Session-Id` correlates the `initialize` handshake (carrying
         # `clientInfo.name`) with later `tools/call` POSTs. Assigned at initialize
-        # when the client sent none (in _dispatch) and echoed on every answer this
+        # when the client sent none (in _dispatch_one) and echoed on every answer this
         # endpoint returns, refusals included, so clients keep sending it — that
         # round-trip drives the provenance cache.
         session_id = request.headers.get("mcp-session-id")
@@ -560,7 +560,11 @@ def attach(app: FastAPI) -> None:
                 if not session_id:
                     session_id = new_session_id(_initialize_client_name(req))
                 response.headers["Mcp-Session-Id"] = session_id
-                _remember_client_for_session(session_id, _initialize_client_name(req))
+                params = req.get("params")
+                if isinstance(params, dict):
+                    client_info = params.get("clientInfo")
+                    if isinstance(client_info, dict):
+                        _remember_client_for_session(session_id, client_info.get("name"))
             client_name = _resolve_client_name(req, session_id)
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)

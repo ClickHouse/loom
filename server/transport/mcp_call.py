@@ -239,16 +239,6 @@ def _forbidden_result(
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
 
-async def _apply_capture_consent(span_identity: dict[str, Any]) -> None:
-    from server.observability import capture_consent, otel
-
-    capture_level = await capture_consent.resolve_or_off(
-        str(span_identity.get("org") or ""), str(span_identity.get("namespace") or "")
-    )
-    if capture_level != "off":
-        otel.set_loom_attributes(**span_identity, capture_level=capture_level)
-
-
 async def _call_tool(
     req_id: Any,
     params: dict[str, Any],
@@ -360,7 +350,13 @@ async def _call_tool(
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
     if span_identity is not None:
-        await _apply_capture_consent(span_identity)
+        from server.observability import capture_consent
+
+        genai.set_capture_level(
+            await capture_consent.resolve_or_off(
+                str(span_identity.get("org") or ""), str(span_identity.get("namespace") or "")
+            )
+        )
 
     with required_call_exit(
         op_name=op.name,

@@ -106,7 +106,7 @@
     },
     {
       "id": "ops_latency",
-      "title": "p50 / p95 per code op (ms, call span: admission to post-handler rows) — compare with budget_p99_ms in server/code/api/ops.py",
+      "title": "p50 / p95 per code op (ms, call span: gates, handler and post-handler rows) — compare with budget_p99_ms in server/code/api/ops.py",
       "chart": "table",
       "source": "traces",
       "sql": "SELECT SpanAttributes['loom.operation'] AS op, count() AS calls, round(quantile(0.5)(Duration / 1e6)) AS p50_ms, round(quantile(0.95)(Duration / 1e6)) AS p95_ms, round(quantile(0.99)(Duration / 1e6)) AS p99_ms FROM default.otel_traces WHERE SpanAttributes['loom.call.root'] = 'true' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY op ORDER BY calls DESC"

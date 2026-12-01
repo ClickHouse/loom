@@ -421,7 +421,8 @@ way. Bucket fill itself stays per host.
 ## Loom call observations
 
 Each registered HTTP operation under `/v1/{op}` and each MCP `tools/call`
-records one span with `loom.call.root=true`. Its attributes:
+that reaches dispatch records one span with `loom.call.root=true`. Its
+attributes:
 
 | Attribute                                              | Meaning                                                                 |
 | ------------------------------------------------------ | ----------------------------------------------------------------------- |
@@ -468,8 +469,12 @@ drops request spans but not call spans. Builds that do not set
 `loom.call.root` are not counted, so panels on it undercount while such a
 build still serves during a rolling upgrade.
 
-A call span runs from the token check through the rows written after the
-handler; op budgets measure the handler alone. The request span adds response
+A call span covers the call's gates, its handler and the rows written after
+it; op budgets measure the handler alone. Over HTTP the span opens before the
+token check. Over MCP it opens after the endpoint's own checks, so a
+`tools/call` refused by them (a missing or invalid bearer, an unsupported
+`MCP-Protocol-Version` header, a tool not served on MCP, an oversized batch)
+records no call span; its request span still records the refusal. The request span adds response
 serialization and the request's tail writes, which is what a client waits
 for. A call that fails with `error` or `timeout` sets the span status to
 `Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does

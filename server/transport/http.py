@@ -40,7 +40,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.observability import invocation
+from server.observability import capture_consent, genai, invocation
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -545,9 +545,7 @@ def _record_failure(
         pass
 
 
-def _start_telemetry(
-    op: Operation, response: Response, call: _HttpCall, *, capture_level: str = "off"
-) -> None:
+def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -> None:
     """Set the OTel span's Loom attributes and the X-Trace-Id header."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
     # Tag the OTel span with Loom-specific attributes for tenant/op
@@ -573,7 +571,7 @@ def _start_telemetry(
         user_id=effective_user_id,
         request_id=request_id,
         session_id=span_session_id,
-        capture_level=capture_level,
+        capture_level="off",
     )
 
     # Hand the caller its trace id. It is the same 32-char hex Langfuse uses
@@ -823,13 +821,10 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         if replay.hit is not None:
             return replay.hit.body
 
-        from server.observability import capture_consent
-
         capture_level = await capture_consent.resolve_or_off(
             call.identity["org"], call.identity["namespace"]
         )
-        if capture_level != "off":
-            _start_telemetry(op, response, call, capture_level=capture_level)
+        genai.set_capture_level(capture_level)
 
         with required_call_exit(
             op_name=op.name,

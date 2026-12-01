@@ -88,8 +88,8 @@ class _LangfuseSpanFilter:
             return False
         if self._denylist and name.startswith(self._denylist):
             return False
-        # A request span or batch entry that holds Loom calls: each call has
-        # its own trace, and a dropped batch request leaves its entries rootless.
+        # Every MCP batch entry: its batch request span is dropped, so an entry
+        # would arrive rootless.
         if name == "mcp.batch.entry":
             return False
         if (getattr(span, "attributes", None) or {}).get("loom.call.enclosing"):

@@ -726,6 +726,22 @@ def _assert_authenticated_replay_roots(roots):
     assert roots[0].attributes["loom.request_id"] != roots[1].attributes["loom.request_id"]
 
 
+def test_a_bad_bearer_is_a_call_on_http_but_precedes_the_mcp_call(monkeypatch, client, spans):
+    from server.auth import bearer, jwt
+    from server.transport import mcp
+
+    http_client, _rows, _ran = client
+    monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
+    mcp.attach(http_client.app)
+    headers = {"Authorization": "Bearer not-a-token"}
+    assert http_client.post("/v1/memory.unlock", json={}, headers=headers).status_code == 401
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loom_op"}}
+    assert http_client.post("/mcp", json=call, headers=headers).status_code == 401
+    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    assert [s.attributes["loom.call.transport"] for s in roots] == ["http"]
+    assert roots[0].attributes["loom.call.outcome"] == "refusal"
+
+
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_early_refusal_carries_the_token_identity(monkeypatch, client, spans, transport):
     from server.auth import bearer, jwt

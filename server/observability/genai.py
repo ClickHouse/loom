@@ -356,6 +356,14 @@ def narrow_capture_level(level: str) -> None:
         _identity.set(ident)
 
 
+def set_capture_level(level: str) -> None:
+    """Set this request's capture level to the namespace consent the transport
+    resolved; an unknown level captures nothing."""
+    ident = dict(_identity.get() or {})
+    ident["capture_level"] = level if level in ("off", "query", "all") else "off"
+    _identity.set(ident)
+
+
 def current_capture_level() -> str:
     """This request's resolved capture level, for callers outside this module.
 
@@ -390,7 +398,8 @@ def _identity_tags(ident: dict[str, str]) -> list[str]:
 
 
 def stamp_identity(span: Any) -> None:
-    """Put the request's tenant and Langfuse identity on a span.
+    """Put the request's tenant and Langfuse identity, and the call's caller
+    metadata, on a span.
 
     Called for each model-call span, and by the Langfuse span processor for every
     span it starts. Langfuse 4 reads the user, session, tags and trace name from
@@ -399,9 +408,9 @@ def stamp_identity(span: Any) -> None:
     `loom.org`, so a span carrying the user without the org could be erased for
     another org's user of the same id.
     """
+    invocation.stamp(span)
     ident = _identity.get()
     if not ident:
-        invocation.stamp(span)
         return
     for key, attr in (
         ("operation", "loom.operation"),
@@ -432,7 +441,6 @@ def stamp_identity(span: Any) -> None:
         # sees first, and a batch that reaches it before the root would produce
         # a correct trace with an empty name.
         span.set_attribute("langfuse.trace.name", ident["operation"])
-    invocation.stamp(span)
 
 
 @contextlib.contextmanager

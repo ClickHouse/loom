@@ -557,8 +557,8 @@ GROUP BY time, op
 ORDER BY time ASC
 ```
 
-Percentiles over call durations: from the token check through the rows
-written after the handler. The request span
+Percentiles over call durations: the call's gates, its handler and the rows
+written after it. The request span
 (`SpanAttributes['loom.call.enclosing'] = 'true'`) adds response
 serialization and tail writes, the latency a client sees. For a mean from
 the histogram instead, delta `Sum` and `Count` across buckets — do not
@@ -730,7 +730,7 @@ What the tiles answer, in the order they sit on the board:
 | Fast-tier index age, compiler-tier age (C++, Python), PR-cursor age | Is the index current, per namespace?                                                          | `loom.code.index_age_seconds`, `loom.code.scip_age_seconds`, `loom.code.scip_py_age_seconds`, `loom.code.pr_cursor_age_seconds` gauges, attribute `loom.namespace`       |
 | Tier lag (s), by namespace and tier                                 | Has every tier reached new merges, and since when not?                                        | `loom.code.tier_lag_seconds{tier}`: age of the oldest commit the tier has not reached; alert "code tier lag" at 1800 s                                                   |
 | Files the indexer could not process                                 | Is anything being dropped at ingest?                                                          | `loom.code.files_errored` gauge; the same number `code.coverage` and the dashboard's Health page show                                                                    |
-| Code ops per 5 min; p50/p95/p99 per op                              | Who is calling what, and is each op inside its `budget_p99_ms`?                               | root spans with `loom.operation LIKE 'code.%'`                                                                                                                           |
+| Code ops per 5 min; p50/p95/p99 per op                              | Who is calling what, and is each op inside its `budget_p99_ms`?                               | call roots (`loom.call.root=true`) with `loom.operation LIKE 'code.%'`                                                                                                   |
 | Where code.callers spends its time                                  | Which leg is slow: resolve, dispatch, edge walk?                                              | child spans `code.<op>.<leg>`                                                                                                                                            |
 | Failed code calls                                                   | Which code calls ended in an error, refusal, or timeout?                                      | `loom.call.outcome` on call roots (`loom.call.root=true`), grouped by operation and outcome                                                                              |
 | Share of answers served from a stale index                          | How often did an agent get an answer more than `LOOM_CODE_STALE_AFTER_COMMITS` behind master? | `loom.code.stale` span attribute                                                                                                                                         |

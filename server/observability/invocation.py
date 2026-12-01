@@ -42,7 +42,7 @@ _ORIGINS = {"tool", "hook", "unknown"}
 _CALLERS = {"plugin", "sdk", "cli", "agent"}
 # Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
 _REFUSALS = {"input", "auth", "capacity"}
-_TIMEOUT_CODES = {"BACKEND_TIMEOUT", "EMBED_TIMEOUT", "TIMEOUT"}
+_TIMEOUT_CODES = {"BACKEND_TIMEOUT", "EMBED_TIMEOUT"}
 
 
 def _identifier(value: Any) -> str:
@@ -247,8 +247,9 @@ def _start(name: str, carrier: Mapping[str, str]) -> tuple[Any, Any, Any]:
         outer = trace.get_current_span()
         attributes: dict[str, str | bool] = {
             "loom.call.root": True,
-            "langfuse.observation.type": "tool",
         }
+        if name == "mcp.tool":
+            attributes["langfuse.observation.type"] = "tool"
         if upstream.is_valid:
             attributes["langfuse.trace.metadata.loom_parent_trace_id"] = f"{upstream.trace_id:032x}"
         else:
