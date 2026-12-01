@@ -114,11 +114,11 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.calibrate",
         # Adding a repository or a branch clones it, stores and embeds its files and
         # may run its build code; the remote read before it names a repository to
-        # its host. A person decides that, in the dashboard, the CLI or the SDK.
+        # its host. No MCP tool starts that; HTTP serves the ops by their roles.
         "code.repo.remote_branches",
         "code.repo.add",
         "code.repo.add_branch",
-        # Who may read an index is its maintainer's decision, not a session's.
+        # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
     }
 )

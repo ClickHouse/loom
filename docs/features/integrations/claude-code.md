@@ -27,8 +27,9 @@ end of this section are the exceptions. The plugin sends:
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
 - the repository's identity. The owner and name of each git remote go to `code.repos`
-  to find its code index; the server looks them up among the repositories it indexes and
-  names them to no other service. The owner and name of the matched remote go with every
+  to find its code index, with the host of a remote on github.com;
+  [the MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
+  names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
@@ -753,11 +754,16 @@ sends:
   front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
-rest) through `code.repos`. The plugin names each remote by owner and name, without its
-host, and the server asks no code host about a name that states none. A fork with no
-index of its own therefore gets its parent's index through an `upstream` remote that
-names the parent, or through `LOOM_CODE_REPO`; with neither, the checkout reads as not
-indexed. `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
+rest) through `code.repos`. The plugin names a remote on github.com as
+`github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
+names up among the repositories it indexes. When none has an index you can read, it asks
+GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
+its own resolves to its parent's index when you can read that one;
+`LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` on the server stops that request. The
+server names a remote on any other host to no outside service, so a fork there gets its
+parent's index through an `upstream` remote that names the parent, or through
+`LOOM_CODE_REPO`. An older server asks GitHub about the first three remotes whatever their
+host. `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
 the `code_repo` option, or `code_repo` in `~/.loom/config.json`) is the fallback candidate
 after the remotes: it serves a session outside any git checkout, or a checkout with no
 index, and gives it that repository's index and scope header. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.

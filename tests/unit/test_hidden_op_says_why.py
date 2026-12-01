@@ -74,13 +74,18 @@ def test_a_readonly_deployment_default_routes_reads_only(monkeypatch) -> None:
     assert early is None and rewritten["params"]["name"] == "loom_memory_set"
 
 
-@pytest.mark.parametrize(
-    "op",
-    ["code.repo.remote_branches", "code.repo.add", "code.repo.add_branch", "code.repo.set_access"],
+_REPO_OPS = (
+    "code.repo.remote_branches",
+    "code.repo.add",
+    "code.repo.add_branch",
+    "code.repo.set_access",
 )
-def test_a_person_adds_a_repository_and_sets_who_reads_it(op: str) -> None:
+
+
+@pytest.mark.parametrize("op", _REPO_OPS)
+def test_mcp_neither_adds_a_repository_nor_sets_who_reads_it(op: str) -> None:
     """Adding a repository clones, stores and embeds it, and its access setting decides
-    who reads it: neither `loom_op` nor the tool name runs those from a session."""
+    who reads it: neither `loom_op` nor the tool name runs those over MCP."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_call
 
@@ -94,6 +99,29 @@ def test_a_person_adds_a_repository_and_sets_who_reads_it(op: str) -> None:
     assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
     listed = mcp_op.catalog("code repo add branch access remote", limit=500)["ops"]
     assert op not in {row["op"] for row in listed}
+
+
+def test_the_repository_ops_leave_the_all_listing_and_keep_their_http_route(monkeypatch) -> None:
+    """Hidden from MCP alone: `tools/list` under `all`, with the code tools listed, names
+    none of the four, and each is still served over HTTP."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from server.transport import mcp, mcp_primer
+    from server.transport.http import build_router
+
+    async def _no_preamble(auth, defaults=None):
+        return ""
+
+    monkeypatch.setattr(mcp_primer, "_caller_default_context", _no_preamble)
+    monkeypatch.setattr(settings, "mcp_toolset", "all")
+    monkeypatch.setattr(settings, "mcp_code_tools", True)
+    listed = {d["name"] for d in asyncio.run(mcp._tools_descriptor())}
+    assert "loom_code_repo_remove" in listed  # a repository op MCP still serves
+    routes = {r.path for r in build_router().routes}
+    for name in _REPO_OPS:
+        op = OPERATIONS_BY_NAME[name]
+        assert op.mcp_tool_name not in listed, name
+        assert op.http_path in routes, name
 
 
 def test_unlock_says_only_the_owner_unlocks() -> None:

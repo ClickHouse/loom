@@ -208,6 +208,8 @@ async def test_only_the_first_three_candidates_are_asked(plane, github) -> None:
         "git.internal.example/someone/ClickHouse",
         "https://github.com/group/someone/ClickHouse",
         "https://github.com.internal.example/someone/ClickHouse",
+        "https://github.com@git.internal.example/someone/ClickHouse",
+        "github.com:someone/ClickHouse",
         "file:///srv/git/someone/ClickHouse",
     ],
 )

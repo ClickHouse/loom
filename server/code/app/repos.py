@@ -13,7 +13,7 @@ from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRe
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
-from server.code.domain.index.remote import stated_repo_key
+from server.code.domain.index.remote import PUBLIC_HOST, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.grant_sql import LIVE_GRANT
@@ -65,14 +65,12 @@ def _public_host_slugs(input: CodeReposInput) -> list[str]:
     a `user@host:path` remote or `host/owner/name` whose host is that one and whose
     path is the owner and the name. A bare owner/name states no host; a repository of
     that name on another forge is not the public host's to be asked about."""
-    from server.code.app.index.fork_upstream import PUBLIC_HOST
-
-    named = (
-        repo_slug(r)
-        for r in (input.repo, *input.repos)
-        if stated_repo_key(r) == f"{PUBLIC_HOST}/{repo_slug(r)}"
-    )
-    return [s for s in dict.fromkeys(named) if s]
+    out: list[str] = []
+    for r in (input.repo, *input.repos):
+        slug = repo_slug(r)
+        if slug and slug not in out and stated_repo_key(r) == f"{PUBLIC_HOST}/{slug}":
+            out.append(slug)
+    return out
 
 
 def _rows_for(rows: list[Any], slug: str) -> list[Any]:

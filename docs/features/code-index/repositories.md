@@ -79,8 +79,10 @@ Arguments are in the [operations reference](../../reference/operations.md#code).
 `code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch` and
 `code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
 a repository clones it, stores and embeds its files and can run its build code, and its
-access setting decides who reads it. A person does both, in the dashboard, with
-`loom call` or through an SDK, and an agent session cannot.
+access setting decides who reads it. The four stay on HTTP with the roles above, for the
+dashboard, `loom call` and the SDKs; a session whose agent has a shell and a token can
+still call them there. `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` (below) leaves
+adding to platform admins on every transport.
 
 Rules:
 
@@ -153,9 +155,8 @@ Rules:
   scoped token (`ns_roles`) and a trusted caller acting for another subject
   (`X-Loom-On-Behalf-Of`) are refused too. A call that carries no principal passes only
   with auth off, when no transport asks for a token. With auth on it is refused like any
-  caller that is not a platform admin: an MCP endpoint with `LOOM_MCP_AUTH_MODE=open`
-  takes such a call. The other `code.repo.*` ops keep their namespace admin gate, and the
-  platform admin who added a repository is its first maintainer.
+  caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
+  admin gate, and the platform admin who added a repository is its first maintainer.
 - `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
   with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the
   switch off purges the index and this replica's mirror; the other replicas sweep their

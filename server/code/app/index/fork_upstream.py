@@ -3,7 +3,7 @@
 `code.repos` with `repos` candidates (the checkout's remotes) that match no
 readable entry asks GitHub whether a candidate is a fork, and retries the match
 with the fork's parent, then its source. Only a candidate the request names on
-GitHub's own host is asked about (`PUBLIC_HOST`; the handler filters): a bare
+GitHub's own host is asked about (`remote.PUBLIC_HOST`; the handler filters): a bare
 `owner/name` states no host, so a repository of that name on another forge would
 be named to a service that does not hold it. `code_fork_upstream_lookup_enabled`
 off asks about none. One `GET /repos/{owner}/{name}` per new slug per process per
@@ -27,9 +27,6 @@ from server.settings import settings
 logger = logging.getLogger("loom.code.fork_upstream")
 
 MAX_CANDIDATES = 3
-
-# The one host `_github_upstreams` asks, as `remote.repo_key` spells it.
-PUBLIC_HOST = "github.com"
 
 MAX_CACHE = 4096
 
