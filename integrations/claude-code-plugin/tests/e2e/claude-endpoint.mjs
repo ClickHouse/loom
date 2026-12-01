@@ -32,6 +32,25 @@ const invoke = async (args, cwd = box.work, useEnv = env) => {
   assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}${result.stdout}`);
   return result;
 };
+/** Remove a sandbox once the hooks the client detached stop writing into it,
+ *  retrying for up to 30 s; a removal that still fails is reported and never
+ *  replaces the run's own result. */
+async function removeSandbox(dir) {
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) {
+        console.error(`could not remove ${dir}: ${error.message}`);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
+
 const turn = (cwd, useEnv = env) =>
   invoke(
     ["-p", "Reply briefly.", "--tools", "", "--output-format", "stream-json", "--verbose", "--include-hook-events"],
@@ -163,7 +182,7 @@ try {
       }
     } finally {
       if (defaultFake) await defaultFake.close();
-      fs.rmSync(defaults.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await removeSandbox(defaults.dir);
     }
   }
 
@@ -188,5 +207,5 @@ try {
   );
 } finally {
   await fake.close();
-  fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeSandbox(box.dir);
 }

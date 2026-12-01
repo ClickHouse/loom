@@ -13,6 +13,16 @@
 // connection without an implicit checkout scope, as an unindexed checkout does.
 // Claude Code may continue connecting when a headers helper fails.
 //
+// For Claude Code's endpoint on the plugin profile (`schema_profile=plugin`) it
+// also asks the server to mark no tool schema to load up front:
+// `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
+// (the instruction block names the search for code the agent's own search
+// misses and for a task that names no file or symbol, or for one the prompt's
+// pointers miss where they are on), and a schema loaded up front is read on
+// every request of a session that may never call it; the tools stay listed
+// for the client's tool search. An endpoint in memory mode sends none: its
+// listing holds no code tool and loads none up front.
+//
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
 // session's token and server, to save that token or the first-session
@@ -53,6 +63,8 @@ export function headersFor(token, scope = null) {
   return { ...out, ...scopeHeader(scope) };
 }
 
+/** `X-Loom-Tool-Loading: on-demand` for Claude Code's endpoint on the plugin
+ *  profile, {} for another profile, memory mode or an invalid endpoint. */
 export function loadingHeader(env = process.env) {
   if (!claudeEntryInUse(env)) return {};
   try {
@@ -128,9 +140,9 @@ async function main() {
   let out = {};
   try {
     resolveServerUrl();
+    // Codex's fixed entry has no session-project file: its checkout is the cwd.
     const fixed = Boolean(pluginDefaults().server_url);
-    const knowsServer = Boolean(process.env.LOOM_BASE_URL || readConfigFile(loomConfigPath()).url);
-    token = resolveToken() || (!fixed || !knowsServer ? await hookToken() : "") || (await signedUpToken());
+    token = resolveToken() || (await hookToken()) || (await signedUpToken());
     const code = planeEnabled("code");
     const project = code && !fixed ? await sessionProject() : null;
     const scope = code ? await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token }) : null;

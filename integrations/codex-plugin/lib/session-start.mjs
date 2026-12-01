@@ -223,6 +223,19 @@ export function ownsMcpEntry(env = process.env, client = hookClient(process.argv
   return Boolean(env.CLAUDE_PLUGIN_ROOT) && client === "claude-code";
 }
 
+// The plugin's entry binds a connection to the checkout's repository with a
+// header its helper sends (bin/loom-mcp-headers.mjs): the server then applies
+// the namespace to every loom_code_* call that names none and adds the
+// repository's tag to a save. A session on such a connection is told neither.
+// The hook cannot see the connection: the helper notes what it sent under
+// the session's receipt (`projectReceiptKey`, `headerCarries`), and without
+// that note the session is told both.
+
+/** Whether this event's connection may carry the checkout's header, so that
+ *  the helper's note is worth reading: the plugin's own entry, the header not
+ *  switched off, and an event the client starts the helper at (a new or
+ *  resumed process; a cleared or compacted session keeps the connection it
+ *  has, whatever that carries). */
 export function headerMay(payload, env = process.env) {
   return (
     (payload.source === "startup" || payload.source === "resume") &&
@@ -235,7 +248,7 @@ export function headerMay(payload, env = process.env) {
 export function instructionsRouteCode(endpoint) {
   return (
     endpoint?.mode !== "memory" &&
-    (endpoint?.schemaProfile === "plugin" || endpoint?.schemaProfile === "plugin-code") &&
+    endpoint?.schemaProfile === "plugin" &&
     Boolean(endpoint.toolset?.split("+").includes("coding"))
   );
 }

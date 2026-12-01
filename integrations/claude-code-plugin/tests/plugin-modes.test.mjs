@@ -208,6 +208,10 @@ test("in an indexed checkout the prompt's text goes to the code index unless the
 
 /** The session's code-plane requests in the order sent, each with its body. */
 const codeRequests = (s) => s.requests.filter((r) => r.op.startsWith("code."));
+/** The code-plane requests the hooks sent. The headers helper starts beside
+ *  SessionStart and finds the hook's cached lookup or makes its own, so its
+ *  count depends on timing. */
+const hookCodeRequests = (s) => codeRequests(s).filter((r) => JSON.parse(r.raw).consumer !== "claude-code-mcp-headers");
 /** The ops the prompt hook sends a prompt, or a name out of it, with. */
 const PROMPT_OPS = ["code.search", "code.symbol", "code.callers", "code.impact"];
 /** The requests to the code index that hold any of the scripted prompt's text. */
@@ -224,8 +228,8 @@ test("in a checkout no index holds, a session at the default sends the code requ
   assert.deepEqual([...new Set(codeRequests(off).map((r) => r.op))], ["code.repos"]);
   // The default adds no request to those: the same ops, as many times, in the same order.
   assert.deepEqual(
-    codeRequests(auto).map((r) => r.op),
-    codeRequests(off).map((r) => r.op),
+    hookCodeRequests(auto).map((r) => r.op),
+    hookCodeRequests(off).map((r) => r.op),
   );
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
   for (const { raw } of codeRequests(auto)) {

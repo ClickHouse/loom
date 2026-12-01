@@ -82,6 +82,8 @@ export async function clientStatus({
   // The server an agent's exchange went to: the hooks' server, which may
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
+  // Where the checkout's instruction block stands (`instructionStatus`);
+  // unset outside a checkout and where setup writes no block.
   instructions,
   // What the `pointers` check reads (`pointersStatus`): the setting, the
   // checkout and the hooks' server. Unset, the check is left out.

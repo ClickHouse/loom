@@ -19,6 +19,8 @@ export function parseEndpoint(value) {
     const text = String(value || "").trim();
     const url = new URL(text);
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash) throw new EndpointError();
+    // The path stays as written, empty segments included: the hooks call the
+    // base the MCP entry itself connects under, so the two never split.
     if (!url.pathname.endsWith("/mcp") || /[\\\s]/.test(text) || /%2f|%5c/i.test(url.pathname))
       throw new EndpointError();
     const names = [...url.searchParams.keys()];
@@ -37,14 +39,15 @@ export function parseEndpoint(value) {
       parts.length === 1
         ? CURATED.has(parts[0]) || WHOLE.has(parts[0])
         : parts.length > 1 && parts.every((p) => CURATED.has(p));
-    const schemaProfile = url.searchParams.get("schema_profile")?.toLowerCase() ?? null;
-    const requestedMode = url.searchParams.get("mode")?.toLowerCase();
-    const mode =
-      schemaProfile === "plugin-memory" || (schemaProfile === "plugin" && requestedMode === "memory")
-        ? "memory"
-        : schemaProfile === "plugin-code" || (schemaProfile === "plugin" && requestedMode === "code")
-          ? "code"
-          : "both";
+    // As the server reads it (`plugin_profile`): only the `plugin` profile takes
+    // a `mode`, trimmed and in any case, and a URL that names a one-plane profile
+    // itself names no profile.
+    const requested = url.searchParams.get("schema_profile")?.toLowerCase() ?? null;
+    const schemaProfile = requested === "plugin-memory" || requested === "plugin-code" ? null : requested;
+    const requestedMode = String(url.searchParams.get("mode") ?? "")
+      .trim()
+      .toLowerCase();
+    const mode = schemaProfile === "plugin" && ["memory", "code"].includes(requestedMode) ? requestedMode : "both";
     return {
       url: text,
       base: url.origin + url.pathname.slice(0, -4),

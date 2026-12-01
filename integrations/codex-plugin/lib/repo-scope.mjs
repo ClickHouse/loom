@@ -354,7 +354,8 @@ function headerNotePath(key, tmp) {
   return checkoutStatePath("mcp-scope", key, tmp);
 }
 
-/** Note that the checkout's connection was given `entry`'s scope, or none. */
+/** Note that the connection `key` names (a session's receipt,
+ *  `projectReceiptKey`) was given `entry`'s scope, or none. */
 export function noteHeaderScope(key, entry, { tmp = os.tmpdir(), now = Date.now() } = {}) {
   writeJsonFile(headerNotePath(key, tmp), { scope: scopeHeader(entry)[SCOPE_HEADER] || "", at: now });
 }
