@@ -105,10 +105,11 @@ def enclosing_span() -> Any:
     return _active.get().enclosing
 
 
-def token_org(auth: Any) -> str:
-    """The org a span names for a token: "-" for an org-wide or org-less token,
-    which names no org a user could be erased in."""
-    return auth.org if auth.org not in ("", "*") else "-"
+def named_org(org: str) -> str:
+    """The org a span or refusal row names: "-" for "*" or "", as
+    `genai.stamp_identity` names an identity with no org, so no org's erasure
+    matches it."""
+    return org if org not in ("", "*") else "-"
 
 
 def mark_batch_request(auth: Any) -> None:
@@ -122,7 +123,7 @@ def mark_batch_request(auth: Any) -> None:
         return
     span.set_attribute("loom.call.enclosing", True)
     if auth is not None:
-        span.set_attribute("loom.org", token_org(auth))
+        span.set_attribute("loom.org", named_org(auth.org))
         span.set_attribute("loom.user_id", auth.subject)
         span.set_attribute("enduser.id", auth.subject)
 
