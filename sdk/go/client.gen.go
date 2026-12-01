@@ -1409,6 +1409,15 @@ type KnowledgeSourceListInput = wire.KnowledgeSourceListInput
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput = wire.KnowledgeSourceListOutput
 
+// KnowledgeSourceLiveDocument is a model used by Loom operations.
+type KnowledgeSourceLiveDocument = wire.KnowledgeSourceLiveDocument
+
+// KnowledgeSourceLiveInput is the request to knowledge.source.live.
+type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
+
+// KnowledgeSourceLiveOutput is the response from knowledge.source.live.
+type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
 
@@ -5698,6 +5707,17 @@ func (s KnowledgeService) SourceList(ctx context.Context, opts ...Option[Knowled
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceListOutput](s.client, ctx, "knowledge.source.list", in)
+}
+
+// SourceLive calls knowledge.source.live.
+func (s KnowledgeService) SourceLive(ctx context.Context, in KnowledgeSourceLiveInput) (*KnowledgeSourceLiveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceLiveOutput](s.client, ctx, "knowledge.source.live", in)
 }
 
 // SourceParseLinks calls knowledge.source.parse_links.
