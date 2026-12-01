@@ -58,17 +58,18 @@ def folded_id(kind: str, value: Any) -> int:
     return positive_id(int.from_bytes(digest[:8], "big") or 1)
 
 
+def _whole(value: Any) -> Any:
+    # GraphQL types an issue number and a priority as a Float.
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _number(value: Any) -> int:
-    # GraphQL types an issue number as a Float.
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
-    return positive_id(value)
+    return positive_id(_whole(value))
 
 
 def _severity(value: Any) -> str:
     # Priority 0 means none; anything outside 1..4 is unknown.
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
+    value = _whole(value)
     return SEVERITY.get(value, "") if type(value) is int else ""
 
 
@@ -126,17 +127,19 @@ def item_row(repo: str, data: dict[str, Any]) -> dict[str, Any]:
     row = {name: column_default(family) for name, family in COLUMNS_READ["github_issues"].items()}
     source_id = f"{repo}#{number}"
     assignee = _display(data.get("assignee"))
+    # A trashed issue keeps its number and state, nothing it said: its copy follows the trash.
+    said = not data.get("trashed")
     row.update(
         id=uuid.uuid5(uuid.NAMESPACE_DNS, f"github_issue:{source_id}"),
         source_id=source_id,
         number=number,
         # Built from the configured names; a response URL is never followed or stored.
         url=f"https://linear.app/{workspace}/issue/{key}-{number}",
-        title=str(data.get("title") or "")[:1024],
-        body=str(data.get("description") or "")[:65536],
-        author=_display(data.get("creator")),
-        labels=names(_nodes(data.get("labels")), "name"),
-        assignees=[assignee] if assignee else [],
+        title=str(data.get("title") or "")[:1024] if said else "",
+        body=str(data.get("description") or "")[:65536] if said else "",
+        author=_display(data.get("creator")) if said else "",
+        labels=names(_nodes(data.get("labels")), "name") if said else [],
+        assignees=[assignee] if assignee and said else [],
         severity_level=_severity(data.get("priority")),
         created_at=timestamp(data.get("createdAt")),
         updated_at=timestamp(data.get("updatedAt")),
@@ -151,12 +154,16 @@ def comment_row(data: dict[str, Any], team_id: str) -> dict[str, Any]:
     team = issue.get("team") if isinstance(issue, dict) else None
     if not isinstance(issue, dict) or not isinstance(team, dict) or team.get("id") != team_id:
         raise FeedInputError("comment parent does not match the configured team")
+    # A comment archived on its own was deleted; one archived with its issue was not. A
+    # deleted comment, or one on a trashed issue, keeps its id and loses its text.
+    deleted = bool(data.get("archivedAt")) and not issue.get("archivedAt")
+    said = not deleted and not issue.get("trashed")
     return dict(
         comment_id=folded_id("comment", data.get("id")),
         item_number=_number(issue.get("number")),
         review=0,
-        body=str(data.get("body") or "")[:65536],
-        author=_display(data.get("user")),
+        body=str(data.get("body") or "")[:65536] if said else "",
+        author=_display(data.get("user")) if said else "",
         created_at=timestamp(data.get("createdAt")),
         updated_at=timestamp(data.get("updatedAt")),
     )

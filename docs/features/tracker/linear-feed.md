@@ -67,8 +67,8 @@ apart, within the same 120-second turn limit and response size bounds.
 
 Other columns keep the contract's defaults, and nothing is written to `github_prs`.
 Comments on the team's issues, replies included, join the issue's searchable body as
-GitHub comments do. Trashed issues, comments on them and archived comments are skipped,
-since Linear may keep a deleted comment archived.
+GitHub comments do. A trashed issue, a comment on one and a comment archived on its own
+are copied without their text (see below).
 
 ## Visibility and erasure
 
@@ -82,15 +82,20 @@ not used: a connected account's access is bound to one person's knowledge source
 its refresh lives in the deployment's account store, and copying every visible issue
 into a team database is a different consent from searching one person's documents.
 
-Incremental scans do not report deletions, trashing or a move to another team. Copies
-made before then stay until the team erases them: stop every scheduled writer, erase
-the affected raw rows, comments, repository configuration and its `feed_providers`
-row, and remove the team from the allowlist before restarting. Dropping a Loom
-namespace does not erase the team's record.
+A scan that sees a trashed issue, or a comment archived on its own (which is how Linear
+may keep a deleted one), rewrites its copy without its title, body or comment text. A
+comment archived with its issue keeps its text. Scans do not report a hard deletion or a
+move to another team, so those copies stay until the team erases them: stop every
+scheduled writer, erase the affected raw rows, comments, repository configuration and its
+`feed_providers` row, and remove the team from the allowlist before restarting. Dropping
+a Loom namespace does not erase the team's record.
 
 ## Limits
 
 - An issue moved to another team leaves its copy under the old team until erased.
+- A comment is read when its own `updatedAt` enters the window. An issue moved into the
+  team brings comments that are older than the window, and those are read only once
+  edited; an issue restored from the trash gets back only comments edited afterwards.
 - Linear identifiers in commit messages are not resolved to items.
 - Link a Linear namespace to a code repository after its primary tracker
   ([linking a tracker](overview.md#linking-a-tracker-to-a-repository)): Linear issue

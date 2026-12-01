@@ -24,16 +24,11 @@ async def fetch(
     since, until = domain.window(state)
     batch = await client.pages(api_key, stream, team_id, since, until, max_pages=row["max_pages"])
     cursor = domain.next_window(state, batch.items, complete=batch.complete)
-    records: list[dict[str, Any]] = []
-    for node in batch.items:
-        # Trashed issues, comments on them and archived comments (a deleted one may be kept
-        # archived) are skipped; copies made earlier stay until the team erases them.
-        if stream == "items":
-            if not node.get("trashed"):
-                records.append(domain.item_row(row["repository"], node))
-        else:
-            issue = node.get("issue")
-            if isinstance(issue, dict) and not issue.get("trashed") and not node.get("archivedAt"):
-                records.append(domain.comment_row(node, team_id))
+    # A trashed issue or deleted comment is written too, without its text, so the copy
+    # follows it.
+    if stream == "items":
+        records = [domain.item_row(row["repository"], node) for node in batch.items]
+    else:
+        records = [domain.comment_row(node, team_id) for node in batch.items]
     table = "feed_issues" if stream == "items" else "feed_comments"
-    return len(batch.items), {table: records} if records else {}, cursor
+    return len(batch.items), {table: records}, cursor

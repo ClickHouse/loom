@@ -140,6 +140,10 @@ async def initialize(ch: _CHClient, org: str, owner_uuid: str) -> None:
             uncertain(True)
             await ch.insert("feed_owner", [_owner_row(org, owner_uuid)])
             uncertain(False)
+            # The row's version is the record server's clock; after a rollback the older
+            # row would still win, and Linear would refuse with no visible cause.
+            if await require_owner(ch, org, owner_uuid) != SCHEMA_VERSION:
+                raise domain.FeedInputError("record upgrade did not take; check its server clock")
 
 
 def _metadata(repo: str, data: dict[str, Any]) -> tuple[int, bool]:

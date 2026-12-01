@@ -196,7 +196,7 @@ async def test_sync_publishes_private_issues_and_comments_and_saves_windows(env,
     await configure()
     issues = [
         dict(number=2, title="kept", createdAt=stamp(0), updatedAt=stamp(9)),
-        dict(number=3, trashed=True, createdAt=stamp(0), updatedAt=stamp(8)),
+        dict(number=3, title="gone", trashed=True, createdAt=stamp(0), updatedAt=stamp(8)),
     ]
     comments = [
         dict(
@@ -208,23 +208,50 @@ async def test_sync_publishes_private_issues_and_comments_and_saves_windows(env,
         ),
         dict(
             id="3a2b1c0d-1111-4222-8333-444455557777",
+            body="on a trashed issue",
             createdAt=stamp(0),
             updatedAt=stamp(6),
             issue={"number": 3, "trashed": True, "team": {"id": TEAM}},
         ),
-        dict(id="3a2b1c0d-1111-4222-8333-444455558888", createdAt=stamp(0), updatedAt=stamp(5)),
+        # Archived on its own: deleted.
+        dict(
+            id="3a2b1c0d-1111-4222-8333-444455558888",
+            body="deleted",
+            archivedAt=stamp(5),
+            createdAt=stamp(0),
+            updatedAt=stamp(5),
+            issue={"number": 2, "team": {"id": TEAM}},
+        ),
+        # Archived with its issue: kept.
+        dict(
+            id="3a2b1c0d-1111-4222-8333-444455559999",
+            body="archived with its issue",
+            archivedAt=stamp(5),
+            createdAt=stamp(0),
+            updatedAt=stamp(5),
+            issue={"number": 4, "archivedAt": stamp(5), "team": {"id": TEAM}},
+        ),
     ]
     pages = AsyncMock(side_effect=[Batch(issues, True), Batch(comments, False)])
     monkeypatch.setattr(linear_feed.client, "pages", pages)
-    assert await sync() == {"items": 2, "comments": 3}
+    assert await sync() == {"items": 2, "comments": 4}
     assert [call.args[1:5] for call in pages.await_args_list] == [
         ("items", TEAM, app.domain.EPOCH, domain.FAR_FUTURE),
         ("comments", TEAM, app.domain.EPOCH, domain.FAR_FUTURE),
     ]
     (issue_table, issue_rows, identity, repo), (comment_table, comment_rows, _, _) = env.records
     assert (issue_table, comment_table, repo) == ("feed_issues", "feed_comments", "acme/ENG")
-    assert [row["source_id"] for row in issue_rows] == ["acme/ENG#2"]
-    assert [row["item_number"] for row in comment_rows] == [2]
+    # A trashed issue and a deleted comment are written without their text.
+    assert [(row["source_id"], row["title"]) for row in issue_rows] == [
+        ("acme/ENG#2", "kept"),
+        ("acme/ENG#3", ""),
+    ]
+    assert [(row["item_number"], row["body"]) for row in comment_rows] == [
+        (2, "reply"),
+        (3, ""),
+        (2, ""),
+        (4, "archived with its issue"),
+    ]
     assert all(row["is_private"] == 1 for row in issue_rows + comment_rows)
     assert identity["actor"] == "process:tracker-linear-feed"
     assert identity["source_class"] == "imported"
@@ -262,7 +289,8 @@ async def test_comment_on_another_team_hides_without_writing(env, monkeypatch):
     monkeypatch.setattr(linear_feed.client, "pages", pages)
     with pytest.raises(FeedInputError, match="configured team"):
         await sync()
-    assert env.row["available"] == 0 and not env.records
+    assert env.row["available"] == 0
+    assert not any(rows for _, rows, _, _ in env.records)
 
 
 @pytest.mark.asyncio

@@ -527,26 +527,46 @@ async def test_interrupted_public_replay_retains_reset_cursors(env, monkeypatch)
     assert app.provider.pages.await_args.args[3] is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("version,upgrades", [(1, True), (2, False)])
-async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
-    env, monkeypatch, version, upgrades
-):
+def _upgrading(monkeypatch, version, *, lands=True):
     events = []
+    stored = {"version": version}
+
+    def insert(table, rows):
+        events.append(rows[0]["schema_version"])
+        if lands:
+            stored["version"] = rows[0]["schema_version"]
+
     ch = SimpleNamespace(
         execute=AsyncMock(side_effect=lambda sql: events.append(sql.split(" (")[0])),
-        insert=AsyncMock(side_effect=lambda table, rows: events.append(rows[0]["schema_version"])),
+        insert=AsyncMock(side_effect=insert),
     )
     names = ["feed_owner", "feed_repositories", "feed_issues", "feed_prs", "feed_comments"]
     monkeypatch.setattr(app.store, "objects", AsyncMock(return_value=[{"name": n} for n in names]))
     monkeypatch.setattr(
         app.store, "owner_marker", AsyncMock(return_value=app.store.owner_tag("team", OWNER))
     )
-    monkeypatch.setattr(
-        app.store,
-        "owner",
-        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=version)),
-    )
+
+    async def owner(ch):
+        return dict(org="team", owner_uuid=OWNER, schema_version=stored["version"])
+
+    monkeypatch.setattr(app.store, "owner", owner)
+    return ch, events
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_that_does_not_take_is_refused(env, monkeypatch):
+    # A record server whose clock went back keeps the older owner row.
+    ch, _events = _upgrading(monkeypatch, 1, lands=False)
+    with pytest.raises(FeedInputError, match="upgrade did not take"):
+        await app.initialize(ch, "team", OWNER)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version,upgrades", [(1, True), (2, False)])
+async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
+    env, monkeypatch, version, upgrades
+):
+    ch, events = _upgrading(monkeypatch, version)
     await app.initialize(ch, "team", OWNER)
     assert "CREATE TABLE IF NOT EXISTS feed_providers" in events
     assert events.count(2) == int(upgrades)

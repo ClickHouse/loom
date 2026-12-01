@@ -48,7 +48,7 @@ query FeedComments($team: ID!, $since: DateTimeOrDuration!, $until: DateTimeOrDu
     nodes {
       id body createdAt updatedAt archivedAt
       user { displayName }
-      issue { number trashed team { id } }
+      issue { number trashed archivedAt team { id } }
     }
     pageInfo { hasNextPage endCursor }
   }
