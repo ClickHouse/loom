@@ -175,8 +175,10 @@ def _revoke(tokens: list[str]) -> Command:
     options = _options(tokens, {"--subject", "--reason"})
     if "--subject" not in options:
         raise _refuse()
+    from server.auth.subject_revocation import refusal
+
     subject = _text(options["--subject"], 512)
-    if "/user:" in subject:
+    if "/user:" in subject or refusal(subject):
         raise _refuse()
     return _command(
         "subject_revoke",

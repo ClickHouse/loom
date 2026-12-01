@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from server.auth import subject_revocation
 from server.core import settings_overrides
 from server.core.ch import statement_timeout
 from server.core.ch_bounded import BoundedReadError
@@ -19,11 +20,13 @@ from server.core.errors import ValidationError
 from server.core.ratelimit import DEFAULT_LIMITS
 from server.insights.api.models_cell_admin import (
     CellActionInput,
+    CellBlacklistGlobalAddInput,
     CellBudgetSetInput,
     CellRatelimitNamespaceSetInput,
     CellSettingsHistoryInput,
     CellSettingsListInput,
     CellSettingsSetInput,
+    CellSubjectRevokeInput,
 )
 from server.insights.app import limit_changes, settings_changes
 from server.insights.app.admin_models import (
@@ -35,6 +38,7 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListOutput,
 )
+from server.memory.app.blacklist_guard import compile_regex
 
 
 @asynccontextmanager
@@ -64,6 +68,11 @@ def check_arguments(input: CellActionInput) -> None:
         elif isinstance(input, CellBudgetSetInput):
             if input.op != "*" and input.op not in OPERATIONS_BY_NAME:
                 raise ValidationError(f"no operation is named {input.op!r}")
+        elif isinstance(input, CellSubjectRevokeInput):
+            if reason := subject_revocation.refusal(input.subject):
+                raise ValidationError(reason)
+        elif isinstance(input, CellBlacklistGlobalAddInput) and input.pattern_type == "regex":
+            compile_regex(input.pattern)
     except (BoundedReadError, ValidationError) as error:
         raise HTTPException(422, detail={"code": "invalid_arguments"}) from error
 

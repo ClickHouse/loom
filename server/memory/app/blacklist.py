@@ -268,10 +268,8 @@ async def _check_global_regex(pattern: str, *, ch: Any, deadline: float) -> None
     from server.core.ch_bounded import BoundedReadError
     from server.core.errors import ValidationError
 
-    try:
-        total = compile_regex(pattern).programsize
-    except ValidationError as error:
-        raise BoundedReadError("The global regex is unsupported") from error
+    # The cell action refuses an uncompilable pattern before its started audit.
+    total = compile_regex(pattern).programsize
     with sequential_reads():
         patterns = await blacklist_repo.global_regexes_bounded(ch=ch, deadline=deadline)
     for stored in patterns:

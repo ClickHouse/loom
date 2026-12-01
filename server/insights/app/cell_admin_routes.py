@@ -33,7 +33,11 @@ from server.insights.api.models_cell_admin import (
 from server.insights.app import cell_admin_actions as actions
 from server.insights.app import cell_admin_security_actions as security_actions
 from server.insights.app.admin_routes import refuse_browser_reach
-from server.insights.app.cell_admin_auth import require_cell_admin, verify_automation
+from server.insights.app.cell_admin_auth import (
+    registered_bot_identity,
+    require_cell_admin,
+    verify_automation,
+)
 from server.observability import audit
 
 cell_admin_router = APIRouter(
@@ -84,7 +88,8 @@ def _audit_subject(subject: dict[str, Any]) -> None:
 
 
 def _intent(body: CellActionInput, action: str) -> None:
-    arguments = body.model_dump(mode="json", exclude={"context"})
+    # Only what the client sent: a newer cell's defaulted argument keeps its digest.
+    arguments = body.model_dump(mode="json", exclude={"context"}, exclude_unset=True)
     digest = sha256_value({"action": action, "arguments": arguments})
     if digest != body.context.command_digest:
         raise HTTPException(422, detail={"code": "invalid_arguments"})
@@ -198,6 +203,14 @@ async def cell_capabilities(
             },
         }
         return Response(_encode(value, 8192), media_type="application/json")
+
+
+@cell_admin_router.post("/cell.bot_identity")
+async def cell_bot_identity(
+    auth: Annotated[AuthInfo, Depends(require_cell_admin)],
+) -> dict[str, Any]:
+    """Report the calling bot's fresh public identity; it grants no automation purpose."""
+    return await registered_bot_identity(auth)
 
 
 @cell_admin_router.post("/cell.settings_list")

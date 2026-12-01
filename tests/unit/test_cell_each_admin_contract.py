@@ -184,6 +184,20 @@ _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False
             False,
         ),
         ("budget_set", {"op": "no.such_op", "budget_ms": 10}, False),
+        *[
+            ("subject_revoke", {"subject": subject, "reason": ""}, False)
+            for subject in ("everyone", "user:alice", "group:x", "acme/group:x", "acme/USER:bob")
+        ],
+        (
+            "blacklist_global_add",
+            {
+                "pattern_id": "6f1c2b9e-4a3d-4f8e-9b7a-2c5d8e1f0a3b",
+                "pattern": "(?<=a)b",
+                "pattern_type": "regex",
+                "reason": "",
+            },
+            False,
+        ),
     ],
     ids=[
         "unknown-setting",
@@ -193,6 +207,12 @@ _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False
         "unknown-history-setting",
         "unknown-rate-class",
         "unknown-operation",
+        "bare-everyone",
+        "bare-user",
+        "bare-group",
+        "org-group",
+        "uppercase-end-user",
+        "invalid-regex",
     ],
 )
 async def test_an_invalid_argument_refuses_before_the_started_audit(
@@ -221,21 +241,12 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     monkeypatch.setattr(settings_overrides, "is_secret_field", lambda name: secret)
     business = AsyncMock(side_effect=AssertionError("business reached"))
     audit = AsyncMock(side_effect=AssertionError("audit reached"))
-    monkeypatch.setattr(routes.actions, action, business)
+    owner = routes.security_actions if hasattr(routes.security_actions, action) else routes.actions
+    monkeypatch.setattr(owner, action, business)
     monkeypatch.setattr(routes.audit, "emit_strict", audit)
-    models = importlib.import_module("server.insights.api.models_cell_admin")
-    model = {
-        "settings_set": models.CellSettingsSetInput,
-        "settings_history": models.CellSettingsHistoryInput,
-        "ratelimit_namespace_set": models.CellRatelimitNamespaceSetInput,
-        "budget_set": models.CellBudgetSetInput,
-    }[action]
-    dumped = model.model_validate({"context": _context(), **arguments}).model_dump(
-        mode="json", exclude={"context"}
-    )
     context = {
         **_context(),
-        "command_digest": sha256_value({"action": action, "arguments": dumped}),
+        "command_digest": sha256_value({"action": action, "arguments": arguments}),
     }
     app = FastAPI()
     app.include_router(routes.cell_admin_router)
@@ -253,3 +264,21 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     assert answer["code"] in cell_each_http._REFUSAL_CODES
     business.assert_not_awaited()
     audit.assert_not_awaited()
+
+
+def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:
+    from server.core.hashing import sha256_value
+    from server.insights.app import cell_admin_routes as routes
+
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+
+    class NewerListInput(models.CellBlacklistGlobalListInput):
+        include_retired: bool = False
+
+    arguments = {"limit": 50}
+    context = {
+        **_context(),
+        "command_digest": sha256_value({"action": "blacklist_global_list", "arguments": arguments}),
+    }
+    body = NewerListInput.model_validate({"context": context, **arguments})
+    routes._intent(body, "blacklist_global_list")
