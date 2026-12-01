@@ -1,16 +1,17 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
-// Caller metadata describes hook requests even when the host supplies no prompt identity.
 const ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const valid = (value) => typeof value === "string" && ID.test(value);
+// Every hook request declares its origin, even when the host supplies no prompt identity.
 const HOOK_CALL = { "x-loom-call-origin": "hook", "x-loom-caller-type": "plugin" };
 
 export function promptHeaders(payload = {}) {
   const headers = { ...HOOK_CALL };
   const { session_id: session, prompt_id: prompt, turn_id: turn } = payload;
   if (valid(session)) headers["x-loom-conversation-id"] = session;
-  if (!(prompt && turn && prompt !== turn) && valid(prompt || turn)) {
+  const conflicting = prompt && turn && prompt !== turn;
+  if (!conflicting && valid(prompt || turn)) {
     headers["x-loom-prompt-id"] = prompt || turn;
   }
   if (valid(payload.tool_use_id)) headers["x-loom-tool-call-id"] = payload.tool_use_id;

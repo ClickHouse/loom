@@ -1,8 +1,9 @@
 """One root span per Loom call, with the caller metadata and outcome of that call.
 
-Each HTTP op and each MCP `tools/call` starts its own trace, because erasure
-deletes whole traces and an MCP batch can mix namespaces. The request span the
-call runs under gets the same identity, so per-span erasure still finds it.
+Each HTTP op and each MCP `tools/call` starts its own trace, because Langfuse
+erasure deletes whole traces and an MCP batch can mix namespaces. The span the
+call runs under (the request span, or the batch entry span in a batch) gets the
+same identity, so ClickStack's per-span erasure finds it.
 """
 
 from __future__ import annotations
@@ -91,7 +92,8 @@ def stamp(span: Any) -> None:
 
 
 def enclosing_span() -> Any:
-    """The request span the current call runs under, or None."""
+    """The span the current call runs under (the request span, or the batch
+    entry span in a batch), or None."""
     return _enclosing.get()
 
 
@@ -227,14 +229,16 @@ def _call_span(
 
 
 def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
-    """The W3C trace context a call links to; a later source wins."""
-    context: dict[str, str] = {}
-    for source in sources:
-        for key in ("traceparent", "tracestate"):
-            value = source.get(key)
-            if isinstance(value, str) and len(value) <= 512:
-                context[key] = value
-    return context
+    """The W3C trace context a call links to, both keys from the last source
+    that has a `traceparent`."""
+    for source in reversed(sources):
+        parent = source.get("traceparent")
+        if isinstance(parent, str) and len(parent) <= 512:
+            state = source.get("tracestate")
+            if isinstance(state, str) and len(state) <= 512:
+                return {"traceparent": parent, "tracestate": state}
+            return {"traceparent": parent}
+    return {}
 
 
 def _start(

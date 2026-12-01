@@ -46,6 +46,23 @@ def mcp_client(monkeypatch):
         yield client
 
 
+@contextmanager
+def instrumented(monkeypatch, app):
+    """Serve `app` with FastAPI instrumentation on a fresh provider; yields its exporter."""
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
+    try:
+        yield exporter
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app)
+        provider.shutdown()
+
+
 def tool_call(params):
     return invocation.mcp_call(params, {}, "tools/call")
 
@@ -434,7 +451,7 @@ def test_invocation_exception_is_safe_and_identity_restores(spans):
     assert genai.current_operation() == "outer.op"
 
 
-def test_invocation_private_export_boundary_still_drops_call_metadata(monkeypatch):
+def test_private_work_inside_a_call_drops_only_the_private_spans(monkeypatch):
     from server.core.diagnostics import private_work
     from server.observability import otel_langfuse
 
@@ -555,6 +572,9 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
     wrappers = [span for span in finished if span.name == "mcp.batch.entry"]
     assert len(wrappers) == 3
     assert all(not span.attributes.get("loom.call.root") for span in wrappers)
+    # Each call runs under its entry span; the ping entry holds no call.
+    by_method = {span.attributes["rpc_method"]: span for span in wrappers}
+    assert by_method["ping"].attributes.get("loom.call.enclosing") is None
     roots = [span for span in finished if span.attributes.get("loom.call.root")]
     assert len(roots) == 2
     assert len({span.context.trace_id for span in roots}) == 2
@@ -899,24 +919,16 @@ async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, c
 def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     monkeypatch, client, capture_lookups
 ):
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
     from server.observability import otel_langfuse
     from tests.unit.test_http_idempotency_after_auth import BODY
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     http_client, _rows, _ran = client
-    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
-    try:
+    with instrumented(monkeypatch, http_client.app) as exporter:
         response = http_client.post(
             "/v1/memory.unlock", json=BODY, headers={"Authorization": "Bearer alice"}
         )
-    finally:
-        FastAPIInstrumentor.uninstrument_app(http_client.app)
     assert response.status_code == 200
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
@@ -929,7 +941,6 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     keep = otel_langfuse._LangfuseSpanFilter().keep
     assert not keep(request)
     assert keep(call)
-    provider.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -1007,32 +1018,24 @@ def test_malformed_caller_type_does_not_fail_the_call(spans, mcp_client, caller_
 def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
     from server.observability import otel_langfuse
     from server.settings import settings
     from server.transport import mcp
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     monkeypatch.setattr(settings, "identity_provider", "single-user")
     app = FastAPI()
     mcp.attach(app)
-    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
     call = {"name": "loom_op", "arguments": {"op": "help"}}
     batch = [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
         {"jsonrpc": "2.0", "id": 2, "method": "ping"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": call},
     ]
-    try:
+    with instrumented(monkeypatch, app) as exporter:
         with TestClient(app) as client:
             assert client.post("/mcp", json=batch).status_code == 200
-    finally:
-        FastAPIInstrumentor.uninstrument_app(app)
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
     calls = [s for s in finished if s.attributes.get("loom.call.root")]
@@ -1042,7 +1045,6 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
     keep = otel_langfuse._LangfuseSpanFilter().keep
     exported = [s for s in finished if keep(s)]
     assert sorted(s.name for s in exported) == ["mcp.tool", "mcp.tool"]
-    provider.shutdown()
 
 
 def test_a_caller_cannot_claim_the_worker_origin():
@@ -1129,30 +1131,22 @@ def test_in_open_mode_a_bad_bearer_still_records_the_mcp_call(spans, mcp_client)
 def test_authenticated_batch_request_span_carries_the_token_identity(
     monkeypatch, client, capture_lookups
 ):
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
     from server.auth import bearer, jwt
     from server.observability import otel_langfuse
     from server.transport import mcp
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     http_client, _rows, _ran = client
     mcp.attach(http_client.app)
-    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
     call = {"name": "loom_op", "arguments": {"op": "help"}}
     batch = [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
         {"jsonrpc": "2.0", "id": 2, "method": "ping"},
     ]
-    try:
+    with instrumented(monkeypatch, http_client.app) as exporter:
         response = http_client.post("/mcp", json=batch, headers={"Authorization": "Bearer alice"})
-    finally:
-        FastAPIInstrumentor.uninstrument_app(http_client.app)
     assert response.status_code == 200
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
@@ -1162,29 +1156,20 @@ def test_authenticated_batch_request_span_carries_the_token_identity(
     assert "loom.namespace" not in request.attributes
     keep = otel_langfuse._LangfuseSpanFilter().keep
     assert [s.name for s in finished if keep(s)] == ["mcp.tool"]
-    provider.shutdown()
 
 
 def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client, capture_lookups):
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
     from server.auth import bearer, jwt
     from tests.unit.test_http_idempotency_after_auth import BODY
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     http_client, _rows, _ran = client
-    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
-    try:
+    with instrumented(monkeypatch, http_client.app) as exporter:
         answers = [
             http_client.post("/v1/memory.unlock", json=BODY, headers={"Authorization": auth})
             for auth in ("Bearer alice", "Bearer not-a-token")
         ]
-    finally:
-        FastAPIInstrumentor.uninstrument_app(http_client.app)
     assert [a.status_code for a in answers] == [200, 401]
     finished = exporter.get_finished_spans()
     calls = [s for s in finished if s.attributes.get("loom.call.root")]
@@ -1193,7 +1178,6 @@ def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client,
     for answer, call, request in zip(answers, calls, requests, strict=True):
         assert answer.headers["X-Trace-Id"] == f"{call.context.trace_id:032x}"
         assert answer.headers["X-Trace-Id"] != f"{request.context.trace_id:032x}"
-    provider.shutdown()
 
 
 def test_a_supplied_parent_and_the_request_span_are_both_links(spans):
@@ -1212,26 +1196,18 @@ def test_a_supplied_parent_and_the_request_span_are_both_links(spans):
 def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
     monkeypatch, client, capture_lookups
 ):
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
     from server.auth import bearer, jwt
     from tests.unit.test_http_idempotency_after_auth import BODY
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     http_client, _rows, _ran = client
-    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
     headers = {
         "Authorization": "Bearer alice",
         "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
     }
-    try:
+    with instrumented(monkeypatch, http_client.app) as exporter:
         assert http_client.post("/v1/memory.unlock", json=BODY, headers=headers).status_code == 200
-    finally:
-        FastAPIInstrumentor.uninstrument_app(http_client.app)
     finished = exporter.get_finished_spans()
     request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
     call = next(s for s in finished if s.attributes.get("loom.call.root"))
@@ -1241,4 +1217,13 @@ def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
         int("2" * 16, 16),
         request.context.span_id,
     }
-    provider.shutdown()
+
+
+def test_trace_context_takes_both_keys_from_one_source():
+    from server.observability.invocation import _trace_context
+
+    header = {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01", "tracestate": "a=1"}
+    meta = {"traceparent": "00-" + "3" * 32 + "-" + "4" * 16 + "-01"}
+    assert _trace_context(header, meta) == meta
+    assert _trace_context(header, {}) == header
+    assert _trace_context({}, {}) == {}

@@ -558,12 +558,12 @@ GROUP BY time, op
 ORDER BY time ASC
 ```
 
-Percentiles over call durations: the call's gates, its handler and the rows
-written after it. The request span
-(`SpanAttributes['loom.call.enclosing'] = 'true'`) adds response
-serialization and tail writes, the latency a client sees. For a mean from
-the histogram instead, delta `Sum` and `Count` across buckets — do not
-`quantile()` them.
+Percentiles over call durations: the call's gates, its handler and the
+rows written after it. The request span (`SpanKind = 'Server'` with
+`SpanAttributes['loom.call.enclosing'] = 'true'`; MCP batch entries
+carry the attribute too) adds response serialization and tail writes,
+the latency a client sees. For a mean from the histogram instead, delta
+`Sum` and `Count` across buckets — do not `quantile()` them.
 
 ---
 
