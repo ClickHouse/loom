@@ -169,15 +169,20 @@ async def _page(
 
 def resume_attach(descriptor: dict[str, Any]) -> bool:
     """Whether the operator resumes attach after restore: attach accepts the first cell
-    only."""
-    return descriptor["state"] == "attaching" and descriptor["is_first"] is True
+    only, and only while it is the directory's sole cell."""
+    return (
+        descriptor["state"] == "attaching"
+        and descriptor["is_first"] is True
+        and descriptor["sole_cell"] is True
+    )
 
 
 async def _migrate(conn: Any, seconds: float) -> None:
     from server.core.schema import pg_migrate
 
     # Migrations get the rest of --wait, not the cell's statement timeout: closing the
-    # client leaves its statement running on the server, so this is what bounds it.
+    # client leaves its statement running on the server, so this bounds each statement
+    # by the budget left when migration starts.
     await conn.execute(f"SET statement_timeout = {max(1, int(seconds * 1000))}")
     await pg_migrate.migrate_borrowed(conn)
     await conn.execute(f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}")

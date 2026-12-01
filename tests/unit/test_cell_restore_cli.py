@@ -611,26 +611,42 @@ async def test_migrations_run_bounded_by_the_rest_of_the_wait(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("state", "first", "resume"),
-    [("attaching", True, True), ("attaching", False, False), ("serving", True, False)],
+    ("state", "first", "sole", "resume"),
+    [
+        ("attaching", True, True, True),
+        ("attaching", True, False, False),
+        ("attaching", False, False, False),
+        ("serving", True, True, False),
+    ],
 )
-def test_resume_attach_is_reported_for_an_attaching_first_cell_only(state, first, resume):
-    assert cell_restore.resume_attach({**descriptor(), "state": state, "is_first": first}) is resume
+def test_resume_attach_is_reported_for_an_attaching_sole_first_cell_only(
+    state, first, sole, resume
+):
+    value = {**descriptor(), "state": state, "is_first": first, "sole_cell": sole}
+    assert cell_restore.resume_attach(value) is resume
 
 
 @pytest.mark.asyncio
 async def test_a_failing_migration_closes_the_session_it_ran_on(monkeypatch):
-    budget = cell_restore.Budget(5)
-    closed = []
+    from server.core.schema import pg_migrate
 
-    async def close():
-        closed.append(True)
+    class Connection:
+        async def execute(self, sql):
+            pass
 
-    monkeypatch.setattr(budget, "close", close)
+    class Owner:
+        conn = None
+        closed = None
 
-    async def migrate():
+        async def close(self, *, end):
+            self.closed = self.conn
+
+    async def migrate(conn):
         raise RuntimeError("migration failed")
 
+    monkeypatch.setattr(pg_migrate, "migrate_borrowed", migrate)
+    budget, conn, owner = cell_restore.Budget(5), Connection(), Owner()
+    budget.conn, budget._owner = conn, owner
     with pytest.raises(RuntimeError, match="migration failed"):
-        await budget.call(migrate())
-    assert closed == [True]
+        await budget.call(cell_restore._migrate(conn, budget.left()))
+    assert budget.closed and owner.closed is conn
