@@ -35,6 +35,7 @@ from fixture import (
     HERE,
     POLICY,
     PROTOCOL_SHA,
+    WORK_SECONDS,
     Refused,
     child_env,
     database,
@@ -1794,7 +1795,7 @@ class Fixture:
     def wait_api(self) -> None:
         import httpx
 
-        end = min(time.monotonic() + 120, self.o.started + 7020)
+        end = min(time.monotonic() + 120, self.o.started + WORK_SECONDS)
         while True:
             self.o.monitor()
             try:
@@ -2009,7 +2010,7 @@ class Fixture:
         self.receipt("authority_boot", self.action("bootstrap-proof"))
         import httpx
 
-        end = min(time.monotonic() + 30, self.o.started + 7020)
+        end = min(time.monotonic() + 30, self.o.started + WORK_SECONDS)
         while True:
             self.o.monitor()
             try:

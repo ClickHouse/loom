@@ -88,7 +88,8 @@ class CodeBisectCandidatesInput(_CodeIdentity):
     # Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`.
     after: str = Field(default="", max_length=40)
     # A commit (hex) whose commit time on the code mirror becomes `before` when `before`
-    # is unset; a sha the mirror lacks is refused with `BAD_SHA`.
+    # is unset; a sha the mirror lacks, or holds past the namespace's indexed head, is
+    # refused with `BAD_SHA`.
     bad_sha: str = Field(default="", max_length=64)
     # The newest release that the caller or an upstream test observed as clean; Loom
     # does not test it, and the value wins over the issue's `clean_on`. "" = from the
@@ -478,7 +479,9 @@ class CodeBlameRangeInput(_CodeIdentity):
     to_version: str = Field(default="", max_length=32)
     # Window start as a commit sha; give a version or a sha, not both.
     from_sha: str = Field(default="", max_length=40)
-    # Window end as a commit sha; give a version or a sha, not both.
+    # Window end as a commit sha; give a version or a sha, not both. An end outside the
+    # indexed head of this namespace, and of every namespace of the repository the
+    # caller may read, does not resolve.
     to_sha: str = Field(default="", max_length=40)
     # At most this many candidates (1–25).
     limit: int = Field(default=10, ge=1, le=25)
@@ -628,9 +631,12 @@ class CodeFirstBuildInput(_CodeIdentity):
     sha are exact; otherwise the bases of the runs after the merge are checked on the
     mirror (`git merge-base --is-ancestor`, ≤ 10) for the earliest descendant."""
 
-    # A commit sha, 7–40 hex characters; an abbreviated one is expanded on the mirror.
+    # A commit sha, 7–40 hex characters; an abbreviated one is expanded on the mirror. A
+    # commit outside the indexed head of this namespace, and of every namespace of the
+    # repository the caller may read, answers as a sha the mirror lacks.
     sha: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
-    # A merged PR; the ledger supplies its merge commit and time. 0 = use `sha`.
+    # A merged PR; the ledger supplies its merge commit and time. 0 = use `sha`. A PR
+    # merged after the indexed commit answers as one the ledger does not hold.
     pr_number: int = Field(default=0, ge=0)
     # "sha or pr_number" (and the 7-hex floor) is checked by the handler,
     # not a model validator: the namespace gate answers a refused principal

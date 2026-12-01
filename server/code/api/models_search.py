@@ -25,7 +25,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.code.domain.units import CodeUnit
-from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.base import MCP_HIDDEN
 
 # ============================================================
@@ -42,19 +42,28 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
     # terms (code_search_query_max_tokens) whatever its length.
-    query: str = Field(min_length=1)
+    query: str = Field(
+        min_length=1,
+        description="Issue, task, behavior question or identifier to locate in indexed code.",
+    )
 
-    @field_validator("query", mode="before")
+    # The whole text, with its line breaks, when `query` is only its opening (a bug
+    # report the caller cut to search with). The definitions the text names are read
+    # from it and not from `query`: the frames of a pasted Python traceback, which
+    # prints its innermost frame last, and the names spelled as code. Every other leg
+    # reads `query`. Clipped like `query`; "" = the query is the whole text.
+    report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
+
+    @field_validator("query", "report", mode="before")
     @classmethod
     def _clip_query(cls, v: Any) -> Any:
         return v[:QUERY_MAX_CHARS] if isinstance(v, str) else v
 
     # At most this many results per page (1-25).
     top_k: int = Field(default=5, ge=1, le=25)
-    # Response budget in tokens; results are whole units, overflow elides.
-    # None = route-aware default: 3000 for hybrid retrieval, 1200 for a
-    # symbol-shaped query. Explicit values are honored unchanged.
-    token_budget: int | None = Field(default=None, ge=200, le=12000)
+    # Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET
+    # (default 0). Whole unit bodies that exceed a finite budget are elided.
+    token_budget: int | None = Field(default=None, ge=0)
     # Keep only units whose path starts with this prefix; "" = the whole namespace. A prefix
     # outside the indexed prefixes abstains with `abstain_code=not_covered`.
     path_prefix: str = ""
@@ -63,7 +72,14 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # scans. The response discloses `as_of.page_offset`, `page_commit`, `page_stale`
     # (the index moved) and `page_fallback` when the pool row was gone and a re-search
     # was run. A cursor for another query, prefix or ranking setting is a 400.
-    cursor: str = Field(default="", max_length=1024)
+    cursor: str = Field(
+        default="",
+        max_length=1024,
+        description=(
+            "Pass `next_cursor` with the original search arguments "
+            "and omit it to start a new search."
+        ),
+    )
     # The caller's seen-set: unit ids not to serve again. Dropped from the
     # fused list before diversification on a computed search; skipped while
     # walking the pool on a continuation page.
@@ -72,9 +88,13 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     )
     # Reranker over the fused pool: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off
-    # for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint
-    # in LOOM_RERANK_ENDPOINTS_JSON. A URL is refused.
-    rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    # for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise
+    # pick for an issue-shaped query), or the name of an endpoint in
+    # LOOM_RERANK_ENDPOINTS_JSON. A URL is refused. The listwise pick is one call of the
+    # deployment's pick model (LOOM_CODE_SEARCH_PICK_MODEL; empty = the ranking stays as
+    # it is): it reads the report against one line for each of the first 100 ranked units
+    # and serves the definitions it picks first, with `pick_confidence` in the reply.
+    rerank: CodeSearchRerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Vocabulary bridge: one LLM hop proposes codebase identifiers for the
     # lexical leg (natural-language wording often misses the implementing
     # subsystem's vocabulary). Opt-in — adds ~500ms + one mini call.
@@ -89,10 +109,15 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # the budget is generous. "none": cards always — the survey mode; fetch
     # a body via code.symbol when one card wins.
     # None = the deployment default (settings.code_search_bodies_default).
-    bodies: Literal["auto", "none"] | None = None
+    bodies: Literal["auto", "none"] | None = Field(
+        default=None,
+        description="auto includes source, none returns pointers. "
+        "Omitted: the deployment default over HTTP, places over MCP.",
+    )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
-    # "flat" pick a table, "structural" applies only the phrasing rule, "off" disables.
-    kind_prior: Literal["off", "default", "flat", "structural"] | None = Field(
+    # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"
+    # is flat's table with an issue body ranked functions first, "off" disables.
+    kind_prior: Literal["off", "default", "flat", "structural", "functions_first"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
     # Only PRs merged strictly before this instant may vote — the time-travel
@@ -194,12 +219,22 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
 
 
 class CodeSearchOutput(_LessonsOut):
+    # File lessons omitted by symbol focus, a token budget, truncation or supersession.
+    lessons_left_out: int = 0
+
     @model_serializer(mode="wrap")
     def _drop_empty_fanout(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # fanout, legs_timed_out and epistemic are on the wire only when they
         # fired, so a plain single-namespace response carries none of them
         data: dict[str, Any] = handler(self)
-        for name in ("fanout", "legs_timed_out", "epistemic", "partial", "partial_reason"):
+        for name in (
+            "fanout",
+            "legs_timed_out",
+            "epistemic",
+            "partial",
+            "partial_reason",
+            "pick_confidence",
+        ):
             if not data.get(name):
                 data.pop(name, None)
         return _drop_empty_lessons(data)
@@ -238,17 +273,28 @@ class CodeSearchOutput(_LessonsOut):
     ] = ""
     # Human-readable reason for the abstain, with what to do instead; "" when not abstaining.
     abstain_reason: str = ""
-    # Calibrated risk band from `retrieval_confidence`: low (>= 0.75), medium (>= 0.55),
-    # high, or abstain (below the abstain cut-off or the top cosine under its threshold).
+    # Risk band of `retrieval_confidence` at the deployment's cut-offs: low, medium or
+    # high; abstain when the search abstains, which is decided apart from the confidence.
     retrieval_risk: Literal["low", "medium", "high", "abstain"] = "low"
-    # Calibrated confidence 0-1 from the top similarity, its margin over the second hit,
-    # `route_agreement` and the pool size; 0.0 on an abstain with no results.
+    # Confidence 0-1 that the index holds an answer, not that the first result is the
+    # right one: the vector leg's best cosine on the embedder's calibrated scale, or a
+    # fixed 0.95 on an exact symbol match and 0.5 on the history route.
     retrieval_confidence: float = 0.0
+    # What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first:
+    # high = it is confident the first one is a definition the fix changes, medium = one
+    # of its picks probably is, low = probably none is. Empty (and off the wire) when no
+    # pick answered (the request named none, the deployment names no pick model, the
+    # query does not read as a bug report, the namespace is over its LLM cap, the
+    # request's budget left the call no time, the call failed or its word had no
+    # candidate to be about, several namespaces were searched), when the window served
+    # another unit first than the pick handed on (a history anchor, `exclude_unit_ids`,
+    # `min_fan_in`, `sort_by: "fan_in"`), and on a later page of a cursor.
+    pick_confidence: Literal["", "high", "medium", "low"] = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
     # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
     route_agreement: float = 0.0
-    # The calibration inputs as text (top_similarity, margin, route_agreement, ...), plus
-    # the legs the answer ranked without past the deadline.
+    # The inputs of `retrieval_confidence` as text (best_cosine and the two calibrated
+    # cosines it is read between), plus the legs the answer ranked without past the deadline.
     calibration_explanation: str = ""
     # Estimated tokens of the served page (results, history section and annotations).
     tokens_returned: int = 0
@@ -321,7 +367,7 @@ class CodeAskInput(_CodeIdentity):
     no_cache: bool = False
     # Retrieval context handed to synthesis, in tokens. None = the
     # deployment default (settings.code_ask_token_budget).
-    token_budget: int | None = Field(default=None, ge=200, le=12000)
+    token_budget: int | None = Field(default=None, ge=0)
 
 
 class CodeAskOutput(BaseModel):
@@ -360,7 +406,8 @@ class CodeAskOutput(BaseModel):
     abstain: bool = False
     # Why it abstained (no strong match, off-repository question, ...); "" otherwise.
     abstain_reason: str = ""
-    # The underlying code.search's calibrated confidence (0-1); 0.0 when it did not run.
+    # The underlying code.search's `retrieval_confidence` (0-1): whether the index holds
+    # an answer, not whether this one is right; 0.0 when the search did not run.
     retrieval_confidence: float = 0.0
     # Estimated tokens of the answer text (characters / 4); 0 when there is no answer.
     tokens_returned: int = 0

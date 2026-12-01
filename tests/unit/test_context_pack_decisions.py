@@ -14,6 +14,7 @@ import pytest
 
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app.context_pack import handle_context_pack
+from server.memory.domain import code_change
 from tests.unit.checked_pack_fakes import install_pack_target
 
 _FACT = NS(
@@ -38,6 +39,8 @@ _DECISION = NS(
     valid_at="",
     memory_type="decision",
 )
+# what a block says once when a line it renders holds a link
+_INDEXED = code_change.compared(["fresh"])
 
 
 def _search_stub(hits: list[Any]) -> Any:
@@ -243,10 +246,10 @@ def test_a_line_whose_code_changed_says_so_with_the_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _dead_other_sections(monkeypatch)
-    link = {"state": "changed", "changed_since": "c0ffee" * 4, "checked_at": "2026-11-01"}
-    fact = NS(**{**vars(_FACT), "code_state": "changed", "_code_links": [link]})
-    gone = {"state": "missing", "changed_since": "dead" * 10, "path": "a.py", "qualified_name": ""}
-    decision = NS(**{**vars(_DECISION), "code_state": "missing", "_code_links": [gone]})
+    changed = {"code_state": "changed", "code_changed_since": "c0ffee" * 4}
+    fact = NS(**{**vars(_FACT), **changed})
+    gone = {"code_state": "missing", "code_changed_since": "dead" * 10}
+    decision = NS(**{**vars(_DECISION), **gone})
     moved = NS(**{**vars(_FACT), "memory_key": "m2", "code_state": "moved"})
     monkeypatch.setattr(
         "server.memory.app.search.handle_memory_search", _search_stub([fact, decision, moved])
@@ -260,12 +263,94 @@ def test_a_line_whose_code_changed_says_so_with_the_commit(
         handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="q"))
     )
     memories = out.sections["memories"]
+    assert memories.splitlines()[0] == _INDEXED
     assert "code_state=changed@c0ffeec0ffee] deploys are Tue/Thu" in memories
-    assert memories.count("code_state=") == 1  # a moved memory needs no label
+    assert "code_state=moved] deploys are Tue/Thu" in memories
     assert (
         "(the code it is about is gone, commit deaddeaddead: check before relying on it) "
         "we chose clickhouse"
     ) in out.sections["decisions"]
+
+
+def test_a_line_whose_code_moved_names_where_it_is_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A memory line carries the place ahead of its text, beside its label; a decision
+    line in its note."""
+    _dead_other_sections(monkeypatch)
+    link = {
+        "code_namespace": "code-a",
+        "path": "src/reader.py",
+        "symbol": "reader::load_rows",
+        "start_line": 12,
+        "end_line": 40,
+        "state": "moved",
+        "was_path": "src/reader.py",
+        "was_symbol": "reader::fetch_rows",
+    }
+    now = "`reader::fetch_rows` is now `reader::load_rows` at src/reader.py:12-40"
+    moved = NS(**{**vars(_FACT), "code_state": "moved", "code_moved": [link]})
+    edited = {"code_state": "changed", "code_changed_since": "c0ffee" * 4, "code_moved": [link]}
+    changed = NS(**{**vars(_FACT), "memory_key": "m2", **edited})
+    decision = NS(**{**vars(_DECISION), **edited})
+    plain = NS(**{**vars(_FACT), "memory_key": "m3", "code_state": "moved"})
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search",
+        _search_stub([moved, changed, decision, plain]),
+    )
+
+    async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
+    out = asyncio.run(
+        handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="q"))
+    )
+    said, *lines = out.sections["memories"].splitlines()
+    assert said == _INDEXED
+    assert [ln.split("] ", 1)[1] for ln in lines] == [
+        f"(code moved: {now}) deploys are Tue/Thu",
+        f"(code moved: {now}) deploys are Tue/Thu",
+        "deploys are Tue/Thu",
+    ]
+    assert [ln.split("] ", 1)[0].rsplit(" ", 1)[1] for ln in lines] == [
+        "code_state=moved",
+        "code_state=changed@c0ffeec0ffee",
+        "code_state=moved",
+    ]
+    assert out.sections["decisions"].splitlines()[0] == _INDEXED
+    assert (
+        "(its code changed since it was written, commit c0ffeec0ffee: check before relying "
+        f"on it; {now}) we chose clickhouse"
+    ) in out.sections["decisions"]
+
+
+def test_a_line_that_names_code_says_its_state_revision_and_write_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unlinked memory says so with the day it was written and the text it was written
+    with; a fresh one names the commit its link was anchored at. The `date=` label stays
+    the date the text is about."""
+    _dead_other_sections(monkeypatch)
+    cause = "the cause is in src/core/print_helpers.py:8"
+    written = {"content_excerpt": cause, "created_at": "2026-03-02T10:00:00"}
+    unlinked = NS(**{**vars(_FACT), **written, "code_state": "unlinked"})
+    anchored = {"memory_key": "m2", "code_state": "fresh", "code_rev": "ba5e" * 10}
+    fresh = NS(**{**vars(_FACT), **written, **anchored, "valid_at": "2025-01-15T00:00:00"})
+    plain = NS(**{**vars(_FACT), "memory_key": "m3", "created_at": "2026-03-02T10:00:00"})
+
+    def _memories(hits: list[Any]) -> list[str]:
+        monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub(hits))
+        pack = ContextPackInput(org="o", namespace="ns", agent="a", query="q")
+        return asyncio.run(handle_context_pack(pack)).sections["memories"].splitlines()
+
+    assert _memories([unlinked, fresh, plain]) == [
+        code_change.compared(["unlinked", "fresh"]),
+        f"- [memory:ns/m1 source=fact by=unknown code_state=unlinked written=2026-03-02] {cause}",
+        "- [memory:ns/m2 source=fact by=unknown date=2025-01-15 code_state=fresh"
+        f" rev=ba5eba5eba5e written=2026-03-02] {cause}",
+        "- [memory:ns/m3 source=fact by=unknown] deploys are Tue/Thu",
+    ]
+    assert _memories([fresh, plain])[0] == _INDEXED
+    assert _memories([plain]) == ["- [memory:ns/m3 source=fact by=unknown] deploys are Tue/Thu"]
 
 
 def test_every_governed_definition_leads_the_memories_block(

@@ -33,13 +33,14 @@ POLICY = dict(
     stop_disk_bytes=16 * GIB,
     stop_process_rss_bytes=7 * GIB // 2,
     sample_seconds=1,
-    wall_seconds=7200,
+    wall_seconds=140 * 60,
     drain_reserve_seconds=180,
 )
+WORK_SECONDS = POLICY["wall_seconds"] - POLICY["drain_reserve_seconds"]
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
-PROTOCOL_SHA = "690f1a06d0a523600a3ef4dcfa5cb58cc48052812ecad4e6e9e591c9e4582924"
+PROTOCOL_SHA = "bc7f195305c54d2488275442f72408248cbc01e55ca75cd8c9bd2b88befea758"
 SPEC_FIELDS = {
     "schema",
     "fixture_id",
@@ -666,7 +667,7 @@ def native_failure_metadata(error: BaseException, *, files: tuple[str, ...] = FI
 
 
 class Owner:
-    def __init__(self, spec: dict, owned, note) -> None:
+    def __init__(self, spec: dict, owned, note, *, started: float | None = None) -> None:
         self.spec, self.owned, self.note = spec, owned, note
         self.leaders: list[dict] = []
         self.failures: list[list] = []
@@ -679,7 +680,7 @@ class Owner:
         self.stopping = False
         self.terminal_reporting = False
         self.blocked = False
-        self.started = time.monotonic()
+        self.started = time.monotonic() if started is None else started
         self.serial = 0
         self.sampled = 0.0
         self.guard_stop = threading.Event()
@@ -826,11 +827,11 @@ class Owner:
                         "resource process birth changed",
                     )
                     observed[pid] = before
-                    need(
-                        self.owned.rss(pid) * 1024 <= POLICY["stop_process_rss_bytes"],
-                        "process RSS",
-                    )
                     try:
+                        need(
+                            self.owned.rss(pid) * 1024 <= POLICY["stop_process_rss_bytes"],
+                            "process RSS",
+                        )
                         children = self.owned.children(pid)
                     except (FileNotFoundError, ProcessLookupError):
                         need(
@@ -913,12 +914,12 @@ class Owner:
         self.flush_failures()
         if admit:
             self.sample(admit=True)
-        if time.monotonic() - self.started >= 7200:
+        if time.monotonic() - self.started >= POLICY["wall_seconds"]:
             self.select(Refused("global wall overrun; cleanup retains exclusion"))
         if not cleanup:
             try:
                 need(
-                    not self.stopping and time.monotonic() - self.started < 7020,
+                    not self.stopping and time.monotonic() - self.started < WORK_SECONDS,
                     "global work deadline",
                 )
                 need(time.monotonic() - self.sampled < 3, "resource sampler stale")
@@ -1041,7 +1042,7 @@ class Owner:
         end = (
             time.monotonic() + seconds
             if cleanup
-            else min(self.started + 7020, time.monotonic() + seconds)
+            else min(self.started + WORK_SECONDS, time.monotonic() + seconds)
         )
         while self.poll(item) is None:
             self.monitor(cleanup=cleanup)
@@ -1161,7 +1162,7 @@ class Owner:
                     self.select(error)
 
 
-def runtime(spec: dict) -> int:
+def runtime(spec: dict, *, started: float | None = None) -> int:
     """The separately admitted path; never called by inert controls."""
     from native import Fixture
 
@@ -1202,7 +1203,7 @@ def runtime(spec: dict) -> int:
         return retained if retained is not None else first
 
     try:
-        owner = Owner(spec, None, note)
+        owner = Owner(spec, None, note, started=started)
         owner.phase = "ownership"
         owner.owned = load_owned(Path(spec["helper_path"]))
         for signum in (signal.SIGINT, signal.SIGTERM):
