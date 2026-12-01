@@ -167,12 +167,18 @@ async def _page(
             return dict(answer)
 
 
-async def _migrate(conn: Any) -> None:
+def resume_attach(descriptor: dict[str, Any]) -> bool:
+    """Whether the operator resumes attach after restore: attach accepts the first cell
+    only."""
+    return descriptor["state"] == "attaching" and descriptor["is_first"] is True
+
+
+async def _migrate(conn: Any, seconds: float) -> None:
     from server.core.schema import pg_migrate
 
-    # As `loom migrate` runs them: no statement timeout, so DDL on a large table runs as
-    # long as it takes; the restore's own deadline still bounds the session.
-    await conn.execute("SET statement_timeout = 0")
+    # Migrations get the rest of --wait, not the cell's statement timeout: closing the
+    # client leaves its statement running on the server, so this is what bounds it.
+    await conn.execute(f"SET statement_timeout = {max(1, int(seconds * 1000))}")
     await pg_migrate.migrate_borrowed(conn)
     await conn.execute(f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}")
     if not await local.schema_current(conn):
@@ -286,7 +292,7 @@ class Restore:
             stores.check_descriptor(first["descriptor"], self.recorded)
             await self.budget.call(local.checked(self.conn, first["descriptor"], self.recorded))
             await self.budget.call(self.control(first["descriptor"], claim=True))
-            await self.budget.call(_migrate(self.conn))
+            await self.budget.call(_migrate(self.conn, self.budget.left()))
             await self.budget.call(cell_control.check_lock(self.conn))
             await self.budget.call(stores.nonces(ch, self.conn))
             return await self.finish(first)
@@ -337,8 +343,7 @@ class Restore:
                     "configuration_recovery_required": stores.configuration_recovery_required(
                         rows["own"], self.recorded["deployment_id"]
                     ),
-                    # Attach accepts the first cell only.
-                    "resume_attach": descriptor["state"] == "attaching" and descriptor["is_first"],
+                    "resume_attach": resume_attach(descriptor),
                 }
             except protocol.SnapshotChanged:
                 first = await self.page(None, None)

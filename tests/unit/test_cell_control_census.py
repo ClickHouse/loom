@@ -340,7 +340,7 @@ def function(path: str, name: str) -> ast.AST:
             "Restore.run",
             [
                 "self.control(first['descriptor'], claim=True)",
-                "_migrate(self.conn)",
+                "_migrate(self.conn, self.budget.left())",
                 "cell_control.check_lock(self.conn)",
                 "stores.nonces(ch, self.conn)",
             ],

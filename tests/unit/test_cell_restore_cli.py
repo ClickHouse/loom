@@ -587,7 +587,7 @@ async def test_budget_admits_work_through_the_retirement_gate(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_migrations_run_without_the_sessions_statement_timeout(monkeypatch):
+async def test_migrations_run_bounded_by_the_rest_of_the_wait(monkeypatch):
     from server.core.schema import pg_migrate
 
     calls = []
@@ -602,9 +602,35 @@ async def test_migrations_run_without_the_sessions_statement_timeout(monkeypatch
     monkeypatch.setattr(pg_migrate, "migrate_borrowed", migrate)
     monkeypatch.setattr(cell_restore.local, "schema_current", AsyncMock(return_value=True))
     monkeypatch.setattr(cell_restore.local, "transaction", AsyncMock())
-    await cell_restore._migrate(Connection())
+    await cell_restore._migrate(Connection(), 12.5)
     assert calls == [
-        "SET statement_timeout = 0",
+        "SET statement_timeout = 12500",
         "migrate",
         f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("state", "first", "resume"),
+    [("attaching", True, True), ("attaching", False, False), ("serving", True, False)],
+)
+def test_resume_attach_is_reported_for_an_attaching_first_cell_only(state, first, resume):
+    assert cell_restore.resume_attach({**descriptor(), "state": state, "is_first": first}) is resume
+
+
+@pytest.mark.asyncio
+async def test_a_failing_migration_closes_the_session_it_ran_on(monkeypatch):
+    budget = cell_restore.Budget(5)
+    closed = []
+
+    async def close():
+        closed.append(True)
+
+    monkeypatch.setattr(budget, "close", close)
+
+    async def migrate():
+        raise RuntimeError("migration failed")
+
+    with pytest.raises(RuntimeError, match="migration failed"):
+        await budget.call(migrate())
+    assert closed == [True]

@@ -675,8 +675,8 @@ async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypat
         opens += 1
         return await connect(**kw)
 
-    async def lose_backend(conn):
-        await migrate(conn)
+    async def lose_backend(conn, seconds):
+        await migrate(conn, seconds)
         observer = await asyncpg.connect(stores["first"])
         try:
             await observer.execute("SELECT pg_terminate_backend($1)", conn.get_server_pid())

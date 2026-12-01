@@ -265,7 +265,7 @@ async def _local_work(
 
 
 async def _migrate(conn: Any, _descriptor: Any, _recorded: Any) -> None:
-    await cell_restore._migrate(conn)
+    await cell_restore._migrate(conn, 60.0)
 
 
 async def _promote_and_verify(
