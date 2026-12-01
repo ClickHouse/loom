@@ -289,8 +289,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
    spec, so it has the release's environment, Secret and Postgres CA, its own component
    label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
-   first close it as in step 3, then run `loom cell restore` in the same kind of Job, with
-   the router operator credential added from a Secret, while every process stays stopped:
+   first close it as step 3 of [restoring one store](#restoring-one-store) does, then run
+   `loom cell restore` in the same kind of Job, with the router operator credential added
+   from a Secret, while every process stays stopped:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
@@ -329,12 +330,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    output, delete the Job, and run it again. After a clean dry run, run it with
    `"--apply"` appended.
 
-4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new
-   host and step 3's `image.tag` or `image.digest` if step 3 set one, and without step
-   2's three `--set` overrides, and resume the analytics export. Run
-   each `loom rechunk` the reconcile printed with
-   `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again each
-   source it names under "to ingest again".
+4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new host
+   and step 3's `image.tag` or `image.digest` if step 3 set one, and without step 2's three
+   `--set` overrides, and resume the analytics export. Run each `loom rechunk` the reconcile
+   printed with `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again
+   each source it names under "to ingest again". For a cell, reopen it with
+   `loom cell limit --cell <cell> --open`; when restore reported `resume_attach`, reopen it
+   once attach reaches `serving`.
 
 `loom reconcile --apply`:
 

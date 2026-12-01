@@ -816,3 +816,17 @@ def test_first_guard_shapes_ignore_the_table_postgres_prints():
     assert shape(update_only) != shape(stored["cell_first_immutable"])
     per_row = stored["cell_first_no_truncate"].replace("STATEMENT", "ROW")
     assert shape(per_row) != shape(stored["cell_first_no_truncate"])
+
+
+@pytest.mark.parametrize(
+    ("is_first", "mode"), [(True, None), (True, "open"), (False, "recording"), (False, None)]
+)
+async def test_restore_trigger_backstop_refuses_a_mode_it_did_not_write(is_first, mode):
+    class State:
+        async def fetchrow(self, sql):
+            return {"cell": "c1", "is_first": is_first, "has_own": False, "mode": mode}
+
+    with pytest.raises(RuntimeError, match="first/mode with own absent"):
+        await cell_triggers.ensure_restore_missing_own_table(
+            State(), "tenancy", cell_name="c1", is_first=is_first
+        )

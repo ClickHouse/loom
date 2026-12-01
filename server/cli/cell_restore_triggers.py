@@ -43,6 +43,8 @@ async def _tables(conn: Any, descriptor: dict[str, Any]) -> None:
                 conn, table, recording_first=True, attempts=1
             )
         if outcome.answer == "denied":
-            raise local.NotRestored(f"loom.{table}: trigger repair denied; {outcome.holders}")
+            raise local.NotRestored(
+                f"loom.{table}: trigger repair denied: this role cannot alter it"
+            )
         if outcome.answer != "applied":
             raise ValueError(f"loom.{table}: trigger repair {outcome.answer}; {outcome.holders}")

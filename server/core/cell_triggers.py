@@ -320,13 +320,8 @@ async def ensure_restore_missing_own_table(
         row["cell"] != cell_name
         or row["is_first"] != is_first
         or row["has_own"]
-        or cell.state(
-            first=(is_first, cell_name),
-            mode=row["mode"],
-            has_own=False,
-            has_tenancy=bool(row["has_tenancy"]),
-        )
-        != "partial"
+        or row["mode"] not in cell.MODES
+        or (not is_first and row["mode"] != "enforced")
     ):
         raise RuntimeError("cell restore triggers require exactly first/mode with own absent")
     return await _ensure_planned_table(conn, table, LOCK_TIMEOUT, 1)
