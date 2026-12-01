@@ -14,6 +14,7 @@ import {
   blockState,
   instructionBlock,
   instructionFile,
+  instructionStatus,
   noBlockReason,
   setupMode,
   setupNotice,
@@ -234,6 +235,10 @@ test("the block goes in the file the agent reads, and stays in the one that hold
   );
   assert.equal(instructionFile(root, "claude-code"), claude);
   assert.equal(instructionFile(root, "codex"), agents);
+  // Claude Code reads AGENTS.md where it finds no CLAUDE.md: a CLAUDE.md beside it would end that.
+  fs.writeFileSync(agents, "# Rules\n");
+  assert.equal(instructionFile(root, "claude-code"), agents);
+  fs.rmSync(agents);
   // A repository that keeps its instructions under .claude/ gets no second file at the root.
   fs.mkdirSync(path.dirname(nested));
   fs.writeFileSync(nested, "# Rules\n");
@@ -273,6 +278,152 @@ test("applyInstructions creates, leaves, updates and removes; a file it emptied 
   assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\nUse tabs.\n\n${BLOCK}\n`);
   applyInstructions(root, { ...opts, remove: true });
   assert.equal(fs.readFileSync(file, "utf8"), "# House rules\n\nUse tabs.\n");
+});
+
+const RULES = "# Repository rules\n\nUse tabs here.\n";
+
+/** Every file under `root` with its text, by path with `/`. */
+function tree(root, dir = "") {
+  return Object.fromEntries(
+    fs
+      .readdirSync(path.join(root, dir), { withFileTypes: true })
+      .flatMap((e) =>
+        e.isDirectory()
+          ? Object.entries(tree(root, `${dir}${e.name}/`))
+          : [[`${dir}${e.name}`, fs.readFileSync(path.join(root, dir, e.name), "utf8")]],
+      )
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+}
+
+function plant(files) {
+  const root = scratch();
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), text);
+  }
+  return root;
+}
+
+/** The text Claude Code loads as a checkout's instructions, by the rule its
+ *  own listing of loaded files shows in a scratch checkout: CLAUDE.md at the
+ *  root and under `.claude/`, each with the AGENTS.md it imports; where it
+ *  finds neither, AGENTS.md at the root and under `.claude/`. */
+function claudeCodeReads(root) {
+  const files = tree(root);
+  const claude = ["CLAUDE.md", ".claude/CLAUDE.md"].filter((f) => f in files);
+  if (!claude.length) return ["AGENTS.md", ".claude/AGENTS.md"].map((f) => files[f] || "").join("");
+  return claude
+    .map((f) => files[f] + (/^@(\.\.\/)?AGENTS\.md\s*$/m.test(files[f]) ? files["AGENTS.md"] || "" : ""))
+    .join("");
+}
+
+test("setup leaves the repository's own instructions among the files Claude Code reads, in every layout", () => {
+  const opts = { client: "claude-code" };
+  const layouts = [
+    // [the layout, the repository's files, the file that gets the block, the action, the files afterwards]
+    ["AGENTS.md alone", { "AGENTS.md": RULES }, "AGENTS.md", "written", { "AGENTS.md": `${RULES}\n${BLOCK}\n` }],
+    [
+      "AGENTS.md under .claude/ alone",
+      { ".claude/AGENTS.md": RULES },
+      ".claude/AGENTS.md",
+      "written",
+      { ".claude/AGENTS.md": `${RULES}\n${BLOCK}\n` },
+    ],
+    ["CLAUDE.md alone", { "CLAUDE.md": RULES }, "CLAUDE.md", "written", { "CLAUDE.md": `${RULES}\n${BLOCK}\n` }],
+    [
+      "both, CLAUDE.md with the repository's text",
+      { "AGENTS.md": "# For another agent\n", "CLAUDE.md": RULES },
+      "CLAUDE.md",
+      "written",
+      { "AGENTS.md": "# For another agent\n", "CLAUDE.md": `${RULES}\n${BLOCK}\n` },
+    ],
+    ["neither", {}, "CLAUDE.md", "written", { "CLAUDE.md": `${BLOCK}\n` }],
+    [
+      "a CLAUDE.md that an earlier setup created beside AGENTS.md",
+      { "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` },
+      "AGENTS.md",
+      "moved",
+      { "AGENTS.md": `${RULES}\n${BLOCK}\n` },
+    ],
+    [
+      "that CLAUDE.md beside an AGENTS.md that holds the block",
+      { "AGENTS.md": `${RULES}\n${BLOCK}\n`, "CLAUDE.md": `${OLD}\n` },
+      "AGENTS.md",
+      "moved",
+      { "AGENTS.md": `${RULES}\n${BLOCK}\n` },
+    ],
+  ];
+  for (const [layout, files, holder, action, after] of layouts) {
+    const root = plant(files);
+    const before = claudeCodeReads(root);
+    const file = path.join(root, holder);
+    assert.deepEqual(applyInstructions(root, opts), { file, action }, layout);
+    assert.deepEqual(tree(root), after, layout);
+    const read = claudeCodeReads(root);
+    assert.ok(read.includes(BLOCK), `${layout}: the block is read`);
+    if (Object.values(files).includes(RULES))
+      assert.ok(read.includes(RULES), `${layout}: the repository's text is read`);
+    if (action === "written") assert.ok(read.startsWith(before), `${layout}: what was read before still is`);
+    assert.deepEqual(applyInstructions(root, opts), { file, action: "unchanged" }, `${layout}: a second run`);
+    assert.deepEqual(instructionStatus(root, "claude-code"), { file, state: "current", client: "claude-code" }, layout);
+    assert.equal(applyInstructions(root, { ...opts, remove: true }).action, "removed", layout);
+    // Removal leaves the repository's text alone, in the files Claude Code reads without setup.
+    const own = Object.entries(files).map(([name, text]) => [name, withoutBlock(text)]);
+    assert.deepEqual(tree(root), Object.fromEntries(own.filter(([, text]) => text.trim())), layout);
+  }
+});
+
+test("a CLAUDE.md that holds only the block beside AGENTS.md: the checks say AGENTS.md is not read, setup moves the block", () => {
+  const root = plant({ "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` });
+  const [claude, agents] = ["CLAUDE.md", "AGENTS.md"].map((f) => path.join(root, f));
+  assert.equal(claudeCodeReads(root), `${BLOCK}\n`, "the repository's text reaches no session");
+  assert.deepEqual(instructionStatus(root, "claude-code"), { file: claude, state: "alone", client: "claude-code" });
+  const tmp = scratch();
+  const said = setupNotice(root, { client: "claude-code", tmp });
+  assert.equal(
+    said,
+    `Loom: ${claude} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; ` +
+      "`/loom:loom-setup` moves the block into AGENTS.md. Tell the user once.",
+  );
+  assert.equal(setupNotice(root, { client: "claude-code", tmp }), "", "said once");
+  assert.deepEqual(tree(root), { "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` }, "the notice changes no file");
+  // Codex reads AGENTS.md whatever CLAUDE.md holds: its checks and setup leave CLAUDE.md alone.
+  assert.equal(instructionStatus(root, "codex").state, "missing");
+
+  // Removal takes the block out and deletes the file it emptied: AGENTS.md is read again.
+  assert.deepEqual(applyInstructions(root, { client: "claude-code", remove: true }), {
+    file: claude,
+    action: "removed",
+  });
+  assert.deepEqual(tree(root), { "AGENTS.md": RULES });
+
+  // An AGENTS.md setup cannot change safely: both files stay as they were.
+  const broken = `${RULES}\n<!-- loom:end -->\n`;
+  fs.writeFileSync(agents, broken);
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  assert.throws(
+    () => applyInstructions(root, { client: "claude-code" }),
+    /AGENTS\.md holds a Loom marker without its pair/,
+  );
+  assert.deepEqual(tree(root), { "AGENTS.md": broken, "CLAUDE.md": `${BLOCK}\n` });
+});
+
+test("a CLAUDE.md with a line of the person's own, beside a second CLAUDE.md or beside another setup's AGENTS.md stays", () => {
+  const kept = [
+    { "AGENTS.md": RULES, "CLAUDE.md": `See the wiki.\n\n${BLOCK}\n` },
+    { "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n`, ".claude/CLAUDE.md": RULES },
+    // Each client's setup in a repository with neither file: no text of the repository's is unread.
+    { "AGENTS.md": `${BLOCK}\n`, "CLAUDE.md": `${BLOCK}\n` },
+    { "CLAUDE.md": `${BLOCK}\n` },
+  ];
+  for (const files of kept) {
+    const root = plant(files);
+    const file = path.join(root, "CLAUDE.md");
+    assert.deepEqual(instructionStatus(root, "claude-code"), { file, state: "current", client: "claude-code" });
+    assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "unchanged" });
+    assert.deepEqual(tree(root), files);
+  }
 });
 
 test("setup replaces a block that puts the search ahead of the agent's own, and nothing around it", () => {
@@ -460,6 +611,32 @@ test("loom-setup: writes at the checkout's root, is idempotent, updates and remo
   assert.match(bad.stderr, /usage: loom-setup\.mjs \[--remove\]/);
 });
 
+test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, and undoes a CLAUDE.md that held only the block", () => {
+  const root = fs.realpathSync(scratch());
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const [agents, claude] = ["AGENTS.md", "CLAUDE.md"].map((f) => path.join(root, f));
+  fs.writeFileSync(agents, RULES);
+  const wrote = setup(root, [], { LOOM_MODE: "code" });
+  assert.equal(wrote.status, 0, wrote.stderr);
+  assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`);
+  assert.equal(fs.existsSync(claude), false);
+  assert.equal(fs.readFileSync(agents, "utf8"), `${RULES}\n${BLOCK}\n`);
+
+  // What setup left before it wrote to AGENTS.md: the next run moves the block.
+  fs.writeFileSync(agents, RULES);
+  fs.writeFileSync(claude, `${BLOCK}\n`);
+  const moved = setup(root, [], { LOOM_MODE: "code" });
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.equal(
+    moved.stdout,
+    "loom: deleted the CLAUDE.md that held only the Loom block, which kept Claude Code from reading " +
+      `the repository's own instructions; the block is in ${agents}\n`,
+  );
+  assert.equal(fs.existsSync(claude), false);
+  assert.equal(fs.readFileSync(agents, "utf8"), `${RULES}\n${BLOCK}\n`);
+  assert.match(setup(root).stdout, /already current in .*AGENTS\.md\n$/);
+});
+
 test("loom-setup writes nothing where no code index answers, and still removes there", () => {
   const root = fs.realpathSync(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
@@ -566,4 +743,23 @@ test("the status check warns about a checkout without the current block and pass
   const outdated = await line({ file: "/r/AGENTS.md", state: "outdated", client: "codex" });
   assert.equal(outdated.grade, "WARN");
   assert.match(outdated.detail, /`\$loom-setup` updates it/);
+  // The block in AGENTS.md under Claude Code: the line names the rule that makes the client read it.
+  assert.deepEqual(await line({ file: "/r/AGENTS.md", state: "current", client: "claude-code" }), {
+    name: "instructions",
+    grade: "PASS",
+    detail:
+      "/r/AGENTS.md holds the Loom instruction block; Claude Code reads AGENTS.md where it finds no CLAUDE.md, " +
+      "or through one that imports it",
+  });
+  assert.equal(
+    (await line({ file: "/r/AGENTS.md", state: "current", client: "codex" })).detail,
+    "/r/AGENTS.md holds the Loom instruction block",
+  );
+  assert.deepEqual(await line({ file: "/r/CLAUDE.md", state: "alone", client: "claude-code" }), {
+    name: "instructions",
+    grade: "WARN",
+    detail:
+      "/r/CLAUDE.md holds only the Loom instruction block, so Claude Code reads it and not this repository's " +
+      "AGENTS.md; `/loom:loom-setup` moves the block into AGENTS.md",
+  });
 });

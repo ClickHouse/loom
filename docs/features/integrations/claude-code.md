@@ -231,6 +231,21 @@ those files already holds stays in that file. Nothing outside the markers change
 block takes the file's line endings, and no server is called. The block applies from the
 next session. Commit the file: teammates get the block from the repository.
 
+Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
+it finds no `CLAUDE.md`. In a repository that has `AGENTS.md` and no `CLAUDE.md`, setup
+therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a `CLAUDE.md`
+holding only the block would replace the repository's own instructions in every session.
+Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of its own, the session-start line and
+`/loom:loom-status` say that `AGENTS.md` is not read, and the next `/loom:loom-setup`
+deletes that `CLAUDE.md` and puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of
+your own stays, and so does the rule that it replaces `AGENTS.md`: import `AGENTS.md` from
+it to have both read.
+
+The block in `AGENTS.md` reaches a session only while Claude Code reads that file. A
+`CLAUDE.local.md` in the repository, a `CLAUDE.md` in a folder above it, or a client set
+to leave `AGENTS.md` out stops that for the repository's instructions and for the block
+alike; import `AGENTS.md` from the file your client does read.
+
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
 
@@ -343,7 +358,8 @@ and does not execute it. Zero explicit calls alone does not establish that Loom 
 
 Check the setup in this order:
 
-1. Check that the repository's `CLAUDE.md` holds [the instruction block](#the-instruction-block);
+1. Check that the repository's `CLAUDE.md`, or its `AGENTS.md` where it has no `CLAUDE.md`,
+   holds [the instruction block](#the-instruction-block);
    `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
@@ -1126,7 +1142,7 @@ the Grep tool and the Bash tool respectively.
 | `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                               |
 | `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                   |
 | `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked |
-| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md` (`bin/loom-setup.mjs`)                                                                                           |
+| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in `AGENTS.md` where the repository has no `CLAUDE.md` (`bin/loom-setup.mjs`)                                |
 | `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                           |
 | `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                      |
 

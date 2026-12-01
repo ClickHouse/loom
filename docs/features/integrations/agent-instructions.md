@@ -99,7 +99,7 @@ two files with the block sees it twice, which costs context but changes nothing.
 | -------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Codex without the plugin, and any agent that reads `AGENTS.md` | `AGENTS.md` at the repository root                                     | none                                                                         |
 | Zed                                                            | the first instruction file it finds (below)                            | none                                                                         |
-| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root (below)                             | none                                                                         |
+| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root, or `AGENTS.md` (below)             | none                                                                         |
 | Cursor                                                         | `.cursor/rules/loom.mdc`                                               | `---`, `description: Loom memory and code index`, `alwaysApply: true`, `---` |
 | Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build) | `---`, `trigger: always_on`, `---`                                           |
 | Cline                                                          | `.clinerules/loom.md`                                                  | none                                                                         |
@@ -110,8 +110,11 @@ Zed reads only the first instruction file it finds (`.rules`, `.cursorrules` and
 before `AGENTS.md`), so the block goes in that one, or in `AGENTS.md` when the repository
 has none.
 
-Claude Code does not read `AGENTS.md`: with one in the repository, put the block in
-`AGENTS.md` and have `CLAUDE.md` import it with the line `@AGENTS.md`.
+Claude Code reads `AGENTS.md` only where it finds no `CLAUDE.md`. In a repository with
+`AGENTS.md` and no `CLAUDE.md`, put the block in `AGENTS.md` and add no `CLAUDE.md`: one
+holding only the block would replace the repository's own instructions. In a repository
+with both, the block goes in `CLAUDE.md`, or in `AGENTS.md` where `CLAUDE.md` imports it
+with the line `@AGENTS.md`.
 
 Kiro includes a steering file with no front matter in every interaction, and a custom
 agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`

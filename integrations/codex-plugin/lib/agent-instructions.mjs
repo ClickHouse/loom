@@ -1,5 +1,6 @@
 // The instruction block Loom's setup writes into a repository's instruction
-// file: CLAUDE.md for Claude Code, AGENTS.md for Codex. An agent follows what
+// file: CLAUDE.md for Claude Code, or the AGENTS.md it reads where the
+// repository has no CLAUDE.md, and AGENTS.md for Codex. An agent follows what
 // its project's instruction file says and rarely acts on a tool listing or a
 // server's instructions alone. The block is one text, kept between two
 // markers so setup can replace or remove it and nothing else. It names code
@@ -119,20 +120,48 @@ function readWhole(file) {
   }
 }
 
+const claudeFiles = (root) => [join(root, "CLAUDE.md"), join(root, ".claude", "CLAUDE.md")];
+const agentsFiles = (root) =>
+  [join(root, "AGENTS.md"), join(root, ".claude", "AGENTS.md")].filter((f) => existsSync(f));
+const holdsBlock = (file) => BLOCK_RE.test(read(file));
+/** What `file` holds outside a block: "" for a file setup alone wrote. */
+const ownText = (file) => read(file).replace(BLOCK_RE, "").trim();
+
+/** The AGENTS.md Claude Code reads where it finds no CLAUDE.md: at the root
+ *  or under `.claude/`, the one that holds a block first. Undefined where
+ *  the repository has neither. */
+function agentsFile(root) {
+  const files = agentsFiles(root);
+  return files.find(holdsBlock) || files[0];
+}
+
 /** The file the block belongs in. Codex reads AGENTS.md. Claude Code reads
  *  CLAUDE.md at the root or under `.claude/`, and AGENTS.md where that file
  *  imports it (a line `@AGENTS.md`; `@../AGENTS.md` under `.claude/`), so a
- *  repository both agents work in keeps one copy. Of the files Claude Code
- *  reads, the one that already holds a block keeps it. */
+ *  repository both agents work in keeps one copy. Where it finds no
+ *  CLAUDE.md, Claude Code reads the repository's AGENTS.md, and a CLAUDE.md
+ *  created beside that file would end it: the block goes in the AGENTS.md.
+ *  Of the files Claude Code reads, the one that already holds a block keeps
+ *  it. */
 export function instructionFile(root, client) {
   const agents = join(root, "AGENTS.md");
   if (client === "codex") return agents;
-  const files = [join(root, "CLAUDE.md"), join(root, ".claude", "CLAUDE.md")];
-  const own = files.find((f) => existsSync(f)) || files[0];
+  const files = claudeFiles(root);
+  const own = files.find((f) => existsSync(f));
+  if (!own) return agentsFile(root) || files[0];
   const imports = own === files[0] ? /^@AGENTS\.md\s*$/m : /^@\.\.\/AGENTS\.md\s*$/m;
   const shared = imports.test(read(own));
-  const holder = [...files, ...(shared ? [agents] : [])].find((f) => BLOCK_RE.test(read(f)));
-  return holder || (shared ? agents : own);
+  return [...files, ...(shared ? [agents] : [])].find(holdsBlock) || (shared ? agents : own);
+}
+
+/** The CLAUDE.md that holds the Loom block and nothing else beside an
+ *  AGENTS.md with text of the repository's own, "" where there is none.
+ *  Only setup writes such a file, and with it Claude Code reads the block in
+ *  place of the repository's instructions. */
+function blockOnlyClaude(root, client) {
+  const present = claudeFiles(root).filter((f) => existsSync(f));
+  if (client === "codex" || present.length !== 1 || !agentsFiles(root).some(ownText)) return "";
+  return holdsBlock(present[0]) && !ownText(present[0]) ? present[0] : "";
 }
 
 /** The install's mode as a script in the agent's shell knows it. Claude Code
@@ -162,21 +191,28 @@ export function noBlockReason(dir, mode) {
 }
 
 /** Where the repository's block stands for `client` and the setting of the
- *  prompt's code pointers: {file, state, client}. */
+ *  prompt's code pointers: {file, state, client}. The state is the block's
+ *  (`blockState`), or "alone" for a CLAUDE.md that holds only the block
+ *  beside the repository's AGENTS.md (`blockOnlyClaude`). */
 export function instructionStatus(root, client, pointers = false) {
   const file = instructionFile(root, client);
-  return { file, state: blockState(read(file), pointers), client };
+  const state = blockOnlyClaude(root, client) ? "alone" : blockState(read(file), pointers);
+  return { file, state, client };
 }
 
-/** Write the block for `pointers`, or remove it: {file, action}, with action "written",
- *  "updated", "unchanged", "removed" or "absent". A file left empty by the
- *  removal is deleted. Throws, with the file untouched, when it holds a
- *  marker outside a whole block (a start marker whose end was lost, or the
- *  reverse) or more than one block: where the block ends, and which one
- *  stays, is the person's to say. Throws when the file cannot be read as
- *  UTF-8 text or cannot be written. */
+/** Write the block for `pointers`, or remove it: {file, action}, with action
+ *  "written", "updated", "unchanged", "moved", "removed" or "absent". A file
+ *  left empty by the removal is deleted. "moved": the AGENTS.md holds the
+ *  block and the CLAUDE.md that held only the block beside it is deleted, so
+ *  Claude Code reads the repository's instructions again. Throws, with the
+ *  files untouched, when the block's file holds a marker outside a whole
+ *  block (a start marker whose end was lost, or the reverse) or more than
+ *  one block: where the block ends, and which one stays, is the person's to
+ *  say. Throws when the file cannot be read as UTF-8 text or cannot be
+ *  written. */
 export function applyInstructions(root, { client, remove = false, pointers = false }) {
-  const file = instructionFile(root, client);
+  const alone = remove ? "" : blockOnlyClaude(root, client);
+  const file = alone ? agentsFile(root) : instructionFile(root, client);
   const text = readWhole(file);
   const blocks = new RegExp(BLOCK_RE, "g");
   if (MARKER_RE.test(text.replace(blocks, ""))) {
@@ -195,15 +231,17 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
     else rmSync(file);
     return { file, action: "removed" };
   }
-  if (state === "current") return { file, action: "unchanged" };
-  writeFileSync(file, withBlock(text, instructionBlock(pointers)));
-  return { file, action: state === "missing" ? "written" : "updated" };
+  if (state !== "current") writeFileSync(file, withBlock(text, instructionBlock(pointers)));
+  if (alone) rmSync(alone);
+  return { file, action: alone ? "moved" : { current: "unchanged", missing: "written", outdated: "updated" }[state] };
 }
 
 /** What a check says about a repository without the current block, with the
  *  command the person types: the skill runs only when invoked. */
 export function missingBlockMessage(file, state, client) {
   const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
+  if (state === "alone")
+    return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` moves the block into AGENTS.md`;
   return state === "outdated"
     ? `${file} holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;

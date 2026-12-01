@@ -403,13 +403,17 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   words, so the list sits inside the recalled-data block. Silent with no
   collection, or when the server does not answer.
 - **loom-session-start, setup line.** In a checkout whose instruction file
-  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
-  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes
+  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
+  where CLAUDE.md imports it, or where the repository has no CLAUDE.md)
+  lacks the block the `loom-setup` skill writes
   for the install's setting of the prompt's code pointers (`prompt_pack`,
   whatever `prompt_context` says), or holds the one
   for the other setting, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). The block names a code tool, so the line is printed only
+  sweep removes). Under the same limit the line names a CLAUDE.md that holds
+  only the block beside an AGENTS.md with text of its own: Claude Code reads AGENTS.md only where
+  it finds no CLAUDE.md, so the repository's own instructions reach no
+  session until setup moves the block into AGENTS.md. The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not

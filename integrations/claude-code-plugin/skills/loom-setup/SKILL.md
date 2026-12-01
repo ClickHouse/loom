@@ -38,5 +38,8 @@ It prints one line. Relay it, then tell the user what applies:
   the stray marker line; do not edit their file unasked.
 
 The file is CLAUDE.md (at the root, or under `.claude/`), or AGENTS.md under
-Codex and where CLAUDE.md imports it with a line `@AGENTS.md`. A block that
-one of those files already holds stays there.
+Codex, where CLAUDE.md imports it with a line `@AGENTS.md`, and where the
+repository has AGENTS.md and no CLAUDE.md: Claude Code reads AGENTS.md only
+while it finds no CLAUDE.md, so setup creates none beside it and deletes one
+that holds only the block. A block that one of those files already holds
+stays there.
