@@ -39,7 +39,7 @@ def encode(value: Any) -> bytes:
         raise ValueError("restore metadata is not bounded JSON") from error
 
 
-def fingerprint(value: Any) -> bool:
+def valid_fingerprint(value: Any) -> bool:
     if not isinstance(value, dict) or set(value) != {"v", "fields"}:
         return False
     if type(value["v"]) is not int or value["v"] != cell.FINGERPRINT_VERSION:
@@ -70,7 +70,10 @@ def fingerprint(value: Any) -> bool:
             pending.extend(item.values())
         elif isinstance(item, list):
             pending.extend(item)
-    encode(value)
+    try:
+        encode(value)
+    except ValueError:
+        return False
     return True
 
 
@@ -99,7 +102,7 @@ def validate_descriptor(value: Any) -> None:
     if current is None:
         if nxt is not None or value["state"] == "serving":
             raise ValueError("restore descriptor has no accepted current fingerprint")
-    elif not fingerprint(current) or (nxt is not None and not fingerprint(nxt)):
+    elif not valid_fingerprint(current) or (nxt is not None and not valid_fingerprint(nxt)):
         raise ValueError("restore descriptor contains an unsupported fingerprint")
     for fp in (current, nxt):
         if fp is None:

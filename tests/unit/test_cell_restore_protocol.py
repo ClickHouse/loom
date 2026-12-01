@@ -124,6 +124,15 @@ def test_fingerprint_known_types_are_exact(field, value):
         restore.page(snap, [])
 
 
+@pytest.mark.parametrize("value", [float("nan"), {1: "a", "b": "c"}])
+def test_unencodable_fingerprint_is_invalid(value):
+    from server.router import restore
+
+    fp = cell.as_value({"deployment_id": "dep-first"})
+    fp["fields"]["future_field"] = value
+    assert restore.valid_fingerprint(fp) is False
+
+
 def test_descriptor_does_not_silently_omit_unknown_fields():
     from server.router import restore
 
