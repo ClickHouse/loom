@@ -40,6 +40,7 @@ def _apply_gate(
     beta: float = 0.20,
     max_runs: int = 50,
     cost_by_revision: dict[int, dict[str, float]] | None = None,
+    cost_pool: list[int] | None = None,
     cost_tolerance: float = 0.25,
     cost_min_samples: int = 3,
 ) -> str:
@@ -49,7 +50,8 @@ def _apply_gate(
     topology so it is recognised if proposed again. Returns the verdict.
 
     A revision the success gate accepts is then asked what it cost: if its successful
-    runs are more than `cost_tolerance` dearer than the prior revision's, with
+    runs are more than `cost_tolerance` dearer than the accepted graph's, pooled over
+    every revision number it served under, with
     `cost_min_samples` costed successes on each side, it is reverted with
     `gate_reason="cost"`."""
     from server.memory.domain.procedure_graph import (
@@ -71,6 +73,9 @@ def _apply_gate(
     cur_rev = int(value.get("revision", 1) or 1)
     baseline_revs = _baseline_revisions(pend)
     prior_rev = baseline_revs[0]
+    if cost_by_revision is not None and cost_pool != baseline_revs:
+        # The ledger was read for another baseline (a revise landed since): no verdict.
+        return "undecided"
     b_total = sum(by_revision.get(r, (0, 0))[0] for r in baseline_revs)
     b_ok = sum(by_revision.get(r, (0, 0))[1] for r in baseline_revs)
     a_total, a_ok = by_revision.get(cur_rev, (0, 0))
@@ -301,10 +306,14 @@ def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str,
 async def _evolve_ledger(
     input: ProcedureEvolveInput,
 ) -> tuple[
-    list[dict[str, Any]], dict[int, tuple[int, int]] | None, dict[int, dict[str, float]] | None
+    list[dict[str, Any]],
+    dict[int, tuple[int, int]] | None,
+    dict[int, dict[str, float]] | None,
+    list[int] | None,
 ]:
     """Ledger rows not yet folded into the row, and — when a revision is on
-    trial — the per-revision outcome and cost stats the gate reads. Fetched
+    trial — the per-revision outcome and cost stats the gate reads, with the
+    baseline numbers the costs were pooled over. Fetched
     once, outside the RMW; `mutate` re-filters against the watermark it
     actually reads, so a concurrent evolve that already folded some of them
     cannot double-count."""
@@ -312,6 +321,7 @@ async def _evolve_ledger(
 
     by_revision: dict[int, tuple[int, int]] | None = None
     cost_by_revision: dict[int, dict[str, float]] | None = None
+    cost_pool: list[int] | None = None
     probe, _ = await _load_procedure_value(
         input.org,
         input.namespace,
@@ -333,13 +343,14 @@ async def _evolve_ledger(
             memory_key=input.memory_key,
         )
         pend = probe["pending_revision"]
+        cost_pool = _baseline_revisions(pend) if isinstance(pend, dict) else None
         cost_by_revision = await procedure_ledger.cost_by_revision(
             org=input.org,
             namespace=input.namespace,
             memory_key=input.memory_key,
-            pool=_baseline_revisions(pend) if isinstance(pend, dict) else None,
+            pool=cost_pool,
         )
-    return pending, by_revision, cost_by_revision
+    return pending, by_revision, cost_by_revision, cost_pool
 
 
 def _fold_pending(value: dict[str, Any], pending: list[dict[str, Any]]) -> int:
@@ -459,7 +470,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
     from server.settings import settings as _settings
 
     out: dict[str, Any] = {}
-    pending, by_revision, cost_by_revision = await _evolve_ledger(input)
+    pending, by_revision, cost_by_revision, cost_pool = await _evolve_ledger(input)
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
         out["folded"] = _fold_pending(value, pending)
@@ -475,6 +486,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
             beta=input.gate_beta,
             max_runs=input.gate_max_runs,
             cost_by_revision=cost_by_revision,
+            cost_pool=cost_pool,
             cost_tolerance=input.gate_cost_tolerance,
             cost_min_samples=(
                 input.gate_cost_min_samples

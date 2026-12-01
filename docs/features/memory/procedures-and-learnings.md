@@ -162,11 +162,11 @@ number it served under, success and cost alike.
 
 The gate:
 
-| Gate                         | Parameters (defaults)                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.  |
-| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                 |
-| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the prior's is reverted (`gate_cost_min_samples`). |
+| Gate                         | Parameters (defaults)                                                                                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.                                                      |
+| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                                                                     |
+| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the accepted graph's, pooled over every number it served under, is reverted (`gate_cost_min_samples`). |
 
 The sequential test decides as soon as the evidence is strong enough. A reverted revision
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless

@@ -251,9 +251,9 @@ class ProcedureEvolveInput(BaseModel):
     # Consecutive failed runs that quarantine the procedure;
     # None = LOOM_PROCEDURE_STRIKE_LIMIT (3), 0 = never.
     strike_limit: int | None = Field(default=None, ge=0, le=100)
-    # Cost tie-break on an accepted revision: revert when its
-    # successful runs cost more than this fraction above the prior revision's
-    # (first of duration, steps, tokens both reported); both sides need
+    # Cost tie-break on an accepted revision: revert when its successful runs cost
+    # more than this fraction above the accepted graph's, over every revision number it
+    # served under (first of duration, steps, tokens both reported); both sides need
     # `gate_cost_min_samples` costed successes (default: gate_min_runs).
     # 0 disables the cost check.
     gate_cost_tolerance: float = Field(default=0.25, ge=0.0, le=10.0)

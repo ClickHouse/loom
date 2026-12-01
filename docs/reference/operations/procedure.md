@@ -57,7 +57,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `gate_beta` | `float` | `0.2` | sprt mode: missed-drop error rate; lower needs more evidence before accepting. |
 | `gate_max_runs` | `int` | `50` | sprt mode: runs on the revision after which the point estimate decides. |
 | `strike_limit` | `int \| None` | `None` | Consecutive failed runs that quarantine the procedure; None = LOOM_PROCEDURE_STRIKE_LIMIT (3), 0 = never. |
-| `gate_cost_tolerance` | `float` | `0.25` | Cost tie-break on an accepted revision: revert when its successful runs cost more than this fraction above the prior revision's (first of duration, steps, tokens both reported); both sides need `gate_cost_min_samples` costed successes… |
+| `gate_cost_tolerance` | `float` | `0.25` | Cost tie-break on an accepted revision: revert when its successful runs cost more than this fraction above the accepted graph's, over every revision number it served under (first of duration, steps, tokens both reported); both sides need… |
 | `gate_cost_min_samples` | `int \| None` | `None` | Costed successful runs each side needs for the cost check; `None` = `gate_min_runs`. |
 
 | Output field | Type | Meaning |
