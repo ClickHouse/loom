@@ -446,11 +446,13 @@ export function renderCheck(rel, test, { python, quiet = true, parallel = "", so
  * `test` (a row of `adviceTests` that `provenRuns` left without one) and
  * `runner` (`otherRunner`) shows how it runs its tests: the test's path, what
  * the index knows of the test, and that file, with no command. "" with no
- * such file, or for a path over `MAX_COMMAND` characters.
+ * such file, and for a path over `MAX_COMMAND` characters or with a character
+ * a shell would split or expand.
  */
 export function renderNamed(rel, test, runner) {
   const named = String((test && test.test_path) || "");
-  if (!runner || !named || named.length > MAX_COMMAND || !Object.hasOwn(KNOWN, test.why)) return "";
+  const plain = /^[\w./-]+$/.test(named) && named.length <= MAX_COMMAND;
+  if (!runner || !plain || !Object.hasOwn(KNOWN, test.why)) return "";
   return (
     `Loom test for ${rel}: ${named}\n${KNOWN[test.why]} ` +
     `No command is given: the checkout configures no pytest for it, and ${runner} is where it runs its tests.`
@@ -627,11 +629,9 @@ const COMMENTED = /(?:^|\s)#(?!\d)|<!--|^\s*(?:\.\.(?:\s+(?!.*::)|$)|;)/;
 // The same word in what a sentence says of the command after its code span,
 // up to the next clause: "`pytest -n auto` is not safe here".
 const THEN_RULED_OUT = new RegExp(`^\`[^\\n,;:.()|]*${RULED_OUT}`, "i");
-// The files whose text is sentences: a prohibition there stands anywhere in
-// the command's sentence, also on the line above it, and a line break inside
-// a sentence is a space.
-const PROSE_RUN = /\.(?:md|rst)$/;
-// Where the text a sentence says before a command starts: after the `.`, `!`
+// In a file of sentences (`PROSE`) a prohibition stands anywhere in the
+// command's sentence, also on the line above the command. Where the text a
+// sentence says before a command starts: after the `.`, `!`
 // or `?` that ends the sentence before (`e.g.` and `i.e.` end none), after a
 // blank line unless the line above it ends in `:` and so introduces what
 // follows (a code block), and at a list item's or a heading's marker.
@@ -687,7 +687,7 @@ export function parallelForm(root) {
   for (const source of [...RUN_FILES, ...workflows]) {
     if (!isFile(path.join(root, source))) continue;
     const text = readRange(path.join(root, source), 0, FILE_HEAD).toString();
-    const prose = PROSE_RUN.test(source);
+    const prose = PROSE.test(source);
     const starts = prose ? [...text.matchAll(SENTENCE_START)].map((m) => m.index + m[0].length) : [];
     let next = 0;
     for (const run of text.matchAll(PYTEST_RUN)) {
@@ -698,11 +698,8 @@ export function parallelForm(root) {
       const line = before.slice(before.lastIndexOf("\n") + 1);
       while (next < starts.length && starts[next] <= run.index) next += 1;
       const from = Math.max(next ? starts[next - 1] : 0, run.index - SENTENCE_MAX);
-      const after = text.slice(end, end + 256);
-      const ruledOut = prose
-        ? RULES_OUT.test(text.slice(from, run.index)) || THEN_RULED_OUT.test(after.replace(/\n(?![ \t]*\n)/g, " "))
-        : RULES_OUT.test(line) || THEN_RULED_OUT.test(after);
-      if (COMMENTED.test(line) || ruledOut) continue;
+      const said = prose ? text.slice(from, run.index) : line;
+      if (COMMENTED.test(line) || RULES_OUT.test(said) || THEN_RULED_OUT.test(text.slice(end, end + 256))) continue;
       return { parallel: `-n ${count}`, source };
     }
   }

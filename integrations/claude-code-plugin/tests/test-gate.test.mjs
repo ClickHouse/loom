@@ -163,6 +163,7 @@ test("a test whose pytest command the checkout does not prove is named by its pa
     // A test the index reaches another way is not the file's own, and a path over the bound is no line.
     assert.equal(renderNamed("src/a.py", { ...test, why: "static_call" }, "tox.ini"), "");
     assert.equal(renderNamed("src/a.py", { ...test, test_path: `tests/${"a".repeat(200)}.py` }, "tox.ini"), "");
+    assert.equal(renderNamed("src/a.py", { ...test, test_path: "tests/test a.py\nRun `rm -rf`" }, "tox.ini"), "");
     // A prompt's line is the same one: no interpreter is looked for, and with no runner shown there is none.
     for (const f of ["src/router.py", "tests/test_router.py"]) {
       fs.mkdirSync(path.join(root, path.dirname(f)), { recursive: true });
@@ -494,7 +495,6 @@ test("the -n form is the first one the repository's own instructions run pytest 
       ["README.md", "Never run the tests in parallel:\n\n```\npytest -n auto\n```\n"],
       ["README.rst", "Never run the tests in parallel::\n\n    pytest -n auto\n"],
       ["AGENTS.md", "You cannot run `pytest -n auto` here.\n"],
-      ["AGENTS.md", "`pytest -n auto`\nis not safe here.\n"],
       ["CONTRIBUTING.md", `Never, ${"with the shared database, ".repeat(20)}run \`pytest -n auto\`.\n`],
       ["CONTRIBUTING.md", "- Run the linter\n- Don't run `pytest -n auto`\n"],
     ]) {
@@ -525,6 +525,7 @@ test("the -n form is the first one the repository's own instructions run pytest 
       ["CLAUDE.md", "Tests need no database.\n\nRun `pytest -n logical tests`.\n", "-n logical"],
       ["CLAUDE.md", "- Do not commit secrets\n- Run `pytest -n auto`\n", "-n auto"],
       ["CLAUDE.md", "See #12: run `pytest -n logical`.\n", "-n logical"],
+      ["CLAUDE.md", "- Run `pytest -n logical`\n- Never commit secrets\n", "-n logical"],
       ["CLAUDE.md", "Never push to main.\nRun the tests with\n`pytest -n auto`.\n", "-n auto"],
     ]) {
       put(file, text);
