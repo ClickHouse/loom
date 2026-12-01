@@ -471,22 +471,24 @@ async def _read(*, ch: _CHClient | None = None, deadline: float | None = None) -
     from server.core.ch import get_client, sequential_reads
 
     global _view
-    try:
-        # Sequentially consistent: a rotation or retirement another process
-        # acknowledged is in the read, whichever replica answers.
-        with sequential_reads():
-            if deadline is None:
-                rows = await (ch or get_client()).query_all(READ_SQL)
-            else:
+    # Sequentially consistent: a rotation or retirement another process
+    # acknowledged is in the read, whichever replica answers.
+    if deadline is not None:
+        try:
+            with sequential_reads():
                 rows = await _bounded_rows(ch or get_client(), deadline=deadline)
-                if max(len(_view.keys), len(_view.retired), len(_view.retired_public)) > 128:
-                    raise ValueError("keyring history exceeds its allowance")
-                rows = [{**r, "retired": r["retired_at"] is not None} for r in rows]
-    except Exception as e:  # Keep the last keyring when the ordinary read fails.
-        if deadline is not None:
+        except Exception as e:  # A bounded read refuses rather than keep the last keyring.
             raise ValueError("the complete keyring could not be read") from e
-        log.warning("signing keyring read failed: %s — keeping %d keys", e, len(_view.keys))
-        return None
+        if max(len(_view.keys), len(_view.retired), len(_view.retired_public)) > 128:
+            raise ValueError("keyring history exceeds its allowance")
+        rows = [{**r, "retired": r["retired_at"] is not None} for r in rows]
+    else:
+        try:
+            with sequential_reads():
+                rows = await (ch or get_client()).query_all(READ_SQL)
+        except Exception as e:  # noqa: BLE001 — keep the last keyring on a CH glitch
+            log.warning("signing keyring read failed: %s — keeping %d keys", e, len(_view.keys))
+            return None
     view = _keep_retired(_parse(rows), _view)
     if deadline is not None and len(set(view.keys) | view.retired | view.unsealable) > 128:
         raise ValueError("keyring history exceeds its allowance")
