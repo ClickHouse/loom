@@ -55,7 +55,7 @@ async def test_worker_metadata_roundtrip_keeps_raw_payload_and_stays_inactive():
     assert [call.kind for call in ch.calls] == ["query_one", "insert"]
 
 
-async def test_active_worker_row_keeps_selection_for_protected_readers_only():
+async def test_active_worker_row_keeps_its_registration_only_in_history():
     registration = {"worker_registration": '{"version":2}'}
     items = [{"id": "urn:doc:selected", "type": "resource"}]
     row = dict(
@@ -68,7 +68,7 @@ async def test_active_worker_row_keeps_selection_for_protected_readers_only():
     ch = RecordingCH().on("loom.knowledge_sources FINAL", [row])
     source = await sources.get_source("tenant", "docs", "selected", ch=ch)
     assert source is not None
-    assert source.config == registration and source.items == items
+    assert source.config == {} and source.items == []
     assert source.worker_history is not None
     assert source.worker_history.config_json == row["config_json"]
     assert source.worker_history.items_json == row["items_json"]
@@ -91,13 +91,16 @@ async def test_unreadable_worker_config_does_not_block_native_sync_inventory():
     native_row = dict(
         _row(), name="native", source_kind="gdrive", credential_mode="shared", active=True
     )
-    ch = RecordingCH().on("loom.knowledge_sources FINAL", [worker_row, native_row])
+    damaged_row = dict(native_row, name="damaged", config_json=raw_config)
+    ch = RecordingCH().on("loom.knowledge_sources FINAL", [worker_row, native_row, damaged_row])
 
-    worker, native = await sources.all_active_sources(ch=ch)
+    worker, native, damaged = await sources.all_active_sources(ch=ch)
 
     assert worker.config == {} and not served(worker) and not mirror_synced(worker)
     assert worker.worker_history is not None and worker.worker_history.config_json == raw_config
     assert native.name == "native" and served(native)
+    # A native row whose config cannot be decoded does not stop the inventory.
+    assert damaged.name == "damaged" and damaged.worker_history is None
 
 
 async def test_inactive_worker_rewrite_keeps_the_legacy_only_marker():

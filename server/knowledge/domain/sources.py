@@ -638,7 +638,7 @@ def json_object(raw: str) -> dict[str, Any]:
     """A stored JSON object (a source's config, a sync state), or {} when it is not one."""
     try:
         data = json.loads(raw or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -706,6 +706,7 @@ __all__ = [
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_WORKER_ACTOR",
+    "WorkerSourceHistory",
     "check_filters",
     "config_from_items",
     "fits_id_list",
@@ -713,6 +714,7 @@ __all__ = [
     "id_list_config",
     "include_in",
     "include_mime_types",
+    "is_worker_source",
     "item_ids",
     "item_key",
     "items_from_config",
@@ -739,4 +741,6 @@ __all__ = [
     "unknown_keys",
     "unread_file_note",
     "valid_name",
+    "worker_connection_id",
+    "worker_source_marker",
 ]

@@ -13,7 +13,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core.errors import OverloadedError
+from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources
@@ -113,7 +113,7 @@ def test_native_retirement_refuses_worker_registration_without_writing(
             )
         )
     )
-    with pytest.raises(OverloadedError, match="worker source cleanup is unavailable"):
+    with pytest.raises(ValidationError, match="worker source, which this build does not manage"):
         asyncio.run(request)
     assert fake.rows == before
 

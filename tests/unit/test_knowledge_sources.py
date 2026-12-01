@@ -1027,6 +1027,27 @@ def test_native_sync_refuses_a_worker_marker_without_writing(fake, monkeypatch, 
     assert fake.states == before
 
 
+@pytest.mark.parametrize("after_lease", [False, True])
+def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after_lease):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    native = fake.rows[key]
+    worker = dataclasses.replace(
+        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+    )
+    selected = iter((native, worker) if after_lease else (worker,))
+
+    async def load(*args):
+        return next(selected)
+
+    monkeypatch.setattr(app, "_source_or_404", load)
+    before = dict(fake.rows)
+    assert _code(app.handle_knowledge_source_update(_update(include=["pdf"]))) == (
+        "SOURCE_NOT_SERVED"
+    )
+    assert fake.rows == before
+
+
 def test_the_call_ledger_keeps_no_credential() -> None:
     # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike).
     from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args

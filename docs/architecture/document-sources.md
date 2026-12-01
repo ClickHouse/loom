@@ -39,7 +39,9 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took.
+took. While the namespace holds an active worker source registration, these
+retirements and `knowledge.source.remove` refuse with `SOURCE_NOT_SERVED`: this build
+does not manage worker sources, and the refusal does not clear on retry.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later

@@ -32,7 +32,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
 from server.knowledge.domain.source_bindings import WORKER_HISTORY, source_account_match
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -65,7 +64,7 @@ _COLUMNS = (
 )
 
 
-def _items(raw: str, *, strict: bool = False) -> list[dict[str, Any]]:
+def _items(raw: str) -> list[dict[str, Any]]:
     """The stored items, or [] (the source's config names them)."""
     try:
         data = json.loads(raw or "[]")
@@ -73,15 +72,7 @@ def _items(raw: str, *, strict: bool = False) -> list[dict[str, Any]]:
         return []
     if not isinstance(data, list):
         return []
-    items = [item for item in data if isinstance(item, dict)]
-    return [] if strict and len(items) != len(data) else items
-
-
-def _worker_config(raw: str) -> dict[str, Any]:
-    try:
-        return json_object(raw)
-    except RecursionError:
-        return {}
+    return [item for item in data if isinstance(item, dict)]
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:
@@ -97,17 +88,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     active = bool(row.get("active"))
     pending_delete = bool(row.get("pending_delete"))
     worker_row = worker_source_marker(kind, mode) or legacy_kind == "mcp"
-    current_worker = (
-        kind == "mcp"
-        and not legacy_kind
-        and mode == "worker"
-        and access == MIRRORED_ACCESS
-        and active
-        and not pending_delete
-    )
-    if current_worker:
-        config, items = _worker_config(raw_config), _items(raw_items, strict=True)
-    elif worker_row:
+    if worker_row:
+        # Nothing in this build reads a worker registration; its bytes stay in history.
         config, items = {}, []
     else:
         legacy_config = json_object(raw_config)
@@ -329,7 +311,7 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     differ by less than the lease's handoff between writes."""
     config_json, items_json = _payload_for_insert(src)
     history = src.worker_history
-    legacy_kind = src.kind if history is None and id_list_config(src) is not None else ""
+    legacy_kind = src.kind if id_list_config(src) is not None else ""
     now = naive_utc_now_seconds()
     row = {
         "org": src.org,

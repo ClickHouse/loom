@@ -387,7 +387,14 @@ def _require_served(src: KnowledgeSource) -> None:
 
 def _require_native(src: KnowledgeSource) -> None:
     if domain.is_worker_source(src):
-        _require_served(src)
+        raise _worker_managed(src)
+
+
+def _worker_managed(src: KnowledgeSource) -> ValidationError:
+    return ValidationError(
+        f"source {src.name!r} is a worker source, which this build does not manage",
+        code="SOURCE_NOT_SERVED",
+    )
 
 
 @contextlib.contextmanager
@@ -1057,7 +1064,7 @@ async def handle_knowledge_source_remove(
                     "a namespace administrator is required for a shared source"
                 )
             if worker_source:
-                raise OverloadedError("worker source cleanup is unavailable")
+                raise _worker_managed(src)
             pending = 0
             if input.delete_documents and src.access != domain.MIRRORED_ACCESS:
                 pending = await store.count_documents(
@@ -1185,8 +1192,9 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
-    if any(domain.is_worker_source(src) for src in found):
-        raise OverloadedError("worker source cleanup is unavailable")
+    for src in found:
+        if domain.is_worker_source(src):
+            raise _worker_managed(src)
     from server.knowledge.app.source_push import retire
 
     for src in found:

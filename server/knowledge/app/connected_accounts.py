@@ -373,7 +373,7 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
         raise unavailable()
     await store.put(ended)
     for source in await source_store.connected_sources(account.org, account.subject):
-        if source.kind != account.kind or is_worker_source(source):
+        if source.kind != account.kind:
             continue
         async with source_ops.sources_lease(source.org, source.namespace):
             current = await source_store.latest_source(source.org, source.namespace, source.name)
