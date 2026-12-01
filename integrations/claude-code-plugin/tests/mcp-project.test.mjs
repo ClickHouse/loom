@@ -7,7 +7,33 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { processIdentity, publishProject, sessionProject } from "../lib/mcp-project.mjs";
+import { processIdentity, projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
+import { headerCarries, noteHeaderScope } from "../lib/repo-scope.mjs";
+
+test("a scope receipt belongs to one native process, session and endpoint", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-project-test-"));
+  const first = { pid: 10, parent: 1, born: "first", name: "claude" };
+  const second = { ...first, pid: 20, born: "second" };
+  const identity = (pid) => (pid === first.pid ? first : second);
+  const endpoint = "https://loom.example/mcp?schema_profile=plugin";
+  const entry = { indexed: true, org: "test", namespace: "code-loom" };
+  try {
+    const start = publishProject({ cwd: tmp, session_id: "same" }, { pid: first.pid, identity, tmp });
+    publishProject({ cwd: tmp, session_id: "same" }, { pid: second.pid, identity, tmp });
+    const project = await sessionProject({ pid: first.pid, identity, tmp, waitMs: 0 });
+    const peer = await sessionProject({ pid: second.pid, identity, tmp, waitMs: 0 });
+    const key = projectReceiptKey(project, endpoint);
+    noteHeaderScope(key, entry, { tmp });
+    assert.equal(headerCarries(projectReceiptKey(start, endpoint), entry, { tmp }), true);
+    assert.equal(headerCarries(projectReceiptKey(peer, endpoint), entry, { tmp }), false);
+    assert.equal(headerCarries(projectReceiptKey(start, `${endpoint}&mode=code`), entry, { tmp }), false);
+    const next = publishProject({ cwd: tmp, session_id: "next" }, { pid: first.pid, identity, tmp });
+    assert.equal(headerCarries(projectReceiptKey(next, endpoint), entry, { tmp }), false);
+    assert.equal(projectReceiptKey(null, endpoint), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test("the native platform supplies this live process's creation identity", () => {
   const failures = [];
@@ -213,10 +239,12 @@ test("concurrent clients retain exact quote/dollar paths and separate sessions",
     assert.ok(publishProject({ cwd: first, session_id: "one" }, { pid: 10, identity, tmp }));
     assert.ok(publishProject({ cwd: second, session_id: "two" }, { pid: 20, identity, tmp }));
     assert.deepEqual(
-      await Promise.all([
-        sessionProject({ pid: 11, identity, tmp, waitMs: 0 }),
-        sessionProject({ pid: 21, identity, tmp, waitMs: 0 }),
-      ]),
+      (
+        await Promise.all([
+          sessionProject({ pid: 11, identity, tmp, waitMs: 0 }),
+          sessionProject({ pid: 21, identity, tmp, waitMs: 0 }),
+        ])
+      ).map((project) => project?.cwd),
       [first, second],
     );
     if (process.platform !== "win32")
@@ -225,11 +253,11 @@ test("concurrent clients retain exact quote/dollar paths and separate sessions",
     identities.set(31, { pid: 31, parent: 30, born: "nested-shell", name: "sh" });
     assert.equal(
       await sessionProject({ pid: 31, identity, tmp, waitMs: 0 }),
-      "",
+      null,
       "a nested client never inherits an outer client's context",
     );
     identities.set(10, { pid: 10, parent: 1, born: "reused" });
-    assert.equal(await sessionProject({ pid: 11, identity, tmp, waitMs: 0 }), "");
+    assert.equal(await sessionProject({ pid: 11, identity, tmp, waitMs: 0 }), null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -244,7 +272,7 @@ test("missing client ancestors return without scheduling a context poll", async 
     (pid) => ({ pid, parent: 1, born: "shell", name: "sh" }),
     (pid) => ({ pid, parent: pid - 1, born: String(pid), name: "sh" }),
   ]) {
-    assert.equal(await sessionProject({ pid: 30, identity, waitMs: 1500 }), "");
+    assert.equal(await sessionProject({ pid: 30, identity, waitMs: 1500 }), null);
   }
 });
 
@@ -254,9 +282,9 @@ test("a later context write can complete while the helper waits", async () => {
   try {
     const pending = sessionProject({ pid: 10, identity, tmp, waitMs: 250 });
     publishProject({ cwd: tmp, session_id: "later" }, { pid: 10, identity, tmp });
-    assert.equal(await pending, tmp);
-    assert.equal(await sessionProject({ pid: 99, identity, tmp, waitMs: 0 }), "");
-    assert.equal(publishProject({ cwd: "relative", session_id: "bad" }, { pid: 10, identity, tmp }), false);
+    assert.equal((await pending)?.cwd, tmp);
+    assert.equal(await sessionProject({ pid: 99, identity, tmp, waitMs: 0 }), null);
+    assert.equal(publishProject({ cwd: "relative", session_id: "bad" }, { pid: 10, identity, tmp }), null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

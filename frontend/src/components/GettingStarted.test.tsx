@@ -491,7 +491,7 @@ describe("GettingStarted on Memories", () => {
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
     expect(
       await within(panel).findByText(
-        /claude plugin install loom@loom --config "server_url=\S+\/mcp\?toolset=coding"/,
+        /claude plugin install loom@loom --config "server_url=\S+\/mcp\?toolset=coding&schema_profile=plugin"/,
         undefined,
         WAIT,
       ),

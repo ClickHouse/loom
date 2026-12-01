@@ -2,7 +2,7 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { claudeEndpoint, EndpointError, parseEndpoint } from "../lib/mcp-endpoint.mjs";
-import { postBoundedResult, resolveServerUrl } from "../lib/loom-client.mjs";
+import { planeEnabled, pluginMode, postBoundedResult, resolveServerUrl } from "../lib/loom-client.mjs";
 
 test("the endpoint keeps a proxy base and the server's union spelling", () => {
   for (const query of ["coding+tracker", "coding%2Btracker", "Coding%20Tracker", "coding,tracker,coding"]) {
@@ -19,7 +19,31 @@ test("the server selects absent, empty and unknown rosters", () => {
   }
 });
 
+test("the endpoint trims encoded toolset part boundaries like the server", () => {
+  for (const [query, expected] of [
+    ["%09coding%09", "coding"],
+    ["%09readonly%0A", "readonly"],
+    ["coding%2B%09tracker", "coding+tracker"],
+    ["tracker%2C%C2%A0coding", "tracker+coding"],
+    ["%1Ccoding%C2%85", "coding"],
+    ["%1Ccoding%85", null],
+    ["coding%09tracker", null],
+    ["%EF%BB%BFcoding", null],
+  ]) {
+    const url = `https://loom.example/proxy/mcp?toolset=${query}`;
+    assert.deepEqual(parseEndpoint(url), {
+      url,
+      base: "https://loom.example/proxy",
+      toolset: expected,
+      schemaProfile: null,
+      mode: "both",
+    });
+  }
+});
+
 test("invalid endpoints yield an actionable notice without their credentials", () => {
+  const recommendedUrl = claudeEndpoint({ LOOM_BASE_URL: "https://example.invalid/proxy" }).url;
+  const recommendedPath = recommendedUrl.slice("https://example.invalid/proxy".length);
   for (const value of [
     "",
     "https://loom.example",
@@ -37,6 +61,7 @@ test("invalid endpoints yield an actionable notice without their credentials", (
       (error) =>
         error instanceof EndpointError &&
         error.message.includes("full MCP URL") &&
+        error.message.includes(`"https://<loom>${recommendedPath}"`) &&
         !error.message.includes("secret") &&
         !error.message.includes("password"),
     );
@@ -48,6 +73,30 @@ test("an explicitly empty endpoint does not select another destination", () => {
     () => claudeEndpoint({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "", LOOM_BASE_URL: "https://other" }),
     EndpointError,
   );
+});
+
+test("the Claude endpoint selects the same plane for hooks and MCP without rewriting its query", () => {
+  for (const [query, expected] of [
+    ["schema_profile=plugin&mode=MEMORY", "memory"],
+    ["schema_profile=plugin&mode=code", "code"],
+    ["schema_profile=plugin&mode=both", "both"],
+    ["schema_profile=plugin-code&mode=memory", "code"],
+    ["schema_profile=plugin-memory", "memory"],
+    ["schema_profile=compact&mode=memory", "both"],
+    ["schema_profile=plugin&mode=%20code%20", "both"],
+    ["mode=memory", "both"],
+  ]) {
+    const url = `https://loom.example/proxy/mcp?toolset=coding%2Btracker&${query}`;
+    const env = { CLAUDE_PLUGIN_OPTION_SERVER_URL: url, LOOM_MODE: "code", LOOM_CLIENT: "claude-code" };
+    assert.equal(claudeEndpoint(env).url, url);
+    assert.equal(claudeEndpoint(env).mode, expected);
+    assert.equal(pluginMode(env), expected);
+    assert.equal(planeEnabled("memory", env), expected !== "code");
+    assert.equal(planeEnabled("code", env), expected !== "memory");
+    assert.equal(planeEnabled("ledger", env), true);
+  }
+  assert.equal(planeEnabled("memory", { CLAUDE_PLUGIN_OPTION_SERVER_URL: "", LOOM_MODE: "memory" }), false);
+  assert.equal(pluginMode({ LOOM_MODE: "memory", LOOM_CLIENT: "codex" }), "memory");
 });
 
 test("the installed endpoint wins over the environment's default base", () => {
@@ -64,8 +113,9 @@ test("the installed endpoint wins over the environment's default base", () => {
 test("the environment default preserves the manifest's literal proxy path", () => {
   for (const base of ["https://env/proxy", "https://env/proxy/", "https://env/proxy//"]) {
     const endpoint = claudeEndpoint({ LOOM_BASE_URL: base });
-    assert.equal(endpoint.url, `${base}/mcp?toolset=coding`);
+    assert.equal(endpoint.url, `${base}/mcp?toolset=coding&schema_profile=plugin`);
     assert.equal(endpoint.base, base);
+    assert.equal(endpoint.schemaProfile, "plugin");
   }
 });
 

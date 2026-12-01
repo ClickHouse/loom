@@ -94,9 +94,10 @@ test("no credential means no request", async () => {
 });
 
 test("a fire-and-forget post carries a request id and returns before the answer", async () => {
-  const s = await server(json(200, {}));
+  const s = await server(() => {});
   try {
-    assert.equal(postFireAndForget("obs.x", { n: 1 }, { token: "t", serverUrl: s.url }), undefined);
+    postFireAndForget("obs.x", { n: 1 }, { token: "t", serverUrl: s.url });
+    assert.equal(s.seen.length, 0);
     for (let i = 0; i < 40 && !s.seen.length; i++) await new Promise((r) => setTimeout(r, 25));
     assert.equal(s.seen.length, 1);
     assert.match(s.seen[0].headers["x-request-id"], /^loomhook-\d+-[a-z0-9]+$/);

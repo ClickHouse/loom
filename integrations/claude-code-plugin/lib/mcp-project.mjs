@@ -72,11 +72,17 @@ function contextPath(identity, tmp) {
   return tmpStatePath("mcp-project", `${owner}|${identity.pid}|${identity.born}`, { tmp });
 }
 
+export function projectReceiptKey(project, endpoint) {
+  if (!project?.identity || !project.session || !endpoint) return null;
+  return JSON.stringify([project.identity.pid, project.identity.born, project.session, endpoint]);
+}
+
 /** The hook is a direct child of the client. Written before any network work. */
 export function publishProject(payload, { pid = process.ppid, identity = processIdentity, tmp } = {}) {
   const parent = identity(pid);
-  if (!parent?.born || !path.isAbsolute(String(payload.cwd || "")) || !payload.session_id) return false;
-  return writeJsonFile(contextPath(parent, tmp), { identity: parent, cwd: payload.cwd, session: payload.session_id });
+  if (!parent?.born || !path.isAbsolute(String(payload.cwd || "")) || !payload.session_id) return null;
+  const project = { identity: parent, cwd: payload.cwd, session: payload.session_id };
+  return writeJsonFile(contextPath(parent, tmp), project) ? project : null;
 }
 
 /** A helper may sit below a shell. Only the nearest client above known shells can match.
@@ -94,7 +100,7 @@ export async function sessionProject({ pid = process.ppid, identity = processIde
     pid = current.parent;
     if (waitMs > 0 && Date.now() >= deadline) break;
   }
-  if (ancestors.length === 0) return "";
+  if (ancestors.length === 0) return null;
   do {
     for (const ancestor of ancestors) {
       const context = readJsonFile(contextPath(ancestor, tmp), null);
@@ -104,9 +110,9 @@ export async function sessionProject({ pid = process.ppid, identity = processIde
         path.isAbsolute(String(context.cwd || "")) &&
         context.session
       )
-        return context.cwd;
+        return context;
     }
-    if (Date.now() >= deadline) return "";
+    if (Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, Math.min(25, deadline - Date.now())));
   } while (true);
 }

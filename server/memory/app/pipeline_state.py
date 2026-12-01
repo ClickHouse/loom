@@ -113,6 +113,13 @@ class WorkflowState:
     recalled_keys: list[str] = field(default_factory=list)
     # Text the session's own Loom tool calls carried.
     session_values: list[str] = field(default_factory=list)
+    # The files the client found changed in the checkout when the session ended, each
+    # with the time it was last written (ISO 8601) and the definitions the client named
+    # in its changed lines; None when it reported none.
+    changed_files: list[tuple[str, str, tuple[str, ...]]] | None = None
+    # The files that are no test which a session capture's session changed
+    # (`fix_records.activity_of` reads them); empty for any other capture.
+    session_changes: tuple[str, ...] = ()
     errors: list[str] = field(default_factory=list)
     # Drop accounting (see memory/app/drops.py for the durable ledger):
     # fact objects the parser discarded, facts the judge graded WRONG, and

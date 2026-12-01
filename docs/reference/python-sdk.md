@@ -257,6 +257,17 @@ What an agent framework holds between turns:
   the configured namespace and user scope, resolves the key across writing agents
   and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
   do not include `loom_update`.
+- `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
+  pointer block to put above a coding agent's task prompt, or `""`, built by the
+  coding-agent plugins' rule: the same query, and the same gate and text for the same
+  answer. `top_k` (1 to 5, default 3) caps the pointers, `checkout_prefix` is written
+  before each path and `org` names the namespace's org when it is not the Agent's. It
+  sends one `code.search` with no reranker and no model-backed leg
+  (`server_defaults=True` leaves both to the deployment's settings), and of the prompt at most
+  2,000 characters of the request inside it, with credentials replaced;
+  `loom.pointers.search_request(prompt)` returns that body. `python -m loom pointers`
+  prints the block for a prompt on standard input. See
+  [code pointers for a task prompt](../guides/issue-code-pointers.md).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels the reads with it (the
   `X-Loom-Run-Id` header, not a filter), and on exit credits the keys a
@@ -501,6 +512,9 @@ its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
   add two documents → search with citations → abstain on an off-topic question → delete.
 - [`sdk/python/examples/support_agent_memory.py`](../../sdk/python/examples/support_agent_memory.py):
   two customers kept apart → revise a fact → erase one customer and check it is gone.
+- [`sdk/python/examples/audience_scoped_retrieval.py`](../../sdk/python/examples/audience_scoped_retrieval.py):
+  one person asks in private and in a shared conversation → the shared reply reads only
+  what its readers may see → scope expansion refused → nothing after a revoke.
 - [`examples/`](../../examples/): `claude_agent_loop.py` (needs an Anthropic
   key), `ledger_run.py`, `log_conversation.py`, `onboarding_walkthrough.py`.
 

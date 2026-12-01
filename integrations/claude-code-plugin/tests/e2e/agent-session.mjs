@@ -3,10 +3,12 @@
 // it: the agent CLI installs the plugin from this checkout into a scratch
 // home, then runs one headless turn against a local fake that answers both
 // the model API and Loom. The model's turn runs one shell command, so the
-// session fires SessionStart, UserPromptSubmit, PreToolUse, PostToolUse and
-// Stop the way the agent runs hooks on this platform (Claude Code with no
-// shell, Codex through its shell), and the MCP entry's header helper runs the
-// way the agent runs it. No model provider is called.
+// session fires SessionStart, UserPromptSubmit, PostToolUse, Stop and
+// SessionEnd the way the agent runs hooks on this platform (Claude Code with
+// no shell, Codex through its shell), and the MCP entry's header helper runs
+// the way the agent runs it. Under Claude Code no hook is started before the
+// shell command, which runs no `gh`, and the session's close arrives after the
+// client has exited. No model provider is called.
 //
 //   node agent-session.mjs claude --bin <path to claude>
 //   node agent-session.mjs codex  --bin <path to the native codex binary>
@@ -20,10 +22,16 @@
 //                           (not on Windows: the stand-in nvm node is a sh script)
 //     [--no-node]           Claude Code only: no node at all; every hook fails
 //                           without blocking, and the turn's command still runs
+//     [--token-env]         Claude Code only: the token is in LOOM_API_KEY and the
+//                           server in LOOM_BASE_URL, with nothing saved under
+//                           ~/.loom; Claude Code keeps the variable from the
+//                           plugin's header helper, which must still send it
+//                           on every MCP request, with no sign-up tried
 //
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
-// nothing on stderr; with --no-node, when every hook failed on the missing
+// nothing on stderr and none ran before the shell command; with --no-node,
+// when every hook failed on the missing
 // node, none with exit 2, and the turn's command ran. Otherwise exit 1
 // naming what is missing.
 import { execFileSync, spawn } from "node:child_process";
@@ -38,22 +46,32 @@ const TOKEN = "loom-e2e-token";
 const MODEL_KEY = "e2e-model-key";
 
 function parseArgs(argv) {
-  const out = { agent: argv[0], bin: "", port: 7777, nodeOffPath: false, noNode: false, expectTool: "" };
+  const out = {
+    agent: argv[0],
+    bin: "",
+    port: 7777,
+    nodeOffPath: false,
+    noNode: false,
+    tokenEnv: false,
+    expectTool: "",
+  };
   for (let i = 1; i < argv.length; i++) {
     if (argv[i] === "--bin") out.bin = argv[++i];
     else if (argv[i] === "--port") out.port = Number(argv[++i]);
     else if (argv[i] === "--node-off-path") out.nodeOffPath = true;
     else if (argv[i] === "--no-node") out.noNode = true;
+    else if (argv[i] === "--token-env") out.tokenEnv = true;
     else if (argv[i] === "--expect-tool") out.expectTool = argv[++i];
     else throw new Error(`unknown argument ${argv[i]}`);
   }
   if (
     !["claude", "codex"].includes(out.agent) ||
     !out.bin ||
-    (out.noNode && (out.agent !== "claude" || out.nodeOffPath))
+    (out.noNode && (out.agent !== "claude" || out.nodeOffPath)) ||
+    (out.tokenEnv && (out.agent !== "claude" || out.noNode))
   ) {
     throw new Error(
-      "usage: agent-session.mjs claude|codex --bin <path> [--port n] [--node-off-path] [--no-node] [--expect-tool <name>]",
+      "usage: agent-session.mjs claude|codex --bin <path> [--port n] [--node-off-path] [--no-node] [--token-env] [--expect-tool <name>]",
     );
   }
   return out;
@@ -170,9 +188,16 @@ export async function startFake(port, { indexedRepos = [], prefix = "", signup =
         res.writeHead(401, { "content-type": "application/json" });
         res.end("{}");
       } else {
+        // A begun run has an id, so the session's end has a run to close.
+        const run = url.startsWith("/v1/run.begin") ? { run_id: body.run_id } : {};
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
-          JSON.stringify({ rendered: "", results: [], repos: url.startsWith("/v1/code.repos") ? indexedRepos : [] }),
+          JSON.stringify({
+            rendered: "",
+            results: [],
+            repos: url.startsWith("/v1/code.repos") ? indexedRepos : [],
+            ...run,
+          }),
         );
       }
     });
@@ -218,9 +243,9 @@ export function run(cmd, args, { env, cwd, timeoutMs = 180000, input = "" }) {
   });
 }
 
-/** A scratch home holding only the Loom token, with HOME and USERPROFILE
- *  both pointing at it. */
-export function scratch() {
+/** A scratch home holding only the Loom token (nothing when the session's
+ *  environment carries it), with HOME and USERPROFILE both pointing at it. */
+export function scratch({ tokenFile = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-e2e-"));
   const home = path.join(dir, "home");
   const work = path.join(dir, "work");
@@ -242,7 +267,7 @@ export function scratch() {
     if (e.code !== "ENOENT") throw e;
     checkout = false; // no git here: outside a checkout the hooks still run
   }
-  fs.writeFileSync(path.join(home, ".loom", "token"), TOKEN, { mode: 0o600 });
+  if (tokenFile) fs.writeFileSync(path.join(home, ".loom", "token"), TOKEN, { mode: 0o600 });
   return { dir, home, work, checkout };
 }
 
@@ -324,7 +349,7 @@ async function claudeSession(opts, box, url) {
   env.DISABLE_AUTOUPDATER = "1";
   const setup = [
     ["plugin", "marketplace", "add", repoRoot],
-    ["plugin", "install", "loom@loom", "--config", `server_url=${url}/mcp?toolset=coding`],
+    ["plugin", "install", "loom@loom", "--config", `server_url=${url}/mcp?toolset=coding&schema_profile=plugin`],
   ];
   for (const args of setup) {
     const r = await run(opts.bin, args, { env, cwd: box.work, timeoutMs: 120000 });
@@ -338,6 +363,7 @@ async function claudeSession(opts, box, url) {
     fs.writeFileSync(settings, JSON.stringify(current));
   }
   if (opts.noNode) stripNode(env);
+  if (opts.tokenEnv) Object.assign(env, { LOOM_API_KEY: TOKEN, LOOM_BASE_URL: url });
   const r = await run(
     opts.bin,
     [
@@ -357,18 +383,19 @@ async function claudeSession(opts, box, url) {
   const events = jsonLines(r.stdout);
   const hooks = events.filter((e) => e.type === "system" && e.subtype === "hook_response");
   const fired = new Set(hooks.map((h) => h.hook_event));
-  // PreToolUse is wired for Read, Grep and Bash; without Git Bash the shell
-  // tool is PowerShell, which no PreToolUse hook matches.
+  // PreToolUse is wired for Read and Grep, and for a Bash command that runs
+  // `gh` (the handler's `if`): the turn's `echo` waits for no hook. Without
+  // Git Bash the shell tool is PowerShell, which no PreToolUse hook matches.
   const tool = events
     .flatMap((e) => (e.type === "assistant" ? e.message?.content || [] : []))
     .find((c) => c.type === "tool_use")?.name;
   const expected = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
-  if (tool === "Bash") expected.push("PreToolUse");
   if (opts.expectTool && tool !== opts.expectTool)
     problems.push(`the turn's shell tool was ${tool}, not ${opts.expectTool}`);
   for (const ev of expected) {
     if (!fired.has(ev)) problems.push(`no ${ev} hook ran`);
   }
+  if (fired.has("PreToolUse")) problems.push("a PreToolUse hook ran before a shell command that runs no gh");
   const ran = events.some(
     (e) =>
       e.type === "user" &&
@@ -456,8 +483,10 @@ async function codexSession(opts, box, url) {
 
 /** A Loom call only one event's hooks make, by that event: the primer's
  *  startup pack, the run the first prompt opens, the tool call's record, the
- *  turns the Stop reports. PreToolUse sends nothing outside an indexed
- *  checkout; Claude Code reports its hook results instead. */
+ *  turns the Stop reports and, under Claude Code, the run's close: its
+ *  SessionEnd hook hands the close to a detached process, so the call comes
+ *  from a process the client's exit did not end. PreToolUse sends nothing
+ *  outside an indexed checkout; Claude Code reports its hook results instead. */
 function expectedCalls(agent) {
   return {
     SessionStart: (s) => s.path === "/v1/context.pack" && s.mode === "startup",
@@ -466,6 +495,7 @@ function expectedCalls(agent) {
     // Claude Code also appends the conversation at SessionEnd; its usage
     // hook runs at Stop alone.
     Stop: (s) => s.path === (agent === "claude" ? "/v1/cost.record_turns" : "/v1/conversation.append"),
+    ...(agent === "claude" ? { SessionEnd: (s) => s.path === "/v1/run.complete" } : {}),
   };
 }
 
@@ -473,14 +503,15 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const fake = await startFake(opts.port);
   const url = fake.url;
-  const box = scratch();
+  const box = scratch({ tokenFile: !opts.tokenEnv });
   const EXPECTED_CALLS = expectedCalls(opts.agent);
   let result;
   try {
     result = await (opts.agent === "claude" ? claudeSession : codexSession)(opts, box, url);
-    // Stop hands its posts to a detached flusher: give it time to land.
+    // Stop and SessionEnd hand their posts to detached processes: give them time to land.
     const deadline = opts.noNode ? 0 : Date.now() + 20000;
-    while (Date.now() < deadline && !fake.seen.some(EXPECTED_CALLS.Stop)) {
+    const landed = () => Object.values(EXPECTED_CALLS).every((call) => fake.seen.some(call));
+    while (Date.now() < deadline && !landed()) {
       await new Promise((r) => setTimeout(r, 250));
     }
     const used = path.join(box.home, "nvm-node-used");
@@ -506,11 +537,21 @@ async function main() {
   if (!opts.noNode && !fake.seen.some((s) => s.path === "/mcp" && s.auth === bearer)) {
     problems.push("the MCP header helper never sent the token");
   }
+  if (opts.tokenEnv) {
+    // The hook saves the token before the helper gives up on it: every
+    // connection carries it, and the helper never signs up beside it.
+    if (fake.seen.some((s) => s.path === "/mcp" && s.auth !== bearer))
+      problems.push("an MCP request came without the token");
+    if (fake.seen.some((s) => s.path === "/v1/auth/agent-signup"))
+      problems.push("a sign-up was tried beside the session's token");
+  }
   for (const [event, call] of Object.entries(EXPECTED_CALLS)) {
     if (!opts.noNode && !fake.seen.some((s) => call(s) && s.auth === bearer))
       problems.push(`${event}: its Loom call never came with the token`);
   }
-  const mode = opts.nodeOffPath ? " (node off PATH)" : opts.noNode ? " (no node)" : "";
+  const mode = [opts.nodeOffPath && " (node off PATH)", opts.noNode && " (no node)", opts.tokenEnv && " (token in env)"]
+    .filter(Boolean)
+    .join("");
   const label = `${opts.agent} on ${process.platform}-${process.arch}${mode}`;
   if (problems.length) {
     console.error(`FAIL ${label}`);

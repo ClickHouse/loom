@@ -41,6 +41,7 @@ from server.cli.code_prs import (
 )
 from server.cli.code_run import _identity, _run
 from server.cli.code_scip import _entries, _entry_locked, _scip_delta, _scip_full, _scip_retry
+from server.cli.ops import _positive_int
 from server.code.domain.index.tier_health import COMPILER_TIERS
 
 
@@ -62,7 +63,10 @@ def _add_backfill_pass_flags(p_bf: argparse.ArgumentParser) -> None:
     p_bf.add_argument(
         "--no-edges-second-pass",
         action="store_true",
-        help="skip the implied second pass of a first full backfill",
+        help="skip the implied second pass of a first full backfill; the run then "
+        "stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. "
+        "A pass owed by batches written side by side, in this run or an earlier one "
+        "whose count was sized or set, cannot be declined",
     )
     p_bf.add_argument(
         "--dialect-folder-pass",
@@ -197,6 +201,15 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "the branch tip; leaves the git_head watermark and cursor untouched",
     )
     p_bf.add_argument("--concurrency", type=int, default=4)
+    p_bf.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=None,
+        help="--phase index: processes that index the cursor batches and run the edge "
+        "pass, each with its own connection and --concurrency (1: this process; "
+        "default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free "
+        "memory and from the number of files, for a run that runs the edge pass anyway)",
+    )
     _add_backfill_pass_flags(p_bf)
     p_bf.set_defaults(func=_cmd_backfill)
 
@@ -235,12 +248,41 @@ def _add_pr_history_parsers(csub: argparse._SubParsersAction[argparse.ArgumentPa
     p_rp.set_defaults(func=_cmd_repack)
 
 
+def _count(text: str) -> int:
+    """An argparse type: an integer, 0 or more."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
+def _dollars(text: str) -> float:
+    """An argparse type: a dollar amount, 0 or more."""
+    value = float(text)
+    if not value >= 0:  # a NaN compares false and is refused with the negatives
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
 def _add_describe_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """`loom code describe`: LLM one-liners for the top-PageRank chunks."""
     p_desc = csub.add_parser("describe", help="LLM contextual one-liners for top-PageRank chunks.")
     _add_common(p_desc)
     p_desc.add_argument("--top-pct", type=float, default=20.0)
-    p_desc.add_argument("--limit", type=int, default=0, help="max chunks (0 = all in pct)")
+    p_desc.add_argument(
+        "--limit",
+        type=_count,
+        default=0,
+        help="most chunks this run describes (0 = all in pct); a rerun skips described chunks",
+    )
+    p_desc.add_argument(
+        "--max-usd",
+        type=_dollars,
+        default=0.0,
+        help="stop before a description that would take this run's provider spend past "
+        "this many dollars (0 = no cap); needs a price for the description model and for an "
+        "embedding model that reports usage",
+    )
     p_desc.add_argument(
         "--suffix",
         default="",

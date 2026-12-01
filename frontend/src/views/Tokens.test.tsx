@@ -581,7 +581,7 @@ describe("the token form", () => {
     expect(screen.getByLabelText(/^Connect/)).toHaveTextContent("Claude Code");
     expect(screen.getByTestId("claude-code-recommended")).toBeInTheDocument();
     expect(screen.getByTestId("claude-code-recommended")).toHaveTextContent(
-      "server_url=http://loom.test/mcp?toolset=coding",
+      "server_url=http://loom.test/mcp?toolset=coding&schema_profile=plugin",
     );
   });
 

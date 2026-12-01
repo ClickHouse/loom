@@ -1,11 +1,12 @@
 // Claude Code's single endpoint also determines where its hooks call HTTP ops.
 const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker"]);
 const WHOLE = new Set(["readonly", "assistant", "all"]);
+const DEFAULT_ENDPOINT_SUFFIX = "/mcp?toolset=coding&schema_profile=plugin";
 
 export class EndpointError extends Error {
   constructor() {
     super(
-      'Loom: configure server_url as the full MCP URL, for example "https://<loom>/mcp?toolset=coding"; keep any proxy prefix and put the desired toolset in the URL.',
+      `Loom: configure server_url as the full MCP URL, for example "https://<loom>${DEFAULT_ENDPOINT_SUFFIX}"; keep any proxy prefix and put the desired toolset in the URL.`,
     );
     this.name = "EndpointError";
   }
@@ -28,6 +29,7 @@ export function parseEndpoint(value) {
         String(raw || "")
           .toLowerCase()
           .split(/[+ ,]+/)
+          .map((part) => part.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, ""))
           .filter(Boolean),
       ),
     ];
@@ -35,7 +37,21 @@ export function parseEndpoint(value) {
       parts.length === 1
         ? CURATED.has(parts[0]) || WHOLE.has(parts[0])
         : parts.length > 1 && parts.every((p) => CURATED.has(p));
-    return { url: text, base: url.origin + url.pathname.slice(0, -4), toolset: known ? parts.join("+") : null };
+    const schemaProfile = url.searchParams.get("schema_profile")?.toLowerCase() ?? null;
+    const requestedMode = url.searchParams.get("mode")?.toLowerCase();
+    const mode =
+      schemaProfile === "plugin-memory" || (schemaProfile === "plugin" && requestedMode === "memory")
+        ? "memory"
+        : schemaProfile === "plugin-code" || (schemaProfile === "plugin" && requestedMode === "code")
+          ? "code"
+          : "both";
+    return {
+      url: text,
+      base: url.origin + url.pathname.slice(0, -4),
+      toolset: known ? parts.join("+") : null,
+      schemaProfile,
+      mode,
+    };
   } catch {
     // Never echo the supplied value: query parameters and userinfo may hold secrets.
     throw new EndpointError();
@@ -47,6 +63,6 @@ export function claudeEndpoint(env = process.env) {
   return parseEndpoint(
     env.CLAUDE_PLUGIN_OPTION_SERVER_URL ??
       env.CLAUDE_CODE_MCP_SERVER_URL ??
-      `${env.LOOM_BASE_URL || "http://localhost:7777"}/mcp?toolset=coding`,
+      `${env.LOOM_BASE_URL || "http://localhost:7777"}${DEFAULT_ENDPOINT_SUFFIX}`,
   );
 }

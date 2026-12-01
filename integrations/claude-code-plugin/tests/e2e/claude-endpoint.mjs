@@ -140,7 +140,9 @@ try {
       );
       assert.ok(
         calls.some(
-          (call) => call.url === defaultPrefix + "/mcp?toolset=coding" && call.auth === "Bearer loom-e2e-token",
+          (call) =>
+            call.url === defaultPrefix + "/mcp?toolset=coding&schema_profile=plugin" &&
+            call.auth === "Bearer loom-e2e-token",
         ),
         "environment default missed its MCP endpoint",
       );

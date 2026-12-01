@@ -30,13 +30,13 @@ import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
+  claudePluginEndpoint,
   configPreviewText,
   FIRST_CALL_POLL_MS,
   FIRST_CALL_WAIT_MS,
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
-  withToolset,
   type ClientId,
 } from "../lib/clients";
 import {
@@ -1222,7 +1222,7 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
             2. Install the plugin; it mounts the Loom tools itself and reads that file. Leave the token prompt empty.
           </div>
           <pre className="text-xs font-mono bg-surface-2 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
-            {`${pluginInstallLines("claude-code")} --config "server_url=${withToolset(mcpUrl, "coding")}"`}
+            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(mcpUrl)}"`}
           </pre>
           <div className="text-xs text-text-muted leading-relaxed pt-1 border-t border-border">
             <span className="font-medium text-text">Tools only, no hooks:</span> register the server below instead. Pick

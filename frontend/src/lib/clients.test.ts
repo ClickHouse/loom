@@ -4,6 +4,7 @@ import {
   CLIENTS,
   CODING_TOOLSET_CLIENTS,
   claudeMcpAddCommand,
+  claudePluginEndpoint,
   codexMcpAddCommand,
   configPreviewText,
   formatMcpConfig,
@@ -52,6 +53,14 @@ describe("formatMcpConfig — Claude Code", () => {
         },
       },
     });
+  });
+});
+
+describe("claudePluginEndpoint", () => {
+  it("uses the plugin profile without replacing explicit query values", () => {
+    expect(claudePluginEndpoint(URL)).toBe(`${URL}?toolset=coding&schema_profile=plugin`);
+    const configured = `${URL}?schema_profile=standard&toolset=coding+tracker`;
+    expect(claudePluginEndpoint(configured)).toBe(configured);
   });
 });
 

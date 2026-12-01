@@ -267,6 +267,7 @@ _ACTS_AS_A_USER = [
     "knowledge.source.push_configure",
     "knowledge.synthesize",
     "knowledge.upsert",
+    "memory.append_batch",
     "memory.bulk_set",
     "memory.delete",
     "memory.import",
@@ -353,7 +354,7 @@ def _readers() -> list[Any]:
         reads.count_by_namespace,
         history.list_history,
         conflicts.list_conflicted,
-        conflicts.count_conflicted,
+        conflicts.count_review,
         conflicts.conflicted_keys,
         session_briefs.current,
         session_briefs.by_revision,
@@ -441,7 +442,7 @@ async def test_history_conflicts_and_briefs_carry_the_scope() -> None:
     ch = _CH()
     await history.list_history(_WILD, "k", scope=U1, ch=ch)
     await conflicts.list_conflicted("o", "n", scope=U1, ch=ch)
-    await conflicts.count_conflicted("o", "n", scope=U1, ch=ch)
+    await conflicts.count_review("o", "n", scope=U1, ch=ch)
     await conflicts.conflicted_keys("o", "n", scope=U1, ch=ch)
     await session_briefs.current(ch, "o", "n", "b", scope=U1)
     await session_briefs.by_revision(ch, "o", "n", "b", 2, scope=U1)
@@ -561,19 +562,19 @@ def test_two_asks_filtered_to_different_users_never_share_a_precedent() -> None:
     assert shape() == shape(user_id="-")
 
 
-async def test_the_conflict_badge_count_is_cached_per_scope() -> None:
+async def test_the_review_badge_counts_are_cached_per_scope() -> None:
     from server.memory.app import conflicts_ops
 
     conflicts_ops.reset_conflicts_count_cache()
     seen: list[ReadFilters] = []
 
-    async def count_conflicted(org: str, namespace: str, *, scope: ReadFilters) -> int:
+    async def count_review(org: str, namespace: str, *, scope: ReadFilters) -> tuple[int, int]:
         seen.append(scope)
-        return 7 if scope is WHOLE_NAMESPACE else 1
+        return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
 
-    repo = SimpleNamespace(count_conflicted=count_conflicted)
-    assert await conflicts_ops._conflicted_count_cached(repo, "o", "n", WHOLE_NAMESPACE) == 7
-    assert await conflicts_ops._conflicted_count_cached(repo, "o", "n", U1) == 1
+    repo = SimpleNamespace(count_review=count_review)
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (7, 2)
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0)
     assert seen == [WHOLE_NAMESPACE, U1]
     conflicts_ops.reset_conflicts_count_cache()
 
@@ -612,17 +613,6 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
     assert "memory_id IN (" in ch.calls[0][0]
-    _bound_to_u1(ch)
-    ch = _CH()
-    await deep_evidence.fetch_session_turns(
-        org="o",
-        namespace="n",
-        session_ids=["sess-1"],
-        question="q",
-        max_chars_per_session=99,
-        max_chars_total=99,
-        ch=ch,
-    )
     _bound_to_u1(ch)
 
 

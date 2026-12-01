@@ -1,27 +1,36 @@
-// Install-time options → the one file every reader knows.
+// The session's token → the one file every reader knows.
 //
 // `claude plugin install loom@loom --config server_url=… --config token=…`
 // stores the values with Claude Code and exports them to hook processes as
 // CLAUDE_PLUGIN_OPTION_SERVER_URL / CLAUDE_PLUGIN_OPTION_TOKEN. The MCP entry
 // takes the URL by `${user_config.server_url}` substitution, but its header
-// helper is not a hook and receives no option. It reads available credential
-// env vars, then ~/.loom/config.json, then ~/.loom/token. So the first hook
-// of a session writes the option token — and the URL beside it — into
-// ~/.loom/config.json when nothing else already provides a token. The helper
-// waits briefly for that file. Writes are idempotent and private; an invalid
-// endpoint refuses network work with an actionable configuration notice.
+// helper is not a hook: Claude Code gives a plugin's helper no option
+// (measured on 2.1.273) and removes LOOM_API_KEY and LOOM_API_KEY_FILE from
+// its environment (2.1.332), so there it reads ~/.loom/config.json, then
+// ~/.loom/token. So the first hook of a session writes the token the hooks
+// were given — LOOM_API_KEY, else the option, else the file LOOM_API_KEY_FILE
+// names — and the URL beside it into ~/.loom/config.json when no token is
+// saved, and the helper waits for it (bin/loom-mcp-headers.mjs). A saved
+// token is never replaced (`installTokenNotice` is what the primer says
+// then). Idempotent, 0600, never throws.
 
-import { claudeEndpoint, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { claudeEndpoint, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 
 import {
+  agentMode,
+  claudeEntryInUse,
   hookClient,
   loomConfigPath,
   loomTokenPath,
   normalizeUrl,
   pluginDefaults,
+  pluginMode,
+  promptPointersSetting,
   readConfigFile,
+  redactSecrets,
+  resolveServerUrl,
   writeConfigMerged,
 } from "./loom-client.mjs";
 import { readJsonFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -47,6 +56,16 @@ export function entryIsFixed() {
   return Boolean(pluginDefaults().server_url);
 }
 
+/** Whether the MCP header helper is given neither LOOM_API_KEY nor
+ *  LOOM_API_KEY_FILE. Measured only for the entry of Claude Code's plugin,
+ *  whose hooks run with CLAUDE_PLUGIN_ROOT; the status script's shell lacks
+ *  it and passes what the hook saved as `plugin`. False for a hand-wired
+ *  client, whose user-scope entry's helper keeps them, for Codex, which was
+ *  not measured, and for an agent, whose tools send its own token. */
+export function helperEnvHidden(env = process.env, plugin = Boolean(env.CLAUDE_PLUGIN_ROOT)) {
+  return plugin && !entryIsFixed() && !agentMode(env);
+}
+
 /** Whether two control-plane bases match, including proxy prefixes, with the
  *  loopback spellings folded. Unparsable values compare as strings. */
 export function sameServer(a, b) {
@@ -67,22 +86,71 @@ export function sameServer(a, b) {
 const PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 
-/** The SessionStart hook saves the install option's URL for the status
- *  script, which the agent runs from a shell that carries no option; an
- *  install without the option removes a stale one. */
-export function saveInstallServerUrl(env = process.env, { tmp } = {}) {
+/** The SessionStart hook saves, for the status and setup scripts, what the
+ *  agent's shell does not carry: the endpoint's URL and mode, the setting of
+ *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
+ *  prompt's context off leaves the answer as it is), the `prompt_context` and
+ *  `prompt_recall` options as written, and whether Claude Code ran the hook as
+ *  its plugin's. A session whose Claude entry is not in use removes a stale
+ *  file. */
+export function saveInstall(env = process.env, { tmp } = {}) {
   if (entryIsFixed() || hookClient(process.argv, env) !== "claude-code") return;
+  if (!claudeEntryInUse(env)) {
+    removeFile(installStatePath(tmp));
+    return;
+  }
+  const plugin = Boolean(env.CLAUDE_PLUGIN_ROOT);
   let endpoint;
   try {
     endpoint = claudeEndpoint(env);
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;
-    writeJsonFile(installStatePath(tmp), { invalid: true });
+    writeJsonFile(installStatePath(tmp), { invalid: true, plugin });
     throw error;
   }
-  const url = env.CLAUDE_PLUGIN_OPTION_SERVER_URL ? endpoint.base : "";
-  if (url) writeJsonFile(installStatePath(tmp), { url });
-  else removeFile(installStatePath(tmp));
+  const url =
+    (env.CLAUDE_PLUGIN_OPTION_SERVER_URL ?? env.CLAUDE_CODE_MCP_SERVER_URL) === undefined ? "" : endpoint.base;
+  writeJsonFile(installStatePath(tmp), {
+    url,
+    mode: endpoint.mode,
+    plugin,
+    pointers: promptPointersSetting(env),
+    context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
+    recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+  });
+}
+
+/** The live or last saved Claude endpoint selects the mode; Codex uses LOOM_MODE. */
+export function installMode(env = process.env, { tmp } = {}) {
+  if (entryIsFixed() || hookClient(process.argv, env) !== "claude-code" || claudeEntryInUse(env))
+    return pluginMode(env);
+  const saved = readJsonFile(installStatePath(tmp), {});
+  if (saved.invalid) return null;
+  return saved.mode || pluginMode(env);
+}
+
+/** The setting of the prompt's code pointers the last session's install
+ *  had, `auto`, `on` or `off`; undefined when no session saved one. */
+export function installPointers({ tmp } = {}) {
+  const saved = readJsonFile(installStatePath(tmp), {}).pointers;
+  return ["auto", "on", "off"].includes(saved) ? saved : undefined;
+}
+
+/** The saved `prompt_context` option, "" when no session saved one. The
+ *  option alone: a session's LOOM_PROMPT_CONTEXT is that session's, and the
+ *  status script's shell has its own. */
+export function installContext({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).context || "");
+}
+
+/** The saved `prompt_recall` option, "" when no session saved one. */
+export function installRecall({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).recall || "");
+}
+
+/** Whether Claude Code ran the last SessionStart hook as its plugin's. */
+export function ranAsPlugin({ tmp } = {}) {
+  return readJsonFile(installStatePath(tmp), {}).plugin === true;
 }
 
 /** The saved install URL, "" when no session saved one. */
@@ -92,71 +160,154 @@ export function installServerUrl({ tmp } = {}) {
   return String(saved.url || "");
 }
 
+/** The hooks' server (`resolveServerUrl`) as a script in the agent's shell
+ *  knows it: the base of Claude Code's endpoint where its entry is in use,
+ *  else the saved install URL, which stands in for the option that reaches
+ *  hooks alone and outranks LOOM_BASE_URL as the endpoint does for the hooks.
+ *  The repository lookup the hooks cached is the one this server answered. */
+export function hooksServerUrl({ tmp } = {}) {
+  if (claudeEntryInUse()) return claudeEndpoint().base;
+  return installServerUrl({ tmp }) || resolveServerUrl();
+}
+
 /** The server the status script checks under Claude Code: the one the MCP
  *  entry calls, with the saved install URL standing in for the option the
  *  agent's shell lacks. (Under Codex the script checks the hooks' server,
  *  `resolveServerUrl`, and decides that itself.) */
 export function statusServerUrl({ tmp } = {}) {
+  if (claudeEntryInUse()) return claudeEndpoint().base;
   return installServerUrl({ tmp }) || mcpServerUrl();
 }
 
+/** The token the hooks were given and the helper may not see: LOOM_API_KEY,
+ *  else the install option, else `keyFileToken`. */
+function givenToken(env, keyFileToken = "") {
+  return String(env.LOOM_API_KEY || "").trim() || String(env.CLAUDE_PLUGIN_OPTION_TOKEN || "").trim() || keyFileToken;
+}
+
 /** What a run would do, without doing it: {write, url, reason}. `url` is
- *  the server the option token is for, "" when nothing names one. Pure. */
-export function planMaterialize(env, { configExists, configToken, tokenFileExists }) {
-  const option = String(env.CLAUDE_PLUGIN_OPTION_TOKEN || "").trim();
-  if (!option) return { write: false, reason: "no option" };
-  if (String(env.LOOM_API_KEY || "").trim()) return { write: false, reason: "LOOM_API_KEY set" };
+ *  the server the token is for, "" when nothing names one. `fileToken` is
+ *  the content of the token file the helper reads. `envHidden`
+ *  (`helperEnvHidden`): LOOM_API_KEY and `keyFileToken`, the content of the
+ *  file LOOM_API_KEY_FILE names, are saved like the option; where the helper
+ *  reads LOOM_API_KEY itself, it rules the option out. Pure. */
+export function planMaterialize(env, { configExists, configToken, fileToken, keyFileToken = "", envHidden = false }) {
+  if (!givenToken(env, keyFileToken)) return { write: false, reason: "no token to save" };
+  if (!envHidden && String(env.LOOM_API_KEY || "").trim()) return { write: false, reason: "LOOM_API_KEY set" };
   if (String(configToken || "").trim()) return { write: false, reason: "config has a token" };
-  if (tokenFileExists) return { write: false, reason: "token file exists" };
+  if (String(fileToken || "").trim()) return { write: false, reason: "token file has a token" };
   const url = namedServerUrl(env);
   return { write: true, url, reason: configExists ? "config lacks a token" : "no config" };
 }
 
-/** The primer line when the token the MCP header helper will send is the
- *  config's, saved for another server than Claude Code's MCP entry calls,
- *  which refuses it. The helper reads LOOM_API_KEY, then the config: no
- *  notice when the env var is set, when this hook has just written the
- *  config's token itself, or when the config names no server. The remedy
- *  depends on whether anything named the entry's server: when nothing did,
- *  the entry fell back to localhost and the fix is to name the config's
- *  server. Pure. */
+/** A saved control-plane base safe to display, or "" when invalid. */
+export function savedServerLabel(value) {
+  const saved = String(value || "").trim();
+  try {
+    if (!saved || saved.includes("?") || saved.includes("#")) throw new EndpointError();
+    parseEndpoint(`${saved}/mcp`);
+    return saved;
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    return "";
+  }
+}
+
+/** The token in the token file at `path`; "" when it is missing or empty. */
+function readTokenFile(path) {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** The token Claude Code's helper sends: the config's, else the one in
+ *  ~/.loom/token (LOOM_API_KEY_FILE is kept from it too); "" with neither. */
+export function helperToken(configToken, fileToken = readTokenFile(loomTokenPath({}))) {
+  return String(configToken || "").trim() || fileToken;
+}
+
+/** The primer line when Claude Code's MCP header helper will not send the
+ *  token the session was given. With that token in LOOM_API_KEY, or in the
+ *  file LOOM_API_KEY_FILE names, and not saved (`plan.helperFinds`), the
+ *  helper sends another saved token or none, and the fix is to save that
+ *  token. Otherwise, when the config's token was saved for another server
+ *  than the MCP entry calls, which refuses it: no notice when this hook has
+ *  just written the config's token itself, or when the config names no
+ *  server. That remedy depends on whether anything named the entry's server:
+ *  when nothing did, the entry fell back to localhost and the fix is to name
+ *  the config's server. Pure; never holds a token. */
 export function installTokenNotice(plan, env = process.env) {
-  if (String(env.LOOM_API_KEY || "").trim() || plan.write || !plan.configHasToken) return "";
+  if (plan.helperFinds) {
+    const config = loomConfigPath(env);
+    const name = String(env.LOOM_API_KEY || "").trim() ? "LOOM_API_KEY" : "LOOM_API_KEY_FILE";
+    const found = plan.helperFinds === "another" ? "send another token saved there" : "find no token there";
+    return redactSecrets(
+      `Loom: the hooks use ${name}, which Claude Code does not pass to the loom MCP tools. The tools ` +
+        `read ${config}, then ${loomTokenPath({})}, and ${found}. Tell the user once: save the ` +
+        `${name} token as \`token\` in ${config} and restart Claude Code.`,
+    );
+  }
+  if (plan.write || !plan.configHasToken) return "";
   const saved = String(plan.configUrl || "").trim();
   const inUse = mcpServerUrl(env);
   if (!saved || sameServer(saved, inUse)) return "";
-  const where = `Loom: ${loomConfigPath(env)} holds a token saved for ${saved}, which the loom MCP tools send to `;
-  if (!namedServerUrl(env)) {
-    return (
-      `${where}${inUse}, the MCP entry's default, since nothing names its server. Point the entry at ` +
-      `${saved}: install with --config "server_url=${saved}/mcp?toolset=coding", or export LOOM_BASE_URL=${saved}, and restart.`
+  const displaySaved = savedServerLabel(saved);
+  if (!displaySaved) {
+    return redactSecrets(
+      `Loom: ${loomConfigPath(env)} holds a token saved for an invalid server URL. Correct its URL and token to match ${inUse}, then restart.`,
     );
   }
-  return `${where}${inUse}. If the loom tools fail to connect, put a ${inUse} token in that file or in LOOM_API_KEY and restart.`;
+  const where = `Loom: ${loomConfigPath(env)} holds a token saved for ${displaySaved}, which the loom MCP tools send to `;
+  if (!namedServerUrl(env)) {
+    return redactSecrets(
+      `${where}${inUse}, the MCP entry's default, since nothing names its server. Point the entry at ` +
+        `${displaySaved}: install with --config "server_url=${displaySaved}/mcp?toolset=coding&schema_profile=plugin", or export LOOM_BASE_URL=${displaySaved}, and restart.`,
+    );
+  }
+  return redactSecrets(
+    `${where}${inUse}. If the loom tools fail to connect, put a ${inUse} token in that file and restart.`,
+  );
 }
 
-export function applyPluginOptions(env = process.env, paths = {}) {
+/** Save the session's token for the helper when the plan says so. `envHidden`
+ *  is `helperEnvHidden`'s answer: with it the token file is the one the
+ *  helper reads, and the one LOOM_API_KEY_FILE names holds a token to save. */
+export function applyPluginOptions(env = process.env, paths = {}, { envHidden = false } = {}) {
   const configPath = paths.configPath || loomConfigPath(env);
-  const tokenPath = paths.tokenPath || loomTokenPath(env);
+  const fileToken = readTokenFile(paths.tokenPath || loomTokenPath(envHidden ? {} : env));
+  const keyFileToken = envHidden && env.LOOM_API_KEY_FILE ? readTokenFile(env.LOOM_API_KEY_FILE) : "";
   const configExists = existsSync(configPath);
   const existing = readConfigFile(configPath);
   const plan = planMaterialize(env, {
     configExists,
     configToken: existing.token,
-    tokenFileExists: existsSync(tokenPath),
+    fileToken,
+    keyFileToken,
+    envHidden,
   });
   plan.configUrl = String(existing.url || "").trim();
   plan.configHasToken = Boolean(String(existing.token || "").trim());
-  if (!plan.write) return plan;
+  // For the notice, the token the helper is not given: LOOM_API_KEY, else the
+  // named file's unless the option outranks it for the hooks. "another" token
+  // is what the helper sends in its place, or "no" token.
+  const key = String(env.LOOM_API_KEY || "").trim();
+  const option = String(env.CLAUDE_PLUGIN_OPTION_TOKEN || "").trim();
+  const hidden = envHidden ? key || (option ? "" : keyFileToken) : "";
+  const sends = helperToken(existing.token, fileToken);
+  let finds = "";
+  if (hidden && sends !== hidden) finds = sends ? "another" : "no";
+  if (!plan.write) return { ...plan, helperFinds: finds };
   try {
     // The token goes in beside the server named for it, over a url another
     // install left: the notice and the status check read them as a pair. A
     // url the file already holds stays when nothing names a server.
-    const patch = { token: String(env.CLAUDE_PLUGIN_OPTION_TOKEN).trim() };
+    const patch = { token: givenToken(env, keyFileToken) };
     if (plan.url) patch.url = plan.url;
     writeConfigMerged(configPath, patch);
     return { ...plan, path: configPath };
   } catch (e) {
-    return { write: false, reason: `write failed: ${e && e.code ? e.code : "error"}` };
+    return { write: false, reason: `write failed: ${e && e.code ? e.code : "error"}`, helperFinds: finds };
   }
 }
