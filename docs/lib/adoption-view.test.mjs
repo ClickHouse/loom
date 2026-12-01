@@ -86,7 +86,13 @@ test("retains the cumulative baseline and sorts the selected growth periods", ()
     first_active: 4,
     cumulative_active: 50,
   };
-  assert.deepEqual(adoptionGrowthForRange([july], monthly, "2026-08-01"), [{ ...july, current: false }]);
+  const firstDays = [
+    { grain: "day", period: "2026-07-01", period_end: "2026-07-02", first_active: 3, cumulative_active: 49 },
+    { grain: "day", period: "2026-07-02", period_end: "2026-07-03", first_active: 1, cumulative_active: 50 },
+  ];
+  assert.deepEqual(adoptionGrowthForRange([july, ...firstDays], monthly, "2026-08-01"), [
+    { ...july, first_active: 1, current: false },
+  ]);
 });
 
 test("finds the first measured daily account count in the selected window", () => {
@@ -103,9 +109,24 @@ test("finds the first measured daily account count in the selected window", () =
 
 test("sums exactly the domains in the directory", () => {
   const metrics = {
-    "first.example": { active_accounts: 3, active_installations: 2, successful_requests: 85000 },
-    "second.example": { active_accounts: 6, active_installations: 2, successful_requests: 15000 },
-    "unlisted.example": { active_accounts: 11, active_installations: 7, successful_requests: 800000 },
+    "first.example": {
+      active_accounts: 3,
+      account_reporting_installations: 2,
+      active_installations: 2,
+      successful_requests: 85000,
+    },
+    "second.example": {
+      active_accounts: 6,
+      account_reporting_installations: 2,
+      active_installations: 2,
+      successful_requests: 15000,
+    },
+    "unlisted.example": {
+      active_accounts: 11,
+      account_reporting_installations: 7,
+      active_installations: 7,
+      successful_requests: 800000,
+    },
   };
   const values = (names) => domainOverviewStats(names, metrics).map(({ value }) => value);
 
@@ -115,8 +136,13 @@ test("sums exactly the domains in the directory", () => {
 
 test("includes unassigned activity without counting it as a company domain", () => {
   const metrics = {
-    "company.example": { active_accounts: 3, active_installations: 2, successful_requests: 80 },
-    "-": { active_accounts: 1, active_installations: 4, successful_requests: 20 },
+    "company.example": {
+      active_accounts: 3,
+      account_reporting_installations: 2,
+      active_installations: 2,
+      successful_requests: 80,
+    },
+    "-": { active_accounts: 1, account_reporting_installations: 4, active_installations: 4, successful_requests: 20 },
   };
   const values = (names) => domainOverviewStats(names, metrics).map(({ value }) => value);
   assert.deepEqual(values(["company.example", "-"]), [1, 4, 6, 100]);
@@ -126,14 +152,24 @@ test("includes unassigned activity without counting it as a company domain", () 
 test("sums available domain counts and distinguishes zero from missing data", () => {
   const names = ["first.example", "second.example"];
   const stats = domainOverviewStats(names, {
-    "first.example": { active_accounts: 0, active_installations: 1, successful_requests: 12 },
-    "second.example": { active_accounts: null, active_installations: 2, successful_requests: 18 },
+    "first.example": {
+      active_accounts: 0,
+      account_reporting_installations: 1,
+      active_installations: 2,
+      successful_requests: 12,
+    },
+    "second.example": {
+      active_accounts: null,
+      account_reporting_installations: 0,
+      active_installations: 2,
+      successful_requests: 18,
+    },
   });
   assert.deepEqual(
     stats.map(({ value }) => value),
-    [2, 0, 3, 30],
+    [2, 0, 4, 30],
   );
-  assert.equal(stats[1].note, "Counts available for 1 of 2 rows");
+  assert.equal(stats[1].note, "Counts available for 1 of 4 installations");
   assert.deepEqual(
     domainOverviewStats(names).map(({ value }) => value),
     [2, null, null, null],
@@ -240,7 +276,7 @@ test("keeps a reported opening calendar month that overlaps the rolling window",
         opening,
       ],
     ),
-    [["2026-12-01", 2, 0, null, null, true]],
+    [["2026-12-01", 2, null, null, null, true]],
   );
 });
 
@@ -309,8 +345,21 @@ test("clips opening totals and daily peaks to the selected days", () => {
   assert.equal(opening.account_reporting_installations, 2);
   assert.equal(opening.median_agents, 17);
   assert.equal(opening.reporting, 7);
-  assert.equal(opening.active, 6);
+  assert.equal(opening.active, null);
   assert.equal(opening.days_reported, 3);
+  assert.equal(opening.selected_days_reported, 2);
+  assert.equal(opening.estimate, null);
+});
+
+test("uses distinct installation counts from the scoped opening bucket", () => {
+  const period = { grain: "month", period: "2026-04-01", period_end: "2026-05-01" };
+  const rows = [
+    { ...period, range_days: 90, active: 6, days_reported: 3 },
+    { ...period, range_days: 30, active: 2, days_reported: 2 },
+  ];
+  const filters = adoptionFilters(new URLSearchParams("days=30&grain=month"));
+  const [opening] = activityForRange(rows, filters, "2026-05-09");
+  assert.equal(opening.active, 2);
   assert.equal(opening.selected_days_reported, 2);
   assert.equal(opening.estimate, null);
 });

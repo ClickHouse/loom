@@ -1153,6 +1153,11 @@
           "type": "number",
           "description": "Seconds a repository's known fork upstreams are cached."
         },
+        "code_fork_upstream_lookup_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "code.repos asks GitHub whether a remote the request names on github.com is a fork, to answer with its parent's index. False: it asks about no remote."
+        },
         "code_fork_upstream_miss_ttl_s": {
           "default": 600.0,
           "exclusiveMinimum": 0,
@@ -1451,6 +1456,12 @@
           "default": "",
           "type": "string",
           "description": "The code-link `revise` judge: does a memory's claim still hold for its code's new text."
+        },
+        "code_map_render_attempts": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
@@ -2188,6 +2199,24 @@
           "default": "",
           "type": "string",
           "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. \"\" = off: such a request keeps the plain ranking."
+        },
+        "code_search_places_query_max_words": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum distinct query words used to select matching lines in search places."
+        },
+        "code_search_places_source_max_lines": {
+          "default": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Maximum lines in the full body of the leading search place. 0 = omit the full body."
+        },
+        "code_search_places_token_budget": {
+          "default": 600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Token target for MCP search places when the request omits token_budget. A lone place or cursor page can exceed it. 0 = unlimited."
         },
         "code_search_pr_leg": {
           "default": "issue",

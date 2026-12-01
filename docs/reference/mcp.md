@@ -367,7 +367,8 @@ listed or callable. See
 listed nor callable over MCP: the per-store searches `loom_search` replaces
 (`memory.search`, `knowledge.search`, `conversation.search`), review queues,
 snapshot and restore, policy administration, audit and cost dashboards, code-index
-ingest. A call to one answers `isError` with code `OP_NOT_ON_MCP` and what to use
+ingest, adding a repository to the code index and setting who reads it. A call to one
+answers `isError` with code `OP_NOT_ON_MCP` and what to use
 instead. They stay reachable over HTTP and the SDKs. On the `assistant` toolset
 `memory.search` and `knowledge.search` are listed and callable, and a call to any
 other hidden op answers `UNKNOWN_OP`. The rule for hiding an op: would a typical end
@@ -565,12 +566,16 @@ arguments."` followed by each field error, every unknown key with the field
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
-  protocol version `-32022`, and a server fault `-32000 "tool execution
-failed"`. A fault Loom names (`OVERLOADED`, `BACKEND_TIMEOUT`,
-  `SCHEMA_PENDING`, `EMBED_TIMEOUT`) states its code and message in that error, and
-  `error.data` is the HTTP `detail` plus `status`, `tool` and `request_id` (with
-  `retry_after_s` when the error names a wait); any other fault says only `internal error` and the
-  request id.
+  protocol version `-32022`, and a server fault `-32000`. A handler fault
+  names the operation and request ID in its message. Its `error.data` carries
+  `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
+  `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
+  `detail`, `status` and, when specified, `retry_after_s`. For a retryable fault
+  without a specific next step, the message tells the caller when to retry. An unexpected fault
+  carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
+  Loom administrator. For an operation that can change state, it also sets
+  `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
+  The server logs the traceback under the request ID.
 
 Every refusal body with a `code` and every fault's `error.data` also carries `category`
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class

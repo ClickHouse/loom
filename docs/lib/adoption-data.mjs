@@ -51,7 +51,7 @@ function decodeDomainDirectories(encoded) {
     for (const json of encoded) {
       const { range_days, domains, active_domain_trends } = JSON.parse(json);
       if (
-        ![30, 90].includes(range_days) ||
+        ![30, 90, 365].includes(range_days) ||
         !Array.isArray(domains) ||
         !domains.every((domain) => typeof domain === "string")
       )
@@ -80,8 +80,7 @@ function decodeDomainAccounts(encoded, directories) {
     const {
       range_days,
       domain,
-      day,
-      active_accounts,
+      account_reporting_installations = 0,
       successful_requests,
       active_installations,
       loom_version,
@@ -90,9 +89,14 @@ function decodeDomainAccounts(encoded, directories) {
       first_seen,
       last_seen,
     } = row;
-    if (![30, 90].includes(range_days) || typeof domain !== "string") return null;
+    if (![30, 90, 365].includes(range_days) || typeof domain !== "string") return null;
+    const { day, active_accounts } = Object.hasOwn(row, "account_reporting_installations")
+      ? row
+      : { day: null, active_accounts: null };
     if (day !== null && !isDay(day)) return null;
-    if (![successful_requests, active_installations].every(isCount)) return null;
+    if (![successful_requests, active_installations, account_reporting_installations].every(isCount)) return null;
+    if (account_reporting_installations > active_installations) return null;
+    if ((account_reporting_installations === 0) !== (active_accounts === null)) return null;
     if (active_accounts !== null && !isCount(active_accounts)) return null;
     if ((day === null) !== (active_accounts === null)) return null;
     if (loom_version !== null && !isVersion(loom_version)) return null;
@@ -107,6 +111,7 @@ function decodeDomainAccounts(encoded, directories) {
       domain,
       day,
       active_accounts,
+      account_reporting_installations,
       successful_requests,
       active_installations,
       loom_version,
@@ -118,8 +123,9 @@ function decodeDomainAccounts(encoded, directories) {
   });
   if (!rows) return null;
   return Object.fromEntries(
-    [30, 90].map((range) => {
-      const allowed = new Set(directories[range]);
+    Object.entries(directories).map(([key, domains]) => {
+      const range = Number(key);
+      const allowed = new Set(domains);
       return [
         range,
         Object.fromEntries(
@@ -142,21 +148,25 @@ function decodeFirstObservation(encoded) {
 }
 
 function decodeCompanyTrends(encoded) {
-  return decodeRows(encoded, ({ grain, period, period_end, companies, days_reported, complete_days_reported }) =>
-    isPeriod({ grain, period, period_end }) &&
-    isCount(companies) &&
-    (days_reported === undefined || isCount(days_reported)) &&
-    (complete_days_reported === undefined ||
-      (isCount(complete_days_reported) && complete_days_reported <= days_reported))
-      ? {
-          grain,
-          period,
-          period_end,
-          companies,
-          ...(days_reported !== undefined && { days_reported }),
-          ...(complete_days_reported !== undefined && { complete_days_reported }),
-        }
-      : null,
+  return decodeRows(
+    encoded,
+    ({ range_days, grain, period, period_end, companies, days_reported, complete_days_reported }) =>
+      (range_days === undefined || [30, 90, 365].includes(range_days)) &&
+      isPeriod({ grain, period, period_end }) &&
+      isCount(companies) &&
+      (days_reported === undefined || isCount(days_reported)) &&
+      (complete_days_reported === undefined ||
+        (isCount(complete_days_reported) && complete_days_reported <= days_reported))
+        ? {
+            ...(range_days !== undefined && { range_days }),
+            grain,
+            period,
+            period_end,
+            companies,
+            ...(days_reported !== undefined && { days_reported }),
+            ...(complete_days_reported !== undefined && { complete_days_reported }),
+          }
+        : null,
   );
 }
 
@@ -186,8 +196,11 @@ async function loadWarehouse(env) {
       const aggregates = Object.fromEntries(datasets.map((name) => [name, row[name].map((json) => JSON.parse(json))]));
       for (const total of aggregates.totals) delete total.verified_companies;
       const versions = aggregates.versions.filter(
-        ({ loom_version, clickhouse_version, active_installations }) =>
-          isVersion(loom_version) && isVersion(clickhouse_version) && isCount(active_installations),
+        ({ range_days = 30, loom_version, clickhouse_version, active_installations }) =>
+          [30, 90, 365].includes(range_days) &&
+          isVersion(loom_version) &&
+          isVersion(clickhouse_version) &&
+          isCount(active_installations),
       );
       const domains = Array.isArray(row.domains) ? row.domains.filter((domain) => typeof domain === "string") : null;
       const directory = decodeDomainDirectories(row.domain_directories);

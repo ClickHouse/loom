@@ -47,7 +47,14 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
         description="Issue, task, behavior question or identifier to locate in indexed code.",
     )
 
-    @field_validator("query", mode="before")
+    # The whole text, with its line breaks, when `query` is only its opening (a bug
+    # report the caller cut to search with). The definitions the text names are read
+    # from it and not from `query`: the frames of a pasted Python traceback, which
+    # prints its innermost frame last, and the names spelled as code. Every other leg
+    # reads `query`. Clipped like `query`; "" = the query is the whole text.
+    report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
+
+    @field_validator("query", "report", mode="before")
     @classmethod
     def _clip_query(cls, v: Any) -> Any:
         return v[:QUERY_MAX_CHARS] if isinstance(v, str) else v

@@ -71,8 +71,10 @@ The example calls `Agent.call("code.search", body)`: `agent.code.search()` has n
 parameter for `rerank` or `llm_legs`. The TypeScript SDK sends the same body with
 `agent.call("code.search", body)`.
 
-Loom keeps the query text in its search trace (`loom.code_search_trace`). Remove
-credentials from an issue before sending it.
+Loom keeps the first 2,000 characters of the query text in its search trace
+(`loom.code_search_trace`) for 180 days
+([retention](../features/memory/retention-and-erasure.md)). Remove credentials from an
+issue before sending it.
 
 ## Read what comes back
 

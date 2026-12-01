@@ -11,6 +11,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server import __version__
 from server.core.ch import CHClient, sequential_reads
 from server.core.ch_errors import error_code
+from server.core.errors import BackendTimeoutError
 from server.core.naming import not_mirror_sql
 
 _REQUEST_SCOPE = f"""
@@ -162,6 +163,47 @@ WHERE {_REQUEST_SCOPE} AND status_class = 'ok'
 """
 
 
+_PERIOD_ACCOUNTS_SQL = f"""
+SELECT
+    countIf(last_success >= {{end:DateTime('UTC')}} - INTERVAL 30 DAY) AS active_accounts_30d,
+    countIf(last_success >= {{end:DateTime('UTC')}} - INTERVAL 90 DAY) AS active_accounts_90d,
+    count() AS active_accounts_365d
+FROM (
+    SELECT max(ts) AS last_success
+    FROM loom.agent_events
+    WHERE {_REQUEST_SCOPE} AND status_class = 'ok' AND {_IDENTIFIED_ACCOUNT}
+    GROUP BY org, subject
+)
+"""
+_PERIOD_ACCOUNTS_READ_LIMITS = {
+    "max_execution_time": 20,
+    "max_memory_usage": 256 * 1024**2,
+    "timeout_overflow_mode": "throw",
+    "read_overflow_mode": "throw",
+}
+_PERIOD_ACCOUNTS_LIMIT_CODES = (
+    *_READ_LIMIT_CODES,
+    159,
+    241,
+)  # TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED
+
+
+async def _period_accounts(end: datetime, ch: CHClient) -> dict[str, Any]:
+    try:
+        rows = await ch.query_all(
+            _PERIOD_ACCOUNTS_SQL,
+            {"start": end - timedelta(days=365), "end": end},
+            settings=_PERIOD_ACCOUNTS_READ_LIMITS,
+        )
+    except BackendTimeoutError:
+        return {}
+    except DatabaseError as exc:
+        if error_code(exc) in _PERIOD_ACCOUNTS_LIMIT_CODES:
+            return {}
+        raise
+    return rows[0] if rows else {}
+
+
 async def domain_snapshot(
     end: datetime,
     installation_id: UUID,
@@ -231,6 +273,8 @@ async def window_report(
             domains = await ch.query_all(DOMAINS_SQL, domain_params)
         # Read totals last so late ledger rows can only increase the total.
         report = await ch.query_one(ADOPTION_SQL, params)
+        if complete_day and report is not None:
+            report.update(await _period_accounts(end, ch))
     if report is None:
         raise RuntimeError("adoption aggregation returned no row")
     if complete_day:
