@@ -174,7 +174,7 @@ async def validate_indexed(source: KnowledgeSource) -> str:
     No provider request or source credential is needed to check an indexed copy.
     """
     _shape(source)
-    await person_erasure.require_settled(ch=get_client())
+    await person_erasure.require_settled(source.org, ch=get_client())
     approval = source_registration.load(
         source.approval_enc, scope(source), registrant=source.registrant_subject
     )
@@ -243,7 +243,7 @@ class Authority:
             raise TimeoutError("crawl deadline elapsed")
         async with asyncio.timeout_at(self.deadline):
             _shape(self.source)
-            await person_erasure.require_settled(ch=get_client())
+            await person_erasure.require_settled(self.source.org, ch=get_client())
             await self.approval.validate()
             if self._presenter is not None:
                 await self._presenter.validate(self.source.org)

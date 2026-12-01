@@ -406,6 +406,15 @@ Only a complete union listing stamped with both the source generation and curren
 exclusion epoch admits copies; updating a registration cannot reuse its old listing.
 A check reports delegation standing without document titles or counts.
 
+An approval lasts as long as the credential that registered it: it ends when that
+token expires, when its session or subject is revoked, or when its signing key
+retires. The crawl then stops and its copies stop answering reads. While the
+approval holds, any `knowledge.source.update` reapproves the source under the
+caller's credential. Once it has ended, an administrator renews it with
+`knowledge.source.rotate`, giving the service-account key again. Register with a
+long-lived administrator token, not a sign-in session's access token, for a crawl
+that must keep running.
+
 `knowledge.source.update.crawl_readmit` explicitly readmits named, Directory-verified
 people after SCIM reactivation. It requires the same current org and namespace
 administration, refuses a still-deactivated contact and advances the durable refusal
@@ -1272,17 +1281,22 @@ statements and census keys against these, and its tests pin each one:
 - Canonical-person deletion captures verified sign-in subject aliases and contact
   ties before removing them. A bounded Directory lookup separately proves Workspace
   customer and provider user ids; neither an email nor an end-user `user_id` is a
-  canonical subject. A required cleanup capsule fences crawls until raw document ACL,
-  group membership, source selector, approval and capsule histories have been scrubbed
-  and their censuses pass. Other writers' content and the registering administrator's
+  canonical subject. A required cleanup capsule fences the crawls of the orgs it names
+  (all of them until they are known) until raw document ACL, group membership, source
+  selector, approval and capsule histories have been scrubbed and their censuses pass.
+  Only a workspace with an active crawl source is read for the proof: a removed
+  source's copies are retired with it. A retried SCIM DELETE prepares a capture an
+  earlier try could not, after re-proving the captured person. Other writers' content and the registering administrator's
   service-account key remain intact. The capsule is physically erased; only keyed
   refusal intent survives until explicit readmission. Reactivation cannot clear it.
 - The canonical-person control registry is cross-namespace and uses its real identity
   axes rather than inventing a namespace or memory `user_id`. SCIM capsules have an
   identity-lease-protected history reseal; exclusion keys and pending manifests reseal
-  without changing the keyed identities, cleanup phase or Keeper fence. An unknown
-  historical deletion remains a refusal pending verified identity repair, rather than
-  guessing whom an old email denoted.
+  without changing the keyed identities, cleanup phase or Keeper fence. A deletion no
+  capture recorded (a build without crawls wrote it) fences every org's crawls rather
+  than guessing whom an old email denoted. Before the deployment's first crawl source
+  nothing holds crawl data, so nothing is fenced, and that first registration marks
+  every earlier deletion's cleanup done and clears its capsule.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

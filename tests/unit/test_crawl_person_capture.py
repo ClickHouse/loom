@@ -94,20 +94,58 @@ async def test_malformed_sealed_metadata_never_turns_into_cleanup_authority(
         erasure.load("scim-person-id", encoded)
 
 
-@pytest.mark.parametrize("pending", [False, True])
-async def test_pending_historical_scim_erasure_is_a_required_uncached_crawl_gate(
-    pending: bool,
-) -> None:
-    class Rows:
-        async def query_one(self, sql: str):
-            assert sql == (
-                "SELECT 1 AS pending FROM loom.scim_users FINAL "
-                "WHERE (deleted = 1 OR crawl_erasure_required = 1) AND NOT crawl_erasure_done LIMIT 1"
-            )
-            return {"pending": 1} if pending else None
+class _Fence:
+    def __init__(self, *, crawled: bool, pending: bool) -> None:
+        self.crawled, self.pending = crawled, pending
+        self.reads: list[dict[str, Any]] = []
+        self.mutations: list[str] = []
 
-    if pending:
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None):
+        if "FROM loom.knowledge_sources" in sql:
+            assert "credential_mode = 'crawl'" in sql and "FINAL" not in sql
+            return {"n": int(self.crawled)}
+        assert sql.startswith("SELECT 1 AS pending FROM loom.scim_users FINAL")
+        assert (
+            "has(crawl_erasure_orgs, '*')" in sql and "has(crawl_erasure_orgs, {org:String})" in sql
+        )
+        self.reads.append(params or {})
+        return {"pending": 1} if self.pending else None
+
+    async def execute(self, sql: str, **kwargs: Any) -> None:
+        self.mutations.append(sql)
+
+
+@pytest.mark.parametrize(("crawled", "pending"), [(False, True), (True, False), (True, True)])
+async def test_a_pending_scim_erasure_fences_the_orgs_crawls_once_crawls_exist(
+    crawled: bool, pending: bool
+) -> None:
+    rows = _Fence(crawled=crawled, pending=pending)
+    if crawled and pending:
         with pytest.raises(BackendUnavailableError):
-            await erasure.require_settled(ch=Rows())
+            await erasure.require_settled("team", ch=rows)
     else:
-        await erasure.require_settled(ch=Rows())
+        await erasure.require_settled("team", ch=rows)
+    assert rows.reads == ([{"org": "team"}] if crawled else [])
+
+
+@pytest.mark.parametrize("crawled", [False, True])
+async def test_only_the_first_crawl_source_settles_earlier_deletions(crawled: bool) -> None:
+    rows = _Fence(crawled=crawled, pending=True)
+    await erasure.settle_before_first_crawl(ch=rows)
+    if crawled:
+        assert rows.mutations == []
+    else:
+        (sql,) = rows.mutations
+        assert "crawl_erasure_done = true, crawl_erasure_enc = ''" in sql
+
+
+async def test_a_capsule_records_the_orgs_its_fence_holds(world) -> None:
+    from server.auth import scim
+
+    world, _http = world
+    encoded = await erasure.capture("scim-person-id", "person@example.com", {"person": {"team"}})
+    assert scim._capsule_orgs({"id": "scim-person-id", "crawl_erasure_enc": encoded}) == ["team"]
+    # Without a capsule the row keeps what it recorded: `*` until the orgs are known.
+    assert scim._capsule_orgs(
+        {"id": "x", "crawl_erasure_enc": "", "crawl_erasure_orgs": ["*"]}
+    ) == ["*"]

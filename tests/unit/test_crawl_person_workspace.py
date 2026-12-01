@@ -130,16 +130,16 @@ async def test_absent_crawl_history_does_not_invent_google_provider_configuratio
     assert not world.provider_calls and not world.native_requests
 
 
-async def test_retired_customer_without_current_authority_cannot_use_another_workspaces_key(
+async def test_a_workspace_with_no_active_source_is_skipped_never_read_with_another_key(
     captured_world,
 ):
     world, encoded = captured_world
     world.history.append(
         dict(world.history[0], source_id="old-source", crawl_customer_id="old-workspace")
     )
-    with pytest.raises(CredentialRefused, match="verified repair"):
-        await erasure.prepare("scim-person-id", encoded)
-    assert not world.provider_calls and world.pending["crawl_erasure_enc"] == encoded
+    prepared = erasure.load("scim-person-id", await erasure.prepare("scim-person-id", encoded))
+    assert prepared.prepared
+    assert {workspace.customer for workspace in prepared.workspaces} == {"workspace"}
 
 
 async def test_provider_observation_cannot_outlive_source_retirement(captured_world):

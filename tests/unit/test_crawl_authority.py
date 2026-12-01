@@ -91,8 +91,10 @@ class _World(_AuthorityWorld):
         )
 
     async def query_one(self, query: str, params: dict[str, Any] | None = None, **kwargs: Any):
+        if query.startswith("SELECT count() AS n FROM loom.knowledge_sources WHERE"):
+            return {"n": 1}  # the deployment has a crawl source, so the fence applies
         if query.startswith("SELECT 1 AS pending FROM loom.scim_users FINAL"):
-            assert params is None
+            assert params == {"org": "team"}
             return {"pending": 1} if self.person_erasure_pending else None
         assert params is not None
         if query.startswith("SELECT 1 AS x FROM loom.scim_users FINAL"):

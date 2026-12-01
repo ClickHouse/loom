@@ -86,7 +86,7 @@ class _Draft:
         await self.permit.validate(source.org)
         if not settings.knowledge_mirrored_sources_enabled or not settings.auth_actually_required():
             raise unavailable()
-        await person_erasure.require_settled(ch=get_client())
+        await person_erasure.require_settled(source.org, ch=get_client())
         await ops._require_source_namespace(source.org, source.namespace)
         await ops._require_no_erasure(source.org, source.namespace)
         if self.expected is None:
@@ -247,6 +247,8 @@ async def add(
             source, input.credential, expected=None, dry_run=input.dry_run
         )
         if not input.dry_run:
+            # Deletions from before the first crawl source have no crawl data to clean.
+            await person_erasure.settle_before_first_crawl(ch=get_client())
             await _commit(source, draft)
         return KnowledgeSourceAddOutput(
             name=name,

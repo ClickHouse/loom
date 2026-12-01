@@ -1042,7 +1042,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_CRAWL_REGISTRY_PAGE_SIZE` | `int` | `256` |  | Org control rows per root-secret reseal page. |
 | `LOOM_KNOWLEDGE_CRAWL_LEASE_TTL_S` | `float` | `60.0` |  | Seconds the renewed org exclusion lease lives. |
 | `LOOM_KNOWLEDGE_CRAWL_LEASE_WAIT_S` | `float` | `5.0` |  | Seconds a crawl control change waits for an existing org exclusion lease. |
-| `LOOM_KNOWLEDGE_CRAWL_IDENTITY_CAPTURE_TIMEOUT_S` | `float` | `30.0` |  | Whole pre-delete Directory identity capture across a person's existing crawl sources. |
+| `LOOM_KNOWLEDGE_CRAWL_IDENTITY_CAPTURE_TIMEOUT_S` | `float` | `15.0` |  | Whole pre-delete Directory identity capture across a person's existing crawl sources. It runs inside the SCIM user lease, whose work window is 24 s, so it stays below that. |
 | `LOOM_KNOWLEDGE_CRAWL_PERSON_CLEANUP_TIMEOUT_S` | `float` | `60.0` |  | Whole local canonical-person crawl cleanup, including publisher fencing and residue. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_TIMEOUT_S` | `float` | `30.0` |  | Seconds one connected-account OAuth request may take, including its response. The caller's remaining deadline can shorten this bound. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_RESPONSE_MAX_BYTES` | `int` | `65536` |  | Bytes read from a connected-account token or identity response; larger metadata replies are refused before parsing. |

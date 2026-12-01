@@ -4012,7 +4012,8 @@ CREATE TABLE IF NOT EXISTS loom.scim_users
     `version` UInt64,
     `crawl_erasure_enc` String DEFAULT '',
     `crawl_erasure_done` Bool DEFAULT false,
-    `crawl_erasure_required` Bool DEFAULT false
+    `crawl_erasure_required` Bool DEFAULT false,
+    `crawl_erasure_orgs` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY id

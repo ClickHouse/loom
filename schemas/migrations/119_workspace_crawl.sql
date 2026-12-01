@@ -9,6 +9,8 @@ ALTER TABLE loom.knowledge_sources ADD COLUMN IF NOT EXISTS crawl_credential_has
 ALTER TABLE loom.scim_users ADD COLUMN IF NOT EXISTS crawl_erasure_enc String DEFAULT '';
 ALTER TABLE loom.scim_users ADD COLUMN IF NOT EXISTS crawl_erasure_done Bool DEFAULT false;
 ALTER TABLE loom.scim_users ADD COLUMN IF NOT EXISTS crawl_erasure_required Bool DEFAULT false;
+-- The orgs a pending capture names: its fence holds only their crawls ('*' until they are known).
+ALTER TABLE loom.scim_users ADD COLUMN IF NOT EXISTS crawl_erasure_orgs Array(String) DEFAULT [];
 -- A pre-erasure full listing never proves a post-erasure crawl union.
 ALTER TABLE loom.knowledge_source_listings ADD COLUMN IF NOT EXISTS crawl_exclusion_generation String DEFAULT '';
 

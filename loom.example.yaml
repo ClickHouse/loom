@@ -3102,8 +3102,9 @@ settings:
   # knowledge_crawl_lease_wait_s: 5.0
 
   # Whole pre-delete Directory identity capture across a person's existing crawl
-  # sources. [restart]
-  # knowledge_crawl_identity_capture_timeout_s: 30.0
+  # sources. It runs inside the SCIM user lease, whose work window is 24 s, so it stays
+  # below that. [restart]
+  # knowledge_crawl_identity_capture_timeout_s: 15.0
 
   # Whole local canonical-person crawl cleanup, including publisher fencing and residue.
   # [restart]

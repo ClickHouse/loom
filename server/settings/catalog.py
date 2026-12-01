@@ -2533,7 +2533,8 @@ class KnowledgeSettings(BaseModel):
     # Seconds a crawl control change waits for an existing org exclusion lease.
     knowledge_crawl_lease_wait_s: float = Field(default=5.0, ge=0)
     # Whole pre-delete Directory identity capture across a person's existing crawl sources.
-    knowledge_crawl_identity_capture_timeout_s: float = Field(default=30.0, gt=0)
+    # It runs inside the SCIM user lease, whose work window is 24 s, so it stays below that.
+    knowledge_crawl_identity_capture_timeout_s: float = Field(default=15.0, gt=0, le=20.0)
     # Whole local canonical-person crawl cleanup, including publisher fencing and residue.
     knowledge_crawl_person_cleanup_timeout_s: float = Field(default=60.0, gt=0)
     # Seconds one connected-account OAuth request may take, including its response.

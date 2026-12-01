@@ -129,17 +129,15 @@ async def _current_sources(org: str) -> list[KnowledgeSource]:
     history = await store.crawl_history(
         org, maximum=settings.knowledge_crawl_registry_scan_limit, ch=get_client()
     )
-    customers = {source.crawl_customer_id for source in history}
-    if "" in customers:
+    if any(not source.crawl_customer_id for source in history):
         raise CredentialRefused("crawl workspace history unavailable")
+    # Only an active source can publish the person again. A removed source's copies are
+    # retired with it, so a workspace with no active source needs no Directory proof.
     current: dict[str, KnowledgeSource] = {}
     for namespace, name in sorted({(s.namespace, s.name) for s in history}):
         source = await store.latest_source(org, namespace, name, ch=get_client())
         if source is not None and source.active and source.credential_mode == "crawl":
             current.setdefault(source.crawl_customer_id, source)
-    if set(current) != customers:
-        # A lost/expired authority cannot be replaced by guessing a current user's id.
-        raise CredentialRefused("historical crawl identity requires verified repair")
     return [current[key] for key in sorted(current)]
 
 

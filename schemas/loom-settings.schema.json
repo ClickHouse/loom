@@ -3352,10 +3352,11 @@
           "description": "Bytes read from one delegated Directory or OAuth response; larger responses refuse."
         },
         "knowledge_crawl_identity_capture_timeout_s": {
-          "default": 30.0,
+          "default": 15.0,
           "exclusiveMinimum": 0,
+          "maximum": 20.0,
           "type": "number",
-          "description": "Whole pre-delete Directory identity capture across a person's existing crawl sources."
+          "description": "Whole pre-delete Directory identity capture across a person's existing crawl sources. It runs inside the SCIM user lease, whose work window is 24 s, so it stays below that."
         },
         "knowledge_crawl_lease_ttl_s": {
           "default": 60.0,

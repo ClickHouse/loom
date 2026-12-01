@@ -81,6 +81,7 @@ COLUMNS = (
     "crawl_erasure_enc",
     "crawl_erasure_done",
     "crawl_erasure_required",
+    "crawl_erasure_orgs",
     "created_at",
     "updated_at",
     "version",
@@ -333,6 +334,9 @@ async def delete(uid: str) -> bool:
             deleted = bool(row["deleted"])
             # A retry finishes a failed try. The addresses beside the email keep no one out.
             cleanup_row = row
+            if not row.get("crawl_erasure_enc") and not row.get("crawl_erasure_orgs"):
+                # Until a capture names the person's orgs, its fence holds every org's crawls.
+                row["crawl_erasure_orgs"] = ["*"]
             try:
                 row = await _capture_person_erasure(row)
             finally:
@@ -447,14 +451,16 @@ async def _capture_person_erasure(row: dict[str, Any]) -> dict[str, Any]:
                     await _write(row)
                     raise person_erasure.unavailable()
             return row
-        if row["deleted"]:
-            # A reused provider email must not complete a failed historical capture.
-            raise person_erasure.unavailable()
+        # A retry prepares a capture an earlier try could not. `prepare` re-proves the
+        # captured canonical person first, so a reused provider email cannot complete it.
         return await _prepare_person_erasure(row)
     if row["deleted"]:
         # A historical tombstone cannot be joined to a newly reused email on retry.
         raise person_erasure.unavailable()
-    encoded = await person_erasure.capture(row["id"], row["email"], await _subjects(row["email"]))
+    ties = await _subjects(row["email"])
+    # A capture that fails from here still fences only the orgs the person is in.
+    row["crawl_erasure_orgs"] = sorted({org for orgs in ties.values() for org in orgs})
+    encoded = await person_erasure.capture(row["id"], row["email"], ties)
     # Keep this local full row even when an acknowledged write loses its reply.
     # The unconditional deactivation must not overwrite the captured proof with defaults.
     row.update(crawl_erasure_enc=encoded, crawl_erasure_required=True, crawl_erasure_done=False)
@@ -769,6 +775,16 @@ async def _held_by_another_inactive(uid: str, subject: str) -> bool:
     return row is not None
 
 
+def _capsule_orgs(row: dict[str, Any]) -> list[str]:
+    """The orgs the row's capsule names, so its fence holds only their crawls."""
+    from server.auth import person_erasure
+
+    encoded = str(row.get("crawl_erasure_enc", ""))
+    if not encoded:
+        return list(row.get("crawl_erasure_orgs") or [])
+    return sorted({person.org for person in person_erasure.load(row["id"], encoded).people})
+
+
 async def _write(row: dict[str, Any]) -> None:
     ch = get_client()
     version = await next_version(ch, TABLE, {"id": row["id"]})
@@ -776,6 +792,7 @@ async def _write(row: dict[str, Any]) -> None:
     row.setdefault("crawl_erasure_enc", "")
     row.setdefault("crawl_erasure_done", False)
     row.setdefault("crawl_erasure_required", bool(row["deleted"]))
+    row["crawl_erasure_orgs"] = _capsule_orgs(row)
     row.update(
         addresses=[normalized(e["value"]) for e in entries],
         work_addresses=[normalized(e["value"]) for e in entries if normalized(e["type"]) == "work"],
