@@ -84,17 +84,6 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def request_identity():
-    """Each test starts with no request identity and leaves none behind: a test
-    that calls a transport helper outside a call would otherwise leak its tenant
-    and capture level into the next one."""
-    from server.observability import genai
-
-    with genai.cleared_identity():
-        yield
-
-
-@pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
     from server.auth import account_lifecycle
@@ -871,6 +860,21 @@ def _query_tag_left_as_found() -> Iterator[None]:
     token = query_tag_var.set("")
     yield
     query_tag_var.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _genai_identity_left_as_found() -> Iterator[None]:
+    """Start every test with no request identity, and put back what was there.
+
+    A test that calls an MCP outcome helper outside a call publishes its tenant
+    and capture level in the main thread's context; a later test's provider span
+    then reads that level instead of the operator default. Identity is
+    attribution only, so it is reset here rather than failing the leaking test.
+    """
+    from server.observability import genai
+
+    with genai.cleared_identity():
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -194,11 +194,9 @@ def set_identity(
 ) -> None:
     """Record the active request's identity for the spans the request opens to stamp.
 
-    Set once per request from the transport layer. Deliberately a plain `set`
-    with no reset: each HTTP request runs in its own context, so there is
-    nothing to leak into, and a contextmanager here would have to wrap the
-    whole handler. A caller that shares one task across entries (an MCP
-    JSON-RPC batch) clears it with `set_identity()` before publishing its own.
+    Set from the transport layer inside a call, which runs under
+    `cleared_identity()`: the call starts with none and restores the outer
+    identity on exit, so the entries of an MCP batch do not share one.
     """
     ident = {
         k: v
@@ -366,11 +364,12 @@ def set_capture_level(level: str) -> None:
 def current_capture_level() -> str:
     """This request's resolved capture level, for callers outside this module.
 
-    The level is resolved once per request by the transports (`http.py`,
-    `mcp.py`) from a 60s cache and carried on the identity ContextVar, so this
-    is a free read. Exposed because query-text consent is not a Langfuse-only
-    question: `loom.search_trace_log` stores the raw query too, and it must
-    honour the same answer rather than keep a second, divergent notion of it.
+    The level is resolved once per call by the transports (`http.py`,
+    `mcp_call.py`, after the replay gate) from a 60s cache and carried on the
+    identity ContextVar, so this is a free read. Exposed because query-text
+    consent is not a Langfuse-only question: `loom.search_trace_log` stores the
+    raw query too, and it must honour the same answer rather than keep a second,
+    divergent notion of it.
     """
     return _capture_level()
 

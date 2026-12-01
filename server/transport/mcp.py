@@ -426,9 +426,8 @@ async def _dispatch_batch(
         for i, req in enumerate(payload):
             request_work.begin()
             method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
-            # The entries share one task, and the Langfuse span processor stamps
-            # the published identity on every span: drop the previous entry's
-            # before this entry's span opens. Each entry publishes its own.
+            # A call restores the identity it found, but an entry that published
+            # one outside a call would hand it to the next entry's span.
             genai.set_identity()
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):

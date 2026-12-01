@@ -27,8 +27,7 @@ def spans(monkeypatch):
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
-    with genai.cleared_identity():
-        yield exporter
+    yield exporter
     provider.shutdown()
 
 
@@ -1383,3 +1382,36 @@ def test_a_handler_timeout_through_the_endpoint_is_a_timeout(monkeypatch, client
     )
     assert answer.status_code == 504
     assert [s.attributes["loom.call.outcome"] for s in call_roots(spans)] == ["timeout"]
+
+
+@pytest.mark.asyncio
+async def test_a_level_the_handler_narrows_holds_after_the_call_telemetry(
+    monkeypatch, gated, spans, grant_consent
+):
+    from server.observability import metrics
+    from tests.unit.test_mcp_idempotency_replay_conflict import _principal
+
+    grant_consent("all")
+    after = []
+
+    def wrap(handler):
+        async def narrowing(payload):
+            genai.narrow_capture_level("off")
+            return await handler(payload)
+
+        return narrowing
+
+    monkeypatch.setattr(
+        metrics,
+        "record_search_quality",
+        lambda *a, **k: after.append(genai.current_capture_level()),
+    )
+    tool = _scoped_tool(monkeypatch, wrap)
+    arguments = {"text": "t", "org": "o", "namespace": "n", "agent": "a"}
+    params = {"name": tool, "arguments": arguments}
+    result = await handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params},
+        auth=_principal("alice"),
+    )
+    assert not result["result"]["isError"]
+    assert after == ["off"]
