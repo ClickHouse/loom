@@ -126,15 +126,15 @@ policies and reapply them after upgrading the whole fleet again.
 
 The guard (`namespace_over_cap` / `namespaces_over_cap` in
 `server/observability/budget.py`) gates selected model work. Over the cap, these guarded
-callers skip their paid step:
+callers skip their paid step, or refuse where noted:
 
-| Where        | Gated                                                                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync, definition drafts |
-| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`  |
+| Where        | Gated                                                                                                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync, definition drafts                                  |
+| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
-`memory.set` and search requests, and transcript extraction. The guard defaults to
+`memory.set` and search requests, and deferred extraction. The guard defaults to
 **fail-open**: a failed spend read counts as under the cap. The conflict resolver,
 knowledge gaps, query history, document source sync and definition drafts pass
 `fail_open=False` and instead fail closed: a failed spend read skips that model work.

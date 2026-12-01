@@ -133,7 +133,7 @@ Each namespace has a rolling 24-hour spend cap, `LOOM_DEFAULT_DAILY_COST_CAP_USD
 (default `1.0`; `0` disables it), overridden per namespace by
 `daily_cost_cap_usd` (editable on the dashboard's **Usage** view). Over the
 cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
-skip their model work instead of failing. Plain reads and writes are never refused for
+skip their model work or refuse. Plain reads and writes are never refused for
 cost.
 `cost.summary` and `cost.budget_status` report spend; see
 [Cost and usage](../features/observability/cost-and-usage.md).

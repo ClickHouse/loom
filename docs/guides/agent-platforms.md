@@ -135,9 +135,9 @@ for frozen inputs, fresh sessions, paired arms and uncertainty. For a platform, 
 4. Count tool-definition overhead, Loom's provider work, and indexing and operating cost.
    Mark unavailable usage or prices as unknown; an absent cost field is not zero.
 
-Report the results in the
-[software factory pilot scorecard](software-factory-tools.md#software-factory-pilot-scorecard),
-and add the per-task integration use from step 3.
+Report every task on the task sheet with its integration use from step 3. For
+implementation tasks, also report the
+[software factory pilot scorecard](software-factory-tools.md#software-factory-pilot-scorecard).
 
 Set acceptance thresholds before running the protocol. The protocol is a proposed
 evaluation, not a measured result.
