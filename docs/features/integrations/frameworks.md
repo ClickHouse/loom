@@ -498,7 +498,8 @@ import { Agent as OpenAIAgent, type Model, tool } from "@openai/agents";
 import { z } from "zod";
 
 function createSeatAssistant(loomAgent: LoomAgent, model: Model, userId: string) {
-  if (!userId || userId === "-" || userId === "*" || userId !== userId.trim()) {
+  const edgeWhitespace = /^[\s\u0085\u001c-\u001f]|[\s\u0085\u001c-\u001f]$/u;
+  if (!userId || userId === "-" || userId === "*" || edgeWhitespace.test(userId)) {
     throw new Error("An authenticated user ID is required");
   }
 
@@ -514,6 +515,7 @@ function createSeatAssistant(loomAgent: LoomAgent, model: Model, userId: string)
           memory_type: "preference",
           scope: "private",
           namespace_scope: "this",
+          read_scope: "own_user",
           auto_touch: false,
         },
         { userId },
