@@ -11,8 +11,11 @@
 
 import { hookClient } from "./loom-client.mjs";
 
-const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+function isCount(v) {
+  return Number.isSafeInteger(v) && v >= 0;
+}
 
+// Cache counters are best effort: an unreadable one counts as 0.
 function n(v) {
   const x = Number(v);
   return Number.isFinite(x) && x > 0 ? Math.floor(x) : 0;

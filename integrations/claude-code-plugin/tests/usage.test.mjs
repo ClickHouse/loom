@@ -81,14 +81,14 @@ for (const usage of [
   { input_tokens: -1, output_tokens: 2 },
   { input_tokens: 1.5, output_tokens: 2 },
 ]) {
-  test(`unmeasured token counts are not a usage row: ${JSON.stringify(usage)}`, () => {
+  test(`input or output tokens missing or not a count is not a usage row: ${JSON.stringify(usage)}`, () => {
     const { turns, next } = extractTurns([{ type: "assistant", message: { id: "unknown", model: "model", usage } }]);
     assert.deepEqual(turns, []);
     assert.equal(next.has("unknown"), false);
   });
 }
 
-test("measured zero token counters remain a recorded row", () => {
+test("measured zero token counts are a usage row", () => {
   const { turns, next } = extractTurns([
     {
       type: "assistant",
