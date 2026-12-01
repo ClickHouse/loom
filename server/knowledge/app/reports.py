@@ -361,7 +361,7 @@ async def handle_knowledge_reports_update(
     input: KnowledgeReportsUpdateInput,
 ) -> KnowledgeReportsUpdateOutput:
     """A maintainer's action on a report, and links to related reports. A report about a
-    target that changed or is gone can still be resolved or dismissed."""
+    target that changed can still be resolved; one that is gone can be dismissed."""
     _require_rollout()
     started_s = int(time.time())
     if input.action is None and not input.related:
@@ -393,6 +393,13 @@ async def handle_knowledge_reports_update(
         if input.action is not None:
             try:
                 next_row["state"] = rules.next_state(row["state"], input.action)
+                if input.action == "resolve" and row["target_kind"]:
+                    served = await _target_now(row)
+                    rules.check_resolution(
+                        input.resolution_revision.strip(),
+                        int(row["target_version"]),
+                        None if served is None else served[0],
+                    )
             except rules.ReportRefused as e:
                 raise _refusal(e) from e
             if input.action == "take":

@@ -372,8 +372,9 @@ def test_a_maintainer_takes_asks_and_resolves(
     assert (out.state, out.version) == ("needs_evidence", 3)
     with pytest.raises(ValidationError, match="published revision"):
         _update(report_id=rid, action="resolve")
-    out = _update(report_id=rid, action="resolve", resolution_revision="v7")
-    assert out.state == "resolved" and store.rows[rid]["resolution_revision"] == "v7"
+    _target(monkeypatch, (7, "b" * 64))
+    out = _update(report_id=rid, action="resolve", resolution_revision="7")
+    assert out.state == "resolved" and store.rows[rid]["resolution_revision"] == "7"
     with pytest.raises(ValidationError, match="only by reopen"):
         _update(report_id=rid, action="take")
     assert _update(report_id=rid, action="reopen", reason="Still wrong.").state == "open"
@@ -399,6 +400,35 @@ def test_each_version_is_stamped_with_the_token_that_wrote_it(
         (2, "human:maria", "asserted"),
         (3, "human:alice", "asserted"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("served", "revision", "message"),
+    [
+        ((3, "a" * 64), "3", "not newer"),  # the target is unchanged
+        ((7, "b" * 64), "draft-8", "revision number"),
+        ((7, "b" * 64), "8", "not published"),
+        (None, "7", "target is gone"),
+    ],
+)
+def test_a_resolution_names_a_published_correcting_revision(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    served: tuple[int, str] | None,
+    revision: str,
+    message: str,
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, served)
+    with pytest.raises(ValidationError, match=message):
+        _update(report_id=rid, action="resolve", resolution_revision=revision)
+    assert store.rows[rid]["state"] == "open"
+    # An earlier published correction counts too.
+    _target(monkeypatch, (9, "c" * 64))
+    assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
 
 
 def test_an_update_names_something_to_change(
