@@ -188,15 +188,26 @@ class WorkflowAuditIssues(unittest.TestCase):
             {AUDIT.fingerprint(group["rule"], group["path"]) for group in groups.values()},
         )
 
-    def test_finding_with_several_primary_lines_in_one_file_is_one_observation(self):
-        row = finding()
-        row["locations"].append(copy.deepcopy(row["locations"][0]))
-        row["locations"][1]["concrete"]["location"]["start_point"]["row"] = 4
-        groups = AUDIT.public_findings([row])
+    def test_finding_with_several_primary_lines_counts_each_line(self):
+        def marking(lines):
+            row = finding()
+            for line in range(1, lines):
+                row["locations"].append(copy.deepcopy(row["locations"][0]))
+                row["locations"][line]["concrete"]["location"]["start_point"]["row"] = 4 + line
+            return AUDIT.public_findings([row])
+
+        groups = marking(2)
         self.assertEqual(
             [group["path"] for group in groups.values()], [".github/workflows/example.yml"]
         )
-        self.assertEqual([len(group["observations"]) for group in groups.values()], [1])
+        self.assertEqual([len(group["observations"]) for group in groups.values()], [2])
+        # A line added to or removed from the finding changes the state, so the issue updates.
+        states = {AUDIT.state_hash(next(iter(marking(n).values()))) for n in (1, 2, 3)}
+        self.assertEqual(len(states), 3)
+        self.assertEqual(
+            AUDIT.state_hash(next(iter(marking(1).values()))),
+            AUDIT.state_hash(next(iter(AUDIT.public_findings([finding()]).values()))),
+        )
 
     def test_invalid_paths_and_report_shape_fail_before_api(self):
         no_primary = finding()

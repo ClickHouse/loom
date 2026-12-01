@@ -41,11 +41,12 @@ def public_findings(findings: object) -> dict[str, dict[str, Any]]:
         if rule not in _PUBLIC_RULES:
             continue  # Complete security findings stay in the hosted audit and Security tab.
         # One finding can mark several lines of one file, such as each undocumented permission.
-        paths = {
+        primaries = [
             item["symbolic"]["key"]["Local"]["verbatim_path"]
             for item in finding["locations"]
             if item["symbolic"]["kind"] == "Primary"
-        }
+        ]
+        paths = set(primaries)
         if len(paths) != 1:
             raise ValueError("Expected primary finding locations in exactly one file")
         path = paths.pop().removeprefix("./")
@@ -67,7 +68,8 @@ def public_findings(findings: object) -> dict[str, dict[str, Any]]:
             continue
         key = fingerprint(rule, path)
         group = groups.setdefault(key, {"rule": rule, "path": path, "observations": []})
-        group["observations"].append((severity, confidence))
+        # One observation per marked line, so adding or removing a line changes the state.
+        group["observations"].extend([(severity, confidence)] * len(primaries))
     for group in groups.values():
         group["observations"].sort()
     return groups
