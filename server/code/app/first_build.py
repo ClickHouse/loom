@@ -17,7 +17,9 @@ candidates_exhausted`. `note` states what the view does not show: the numbered m
 
 The subject is known only inside what the namespace's index holds (`blame.IndexedView`): the
 ledger read carries the head bound, and a commit the mirror holds outside the view is left
-as a sha the mirror lacks.
+as a sha the mirror lacks. A subject the ledger or the mirror holds outside it is not asked
+of the tracker either, whose runs would name it: the answer is the one for a subject no
+build names.
 """
 
 from __future__ import annotations
@@ -61,6 +63,9 @@ class Subject:
     commit_time: datetime | None = None
     ledger_known: bool = False
     mirror_known: bool = False
+    # The ledger or the mirror holds the change outside what the namespace's index
+    # holds, or the ledger could not be read to place it.
+    outside: bool = False
     branches: list[str] = field(default_factory=list)
 
     @property
@@ -79,16 +84,20 @@ def _naive(v: Any) -> datetime | None:
 
 
 async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
-    """The PR ledger's merge commit and time, by number or by sha."""
+    """The PR ledger's merge commit and time, by number or by sha, inside the indexed
+    head. A change the whole ledger holds and the head does not is marked `outside`."""
+    pr = sub.pr_number
+    sha = sub.sha if (not pr and len(sub.sha) == 40) else ""
     try:
-        row = await repo.pr_merge_facts(
-            org,
-            ns,
-            pr_number=sub.pr_number,
-            merge_sha=sub.sha if (not sub.pr_number and len(sub.sha) == 40) else "",
-        )
+        row = await repo.pr_merge_facts(org, ns, pr_number=pr, merge_sha=sha)
+        if not row:
+            later = await repo.pr_merge_facts(
+                org, ns, pr_number=pr, merge_sha=sha, within_head=False
+            )
+            sub.outside = sub.outside or bool(later)
     except Exception as e:  # noqa: BLE001 — the mirror is the other witness
         logger.info("first_build: ledger read failed (%s)", e)
+        sub.outside = True  # not placed: only the mirror can make it known
         return
     if not row:
         return
@@ -109,7 +118,10 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     except gitrepo.GitError:
         return
     parts = out.split()
-    if len(parts) < 2 or not await view.holds(parts[0]):
+    if len(parts) < 2:
+        return
+    if not await view.holds(parts[0]):
+        sub.outside = True
         return
     sub.sha, sub.mirror_known = parts[0], True
     sub.commit_time = datetime.fromtimestamp(int(parts[1]), tz=UTC).replace(tzinfo=None)
@@ -202,7 +214,9 @@ async def handle_code_first_build(input: Any) -> Any:
     naming: list[dict[str, Any]] = []
     after: list[dict[str, Any]] = []
     qa_ok = False
-    if source is not None and (sub.sha or sub.pr_number):
+    if source is not None and sub.outside and not sub.known:
+        qa_ok = True  # not asked: the answer of a subject no build names
+    elif source is not None and (sub.sha or sub.pr_number):
         with code_span("first_build.qa"):
             naming, after, qa_ok = await _tracker_reads(source, org, tracker_ns, sub)
     named, own = fb.split_named(naming, sub.sha, sub.pr_number)
