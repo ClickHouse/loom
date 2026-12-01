@@ -621,6 +621,12 @@
           "type": "integer",
           "description": "Retrieval context (tokens) code.ask hands to synthesis when the caller passes no token_budget; 0 means unlimited."
         },
+        "code_backfill_workers": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host: one per two CPUs and per GiB of free memory, at most 8, one per 50 files, and one when a hosted embedder embeds inline or the host's free memory cannot be read (no /proc/meminfo and no cgroup memory limit). Set it on a host the backfill shares with a busy server."
+        },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
           "type": "number",
@@ -3880,7 +3886,7 @@
           "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length."
+          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says."
         },
         "local_embedding_model_dir": {
           "default": "var/models",

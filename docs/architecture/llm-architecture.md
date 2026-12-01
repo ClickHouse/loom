@@ -88,6 +88,12 @@ Local ONNX inference uses `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` texts per batch
 memory together; every input still receives a vector in input order. Larger batches
 use more memory. The batch size changes neither the model nor the embedding space.
 
+`loom code backfill --embed` is the one caller that does not batch. Each of its
+processes embeds one text per inference, each inference on one thread, as many side by
+side as its share of the CPUs, and every file in flight feeds them
+([code index operations](../operations/code-index-operations.md#first-index)). A server
+process keeps one session whose inference holds every thread the process has.
+
 ### Protocol and paths
 
 The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
