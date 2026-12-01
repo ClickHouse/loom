@@ -491,10 +491,10 @@ WITH candidates AS MATERIALIZED (
            octet_length(keys_fp) AS keys_bytes
     FROM loom_router.cells ORDER BY cell LIMIT $1
 ), checks AS (
-    SELECT count(*) < $2 AS count_fits,
-           coalesce(sum(current_bytes + next_bytes + keys_bytes), 0) <= $3 AS total_fits,
-           coalesce(bool_and(current_bytes <= $4 AND next_bytes <= $4
-                             AND keys_bytes <= $4), true) AS values_fit
+    SELECT count(*) < $1 AS count_fits,
+           coalesce(sum(current_bytes + next_bytes + keys_bytes), 0) <= $2 AS total_fits,
+           coalesce(bool_and(current_bytes <= $3 AND next_bytes <= $3
+                             AND keys_bytes <= $3), true) AS values_fit
     FROM candidates
 ), bounds AS (
     SELECT *, count_fits AND total_fits AND values_fit AS fits FROM checks
@@ -502,7 +502,7 @@ WITH candidates AS MATERIALIZED (
 SELECT cell, CASE WHEN fits THEN current_fp END AS current_fp,
        CASE WHEN fits THEN next_fp END AS next_fp,
        CASE WHEN fits THEN keys_fp END AS keys_fp,
-       fits, count_fits, total_fits
+       count_fits, total_fits, values_fit
 FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
@@ -759,7 +759,6 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
     if not reg.is_first:
         reservations = await conn.fetch(
             _REGISTRATION_RESERVATIONS,
-            MAX_CELLS + 1,
             MAX_CELLS,
             MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
@@ -769,11 +768,12 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             raise OperatorRefused(f"the directory holds {MAX_CELLS} cells, its most")
         if not bounds["total_fits"]:
             raise OperatorRefused(
-                f"the cells' registered pairs and keys_fp exceed {MAX_RESERVATION_BYTES} bytes "
-                "in total: finish or revert pending `loom cell update` rollouts, or remove a "
-                "cell, before registering another"
+                f"the cells' registered current and next values and keys_fp exceed "
+                f"{MAX_RESERVATION_BYTES} bytes in total: shrink cell configurations with "
+                "`loom cell update`, or remove an attaching cell that holds no placement, "
+                "before registering another"
             )
-        if bounds["fits"] is not True:
+        if not bounds["values_fit"]:
             raise OperatorRefused(
                 f"a registered pair value or keys_fp exceeds {MAX_BODY_BYTES} bytes"
             )

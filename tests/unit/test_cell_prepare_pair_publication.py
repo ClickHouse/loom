@@ -87,7 +87,6 @@ class RegistrationConnection(_CountingConnection):
 
         assert sql == directory._REGISTRATION_RESERVATIONS
         assert args == (
-            MAX_CELLS + 1,
             MAX_CELLS,
             MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
@@ -100,7 +99,7 @@ class RegistrationConnection(_CountingConnection):
                 "current_fp": None,
                 "next_fp": None,
                 "keys_fp": "",
-                "fits": True,
+                "values_fit": True,
                 "count_fits": True,
                 "total_fits": True,
             }

@@ -607,7 +607,7 @@ class _CountingConnection:
                     "current_fp": None,
                     "next_fp": None,
                     "keys_fp": "",
-                    "fits": True,
+                    "values_fit": True,
                     "count_fits": True,
                     "total_fits": True,
                 }

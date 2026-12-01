@@ -636,8 +636,8 @@ JSON and `keys_fp` values, and 64 KiB per value. An exceeded bound or an unreada
 reservation refuses registration, naming the bound, rather than omitting a cell.
 A later cell's pair is at most 48 KiB, at registration and at every `loom cell update`, so a
 prepare rerun's 64 KiB body can always carry it. Update bounds only its own cell's pair, so
-pending rollouts across the fleet can pass the 4 MiB total; finishing or reverting them, or
-removing a cell, brings it back.
+the fleet's current and next values together can pass the 4 MiB total; smaller cell
+configurations, or removing an attaching cell that holds no placement, bring it back.
 
 A later registration refuses a pair whose configured orgs name an org placed in another
 cell, as `loom cell update` does. A configured org placed nowhere stays a reservation, and
