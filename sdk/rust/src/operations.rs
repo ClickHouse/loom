@@ -2258,6 +2258,99 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeGapsDraftOutput>, crate::CallFailure> {
         self.call("knowledge.gaps.draft", &request, options).await
     }
+    /// Call `knowledge.reports.submit`.
+    pub async fn knowledge_reports_submit(
+        &self,
+        request: crate::KnowledgeReportsSubmitInput,
+    ) -> Result<crate::KnowledgeReportsSubmitOutput, crate::Error> {
+        self.knowledge_reports_submit_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.submit` with per-request options and metadata.
+    pub async fn knowledge_reports_submit_with_options(
+        &self,
+        request: crate::KnowledgeReportsSubmitInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsSubmitOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.submit", &request, options)
+            .await
+    }
+    /// Call `knowledge.reports.get`.
+    pub async fn knowledge_reports_get(
+        &self,
+        request: crate::KnowledgeReportsGetInput,
+    ) -> Result<crate::KnowledgeReportsGetOutput, crate::Error> {
+        self.knowledge_reports_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.get` with per-request options and metadata.
+    pub async fn knowledge_reports_get_with_options(
+        &self,
+        request: crate::KnowledgeReportsGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsGetOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.get", &request, options).await
+    }
+    /// Call `knowledge.reports.list`.
+    pub async fn knowledge_reports_list(
+        &self,
+        request: crate::KnowledgeReportsListInput,
+    ) -> Result<crate::KnowledgeReportsListOutput, crate::Error> {
+        self.knowledge_reports_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.list` with per-request options and metadata.
+    pub async fn knowledge_reports_list_with_options(
+        &self,
+        request: crate::KnowledgeReportsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsListOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.list", &request, options).await
+    }
+    /// Call `knowledge.reports.update`.
+    pub async fn knowledge_reports_update(
+        &self,
+        request: crate::KnowledgeReportsUpdateInput,
+    ) -> Result<crate::KnowledgeReportsUpdateOutput, crate::Error> {
+        self.knowledge_reports_update_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.update` with per-request options and metadata.
+    pub async fn knowledge_reports_update_with_options(
+        &self,
+        request: crate::KnowledgeReportsUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsUpdateOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.update", &request, options)
+            .await
+    }
+    /// Call `knowledge.reports.evidence`.
+    pub async fn knowledge_reports_evidence(
+        &self,
+        request: crate::KnowledgeReportsEvidenceInput,
+    ) -> Result<crate::KnowledgeReportsEvidenceOutput, crate::Error> {
+        self.knowledge_reports_evidence_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.evidence` with per-request options and metadata.
+    pub async fn knowledge_reports_evidence_with_options(
+        &self,
+        request: crate::KnowledgeReportsEvidenceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsEvidenceOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.evidence", &request, options)
+            .await
+    }
     /// Call `knowledge.query_history.add`.
     pub async fn knowledge_query_history_add(
         &self,

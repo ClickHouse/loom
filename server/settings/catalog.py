@@ -6513,6 +6513,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query_history.list": 250,
     "knowledge.query_history.remove": 1000,
     "knowledge.gaps.list": 300,
+    # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
+    # reads it with FINAL and waits for one async insert; submit and get add the target's
+    # read (a memory point lookup or the document's get), list one FINAL namespace read.
+    "knowledge.reports.submit": 400,
+    "knowledge.reports.get": 100,
+    "knowledge.reports.list": 200,
+    "knowledge.reports.update": 300,
+    "knowledge.reports.evidence": 300,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,

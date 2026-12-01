@@ -4592,6 +4592,81 @@ fn knowledge_gaps_draft() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_reports_submit() {
+    let value: clickhouse_loom::KnowledgeReportsSubmitInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"missing\",\"problem\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsSubmitOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_reports_get() {
+    let value: clickhouse_loom::KnowledgeReportsGetInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"report_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsGetOutput =
+        serde_json::from_str("{\"found\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["report"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.reports.get:report"
+    );
+}
+#[test]
+fn knowledge_reports_list() {
+    let value: clickhouse_loom::KnowledgeReportsListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.reports.list:reports"
+    );
+}
+#[test]
+fn knowledge_reports_update() {
+    let value: clickhouse_loom::KnowledgeReportsUpdateInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"report_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsUpdateOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_reports_evidence() {
+    let value: clickhouse_loom::KnowledgeReportsEvidenceInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"report_id\":\"sample\",\"evidence\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeReportsEvidenceOutput =
+        serde_json::from_str("{\"report_id\":\"sample\",\"state\":\"open\",\"version\":1}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_query_history_add() {
     let value: clickhouse_loom::QueryHistoryAddInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"host\":\"sample\",\"user\":\"sample\",\"password\":\"sample\",\"databases\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

@@ -551,6 +551,117 @@ How often agents opened each document over the last `days` (`knowledge.get` ledg
 | `window_days` | `int` | The look-back window the counts cover, in days, after clamping to 1-30. |
 | `reads` | `list[dict[str, Any]]` | [{source_uri, reads, agents, last_read_at}], most read first |
 
+## `knowledge.reports.evidence`
+
+The reporter adds evidence to their own report, for example after a maintainer asked for it.
+
+`POST /v1/knowledge.reports.evidence` · MCP `loom_knowledge_reports_evidence` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `report_id` | `str` | required |  |
+| `evidence` | `list[str]` | required | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
+| `version` | `int` |  |
+
+## `knowledge.reports.get`
+
+One report, with the problem, the suggested correction and the evidence, when you can read its target.
+
+`POST /v1/knowledge.reports.get` · MCP `loom_knowledge_reports_get` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `report_id` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` |  |
+| `report` | `KnowledgeReportDetail \| None` |  |
+
+## `knowledge.reports.list`
+
+The namespace's report queue for maintainers, newest change first.
+
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `states` | `list[Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']]` | *(computed)* |  |
+| `kinds` | `list[Literal['missing', 'incorrect', 'outdated']]` | *(computed)* |  |
+| `target_kind` | `Literal['', 'memory', 'document']` | `''` |  |
+| `target_key` | `str` | `''` |  |
+| `assignee` | `str` | `''` |  |
+| `reporter` | `str` | `''` |  |
+| `limit` | `int` | `50` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `reports` | `list[KnowledgeReport]` |  |
+
+## `knowledge.reports.submit`
+
+Report that a memory claim or a document passage is incorrect or outdated, or that knowledge is missing.
+
+`POST /v1/knowledge.reports.submit` · MCP `loom_knowledge_reports_submit` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run that hit the problem. |
+| `kind` | `Literal['missing', 'incorrect', 'outdated']` | required |  |
+| `target_kind` | `Literal['', 'memory', 'document']` | `''` | memory or document; empty for a missing-knowledge report. |
+| `target_key` | `str` | `''` | The memory key, or the document id. |
+| `target_version` | `int` | `0` | The memory version or document revision you read. |
+| `target_sha256` | `str` | `''` | Hash of the content you read, when you have it. |
+| `problem` | `str` | required | What is wrong or missing. |
+| `suggested_correction` | `str` | `''` |  |
+| `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |
+| `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
+| `version` | `int` |  |
+
+## `knowledge.reports.update`
+
+A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens a report, or links related reports. dismiss, request_evidence and reopen need a reason. resolve names the published…
+
+`POST /v1/knowledge.reports.update` · MCP `loom_knowledge_reports_update` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `report_id` | `str` | required |  |
+| `action` | `Literal['take', 'release', 'request_evidence', 'resolve', 'dismiss', 'reopen'] \| None` | `None` |  |
+| `reason` | `str` | `''` |  |
+| `resolution_revision` | `str` | `''` |  |
+| `related` | `list[str]` | *(computed)* | Report ids to link. |
+| `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
+| `version` | `int` |  |
+
 ## `knowledge.restore`
 
 Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.

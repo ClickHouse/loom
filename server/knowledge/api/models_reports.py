@@ -1,0 +1,157 @@
+"""Wire models of `knowledge.reports.*`."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+ReportKindWire = Literal["missing", "incorrect", "outdated"]
+ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
+TargetKindWire = Literal["", "memory", "document"]
+ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
+
+_EVIDENCE_HELP = "References only, never copied text: gap:<id>, reflection:<id> or run:<id>."
+
+
+class KnowledgeReportsSubmitInput(BaseModel):
+    """Report that a memory claim or a document passage is incorrect or outdated, or that
+    knowledge is missing. A report never edits its target: a maintainer reviews it and
+    resolves it with the revision that fixed the target, or dismisses it with a reason.
+    A retry with the same Idempotency-Key returns the same report."""
+
+    org: str
+    namespace: str
+    agent: str = "-"
+    user_id: str = "-"
+    session_id: str = "-"
+    run_id: str = Field(default="", max_length=128, description="The run that hit the problem.")
+    kind: ReportKindWire
+    target_kind: TargetKindWire = Field(
+        default="", description="memory or document; empty for a missing-knowledge report."
+    )
+    target_key: str = Field(
+        default="", max_length=512, description="The memory key, or the document id."
+    )
+    target_version: int = Field(
+        default=0, ge=0, description="The memory version or document revision you read."
+    )
+    target_sha256: str = Field(
+        default="",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="Hash of the content you read, when you have it.",
+    )
+    problem: str = Field(min_length=1, max_length=2000, description="What is wrong or missing.")
+    suggested_correction: str = Field(default="", max_length=4000)
+    evidence: list[str] = Field(default_factory=list, description=_EVIDENCE_HELP)
+    related: list[str] = Field(
+        default_factory=list, description="Other report ids about the same problem."
+    )
+
+
+class KnowledgeReportsSubmitOutput(BaseModel):
+    report_id: str
+    state: ReportStateWire
+    version: int
+
+
+class KnowledgeReportsGetInput(BaseModel):
+    """One report, with the problem, the suggested correction and the evidence, when you
+    can read its target."""
+
+    org: str
+    namespace: str
+    report_id: str = Field(min_length=1, max_length=64)
+
+
+class KnowledgeReport(BaseModel):
+    report_id: str
+    version: int
+    kind: ReportKindWire
+    state: ReportStateWire
+    target_kind: TargetKindWire = ""
+    target_key: str = ""
+    target_version: int = 0
+    # True when the target changed or was deleted since the report was filed.
+    target_changed: bool = False
+    reporter: str
+    assignee: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeReportDetail(KnowledgeReport):
+    problem: str
+    suggested_correction: str = ""
+    run_id: str = ""
+    evidence: list[str] = Field(default_factory=list)
+    related: list[str] = Field(default_factory=list)
+    reason: str = ""
+    resolution_revision: str = ""
+    # False when the caller cannot read the target now, or it is gone: a maintainer then
+    # sees the report without the problem and the correction.
+    target_readable: bool = True
+
+
+class KnowledgeReportsGetOutput(BaseModel):
+    found: bool
+    report: KnowledgeReportDetail | None = None
+
+
+class KnowledgeReportsListInput(BaseModel):
+    """The namespace's report queue for maintainers, newest change first. Rows carry no
+    problem text or correction: open one with knowledge.reports.get."""
+
+    org: str
+    namespace: str
+    states: list[ReportStateWire] = Field(default_factory=list)
+    kinds: list[ReportKindWire] = Field(default_factory=list)
+    target_kind: TargetKindWire = ""
+    target_key: str = Field(default="", max_length=512)
+    assignee: str = Field(default="", max_length=256)
+    reporter: str = Field(default="", max_length=256)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class KnowledgeReportsListOutput(BaseModel):
+    reports: list[KnowledgeReport] = Field(default_factory=list)
+
+
+class KnowledgeReportsUpdateInput(BaseModel):
+    """A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens
+    a report, or links related reports. dismiss, request_evidence and reopen need a
+    reason. resolve names the published revision that corrected the target."""
+
+    org: str
+    namespace: str
+    report_id: str = Field(min_length=1, max_length=64)
+    action: ReportActionWire | None = None
+    reason: str = Field(default="", max_length=2000)
+    resolution_revision: str = Field(default="", max_length=128)
+    related: list[str] = Field(default_factory=list, description="Report ids to link.")
+    expected_version: int | None = Field(
+        default=None, ge=1, description="Refuse when the report changed since this version."
+    )
+
+
+class KnowledgeReportsUpdateOutput(BaseModel):
+    report_id: str
+    state: ReportStateWire
+    version: int
+
+
+class KnowledgeReportsEvidenceInput(BaseModel):
+    """The reporter adds evidence to their own report, for example after a maintainer
+    asked for it. The report goes back to its maintainer, or to the queue."""
+
+    org: str
+    namespace: str
+    report_id: str = Field(min_length=1, max_length=64)
+    evidence: list[str] = Field(min_length=1, description=_EVIDENCE_HELP)
+
+
+class KnowledgeReportsEvidenceOutput(BaseModel):
+    report_id: str
+    state: ReportStateWire
+    version: int

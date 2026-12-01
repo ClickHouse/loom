@@ -192,6 +192,11 @@ OpName = Literal[
     "knowledge.query_history.list",
     "knowledge.query_history.remove",
     "knowledge.reads",
+    "knowledge.reports.evidence",
+    "knowledge.reports.get",
+    "knowledge.reports.list",
+    "knowledge.reports.submit",
+    "knowledge.reports.update",
     "knowledge.restore",
     "knowledge.search",
     "knowledge.source.add",
@@ -573,6 +578,11 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.query_history.list",
     "knowledge.query_history.remove",
     "knowledge.reads",
+    "knowledge.reports.evidence",
+    "knowledge.reports.get",
+    "knowledge.reports.list",
+    "knowledge.reports.submit",
+    "knowledge.reports.update",
     "knowledge.restore",
     "knowledge.search",
     "knowledge.source.add",
@@ -2636,6 +2646,66 @@ OPS: dict[str, OpSpec] = {
         500,
         False,
         True,
+    ),
+    "knowledge.reports.evidence": OpSpec(
+        "knowledge.reports.evidence",
+        "KnowledgeReportsEvidenceInput",
+        "KnowledgeReportsEvidenceBody",
+        "KnowledgeReportsEvidenceOutput",
+        False,
+        "writer",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
+    "knowledge.reports.get": OpSpec(
+        "knowledge.reports.get",
+        "KnowledgeReportsGetInput",
+        "KnowledgeReportsGetBody",
+        "KnowledgeReportsGetOutput",
+        True,
+        "viewer",
+        "experimental",
+        100,
+        False,
+        True,
+    ),
+    "knowledge.reports.list": OpSpec(
+        "knowledge.reports.list",
+        "KnowledgeReportsListInput",
+        "KnowledgeReportsListBody",
+        "KnowledgeReportsListOutput",
+        True,
+        "admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
+    "knowledge.reports.submit": OpSpec(
+        "knowledge.reports.submit",
+        "KnowledgeReportsSubmitInput",
+        "KnowledgeReportsSubmitBody",
+        "KnowledgeReportsSubmitOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "knowledge.reports.update": OpSpec(
+        "knowledge.reports.update",
+        "KnowledgeReportsUpdateInput",
+        "KnowledgeReportsUpdateBody",
+        "KnowledgeReportsUpdateOutput",
+        False,
+        "admin",
+        "experimental",
+        300,
+        True,
+        False,
     ),
     "knowledge.restore": OpSpec(
         "knowledge.restore",
@@ -11832,6 +11902,203 @@ class KnowledgeReadsBody(TypedDict, total=False):
 class KnowledgeReadsOutput(TypedDict, total=False):
     window_days: Required[int]
     reads: NotRequired[list[dict[str, Any]]]
+
+
+class KnowledgeReportsEvidenceInput(TypedDict, total=False):
+    "The reporter adds evidence to their own report, for example after a maintainer"
+
+    org: Required[str]
+    namespace: Required[str]
+    report_id: Required[str]
+    evidence: Required[list[str]]
+
+
+class KnowledgeReportsEvidenceBody(TypedDict, total=False):
+    "The reporter adds evidence to their own report, for example after a maintainer"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    report_id: Required[str]
+    evidence: Required[list[str]]
+
+
+class KnowledgeReportsEvidenceOutput(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
+    version: Required[int]
+
+
+class KnowledgeReportsGetInput(TypedDict, total=False):
+    "One report, with the problem, the suggested correction and the evidence, when you"
+
+    org: Required[str]
+    namespace: Required[str]
+    report_id: Required[str]
+
+
+class KnowledgeReportsGetBody(TypedDict, total=False):
+    "One report, with the problem, the suggested correction and the evidence, when you"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    report_id: Required[str]
+
+
+class KnowledgeReportsGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    report: NotRequired[Optional["KnowledgeReportDetail"]]
+
+
+class KnowledgeReportDetail(TypedDict, total=False):
+    report_id: Required[str]
+    version: Required[int]
+    kind: Required[Literal["missing", "incorrect", "outdated"]]
+    state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
+    target_kind: NotRequired[Literal["", "memory", "document"]]
+    target_key: NotRequired[str]
+    target_version: NotRequired[int]
+    target_changed: NotRequired[bool]
+    reporter: Required[str]
+    assignee: NotRequired[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    problem: Required[str]
+    suggested_correction: NotRequired[str]
+    run_id: NotRequired[str]
+    evidence: NotRequired[list[str]]
+    related: NotRequired[list[str]]
+    reason: NotRequired[str]
+    resolution_revision: NotRequired[str]
+    target_readable: NotRequired[bool]
+
+
+class KnowledgeReportsListInput(TypedDict, total=False):
+    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+
+    org: Required[str]
+    namespace: Required[str]
+    states: NotRequired[list[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]]
+    kinds: NotRequired[list[Literal["missing", "incorrect", "outdated"]]]
+    target_kind: NotRequired[Literal["", "memory", "document"]]
+    target_key: NotRequired[str]
+    assignee: NotRequired[str]
+    reporter: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class KnowledgeReportsListBody(TypedDict, total=False):
+    "The namespace's report queue for maintainers, newest change first. Rows carry no"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    states: NotRequired[list[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]]
+    kinds: NotRequired[list[Literal["missing", "incorrect", "outdated"]]]
+    target_kind: NotRequired[Literal["", "memory", "document"]]
+    target_key: NotRequired[str]
+    assignee: NotRequired[str]
+    reporter: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class KnowledgeReportsListOutput(TypedDict, total=False):
+    reports: NotRequired[list["KnowledgeReport"]]
+
+
+class KnowledgeReport(TypedDict, total=False):
+    report_id: Required[str]
+    version: Required[int]
+    kind: Required[Literal["missing", "incorrect", "outdated"]]
+    state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
+    target_kind: NotRequired[Literal["", "memory", "document"]]
+    target_key: NotRequired[str]
+    target_version: NotRequired[int]
+    target_changed: NotRequired[bool]
+    reporter: Required[str]
+    assignee: NotRequired[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class KnowledgeReportsSubmitInput(TypedDict, total=False):
+    "Report that a memory claim or a document passage is incorrect or outdated, or that"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    kind: Required[Literal["missing", "incorrect", "outdated"]]
+    target_kind: NotRequired[Literal["", "memory", "document"]]
+    target_key: NotRequired[str]
+    target_version: NotRequired[int]
+    target_sha256: NotRequired[str]
+    problem: Required[str]
+    suggested_correction: NotRequired[str]
+    evidence: NotRequired[list[str]]
+    related: NotRequired[list[str]]
+
+
+class KnowledgeReportsSubmitBody(TypedDict, total=False):
+    "Report that a memory claim or a document passage is incorrect or outdated, or that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    kind: Required[Literal["missing", "incorrect", "outdated"]]
+    target_kind: NotRequired[Literal["", "memory", "document"]]
+    target_key: NotRequired[str]
+    target_version: NotRequired[int]
+    target_sha256: NotRequired[str]
+    problem: Required[str]
+    suggested_correction: NotRequired[str]
+    evidence: NotRequired[list[str]]
+    related: NotRequired[list[str]]
+
+
+class KnowledgeReportsSubmitOutput(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
+    version: Required[int]
+
+
+class KnowledgeReportsUpdateInput(TypedDict, total=False):
+    "A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens"
+
+    org: Required[str]
+    namespace: Required[str]
+    report_id: Required[str]
+    action: NotRequired[
+        Optional[Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]]
+    ]
+    reason: NotRequired[str]
+    resolution_revision: NotRequired[str]
+    related: NotRequired[list[str]]
+    expected_version: NotRequired[Optional[int]]
+
+
+class KnowledgeReportsUpdateBody(TypedDict, total=False):
+    "A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    report_id: Required[str]
+    action: NotRequired[
+        Optional[Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]]
+    ]
+    reason: NotRequired[str]
+    resolution_revision: NotRequired[str]
+    related: NotRequired[list[str]]
+    expected_version: NotRequired[Optional[int]]
+
+
+class KnowledgeReportsUpdateOutput(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]]
+    version: Required[int]
 
 
 class KnowledgeRestoreInput(TypedDict, total=False):

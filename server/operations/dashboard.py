@@ -258,5 +258,25 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "agents preview pasted links with it; add and update take links directly; the "
             "source dialog takes ids"
         ),
+        "knowledge.reports.submit": (
+            "an agent or client files a report when it finds a claim or passage wrong, "
+            "outdated or missing while it works"
+        ),
+        "knowledge.reports.evidence": (
+            "the reporter, an agent or client, adds evidence to its own report when a "
+            "maintainer asks for it"
+        ),
+        "knowledge.reports.get": (
+            "maintainers read a report through the API and SDKs; no dashboard page calls it "
+            "until the report queue page"
+        ),
+        "knowledge.reports.list": (
+            "maintainers read the queue through the API and SDKs; no dashboard page calls it "
+            "until the report queue page"
+        ),
+        "knowledge.reports.update": (
+            "maintainers act on a report through the API and SDKs; no dashboard page calls it "
+            "until the report queue page"
+        ),
     },
 )

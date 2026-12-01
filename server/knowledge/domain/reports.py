@@ -58,7 +58,7 @@ def check_evidence(refs: list[str]) -> list[str]:
     return seen
 
 
-def next_state(state: str, action: str) -> str:
+def next_state(state: ReportState, action: str) -> ReportState:
     """The state a maintainer action moves a report to. Refuses an action that does not
     apply in the current state."""
     if action == "reopen":
@@ -93,7 +93,7 @@ def check_action(action: str, *, reason: str, resolution_revision: str) -> None:
         raise ReportRefused("resolution_revision is only for resolve")
 
 
-def after_evidence(state: str, assignee: str) -> str:
+def after_evidence(state: ReportState, assignee: str) -> ReportState:
     """Where a report goes when its reporter adds evidence: back to its maintainer when
     one took it, else back to the queue."""
     if state in FINAL_STATES:

@@ -1,0 +1,421 @@
+"""Knowledge reports: filing one (the reporter from the token, the target read check, the
+id a retry repeats), who reads it, the maintainers' actions, the reporter's evidence, the
+queue without anyone's words, and the rollout gate."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.errors import (
+    NotFoundError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.identity.domain.read_scope import honours_read_scope
+from server.knowledge.api.models_reports import (
+    KnowledgeReport,
+    KnowledgeReportsEvidenceInput,
+    KnowledgeReportsGetInput,
+    KnowledgeReportsListInput,
+    KnowledgeReportsSubmitInput,
+    KnowledgeReportsUpdateInput,
+)
+from server.knowledge.app import reports as reports_app
+from server.knowledge.store import reports as reports_store
+from server.operations.base import Role
+
+ORG, NS = "o", "ns"
+
+
+class _Auth:
+    def __init__(self, subject: str, role: Role = Role.WRITER) -> None:
+        self.subject = subject
+        self.creator = ""
+        self.roles = [role]
+
+    def has_ns_roles(self) -> bool:
+        return False
+
+    def has_role(self, required: Role) -> bool:
+        return any(r.value >= required.value for r in self.roles)
+
+
+class _Store:
+    """loom.knowledge_reports as its latest versions."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.inserts: list[dict[str, Any]] = []
+
+    async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
+        row = self.rows.get(report_id)
+        return dict(row) if row else None
+
+    async def latest_many(self, org: str, namespace: str, ids: list[str], **_: Any) -> Any:
+        return [dict(self.rows[i]) for i in ids if i in self.rows]
+
+    async def insert_version(self, row: dict[str, Any], **_: Any) -> None:
+        self.inserts.append(dict(row))
+        current = self.rows.get(row["report_id"])
+        if current is None or row["version"] >= current["version"]:
+            self.rows[row["report_id"]] = dict(row)
+
+    async def list_reports(self, org: str, namespace: str, **_: Any) -> Any:
+        return sorted(self.rows.values(), key=lambda r: r["updated_at"], reverse=True)
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    s = _Store()
+    for name in ("latest", "latest_many", "insert_version", "list_reports"):
+        monkeypatch.setattr(reports_store, name, getattr(s, name))
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: True)
+
+    @asynccontextmanager
+    async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(reports_app.leases, "holding", holding)
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    monkeypatch.setattr(reports_app, "one_person", same)
+    return s
+
+
+def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER) -> None:
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: _Auth(subject, role))
+
+
+def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> None:
+    async def now(row: dict[str, Any]) -> tuple[int, str] | None:
+        return state if row["target_kind"] else (0, "")
+
+    monkeypatch.setattr(reports_app, "_target_now", now)
+
+
+def _submit(**kw: Any) -> Any:
+    body = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "claude-code",
+        "kind": "incorrect",
+        "target_kind": "memory",
+        "target_key": "pricing/plan",
+        "problem": "The plan price changed in March.",
+        **kw,
+    }
+    return asyncio.run(
+        reports_app.handle_knowledge_reports_submit(KnowledgeReportsSubmitInput(**body))
+    )
+
+
+def _update(**kw: Any) -> Any:
+    return asyncio.run(
+        reports_app.handle_knowledge_reports_update(
+            KnowledgeReportsUpdateInput(org=ORG, namespace=NS, **kw)
+        )
+    )
+
+
+def _get(report_id: str) -> Any:
+    return asyncio.run(
+        reports_app.handle_knowledge_reports_get(
+            KnowledgeReportsGetInput(org=ORG, namespace=NS, report_id=report_id)
+        )
+    )
+
+
+def test_the_migration_constant_names_the_table_s_file() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    assert (migrations / f"{reports_app.REPORTS_MIGRATION:03d}_knowledge_reports.sql").exists()
+
+
+def test_writes_wait_until_every_replica_erases_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import instances
+
+    at = [{"schema_version": reports_app.REPORTS_MIGRATION}]
+    monkeypatch.setattr(instances, "live_rows", lambda: at)
+    assert reports_app.every_replica_stores_reports()
+    monkeypatch.setattr(instances, "live_rows", lambda: [*at, {"schema_version": 117}])
+    assert not reports_app.every_replica_stores_reports()
+    monkeypatch.setattr(instances, "live_rows", lambda: [])
+    assert not reports_app.every_replica_stores_reports()
+
+
+def test_submit_refuses_while_an_older_replica_serves(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: False)
+    with pytest.raises(OverloadedError):
+        _submit()
+    assert store.inserts == []
+
+
+def test_a_narrowed_token_cannot_reach_reports() -> None:
+    for op in ("submit", "get", "list", "update", "evidence"):
+        assert not honours_read_scope(f"knowledge.reports.{op}")
+
+
+def test_submit_files_an_open_report_under_the_token_s_person(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    out = _submit(user_id="bob", evidence=["run:r1", "gap:g1", "run:r1"])
+    assert (out.state, out.version) == ("open", 1)
+    row = store.rows[out.report_id]
+    # The reporter is the token's person, never a body field.
+    assert row["reporter"] == "alice" and row["user_id"] == "bob"
+    # What the reporter did not say it read is stamped from the target now.
+    assert (row["target_version"], row["target_sha256"]) == (3, "a" * 64)
+    assert row["evidence"] == ["run:r1", "gap:g1"]
+    assert row["assignee"] == "" and row["reason"] == ""
+
+
+def test_a_retry_files_the_same_report_once(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    first = _submit()
+    again = _submit(problem="  The plan price   changed in March. ")
+    assert again.report_id == first.report_id and len(store.inserts) == 1
+    other = _submit(problem="The plan was renamed.")
+    assert other.report_id != first.report_id
+    _as(monkeypatch, "carol")
+    assert _submit().report_id != first.report_id
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"target_kind": "", "target_key": ""}, "names the memory or document"),
+        ({"target_kind": "", "target_key": "k"}, "needs target_kind"),
+        ({"evidence": ["note:hello"]}, "is not gap:<id>"),
+    ],
+)
+def test_submit_refuses_a_broken_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], message: str
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    with pytest.raises(ValidationError, match=message):
+        _submit(**body)
+    assert store.inserts == []
+
+
+def test_a_missing_knowledge_report_names_no_target(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, None)
+    out = _submit(kind="missing", target_kind="", target_key="", problem="No refund policy.")
+    assert store.rows[out.report_id]["target_kind"] == ""
+
+
+def test_a_target_the_reporter_cannot_read_is_not_found(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, None)
+    with pytest.raises(NotFoundError):
+        _submit()
+    assert store.inserts == []
+
+
+def test_related_reports_must_exist_and_not_be_the_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    with pytest.raises(ValidationError, match="was not found"):
+        _submit(related=["nope"])
+    first = _submit()
+    second = _submit(problem="Also the currency.", related=[first.report_id])
+    assert store.rows[second.report_id]["related"] == [first.report_id]
+    with pytest.raises(ValidationError, match="itself"):
+        _update(report_id=first.report_id, related=[first.report_id])
+
+
+def test_only_the_reporter_and_maintainers_read_a_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit(suggested_correction="It is $20 now.").report_id
+    mine = _get(rid)
+    assert mine.found and mine.report.problem.startswith("The plan price")
+    assert mine.report.suggested_correction == "It is $20 now."
+    _as(monkeypatch, "carol")
+    assert _get(rid).found is False
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _get(rid).report.reporter == "alice"
+    assert _get("missing").found is False
+
+
+def test_a_changed_or_unreadable_target_shows_as_such(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _get(rid).report.target_changed is False
+    _target(monkeypatch, (4, "b" * 64))
+    assert _get(rid).report.target_changed is True
+    # A maintainer who cannot read the target now sees the report without its words.
+    _target(monkeypatch, None)
+    hidden = _get(rid).report
+    assert hidden.target_changed and not hidden.target_readable
+    assert hidden.problem == "" and hidden.suggested_correction == ""
+    # The reporter keeps reading their own words.
+    _as(monkeypatch, "alice")
+    assert _get(rid).report.problem != ""
+
+
+def test_the_queue_carries_no_one_s_words(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    _submit(suggested_correction="It is $20 now.")
+    out = asyncio.run(
+        reports_app.handle_knowledge_reports_list(KnowledgeReportsListInput(org=ORG, namespace=NS))
+    )
+    assert len(out.reports) == 1
+    assert (
+        set(KnowledgeReport.model_fields) & {"problem", "suggested_correction", "reason"} == set()
+    )
+    assert "price" not in out.model_dump_json()
+
+
+def test_a_maintainer_takes_asks_and_resolves(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _update(report_id=rid, action="take").state == "taken"
+    assert store.rows[rid]["assignee"] == "maria"
+    with pytest.raises(ValidationError, match="needs a reason"):
+        _update(report_id=rid, action="request_evidence")
+    out = _update(report_id=rid, action="request_evidence", reason="Which invoice?")
+    assert (out.state, out.version) == ("needs_evidence", 3)
+    with pytest.raises(ValidationError, match="published revision"):
+        _update(report_id=rid, action="resolve")
+    out = _update(report_id=rid, action="resolve", resolution_revision="v7")
+    assert out.state == "resolved" and store.rows[rid]["resolution_revision"] == "v7"
+    with pytest.raises(ValidationError, match="only by reopen"):
+        _update(report_id=rid, action="take")
+    assert _update(report_id=rid, action="reopen", reason="Still wrong.").state == "open"
+    assert store.rows[rid]["assignee"] == ""
+
+
+def test_an_update_names_something_to_change(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    with pytest.raises(ValidationError, match="name an action"):
+        _update(report_id=rid)
+    _as(monkeypatch, "alice")
+    other = _submit(problem="Also the currency.").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    with pytest.raises(ValidationError, match="go with an action"):
+        _update(report_id=rid, related=[other], reason="why")
+    with pytest.raises(NotFoundError):
+        _update(report_id="missing", action="take")
+
+
+def test_an_update_from_a_stale_version_is_refused(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=rid, action="take")
+    with pytest.raises(PreconditionFailedError):
+        _update(report_id=rid, action="dismiss", reason="Duplicate.", expected_version=1)
+    assert _update(
+        report_id=rid, action="dismiss", reason="Duplicate.", expected_version=2
+    ).state == ("dismissed")
+
+
+def test_a_second_writer_is_told_to_retry(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+
+    @asynccontextmanager
+    async def held_elsewhere(name: str, **_: Any) -> AsyncIterator[bool]:
+        assert name == f"knowledge-report:{ORG}:{NS}:{rid}"
+        yield False
+
+    monkeypatch.setattr(reports_app.leases, "holding", held_elsewhere)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    with pytest.raises(OverloadedError):
+        _update(report_id=rid, action="take")
+    assert len(store.inserts) == 1
+
+
+def test_only_the_reporter_adds_evidence(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit(evidence=["run:r1"]).report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=rid, action="take")
+    _update(report_id=rid, action="request_evidence", reason="Which run?")
+
+    def add(refs: list[str]) -> Any:
+        return asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=refs)
+            )
+        )
+
+    with pytest.raises(NotFoundError):
+        add(["run:r2"])
+    _as(monkeypatch, "alice")
+    out = add(["run:r2", "run:r1"])
+    # Back to the maintainer who took it.
+    assert out.state == "taken"
+    assert store.rows[rid]["evidence"] == ["run:r1", "run:r2"]
+    with pytest.raises(ValidationError):
+        add(["bad"])
+
+
+def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+
+    class _Row:
+        version = 4
+        value = {"text": "x"}
+
+    seen: list[str] = []
+
+    async def lookup(identity: Any, input: MemoryGetInput) -> Any:
+        seen.append(input.memory_key)
+        return _Row()
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
+    body = {"org": ORG, "namespace": NS, "agent": "a"}
+    got = asyncio.run(handlers.readable_version(MemoryGetInput(memory_key="k", **body)))
+    assert got is not None and got[0] == 4 and len(got[1]) == 64
+    chunk = MemoryGetInput(memory_key="chunk:1", **body)
+    assert asyncio.run(handlers.readable_version(chunk)) is None
+    assert seen == ["k"]
