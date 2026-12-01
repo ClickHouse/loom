@@ -1009,6 +1009,10 @@ settings:
   # (code.repo.remove), which only deletes. [restart]
   # code_intel_enabled: true
 
+  # Maximum render attempts for code.map and orientation context packs when the indexed
+  # head advances; at least 1. Exhaustion returns a retryable overload. [restart]
+  # code_map_render_attempts: 3
+
   # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
   # {"pattern": <regex over the repo-relative test path>, "run": <template>}, tried
   # before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path
@@ -1343,6 +1347,10 @@ settings:
   # CSV path prefixes of the scalar entry that are indexed; everything else is skipped.
   # Empty = the whole tree (the ingest denylist still applies). [restart]
   # code_path_prefixes: ""
+
+  # code.repos asks GitHub whether a remote the request names on github.com is a fork,
+  # to answer with its parent's index. False: it asks about no remote. [restart]
+  # code_fork_upstream_lookup_enabled: true
 
   # Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files → tree-sitter
   # symbols/edges → context pack → advance watermark. It polls every configured

@@ -403,7 +403,7 @@ test("auto renews a lapsed entry that said indexed, and searches when the reposi
   assert.match(sent(await still.ask({})), /src\/parser\.py:10-14 combine/);
   assert.deepEqual(still.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   // The lookup names the checkout's remote and the hook, and carries none of the prompt.
-  assert.deepEqual(JSON.parse(still.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["x/y"] });
+  assert.deepEqual(JSON.parse(still.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["github.com/x/y"] });
   assert.deepEqual(JSON.parse(still.bodies[1]), {
     org: "o",
     namespace: "code-x",
@@ -445,7 +445,7 @@ for (const [name, fixture] of UNANSWERED) {
     assert.match(sent(await indexed.ask({})), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(indexed.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
     // The lookup names the checkout's remote and the hook: only the search holds the prompt.
-    assert.deepEqual(JSON.parse(indexed.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["x/y"] });
+    assert.deepEqual(JSON.parse(indexed.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["github.com/x/y"] });
     assert.deepEqual(indexed.withPrompt(), ["/v1/code.search"]);
 
     // A server that holds no index of the repository: the one lookup, and nothing with the prompt.

@@ -370,7 +370,7 @@ test("pointers: the checkout's own repository in a ready index passes, with one 
   assert.deepEqual(ops(), ["code.repos", "code.index_status", "code.search"]);
   // The lookup names the checkout's remote; the search is the request a prompt
   // sends, with a fixed question in place of the prompt.
-  assert.deepEqual(requests[0][1], { consumer: "claude-code-status", repos: ["x/y"] });
+  assert.deepEqual(requests[0][1], { consumer: "claude-code-status", repos: ["github.com/x/y"] });
   const body = requests[2][1];
   assert.equal(body.query, TEST_QUERY);
   assert.deepEqual(

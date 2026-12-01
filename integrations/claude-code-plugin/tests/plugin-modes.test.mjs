@@ -227,7 +227,7 @@ test("in a checkout no index holds, a session at the default sends the code requ
   for (const { raw } of codeRequests(auto)) {
     const { consumer, repos, ...rest } = JSON.parse(raw);
     assert.match(consumer, /^claude-code-/);
-    assert.deepEqual(repos, ["example/app"]);
+    assert.deepEqual(repos, ["github.com/example/app"]);
     assert.deepEqual(rest, {});
   }
   for (const s of [auto, off, on]) assert.equal(s.promptContext, "");

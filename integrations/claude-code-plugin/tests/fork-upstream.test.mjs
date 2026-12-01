@@ -116,7 +116,7 @@ test("a checkout whose origin is a fork and whose upstream is indexed resolves t
   assert.equal(entry.branch, "master", "a fork's feature branch reads the default-branch index");
   assert.equal(entry.matchedVia, "upstream");
   // one code.repos naming every candidate
-  assert.deepEqual(calls[0][1].repos, ["someone/clickhouse", "clickhouse/clickhouse"]);
+  assert.deepEqual(calls[0][1].repos, ["github.com/someone/clickhouse", "github.com/clickhouse/clickhouse"]);
   assert.equal("repo" in calls[0][1], false);
   // the shared cache answers the next hook without a call
   const again = await resolveIndexedRepo(dir, {
@@ -133,15 +133,59 @@ test("a checkout whose origin is a fork and whose upstream is indexed resolves t
 
 test("a fork with no upstream remote resolves through the server's fork_of row", async () => {
   const dir = checkout([["origin", "git@github.com:someone/ClickHouse.git"]], "fix-1");
-  const { post } = server([{ ...CH, matched_via: "fork_of", checkout_slug: "someone/clickhouse" }]);
+  const { calls, post } = server([{ ...CH, matched_via: "fork_of", checkout_slug: "someone/clickhouse" }]);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-cache-"));
   const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+  // the request names the remote's host: the server asks GitHub about no other candidate
+  assert.deepEqual(calls[0][1].repos, ["github.com/someone/clickhouse"]);
   assert.equal(entry.namespace, "code-clickhouse");
   assert.equal(entry.matchedVia, "fork_of");
   assert.equal(entry.checkoutSlug, "someone/clickhouse");
   assert.equal(
     matchNoteLine(entry, remotes),
     "# Loom code index: someone/ClickHouse is a fork of ClickHouse/ClickHouse → code-clickhouse",
+  );
+});
+
+test("the lookup names a remote on github.com with its host and any other by owner and name alone", () => {
+  const onGitHub = [
+    "https://github.com/someone/a0.git",
+    "https://x-access-token:secret@github.com/someone/a1",
+    "git@github.com:someone/a2.git",
+    "github.com:someone/a3",
+    "ssh://git@github.com:22/someone/a4.git",
+    "https://GitHub.com/someone/a5",
+    // the host aliases the server folds to github.com
+    "ssh://git@ssh.github.com:443/someone/a6.git",
+    "https://www.github.com/someone/a7",
+    "git@ssh.github.com:someone/a8.git",
+  ];
+  const elsewhere = [
+    "git@git.internal.example:someone/b0.git",
+    "https://gitlab.com/someone/b1",
+    "https://github.com.internal.example/someone/b2",
+    "https://github.com@git.internal.example/someone/b3",
+    "https://github.com/group/someone/b4",
+    "file:///github.com/someone/b5",
+    "github.com/someone/b6",
+    "https://ssh.github.com.internal.example/someone/b7",
+    "git@gist.github.com:someone/b8.git",
+  ];
+  const dir = checkout([...onGitHub, ...elsewhere].map((url, i) => [`r${i}`, url]));
+  // `git remote` lists by name, so the candidates are compared in sorted order
+  assert.deepEqual(
+    checkoutRemotes(dir, { LOOM_CODE_REPO: "https://github.com/ClickHouse/ClickHouse.git" })
+      .map((r) => r.stated)
+      .sort(),
+    [
+      "github.com/clickhouse/clickhouse",
+      ...onGitHub.map((_, i) => `github.com/someone/a${i}`),
+      ...elsewhere.map((_, i) => `someone/b${i}`),
+    ],
+  );
+  assert.equal(
+    checkoutRemotes(dir, { LOOM_CODE_REPO: "ClickHouse/ClickHouse" }).at(-1).stated,
+    "clickhouse/clickhouse",
   );
 });
 
@@ -253,7 +297,12 @@ test("outside a git checkout, a named repository stands in for the remotes", asy
   assert.equal(scopeKey(null, NO_OVERRIDE), null);
   const named = { LOOM_CODE_REPO: "ClickHouse/ClickHouse" };
   assert.deepEqual(checkoutRemotes(null, named), [
-    { slug: "clickhouse/clickhouse", via: "configured", name: "ClickHouse/ClickHouse" },
+    {
+      slug: "clickhouse/clickhouse",
+      stated: "clickhouse/clickhouse",
+      via: "configured",
+      name: "ClickHouse/ClickHouse",
+    },
   ]);
   assert.equal(scopeKey(null, named), "code-repo:clickhouse/clickhouse");
   assert.equal(scopeKey("/some/checkout", named), "/some/checkout");
@@ -330,7 +379,7 @@ test("a bare LOOM_CODE_REPO name matches the one readable repository of that nam
   assert.equal(inCheckout.namespace, "code-loom");
   assert.deepEqual(
     two.calls.filter(([op]) => op === "code.repos").map(([, b]) => b.repos),
-    [["someone/unindexed"], []],
+    [["github.com/someone/unindexed"], []],
   );
   // two owners with the name: neither is picked
   const fork = { ...LOOM, repo: "someone/loom", namespace: "code-loom-fork" };
