@@ -1383,7 +1383,7 @@ def _registration(
             return _refused(400, "a later cell names its main-port upstream_url origin")
         upstream = normalized
         if upstream == probe_address:
-            return _refused(400, "the main-port upstream_url differs from probe_url")
+            return _refused(400, "the main-port upstream_url must differ from probe_url")
         address = probe_address
     reg = directory.Registration(
         cell=cell,

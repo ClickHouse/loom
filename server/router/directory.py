@@ -639,7 +639,7 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
         if not held["upstream_url"]:
             return (
                 f"cell {cell!r} is registered with a blank upstream, which prepare never "
-                f"fills: a cell with no placements may clear its state (fenced state "
+                "fills: a cell with no placements may clear its state (fenced state "
                 f"cleanup), run `loom cell remove --cell {cell}` and prepare again"
             )
         return f"cell {cell!r} is registered with another upstream; prepare never moves it"
@@ -654,13 +654,11 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
                 "the later cell has no readable registered fingerprint pair; "
                 "prepare never repairs it"
             )
-        if json.dumps((held["current_fp"], held["next_fp"]), sort_keys=True) != json.dumps(
-            (reg.current_fp, reg.next_fp), sort_keys=True
-        ):
+        if _as_json(held["current_fp"], held["next_fp"]) != _as_json(reg.current_fp, reg.next_fp):
             return (
                 f"cell {cell!r} is registered with another fingerprint pair: run its processes "
                 "on the registered configuration, or, once prepare has written its rows, use "
-                f"`loom cell update`; a cell with no placements may instead run `loom cell "
+                "`loom cell update`; a cell with no placements may instead run `loom cell "
                 f"remove --cell {cell}` (after the fenced state cleanup if it has local rows) "
                 "and prepare again"
             )

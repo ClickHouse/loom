@@ -548,7 +548,7 @@ def _add_registration_pair(
     if reason := directory.registration_pair_refusal(
         {**body, "cell": cell_name, "is_first": False}
     ):
-        if "registers no configured_orgs" in reason:
+        if any(value["fields"].get("configured_orgs") for value in (current, nxt) if value):
             # Prepare cannot tell the first cell from a later one; the flags make it a later one.
             reason = f"for the first cell, drop --probe-url and --upstream-url; {reason}"
         raise Refused(reason)
