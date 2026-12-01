@@ -2098,6 +2098,18 @@
           "type": "number",
           "description": "Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by decay^excess before the cut; a file's best unit never decays. 0 = off. Skipped under path_prefix, symbol routes and test intent."
         },
+        "code_search_generated_globs": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files for code_search_generated_penalty; empty = the built-in path shapes only."
+        },
+        "code_search_generated_penalty": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Fusion multiplier for generated files (the path shapes code.symbol ranks last, such as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless the search is constrained to paths or is a symbol lookup; 1.0 = off."
+        },
         "code_search_history_anchor_max_files": {
           "default": 5,
           "type": "integer",

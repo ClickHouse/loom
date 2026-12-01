@@ -741,8 +741,12 @@ function with no index at all, so the gain on private code is unconfirmed.
 
 For a question about the implementation, ranking multiplies the score of a test,
 example, fuzzer or benchmark path by 0.35 and the score of a prose file by
-`LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. The prose
-penalty is off for a search constrained to paths and for a symbol lookup.
+`LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. A
+generated file is multiplied by `LOOM_CODE_SEARCH_GENERATED_PENALTY` (1.0, off, by
+default): a path shape `code.symbol` also ranks last (`*.pb.go`, `*_pb2.py`, `*.gen.ts`,
+a `generated/` directory) or a path one of `LOOM_CODE_SEARCH_GENERATED_GLOBS` matches.
+The prose and generated-file penalties are off for a search constrained to paths and for
+a symbol lookup.
 
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,

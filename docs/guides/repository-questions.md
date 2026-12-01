@@ -117,7 +117,21 @@ or an SDK; it remains hidden from the compact MCP tool schema. A model using MCP
 therefore receives the deployment setting without a source patch.
 
 For a source-only workload, a `code_search_prose_penalty` below `1.0` can demote prose.
-Measure that choice against both source and documentation questions. Set
+Measure that choice against both source and documentation questions.
+
+A repository that keeps generated API clients or specifications beside the code that
+serves them can rank the generated copy of a request model above its source. A
+`code_search_generated_penalty` below `1.0` ranks those files lower without removing
+them from search. Name the trees the built-in path shapes miss:
+
+```yaml
+version: 1
+settings:
+  code_search_generated_penalty: 0.25
+  code_search_generated_globs: "clients/**,**/openapi.json,**/openapi.yaml"
+```
+
+The entry's `exclude` globs remove such trees from the index instead. Set
 `LOOM_CODE_ASK_LLM_MODEL` to choose a synthesis model supported by the configured
 provider. The default follows the deployment model; these retrieval settings do
 not select a paid provider. All settings are listed in the

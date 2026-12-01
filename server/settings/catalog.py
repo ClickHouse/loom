@@ -1770,6 +1770,13 @@ class CodeSettings(BaseModel):
     # unless the query asks for documentation or the search is constrained to paths;
     # 1.0 = off.
     code_search_prose_penalty: float = 0.25
+    # Fusion multiplier for generated files (the path shapes code.symbol ranks last, such
+    # as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless
+    # the search is constrained to paths or is a symbol lookup; 1.0 = off.
+    code_search_generated_penalty: float = Field(default=1.0, ge=0.0, le=1.0)
+    # CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files
+    # for code_search_generated_penalty; empty = the built-in path shapes only.
+    code_search_generated_globs: str = ""
     # Chunk-kind ranking prior when the request names none: structural boosts the
     # kind named by the question; flat/default apply fixed tables; functions_first
     # applies flat's and ranks an issue body functions first; off disables it.
