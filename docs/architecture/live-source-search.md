@@ -1,10 +1,10 @@
 # Live connected-source search
 
 `search.query(live=true)` adds an ephemeral section from the asker's own connected
-Drive and Notion registrations. The default is false. Indexed retrieval, ranking,
-withholding and paging keep their existing paths; provider results join only the
-final response. No provider result becomes an indexed hit or an ingestion request.
-Registered Linear document projects use the same live section.
+Drive, Notion and Linear registrations. The default is false. Indexed retrieval,
+ranking, withholding and paging keep their existing paths; provider results join
+only the final response. No provider result becomes an indexed hit or an ingestion
+request.
 
 ## Authority and publication
 

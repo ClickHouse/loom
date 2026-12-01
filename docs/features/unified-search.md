@@ -53,8 +53,8 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 `live=true` searches the asker's own connected registrations with the provider's
 native search: Drive full-text, Notion titles and Linear documents in registered
 projects. It requires the existing session-protection contract and mirrored-source
-configuration. Another person's
-registration or a shared ingestion credential is never used for this leg.
+configuration. Another person's registration or a shared ingestion credential is
+never used for this leg.
 
 The optional `live` section contains at most ten hits marked `live=true`, with
 their provider, identifier, title and URL. Results are returned to the caller and

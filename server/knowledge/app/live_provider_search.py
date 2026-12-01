@@ -26,15 +26,6 @@ from server.settings import settings
 _DRIVE_FILES = "https://www.googleapis.com/drive/v3/files"
 _NOTION_API = "https://api.notion.com/v1"
 _DRIVE_FIELDS = "id,name,webViewLink,mimeType,trashed,parents,driveId,modifiedTime"
-_LINEAR_SEARCH = """
-query LiveDocuments($term: String!, $first: Int!, $projects: [ID!]!) {
-  searchDocuments(term: $term, first: $first, includeArchived: false,
-                  includeComments: false, filter: {project: {id: {in: $projects}}}) {
-    nodes { id title url trashed archivedAt project { id } }
-    pageInfo { hasNextPage endCursor }
-  }
-}
-"""
 
 
 @dataclass(frozen=True)
@@ -303,15 +294,13 @@ async def _notion(
 
 
 def linear_projects(source: KnowledgeSource) -> list[str]:
-    return list(
-        dict.fromkeys(
-            item["id"]
-            for item in source.items[: settings.knowledge_live_search_max_items]
-            if item.get("type") == "project"
-            and isinstance(item.get("id"), str)
-            and linear.valid_id(item["id"])
-        )
-    )
+    return [
+        item["id"]
+        for item in source.items[: settings.knowledge_live_search_max_items]
+        if item.get("type") == "project"
+        and isinstance(item.get("id"), str)
+        and linear.valid_id(item["id"])
+    ]
 
 
 def _linear_member(source: KnowledgeSource, ident: Any, row: dict[str, Any]) -> bool:
@@ -320,7 +309,9 @@ def _linear_member(source: KnowledgeSource, ident: Any, row: dict[str, Any]) -> 
         isinstance(ident, str)
         and linear.valid_id(ident)
         and row.get("id") == ident
-        and row.get("trashed") is False
+        # The API answers null, not false, for a document that was never trashed.
+        and "trashed" in row
+        and (row["trashed"] is None or row["trashed"] is False)
         and "archivedAt" in row
         and row["archivedAt"] is None
         and isinstance(project, dict)
@@ -336,29 +327,17 @@ async def _linear(
     projects = linear_projects(source)
     if not projects:
         return []
-    first = min(top_k, linear.PAGE_SIZE)
     try:
-        data = await linear._query(
+        rows = await linear.search_documents(
             access,
-            _LINEAR_SEARCH,
-            {"term": query, "first": first, "projects": projects},
-            "live search",
+            query,
+            projects,
+            first=top_k,
             max_bytes=settings.knowledge_live_search_response_max_bytes,
         )
     except linear.LinearError as e:
         raise SearchUnavailable("live source is unavailable") from e
-    page = data.get("searchDocuments")
-    rows = page.get("nodes") if isinstance(page, dict) else None
-    info = page.get("pageInfo") if isinstance(page, dict) else None
-    if (
-        not isinstance(rows, list)
-        or len(rows) > first
-        or any(not isinstance(row, dict) for row in rows)
-        or not isinstance(info, dict)
-        or not isinstance(info.get("hasNextPage"), bool)
-        or (info.get("endCursor") is not None and not isinstance(info["endCursor"], str))
-        or (info["hasNextPage"] and not info.get("endCursor"))
-    ):
+    if len(rows) > top_k or any(not isinstance(row, dict) for row in rows):
         raise SearchUnavailable("live source is unavailable")
     found: dict[str, LiveProviderHit] = {}
     for row in rows:

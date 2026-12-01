@@ -73,6 +73,15 @@ query Document($id: String!) {
 }
 """
 
+_SEARCH_DOCUMENTS = """
+query SearchDocuments($term: String!, $first: Int!, $projects: [ID!]!) {
+  searchDocuments(term: $term, first: $first, includeArchived: false,
+                  includeComments: false, filter: {project: {id: {in: $projects}}}) {
+    nodes { id title url trashed archivedAt project { id } }
+  }
+}
+"""
+
 _DOCUMENT_STATE = """
 query DocumentState($id: String!) {
   document(id: $id) { id trashed archivedAt project { id } }
@@ -430,6 +439,24 @@ async def document_state(
     return doc
 
 
+async def search_documents(
+    api_key: Credential, term: str, project_ids: list[str], *, first: int, max_bytes: int
+) -> list[Any]:
+    """Up to `first` documents in the given projects that match `term`, as raw nodes."""
+    data = await _query(
+        api_key,
+        _SEARCH_DOCUMENTS,
+        {"term": term, "first": first, "projects": project_ids},
+        "document search",
+        max_bytes=max_bytes,
+    )
+    page = data.get("searchDocuments")
+    nodes = page.get("nodes") if isinstance(page, dict) else None
+    if not isinstance(nodes, list):
+        raise LinearError("document search", "malformed_page")
+    return nodes
+
+
 __all__ = [
     "PAGE_PACE_S",
     "PAGE_SIZE",
@@ -443,6 +470,7 @@ __all__ = [
     "documents_page",
     "project_documents",
     "project_ids",
+    "search_documents",
     "valid_id",
     "valid_key",
 ]

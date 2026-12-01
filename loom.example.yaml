@@ -3041,7 +3041,7 @@ settings:
   # document-source download limit may shorten this bound further. [restart]
   # knowledge_live_search_response_max_bytes: 262144
 
-  # Registered Drive items searched per source, from one to four; no pagination.
+  # Registered Drive items or Linear projects searched per source, from one to four.
   # [restart]
   # knowledge_live_search_max_items: 4
 

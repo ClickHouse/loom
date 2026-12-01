@@ -65,14 +65,7 @@ def _document(**changes: Any) -> dict[str, Any]:
 
 
 def _response(nodes: Any) -> dict[str, Any]:
-    return {
-        "data": {
-            "searchDocuments": {
-                "nodes": nodes,
-                "pageInfo": {"hasNextPage": True, "endCursor": "next-page-not-requested"},
-            }
-        }
-    }
+    return {"data": {"searchDocuments": {"nodes": nodes}}}
 
 
 async def test_linear_search_uses_native_variables_and_only_registered_projects(
@@ -121,7 +114,6 @@ async def test_linear_search_uses_native_variables_and_only_registered_projects(
         {"project": {"id": _OTHER_PROJECT}},
         {"project": {"id": ["invalid"]}},
         {"trashed": True},
-        {"trashed": None},
         {"trashed": 0},
         {"archivedAt": "2026-01-01T00:00:00Z"},
         {"archivedAt": False},
@@ -156,6 +148,63 @@ async def test_linear_membership_requires_explicit_current_state(
     ) as client:
         monkeypatch.setattr(linear, "get_client", lambda: client)
         assert await live.search(_source(), access, "plan", top_k=1, deadline=access.deadline) == []
+
+
+async def test_linear_search_returns_a_document_that_was_never_trashed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The API answers null, not false, for a document that was never trashed.
+    access = _access()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json=_response([_document(trashed=None)]))
+        )
+    ) as client:
+        monkeypatch.setattr(linear, "get_client", lambda: client)
+        hits = await live.search(_source(), access, "plan", top_k=1, deadline=access.deadline)
+    assert [hit.id for hit in hits] == [_DOCUMENT]
+
+
+async def test_linear_projects_beyond_the_item_ceiling_are_neither_searched_nor_admitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(live.settings, "knowledge_live_search_max_items", 1)
+    source = replace(
+        _source(),
+        items=[{"type": "project", "id": _PROJECT}, {"type": "project", "id": _OTHER_PROJECT}],
+    )
+    access = _access()
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body["variables"])
+        if "searchDocuments" in body["query"]:
+            return httpx.Response(200, json=_response([_document(project={"id": _OTHER_PROJECT})]))
+        return httpx.Response(
+            200, json={"data": {"document": _document(project={"id": _OTHER_PROJECT})}}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(linear, "get_client", lambda: client)
+        assert await live.search(source, access, "plan", top_k=1, deadline=access.deadline) == []
+        hit = live.LiveProviderHit(_DOCUMENT, "Private plan", _URL, "linear")
+        assert await live.revalidate(source, access, hit, deadline=access.deadline) is False
+    assert sent[0]["projects"] == [_PROJECT]
+
+
+async def test_linear_revalidation_applies_the_response_byte_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(live.settings, "knowledge_live_search_response_max_bytes", 64)
+    access = _access()
+    hit = live.LiveProviderHit(_DOCUMENT, "Private plan", _URL, "linear")
+    big = {"data": {"document": _document(title="x" * 1024)}}
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=big))
+    ) as client:
+        monkeypatch.setattr(linear, "get_client", lambda: client)
+        assert await live.revalidate(_source(), access, hit, deadline=access.deadline) is False
 
 
 @pytest.mark.parametrize(
@@ -263,6 +312,7 @@ async def test_linear_stream_cap_and_redirect_refusal_do_not_release_hits(
         ({"project": {"id": _OTHER_PROJECT}}, False),
         ({"project": None}, False),
         ({"trashed": True}, False),
+        ({"trashed": None}, True),
         ({"archivedAt": "2026-01-01T00:00:00Z"}, False),
     ],
 )
