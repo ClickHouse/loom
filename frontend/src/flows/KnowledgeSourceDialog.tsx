@@ -21,7 +21,8 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
-import { committedAnyway, humanizeError } from "../lib/errorWords";
+import { humanizeError, toastCommitted } from "../lib/errorWords";
+import { isPublicationPending } from "../lib/errors";
 import { canCallOwnConnections } from "../api/connections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
@@ -70,9 +71,12 @@ function ProbeResult({
   return (
     <div className="text-sm space-y-1" role="status">
       <p>
-        {connected
-          ? `Access checked for ${probe.checked ?? 0}${probe.sampled ? " sampled" : ""} items. This check does not import documents.`
-          : `${lead} ${probeCount(probe)}.`}
+        {!connected
+          ? `${lead} ${probeCount(probe)}.`
+          : probe.checked
+            ? `Access checked for ${probe.checked}${probe.sampled ? " sampled" : ""} items. This check does not import documents.`
+            : // Another person's source: the server checks the connection, never its owner's items.
+              "The owner's connection was accepted. Only the owner's own check reads their items."}
       </p>
       {!connected && probe.sample.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-text-muted" aria-label="Sample documents">
@@ -195,7 +199,10 @@ function SourceRegistration({
         setDropped(true);
         return;
       }
-      if (!dryRun && committedAnyway("Add source", e)) {
+      // A write that committed with only lists behind reads as done; any other failure
+      // is reported once, inline.
+      if (!dryRun && isPublicationPending(e)) {
+        toastCommitted(e);
         onAdded(normalisedName(form.name));
         onOpenChange(false);
         return;

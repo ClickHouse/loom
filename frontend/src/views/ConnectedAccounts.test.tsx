@@ -191,7 +191,7 @@ describe("Connected accounts", () => {
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
         message:
-          "Reconnecting replaces this connection and stops the document sources that use it. Add them again afterwards.",
+          "Reconnecting replaces this connection, stops the document sources that use it and retires their imported copies. Add them again afterwards.",
         confirmLabel: "Reconnect",
       }),
     );
@@ -210,7 +210,7 @@ describe("Connected accounts", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Disconnect Google Drive" }));
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: "This stops your document sources that use this connection.",
+        message: "This stops your document sources that use this connection and retires their imported copies.",
         confirmLabel: "Disconnect",
         danger: true,
       }),

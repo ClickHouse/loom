@@ -117,7 +117,7 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
       if (disconnect) {
         const confirmed = await confirmAction({
           title: `Disconnect ${PROVIDER_LABELS[entry.kind]}?`,
-          message: "This stops your document sources that use this connection.",
+          message: "This stops your document sources that use this connection and retires their imported copies.",
           confirmLabel: "Disconnect",
           danger: true,
         });
@@ -141,7 +141,7 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
           const confirmed = await confirmAction({
             title: `Reconnect ${PROVIDER_LABELS[entry.kind]}?`,
             message:
-              "Reconnecting replaces this connection and stops the document sources that use it. Add them again afterwards.",
+              "Reconnecting replaces this connection, stops the document sources that use it and retires their imported copies. Add them again afterwards.",
             confirmLabel: "Reconnect",
             danger: true,
           });

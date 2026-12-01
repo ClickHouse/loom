@@ -152,8 +152,9 @@ the store's permissions is in [document sources](../architecture/document-source
 Open **Settings → Connected accounts** to connect your Google Drive, Notion or Linear
 account. Choose **Connect**, complete the provider's consent screen, and return to the
 dashboard to see its status. An account email appears only when the provider supplies
-one. **Reconnect** repeats consent; **Disconnect** asks for confirmation and stops your
-document sources that use that connection. Connections belong to your signed-in account
+one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your document
+sources that use that connection and retire their imported copies, so add the sources
+again after reconnecting. Connections belong to your signed-in account
 in the current organization, independently of the namespace selected in the dashboard.
 The deployment must have that provider's OAuth application configured; consent requires
 a personal primary sign-in session.
@@ -179,11 +180,16 @@ repository). The Library's button shows once the list answers; on a place that t
 new source (a person's own, or an inactive one) its list offers no Add, and it shows
 only while the place still holds a source; a reader who cannot add one sees no button on
 a place that holds none, nor when the list cannot be read, where an admin sees the
-error. A caller with the role the table below names gets the verbs: Add a source, Check,
-Sync now, Rotate credential and Retire. Add a source takes a kind, then that kind's
-`config` fields as listed below (a `gdrive` folder or a `notion` page or database may
-also be given as a pasted link, a `meet` space with its `spaces/` prefix, a `zoom`
-meeting id with the spaces it is shown with) and its credential. The form checks the
+error. A caller with the role the table below names gets the verbs: Add a source, Edit
+items, Check, Sync now, Rotate credential and Retire. A writer gets them for the sources
+they added from their own connected account, without Rotate credential; a namespace
+admin can also check, sync and retire those. Add a source first chooses the account:
+your connected account, where you can use one, or a shared credential for an admin. With
+your account, paste content links: the form shows what each one resolves to before
+Check. With a shared credential it takes a kind, then that kind's `config` fields as
+listed below (a `gdrive` folder or a `notion` page or database may also be given as a
+pasted link, a `zoom` meeting id with the spaces it is shown with) and its credential.
+Edit items adds pasted links to a source or removes its items. The form checks the
 server's rules for those ids before Check is offered; Check sends `knowledge.source.add`
 with `dry_run`, and Add stays off until the form it would send is the one that passed. A
 refused check or add shows the server's error as it came back. The credential is typed

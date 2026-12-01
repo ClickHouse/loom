@@ -9,7 +9,11 @@ import { SourcesList } from "./SourcesList";
 // A failed read of the document sources shows the error, its request id and a Retry that
 // reads them again; a reader who cannot manage the sources gets no section at all.
 
-const sources = vi.hoisted(() => ({ listKnowledgeSources: vi.fn(), updateKnowledgeSource: vi.fn() }));
+const sources = vi.hoisted(() => ({
+  listKnowledgeSources: vi.fn(),
+  updateKnowledgeSource: vi.fn(),
+  checkKnowledgeSource: vi.fn(),
+}));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
@@ -258,6 +262,39 @@ describe("SourcesList", () => {
     }
   });
 
+  it("says an admin's check of another person's source reads only the connection", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("another-owner", "bob")],
+    });
+    sources.checkKnowledgeSource.mockResolvedValue({
+      name: "another-owner",
+      reachable: true,
+      summary: "the connected credential was accepted",
+      checked_at: "2026-01-01T00:00:00Z",
+      documents: 0,
+      more: false,
+      sample: [],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for another-owner" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Check" }));
+    expect(
+      await screen.findByText("The owner's connection was accepted. Only the owner's own check reads their items."),
+    ).toBeVisible();
+    expect(screen.queryByText(/Access checked for 0/)).toBeNull();
+  });
+
+  it("shows another person's connected source as synced privately, not as never synced", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const hidden = { ...connectedSource("another-owner", "bob"), sync: { ...LISTED.sources[0]!.sync, status: "" } };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    expect(await screen.findByText("Sync state is private to its owner")).toBeVisible();
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
   it("lets an admin only check, sync or retire another person's connected source", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
@@ -322,7 +359,7 @@ describe("SourcesList", () => {
     );
     expect(
       screen.getByText(
-        "Reconnecting replaces your connection and retires the sources that use it: add them again afterwards.",
+        "Reconnecting replaces your connection and retires the sources that use it, with their imported copies: add them again afterwards.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText(/password|integration token|service account key/i)).not.toBeInTheDocument();
