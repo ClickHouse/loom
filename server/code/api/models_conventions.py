@@ -67,7 +67,8 @@ class CodeConventionsInput(_CodeIdentity):
     # A merged PR in the ledger: its title, labels and merge commit's diff are checked; 0 = none.
     pr_number: int = Field(default=0, ge=0)
     # A commit the mirror holds: the diff from its merge-base with the branch tip is checked;
-    # falls back to the ledger's merge commit when the mirror lacks it.
+    # falls back to the ledger's merge commit when the mirror lacks it, or when it is of a
+    # change merged after the indexed head.
     head_sha: str = Field(default="", max_length=40)
     # An open PR's changed paths; with `diff` they replace any ledger file list.
     files: list[str] = Field(default_factory=list, max_length=400)

@@ -12,7 +12,8 @@ Pipeline:
   3. Calibrated abstention via the shared retrieval_calibration module —
      "no strong match, use grep" beats a plausible wrong snippet.
   4. Personalization strictly as a tie-break (<5% relative score gap),
-     never crossing risk bands, always logged in score_explanation.
+     never crossing risk bands, always logged in score_explanation. It runs
+     before a reranker and stands only for the units the reranker did not order.
   5. Token budgeting: whole units only; overflow units return elided
      (signature + pointer).
 

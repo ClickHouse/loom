@@ -280,8 +280,13 @@ def _run(
 ) -> Any:
     from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.code.app import citations as h
+    from server.code.app.index import commit_coverage
 
     git = git or _Git()
+    commit_coverage.reset()  # the ancestry answers are remembered per (mirror, commit, head)
+
+    async def _inside_head(git_dir: str, ancestor: str, descendant: str, **_k: Any) -> bool:
+        return True  # the PR's merge commit is one the index head contains
 
     async def facts(org: str, ns: str, **k: Any) -> dict[str, Any] | None:
         return merge_facts
@@ -297,6 +302,7 @@ def _run(
             patch("server.code.domain.index.repos.configured_repos", return_value=[]),
             patch.object(h, "default_git_dir", return_value="/nonexistent/mirror.git"),
             patch.object(h.gitrepo, "resolve_commit", new=git.resolve),
+            patch.object(h.gitrepo, "is_ancestor", new=_inside_head),
             patch.object(h.gitrepo, "run", new=git.run),
             patch.object(h.gitrepo, "show_file", new=git.show),
             patch.object(h.gitrepo, "grep_paths", new=git.grep),

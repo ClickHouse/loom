@@ -237,6 +237,7 @@
             "commit",
             "paths_file",
             "concurrency",
+            "workers",
             "edges_second_pass",
             "no_edges_second_pass",
             "dialect_folder_pass",
@@ -430,6 +431,21 @@
            "type": "builtins:int",
            "required": false,
            "help": null,
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--workers"
+           ],
+           "dest": "workers",
+           "action": "_StoreAction",
+           "default": 1,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.ops:_positive_int",
+           "required": false,
+           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process)",
            "metavar": null
           },
           {
@@ -1609,6 +1625,7 @@
             "namespace",
             "top_pct",
             "limit",
+            "max_usd",
             "suffix",
             "concurrency"
            ]
@@ -1687,9 +1704,24 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": "builtins:int",
+           "type": "server.cli.code:_count",
            "required": false,
-           "help": "max chunks (0 = all in pct)",
+           "help": "most chunks this run describes (0 = all in pct); a rerun skips described chunks",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--max-usd"
+           ],
+           "dest": "max_usd",
+           "action": "_StoreAction",
+           "default": 0.0,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.code:_dollars",
+           "required": false,
+           "help": "stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a price for the description model and for an embedding model that reports usage",
            "metavar": null
           },
           {
@@ -15533,7 +15565,8 @@
         "windsurf",
         "zed",
         "gemini",
-        "opencode"
+        "opencode",
+        "kiro"
        ],
        "nargs": "+",
        "type": null,
@@ -16640,6 +16673,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "pointers": {
+     "prog": "loom pointers",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -16711,7 +16768,8 @@
     "whoami": "loom whoami",
     "call": "loom call",
     "token": "loom token",
-    "connect": "loom connect"
+    "connect": "loom connect",
+    "pointers": "loom pointers"
    },
    "choices_help": [
     {
@@ -17058,6 +17116,11 @@
      "dest": "connect",
      "help": "Print the dashboard link to connect your own Google, Notion or Linear account.",
      "metavar": "connect"
+    },
+    {
+     "dest": "pointers",
+     "help": "Print the code pointer block for the task prompt on standard input.",
+     "metavar": "pointers"
     }
    ]
   }

@@ -975,6 +975,7 @@ def cleanup_only(root: Path, run: dict) -> int:
 
 
 def main() -> int:
+    started = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clickhouse-image")
     parser.add_argument("--cleanup-only", action="store_true")
@@ -1062,7 +1063,7 @@ def main() -> int:
         write(folder / "spec.json", spec)
         require(not stores.cancelled, "Cancelled before native acceptance")
         stores.phase = "native"
-        require(runtime(spec) == 0, "Trigger acceptance did not pass")
+        require(runtime(spec, started=started) == 0, "Trigger acceptance did not pass")
         require(source(root) == before, "Acceptance source changed")
     except BaseException as caught:  # noqa: BLE001 — owned cleanup must finish while retaining the first failure.
         error = caught

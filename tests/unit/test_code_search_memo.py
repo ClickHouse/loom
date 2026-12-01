@@ -34,6 +34,10 @@ def test_key_ignores_attribution_and_whitespace_but_not_shape() -> None:
     assert k == _key(_inp(agent="bot", consumer="claude-code"))  # attribution only
     assert k == _key(_inp(query="how  does the parser\nresolve aliases"))  # whitespace
     assert k != _key(_inp(top_k=6))
+    # the report the definition leg reads, with its lines
+    report = 'File "pkg/q.py", line 3, in run\n    go()'
+    assert k != _key(_inp(report=report))
+    assert _key(_inp(report=report)) != _key(_inp(report=report.replace("\n", " ")))
     assert k != _key(_inp(path_prefix="src/Parsers"))
     assert k != _key(_inp(bodies="none"))
     assert k != _key(_inp(), embedding_model="text-embedding-3-small")

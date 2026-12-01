@@ -82,6 +82,9 @@ def _proposal_row(key: str, status: str, conflict_with: list[str] | None = None)
 
 
 class _CH:
+    async def query_all(self, *args, **kwargs):
+        return []
+
     def __init__(self) -> None:
         self.inserts: list[list[dict[str, Any]]] = []
 
@@ -535,3 +538,126 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
     monkeypatch.setattr(p, "policy_for", policy)
     out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
     assert out.proposals[0].content_sha256 == _HASH
+
+
+class _CountingCH:
+    def __init__(self, n: int = 0) -> None:
+        self.n = n
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any):
+        self.calls.append((sql, dict(params or {})))
+        return [{"n": self.n}] if "count()" in sql else []
+
+
+async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.settings import settings
+
+    ch = _CountingCH(n=settings.memory_proposals_scan_cap + 500)
+
+    async def policy(*args, **kwargs):
+        return pp.ProposalPolicy()
+
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    monkeypatch.setattr(p, "policy_for", policy)
+    out = await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", count_only=True)
+    )
+    assert out.total == settings.memory_proposals_scan_cap + 500 and out.proposals == []
+    [(sql, _)] = ch.calls
+    assert "count()" in sql and "value" not in sql and "LIMIT" not in sql
+
+
+async def test_count_only_counts_what_the_listing_would_list(monkeypatch):
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    ch = _CountingCH()
+
+    async def policy(*args, **kwargs):
+        return pp.ProposalPolicy()
+
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    monkeypatch.setattr(p, "policy_for", policy)
+    narrow = {"org": "o", "namespace": "n", "prefix": "lesson_", "tags": ["deploy"]}
+    await proposals_ops.handle_memory_proposals(MemoryProposalsInput(**narrow, count_only=True))
+    await proposals_ops.handle_memory_proposals(MemoryProposalsInput(**narrow))
+    (count_sql, count_params), (list_sql, list_params) = ch.calls[0], ch.calls[1]
+
+    def where(sql: str) -> str:
+        return sql.split("WHERE", 1)[1].split("ORDER BY")[0].strip()
+
+    list_params.pop("cap")
+    assert where(count_sql) == where(list_sql) and count_params == list_params
+    assert count_params["p"] == "lesson_" and count_params["tags"] == ["deploy"]
+
+
+# The response model's default policy is manual: a count answers the namespace's own.
+async def test_count_only_answers_the_namespace_policy(monkeypatch):
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    auto = pp.ProposalPolicy(mode="auto", min_passes=3, reject_after_fails=2)
+
+    async def policy(org, namespace, **kwargs):
+        assert (org, namespace) == ("o", "n")
+        return auto
+
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: _CountingCH(n=4))
+    monkeypatch.setattr(p, "policy_for", policy)
+    out = await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", count_only=True)
+    )
+    assert out.model_dump(mode="json") == {
+        "proposals": [],
+        "total": 4,
+        "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
+    }
+
+
+async def test_count_only_refuses_a_ready_filter_in_the_handler(monkeypatch):
+    from server.core import errors
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+
+    def no_client():
+        raise AssertionError("the refusal reads nothing")
+
+    monkeypatch.setattr(proposals_ops, "get_client", no_client)
+    # The model takes the pair, so the transports run the grant check before this refusal.
+    inp = MemoryProposalsInput(org="o", namespace="n", count_only=True, only="ready")
+    with pytest.raises(errors.ValidationError, match="count_only"):
+        await proposals_ops.handle_memory_proposals(inp)
+
+
+def test_count_only_with_ready_is_refused_after_the_grant_check_on_both_transports(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.transport.mcp_call as mcp_call
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from server.transport import http as http_mod
+    from tests.unit.mcp_probe import serve_probe
+
+    tokens = serve_probe(monkeypatch)["tokens"]
+    op = OPERATIONS_BY_NAME["memory.proposals"]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    http = TestClient(app)
+
+    async def authorize(_op: Any, auth: Any, *_a: Any, **_k: Any) -> None:
+        if auth.subject == "intruder":
+            raise PermissionError("not a member")
+
+    monkeypatch.setattr(gates, "authorize", authorize)
+    body = {"org": "acme", "namespace": "team", "count_only": True, "only": "ready"}
+    for who, code in (("intruder", "AUTH_INSUFFICIENT"), ("alice", "VALIDATION_FAILED")):
+        r = http.post("/v1/memory.proposals", json=body, headers={"Authorization": f"Bearer {who}"})
+        assert r.json()["detail"]["code"] == code, r.text
+        params = {"name": op.mcp_tool_name, "arguments": dict(body)}
+        out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens[who]))
+        assert out["result"]["structuredContent"]["code"] == code, out

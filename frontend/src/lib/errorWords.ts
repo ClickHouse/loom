@@ -71,7 +71,8 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   MODEL_CALLS_DISABLED:
     "Model calls are off for this org; an org admin can turn them on in Admin › Guardrails unless a platform admin locked them:",
   SANDBOX_UNAVAILABLE: "Adding repositories is turned off on this deployment:",
-  SELF_SERVICE_OFF: "Adding repositories is turned off on this deployment:",
+  // Shared by repositories, tracker sources and document sources: the server's words name the action.
+  SELF_SERVICE_OFF: "The operator turned this off:",
   REPO_EXISTS: "This repository is already indexed:",
   REPO_QUOTA: "The repository limit is reached:",
 };
@@ -229,7 +230,7 @@ export const CONDITIONAL_SENTENCES = {
 };
 
 /** Refusals about the token itself, not the caller's role (the assistant's, in
- *  `server/assistant/app/bridge.py`; docs/reference/errors.md). */
+ *  `server/assistant/app/runtime.py`; docs/reference/errors.md). */
 const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon"]);
 
 /** The code's own sentence, when it says more than its category or status. */
