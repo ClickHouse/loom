@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+from typing import Any
 
 import pytest
 
 from server.cli import code_backfill
 from server.core import ch
 from server.embedding import embedder
-from tests.unit.test_cli_backfill_second_pass import _backfill, _harness
+from tests.unit.test_cli_backfill_second_pass import _PATHS, _backfill, _harness
 
 
 class _Hosted:
@@ -24,9 +26,8 @@ class _Local(_Hosted):
     def __init__(self) -> None:
         self.shares: list[int] = []
 
-    def one_thread_streams(self, processes: int) -> int:
+    def one_thread_streams(self, processes: int) -> None:
         self.shares.append(processes)
-        return 1
 
 
 def test_the_command_s_own_process_embeds_on_every_cpu(
@@ -37,6 +38,26 @@ def test_the_command_s_own_process_embeds_on_every_cpu(
     monkeypatch.setattr(embedder, "get_embedder", lambda: local)
     assert _backfill(embed=True, workers=4) == 0  # one batch: no worker starts
     assert local.shares == [1]
+
+
+def test_a_process_that_starts_workers_sets_no_streams_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    """The workers embed, so the command's own process logs no stream count."""
+
+    class _Workers:
+        async def index_batches(self, batches: list[tuple[int, list[str]]]) -> Any:
+            for b, paths in batches:
+                yield b, paths, code_backfill.index_counters(), ""
+
+    _harness(monkeypatch, tmp_path, _PATHS)
+    local = _Local()
+    monkeypatch.setattr(embedder, "get_embedder", lambda: local)
+    monkeypatch.setattr(
+        code_backfill, "_workers_for", lambda *_a: contextlib.nullcontext(_Workers())
+    )
+    assert _backfill(embed=True, workers=4) == 0
+    assert local.shares == []
 
 
 def test_a_worker_embeds_on_its_share_among_the_workers_started(

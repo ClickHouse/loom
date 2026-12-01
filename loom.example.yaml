@@ -1463,10 +1463,7 @@ settings:
   # code_ingest_lanes: 1
 
   # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
-  # = sized from the host: one per two CPUs and per GiB of free memory, at most 8, one
-  # per 50 files, and one when a hosted embedder embeds inline or the host's free memory
-  # cannot be read (no /proc/meminfo and no cgroup memory limit). Set it on a host the
-  # backfill shares with a busy server. [restart]
+  # = sized from the host's CPUs and free memory and the run's files. [restart]
   # code_backfill_workers: 0
 
   # --- vector table compaction ---
@@ -3049,7 +3046,7 @@ settings:
   # document-source download limit may shorten this bound further. [restart]
   # knowledge_live_search_response_max_bytes: 262144
 
-  # Registered Drive items searched per source, from one to four; no pagination.
+  # Registered Drive items or Linear projects searched per source, from one to four.
   # [restart]
   # knowledge_live_search_max_items: 4
 

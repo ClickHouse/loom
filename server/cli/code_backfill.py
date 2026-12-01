@@ -59,8 +59,8 @@ def _edge_source(
 
 def _batch_files(files: int, workers: int) -> int:
     """Files in a cursor batch: about four batches per worker, so a worker that draws
-    the heaviest batch does not leave the others without one, and from 25 (one round)
-    to 200 files."""
+    the heaviest batch does not leave the others without one, and from 25 to 200
+    files."""
     return min(200, max(25, math.ceil(files / (4 * workers))))
 
 
@@ -454,7 +454,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
         print(f"embedding inline with {embedder.model_name}")
-        _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     else:
         model = get_embedder().model_name
         print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
@@ -463,10 +462,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     cursor_key = f"backfill_cursor:index{suffix}"
     owed_key = f"backfill_edges_owed:index{suffix}"
     mode = "repair" if paths_file else "twin" if suffix else "backfill"
-    done_upto = "" if paths_file else str(await repo.get_state(org, ns, cursor_key) or "")
+    done_upto = "" if paths_file else await repo.get_state(org, ns, cursor_key)
     recorded = "" if paths_file else await repo.get_state(org, ns, owed_key)
-    in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
-    args.workers = _worker_count(args, len(paths), embedder, edge_pass=bool(in_one_process))
+    owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
+    args.workers = _worker_count(args, len(paths), embedder, edge_pass=bool(owed_in_one_process))
     size = _batch_files(len(paths), args.workers)
     run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
     model_name = run.model_name
@@ -484,6 +483,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     second: dict[str, int] | None = None
     edge_batches = len(_cursor_batches(paths, size=size)) if owed else 0
     workers = await stack.enter_async_context(_workers_for(args, head, len(batches), edge_batches))
+    if workers is None:
+        _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     held = await _index_phase(
         run, paths, batches, workers, counters=counters, cursor_key=cursor_key, started=started
     )
@@ -510,7 +511,12 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
-    if second is not None and not paths_file and not second["errors"]:
+    if second is not None and not paths_file:
+        # The pass ran to its end and every write landed. A file that failed in it is
+        # counted and named, and does not keep the pass owed, whatever raised (its own
+        # content, or a read that timed out) and whatever the exit code: a file that
+        # always fails would otherwise keep the pass owed by every later run. A full
+        # rerun owes the pass again; only `--no-edges-second-pass` then skips it.
         await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)

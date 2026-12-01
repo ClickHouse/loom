@@ -522,14 +522,31 @@ async def test_flush_sets_sends_the_gathered_batch_now(agent: Agent) -> None:
     assert sum(1 for r in results if r.get("coalesced")) == 3
 
 
-async def test_close_flushes_before_the_pool_closes(agent: Agent) -> None:
+async def test_close_flushes_before_the_pool_closes(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The test deadline comes before the batch timer, so close must flush the batch.
+    monkeypatch.setattr(loom.memory, "COALESCE_WINDOW_S", 30.0)
     t: Any = agent.transport
-    tasks = [asyncio.ensure_future(agent.memory.set(f"k{i}", i)) for i in range(4)]
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    await agent.close()
-    results = await asyncio.gather(*tasks)
-    assert len(results) == 4 and "/v1/memory.bulk_set" in t.paths()
+    # Bounds close's final drain if the deadline cancels its first flush.
+    t._timeout_s = 1.0
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        async with asyncio.timeout(10):
+            tasks = [asyncio.create_task(agent.memory.set(f"k{i}", i)) for i in range(4)]
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert "/v1/memory.bulk_set" not in t.paths()
+            await agent.close()
+            assert "/v1/memory.bulk_set" in t.paths()
+            await asyncio.gather(*tasks)
+            assert t.closed
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.wait_for(agent.close(), 1)
 
 
 async def test_a_batch_is_capped_at_the_verdict_cap(agent: Agent, monkeypatch: Any) -> None:
