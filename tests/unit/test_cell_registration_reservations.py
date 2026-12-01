@@ -73,7 +73,7 @@ def _scenario(kind):
     )
     other = copy.deepcopy(reg.current_fp)
     other["fields"].update(bearer_issuers=["https://other.example"], end_user_orgs=["other-*"])
-    rows = [{"cell": "other", "current_fp": other, "next_fp": None, "fits": True}]
+    rows = [{"cell": "other", "current_fp": other, "next_fp": None, "keys_fp": "", "fits": True}]
     if kind == "current-current":
         other["fields"]["bearer_issuers"] = ["https://target.example"]
         reason = "shared bearer issuer reservation"
@@ -88,6 +88,9 @@ def _scenario(kind):
         pending["fields"]["end_user_orgs"] = ["target-one*"]
         rows[0]["next_fp"] = pending
         reason = "overlapping end-user org pattern reservation"
+    elif kind == "same-keys":
+        rows[0]["keys_fp"] = reg.keys_fp
+        reason = "same root-secret fingerprint"
     elif kind == "unreadable":
         rows[0]["next_fp"] = {"v": True, "fields": {}}
         reason = "unreadable fingerprint reservation"
@@ -112,6 +115,7 @@ def _scenario(kind):
         "current-current",
         "next-current",
         "current-next",
+        "same-keys",
         "unreadable",
         "not-fits",
         "disjoint",

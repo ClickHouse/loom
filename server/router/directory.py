@@ -508,17 +508,20 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
 
 _REGISTRATION_RESERVATIONS = """
 WITH candidates AS MATERIALIZED (
-    SELECT cell, current_fp, next_fp,
+    SELECT cell, current_fp, next_fp, keys_fp,
            coalesce(octet_length(current_fp::text), 0) AS current_bytes,
-           coalesce(octet_length(next_fp::text), 0) AS next_bytes
+           coalesce(octet_length(next_fp::text), 0) AS next_bytes,
+           octet_length(keys_fp) AS keys_bytes
     FROM loom_router.cells ORDER BY cell LIMIT $1
 ), bounds AS (
-    SELECT count(*) < $2 AND coalesce(sum(current_bytes + next_bytes), 0) <= $3
-           AND coalesce(bool_and(current_bytes <= $4 AND next_bytes <= $4), true) AS fits
+    SELECT count(*) < $2 AND coalesce(sum(current_bytes + next_bytes + keys_bytes), 0) <= $3
+           AND coalesce(bool_and(current_bytes <= $4 AND next_bytes <= $4
+                                 AND keys_bytes <= $4), true) AS fits
     FROM candidates
 )
 SELECT cell, CASE WHEN fits THEN current_fp END AS current_fp,
-       CASE WHEN fits THEN next_fp END AS next_fp, fits
+       CASE WHEN fits THEN next_fp END AS next_fp,
+       CASE WHEN fits THEN keys_fp END AS keys_fp, fits
 FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
@@ -545,8 +548,9 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     Refused: stores holding tenancy or state rows, a later cell whose bucket prefix holds
     objects or whose processes run without its LOOM_CELL, a second first cell, a later cell
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
-    any cell holds as current or next, a deployment id or host another cell holds, and a
-    bucket prefix that shares objects with another cell's in a bucket of the same name.
+    any cell holds as current or next, a deployment id or host another cell holds, a bucket
+    prefix that shares objects with another cell's in a bucket of the same name, and on a
+    later cell a root-secret fingerprint another cell records.
     A later cell also publishes its verified current/next reservation in this transaction;
     exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
     old reservation."""
@@ -776,6 +780,10 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             raise OperatorRefused("registered reservations exceed their count or byte bounds")
         accepted = [value for value in (reg.current_fp, reg.next_fp) if value is not None]
         for other in reservations:
+            if other["keys_fp"] and other["keys_fp"] == reg.keys_fp:
+                raise OperatorRefused(
+                    f"cell {other['cell']!r} records the same root-secret fingerprint (keys_fp)"
+                )
             pair = [value for value in (other["current_fp"], other["next_fp"]) if value is not None]
             if reason := fingerprints.reservation_refusal(accepted, pair):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")

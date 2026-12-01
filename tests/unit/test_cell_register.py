@@ -601,7 +601,9 @@ class _CountingConnection:
     async def fetch(self, sql: str, *_a: Any) -> list[Any]:
         self.statements += 1
         if sql == directory._REGISTRATION_RESERVATIONS:
-            return [{"cell": None, "current_fp": None, "next_fp": None, "fits": True}]
+            return [
+                {"cell": None, "current_fp": None, "next_fp": None, "keys_fp": "", "fits": True}
+            ]
         return []
 
     def transaction(self) -> Any:

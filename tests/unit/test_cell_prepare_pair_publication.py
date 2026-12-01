@@ -91,7 +91,9 @@ class RegistrationConnection(_CountingConnection):
         )
         self.statements += 1
         assert self.first is not None
-        return [{"cell": self.first, "current_fp": None, "next_fp": None, "fits": True}]
+        return [
+            {"cell": self.first, "current_fp": None, "next_fp": None, "keys_fp": "", "fits": True}
+        ]
 
 
 class LocalConnection:

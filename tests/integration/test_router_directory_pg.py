@@ -1025,6 +1025,17 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
             _later(later, current_fp=_fp(later, bearer_issuers=[f"https://{first}.example.test"])),
             "shared bearer issuer reservation",
         )
+        # So is another cell's root-secret fingerprint.
+        held_keys = await conn.fetchval(
+            "SELECT keys_fp FROM loom_router.cells WHERE cell = $1", first
+        )
+        await conn.execute(
+            "UPDATE loom_router.cells SET keys_fp = 'keys-shared' WHERE cell = $1", first
+        )
+        await refused(_later(later, keys_fp="keys-shared"), "same root-secret fingerprint")
+        await conn.execute(
+            "UPDATE loom_router.cells SET keys_fp = $2 WHERE cell = $1", first, held_keys
+        )
         # Each bound refuses rather than omitting a cell: the count, the total bytes.
         with monkeypatch.context() as bounds:
             bounds.setattr(directory, "MAX_CELLS", 1)

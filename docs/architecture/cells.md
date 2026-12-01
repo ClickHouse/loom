@@ -632,15 +632,15 @@ with SCIM off beside cells with it on.
 `loom cell prepare` checks every live process's deployment, bucket and prefix against
 the cell's configuration. Missing heartbeats or differing configurations refuse a new
 own row; an existing own row requires every process to match its current or next value.
-The first and mode rows keep their preparation rules.
 
 For the first cell, the pair stays local until first attach reserves it in the
 directory. For a later cell, prepare reads the pair its processes and own row agree on
 before probing, and registration stores it in the cell's directory row. Each non-null
 value must be readable, name the registered stores and public host, fit the placement
 envelope, and avoid every other cell's current and next issuer, OIDC, pattern and
-configured-org reservations. The bounded read admits at most 4096 registered cells
-including the new cell, 4 MiB of selected reservation JSON and 64 KiB per fingerprint. A
+configured-org reservations, and the cell's `keys_fp` must differ from every other
+cell's non-empty one. The bounded read admits at most 4096 registered cells including the
+new cell, 4 MiB of selected reservation JSON and `keys_fp` values, and 64 KiB per value. A
 bound or unreadable stored reservation refuses registration rather than omitting a cell.
 
 Later prepare requires the exact stored pair in the registration response, and the full
@@ -803,7 +803,11 @@ misconfiguration it is for any deployment. On the first cell, `loom cell prepare
 before `LOOM_CELL` is rolled out; a later cell runs with `LOOM_CELL` set from its first
 boot, so its processes are gated and stand aside from the workers (its blob sweep included)
 until prepare writes its row, and prepare refuses a later cell while any live process's
-heartbeat lacks `LOOM_CELL` or names another cell. Prepare does three things, in order:
+heartbeat lacks `LOOM_CELL` or names another cell. It also refuses a later cell, before it
+registers and again before it writes local rows, while any live process reports a
+root-secret fingerprint (`keys_fp`) other than the command's: finish the root-secret
+rollout so every live process runs the command's root secret, then rerun prepare. Prepare
+does three things, in order:
 
 1. **It refuses a cell whose stores already carry another cell's identity**: a
    deployment id the directory records, or state the directory has not placed there.

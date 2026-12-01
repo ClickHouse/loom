@@ -528,7 +528,8 @@ async def prepare(
     router: httpx.URL,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> int:
-    """Prepare on one ATTACH backend; later registration publishes its verified pair."""
+    """Prepare the cell through one ATTACH backend. A later cell's registration records
+    its fingerprint pair."""
     try:
         return await cell_control.run(
             "prepare", lambda owner: _prepare_locked(ch, args, router, transport, owner)
@@ -540,7 +541,8 @@ async def prepare(
 def _add_registration_pair(
     body: dict[str, Any], rows: _CellRows, every: list[dict[str, Any]], cell_name: str
 ) -> None:
-    """Select the verified local/process pair before later registration writes."""
+    """The pair a later registration records: the own row's, else the live processes'
+    one configuration; refused when the router would refuse it."""
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
     if reason := directory.registration_pair_refusal(
@@ -600,6 +602,8 @@ async def _prepare_locked(
     # The processes may have changed while the probe was retried: judge the ones live now.
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)
+    if args.upstream_url is not None:
+        _keys_fp(beats)
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)
     current, nxt = _own_rows(rows, answer, every)

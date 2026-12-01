@@ -299,6 +299,56 @@ async def test_later_prepare_refuses_a_live_process_on_another_keys_fp(monkeypat
     register.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_keys_fp_change_after_registration_stops_before_local_writes(monkeypatch):
+    """A live process that reports another root-secret fingerprint after the router
+    registered the cell stops prepare before its claim or any local row."""
+    monkeypatch.setattr(settings, "cell", "eu-2")
+    monkeypatch.setattr(settings, "document_s3_bucket", "")
+    monkeypatch.setattr(settings, "public_base_url", "https://eu-2.loom.example")
+    monkeypatch.setattr(settings, "oauth_issuer", "")
+
+    async def transaction(work):
+        return await work()
+
+    owner = SimpleNamespace(conn=None, transaction=transaction)
+    fields = cell.fingerprint("dep-1")
+    same = _beat("web", fields, on="eu-2")
+    stale = cell_prepare._Beat("workers", "eu-2", cell.as_value(fields), "keys-old")
+    register = AsyncMock(
+        return_value={
+            "cell": "eu-2",
+            "is_first": False,
+            "state": "attaching",
+            "mode": "enforced",
+            "deployment_id": "dep-1",
+            "upstream_url": ORIGIN,
+        }
+    )
+    for name, fake in [
+        ("_read_rows", AsyncMock(return_value=_rows())),
+        ("_read_beats", AsyncMock(side_effect=[[same], [same, stale]])),
+        ("_prefix_objects", AsyncMock(return_value=0)),
+        ("_write_nonces", AsyncMock()),
+        ("_delete_nonces", AsyncMock()),
+        ("_register", register),
+    ]:
+        monkeypatch.setattr(cell_prepare, name, fake)
+    request, claim, write = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(cell_control, "request", request)
+    monkeypatch.setattr(cell_control, "claim", claim)
+    monkeypatch.setattr(cell_prepare, "_write_rows", write)
+    args = _args(cell="eu-2", host="eu-2.loom.example", probe_url=PROBE, upstream_url=ORIGIN)
+    with pytest.raises(cell_prepare.Refused, match=r"process\(es\) workers report another"):
+        await cell_prepare._prepare_locked(
+            None, args, httpx.URL("http://router.internal"), None, owner
+        )
+    register.assert_awaited_once()
+    request.assert_not_awaited()
+    claim.assert_not_awaited()
+    write.assert_not_awaited()
+
+
 @pytest.mark.parametrize("unknown", [False, True], ids=["acknowledged", "unknown-commit"])
 @pytest.mark.asyncio
 async def test_cancelled_registration_cannot_make_an_older_routing_snapshot_fresh(
