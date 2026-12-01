@@ -196,7 +196,7 @@ class MaterializeCases(unittest.TestCase):
         )
         bound = dict(code_namespace="bound", base_commit=baseline.base_commit, source_scope=scope)
         treatment = profile.task_inputs(protocol, "authored-case", binding=bound)[2]
-        with self.assertRaises(PermissionError):
+        with self.assertRaisesRegex(PermissionError, "Task source requires a certified scope"):
             profile.task_inputs(protocol, "authored-case", binding={"code_namespace": "bound"})
         self.assertEqual(baseline.namespace, "-")
         self.assertEqual(treatment.namespace, "bound")

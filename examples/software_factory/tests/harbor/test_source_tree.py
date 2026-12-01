@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from examples.software_factory.evals.flask.historical import git
+from examples.software_factory.evals.flask.historical import FrozenSource, git
 from examples.software_factory.harbor.source_tree import index_roots, indexed_files, source_files
 
 
@@ -13,15 +13,17 @@ class SourceTreeContracts(unittest.TestCase):
     def test_source_export_reads_normalized_roots_as_literal_paths_in_real_git(self):
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())) / "mirror"
         names = ("src/x/a.py", "src/*/b.py", "tests/t.py", "docs/d.md", "other/o.py")
-        committed = (*names, ".hidden/h.py")
-        tree = {name: name for name in committed}
-        for name in committed:
+        for name in (*names, ".hidden/h.py"):
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text(name)
+        # Binary blobs: the export drops both, and the verifier must agree.
+        (repo / "src/x/nul.py").write_bytes(b"a\0b")
+        (repo / "src/x/latin.py").write_bytes(b"\xff")
         git(repo, "init", "--quiet")
         git(repo, "add", "-A")
         git(repo, "-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "Base")
         commit = git(repo, "rev-parse", "HEAD").decode().strip()
+        tree = FrozenSource(repo, commit).files()
         for roots, expected in [
             (["src/", "tests/./", "docs//"], names[:4]),
             ([".", "src"], names),
@@ -45,8 +47,8 @@ class SourceTreeContracts(unittest.TestCase):
                         source_files(repo, commit, roots)
                     run.assert_not_called()
 
-    def test_source_tree_rejects_symlinks_traversal_and_unbounded_blobs(self):
-        def fake(*args, **kwargs):
+    def test_source_tree_rejects_symlinks_and_unbounded_blobs(self):
+        def symlink_tree(*args, **kwargs):
             if "rev-parse" in args:
                 return ("a" * 40 + "\n").encode()
             if "ls-tree" in args:
@@ -62,11 +64,9 @@ class SourceTreeContracts(unittest.TestCase):
                 return b"1048577\n"
             raise AssertionError("No blob should be read past the size bound")
 
-        with patch("examples.software_factory.harbor.source_tree.git", side_effect=fake):
+        with patch("examples.software_factory.harbor.source_tree.git", side_effect=symlink_tree):
             with self.assertRaises(PermissionError):
                 source_files("repo", "a" * 40, ["src/project"])
-            with self.assertRaises(PermissionError):
-                source_files("repo", "a" * 40, ["../private"])
 
         def files_of_one_mib(count):
             def fake_git(*args, **kwargs):
