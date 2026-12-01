@@ -277,8 +277,8 @@ def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str])
         )
     except Exception:  # noqa: BLE001 — optional tracing must not fail a call
         return None, None
-    # A call made inside another call (the assistant's tools) runs under no
-    # request span of its own.
+    # A call made inside another call with no request span of its own (an
+    # uninstrumented or excluded path) adds none.
     if not outer.is_recording() or outer is _active.get()[0]:
         return span, None
     # Langfuse drops the span the call runs under: the call's trace replaces it.
@@ -288,8 +288,8 @@ def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str])
 
 @contextlib.contextmanager
 def _as_current(span: Any) -> Iterator[None]:
-    """Make `span` the current span for the block, then end it; a tracing
-    failure never reaches the call."""
+    """Make `span` the current span for the block, then end it; a failure to
+    end it never reaches the call."""
     if span is None:
         yield
         return

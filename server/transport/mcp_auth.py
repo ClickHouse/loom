@@ -20,7 +20,6 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.observability import invocation
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -167,8 +166,6 @@ def _ledger_refusal(
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
     if op is not None:
-        # The trace names the refused call as its ledger row does.
-        invocation.name_call(op.name)
         emit_token_refusal(
             op.name,
             auth,

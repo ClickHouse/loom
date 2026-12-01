@@ -470,10 +470,10 @@ wrappers (`mcp.batch.entry`), `/v1/me/*` routes and MCP methods other than
 missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS` drops
 request spans but not call spans. Builds that do not set `loom.call.root` are
 not counted, so panels on it undercount while such a build still serves during
-a rolling upgrade. A call's `loom.operation` is its op once the call resolves
-one; until then it is the tool name (`loom_op`, `loom_activate`) or
-`tools/call`, so a call refused before it names an op, such as an unknown tool
-or an unsupported protocol version, keeps that label. `loom_op.help` is the
+a rolling upgrade. A call's `loom.operation` is the op it resolves to, or for
+a refusal the op its ledger row names; a call refused before naming any op,
+such as an unknown tool or an unsupported protocol version, keeps its tool
+label (`loom_op`, `loom_activate` or `tools/call`). `loom_op.help` is the
 catalog.
 
 A call span covers the call's gates, its handler and the rows written after

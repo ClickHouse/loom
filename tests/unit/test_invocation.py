@@ -1266,39 +1266,42 @@ def _refused_root(spans, response):
     return root
 
 
-def test_a_hidden_loom_op_target_is_labelled_loom_op(spans, mcp_client):
-    params = {"name": "loom_op", "arguments": {"op": _hidden_op().name}}
+def test_a_hidden_loom_op_target_is_named_as_its_ledger_row(spans, mcp_client):
+    op = _hidden_op()
+    params = {"name": "loom_op", "arguments": {"op": op.name}}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     root = _refused_root(spans, mcp_client.post("/mcp", json=call))
-    assert root.attributes["loom.operation"] == "loom_op"
+    assert root.attributes["loom.operation"] == op.name
 
 
-def test_a_hidden_tool_called_directly_is_labelled_tools_call(spans, mcp_client):
-    params = {"name": _hidden_op().mcp_tool_name}
-    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+def test_a_hidden_tool_called_directly_is_named_as_its_ledger_row(spans, mcp_client):
+    op = _hidden_op()
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": op.mcp_tool_name}}
     root = _refused_root(spans, mcp_client.post("/mcp", json=call))
-    assert root.attributes["loom.operation"] == "tools/call"
+    assert root.attributes["loom.operation"] == op.name
 
 
-def test_an_assistant_tool_is_named_after_its_op_even_when_refused(spans, mcp_client):
+def test_an_assistant_tool_is_named_after_its_op_even_when_refused(monkeypatch, spans, mcp_client):
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.operations.toolsets import MCP_ASSISTANT_OPS
     from server.transport.mcp_op import is_hidden
 
+    async def admitted(*args):
+        return None
+
+    monkeypatch.setattr("server.transport.mcp_call._session_content_refusal", admitted)
     # Hidden from every other listing, the assistant toolset calls it directly.
     op = OPERATIONS_BY_NAME[next(n for n in sorted(MCP_ASSISTANT_OPS) if is_hidden(n))]
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": op.mcp_tool_name}}
     response = mcp_client.post("/mcp?toolset=assistant", json=call)
-    # The tool resolves, then a later gate refuses it.
-    body = response.json()["result"]["structuredContent"]
-    assert body["code"] not in ("UNKNOWN_OP", "OP_NOT_ON_MCP")
+    # The tool resolves, then its argument check refuses the empty call.
+    assert response.json()["result"]["structuredContent"]["code"] == "VALIDATION_FAILED"
     root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
-    expected = invocation.classify(body["code"], body.get("status"), body.get("category"))
-    assert root.attributes["loom.call.outcome"] == expected
+    assert root.attributes["loom.call.outcome"] == "refusal"
     assert root.attributes["loom.operation"] == op.name
 
 
-def test_a_screen_refusal_keeps_the_tool_op_name(monkeypatch, client, spans, capture_lookups):
+def test_a_screen_refusal_is_named_after_its_op(monkeypatch, client, spans, capture_lookups):
     from server.auth import bearer, jwt
     from server.transport import mcp
     from server.transport.mcp_op import OPERATIONS_BY_NAME
@@ -1306,19 +1309,36 @@ def test_a_screen_refusal_keeps_the_tool_op_name(monkeypatch, client, spans, cap
     http_client, _rows, _ran = client
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     mcp.attach(http_client.app)
-    tool = OPERATIONS_BY_NAME["memory.get"].mcp_tool_name
-    params = {"name": tool, "arguments": {"namespace": "not-granted", "memory_key": "k"}}
-    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-    response = http_client.post("/mcp", json=call, headers={"Authorization": "Bearer alice"})
-    assert response.json()["result"]["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
-    assert root.attributes["loom.operation"] == "memory.get"
-    assert root.attributes["loom.call.outcome"] == "refusal"
+    # A hidden op is refused by the screen first here, and named the same way.
+    for op in (OPERATIONS_BY_NAME["memory.get"], _hidden_op()):
+        arguments = {"namespace": "not-granted", "memory_key": "k"}
+        params = {"name": op.mcp_tool_name, "arguments": arguments}
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        response = http_client.post("/mcp", json=call, headers={"Authorization": "Bearer alice"})
+        assert response.json()["result"]["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
+    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    assert [s.attributes["loom.operation"] for s in roots] == ["memory.get", _hidden_op().name]
+    assert {s.attributes["loom.call.outcome"] for s in roots} == {"refusal"}
 
 
 def test_a_nested_call_does_not_take_its_parent_call_as_request_span(spans):
+    from server.observability import otel
+
+    def stamp(namespace):
+        otel.set_loom_attributes(
+            op_name="memory.get",
+            org="o",
+            namespace=namespace,
+            agent="a",
+            user_id="u",
+            request_id="r",
+        )
+
     with tool_call({}) as outer:
+        stamp("outer")
         with tool_call({}):
             assert invocation.enclosing_span() is None
+            stamp("inner")
     assert "loom.call.enclosing" not in spans.get_finished_spans()[-1].attributes
+    assert spans.get_finished_spans()[-1].attributes["loom.namespace"] == "outer"
     assert spans.get_finished_spans()[-1].context.span_id == outer.get_span_context().span_id
