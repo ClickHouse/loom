@@ -92,13 +92,13 @@ running), or restart the remote session, so the harness sees the variable.
 }
 ```
 
-This is the file and entry [GitHub Copilot CLI](mcp-clients.md#other-editors-and-agents)
-uses. The [Copilot CLI plugin](mcp-clients.md#other-editors-and-agents) registers its own
-`loom` entry at `localhost:7777`, which a user entry named `loom` does not replace; to use
+This is the file and entry GitHub Copilot CLI uses. The
+[Copilot CLI plugin](mcp-clients.md#other-editors-and-agents) registers its own `loom`
+entry at `localhost:7777`, which a user entry named `loom` does not replace; to use
 another server, uninstall the plugin first. See the
 [Copilot configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
-for other destinations and authentication options. A cloud session does not read this
-file. For the GitHub Copilot cloud agent, see
+for other destinations and authentication options. The GitHub Copilot cloud agent is
+configured in the repository's settings instead: see
 [hosted builders](mcp-clients.md#hosted-builders-and-chat-apps); for other providers, use
 that provider's MCP configuration.
 
