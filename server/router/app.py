@@ -204,8 +204,9 @@ class Router:
         self._probe_transport = probe_transport
         self.placements = Limiter(settings.router_placements_per_minute, clock=clock)
         self.lookups = Limiter(settings.router_lookups_per_minute, clock=clock)
-        # Fresh administration reads share lookup admission's configured per-address
-        # budget, with separate counters so they do not consume ordinary lookups.
+        # A cell's fresh administration identity reads share lookup admission's configured
+        # per-address budget, with separate counters so they do not consume ordinary
+        # lookups. The operator's administration reads, like its other routes, are unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
         # The cells' credential hashes, read from the directory at most once per
         # LOOM_ROUTER_DIRECTORY_CACHE_S: a call with a wrong credential reads nothing.
@@ -740,8 +741,6 @@ class Router:
         if "cell" in request.path_params:
             if refusal := _malformed_cell_refusal(request):
                 return refusal
-        if refusal := self._administration_limit(request):
-            return refusal
         try:
             return JSONResponse(
                 await directory.administration_cells(request.path_params.get("cell"))

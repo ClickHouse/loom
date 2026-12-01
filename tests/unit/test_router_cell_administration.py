@@ -9,8 +9,11 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from starlette.testclient import TestClient
 
+from server.router import app as router_app
 from server.router import cell_admin, directory
+from server.settings import settings
 
 
 def _row(**changes: Any) -> dict[str, Any]:
@@ -177,3 +180,24 @@ async def test_census_stops_reading_at_first_unsupported_cell(
     with pytest.raises(cell_admin.InvalidAdministration):
         await directory.administration_cells()
     assert visited == ["later", "other"]
+
+
+def test_operator_reads_over_many_cells_do_not_draw_on_the_lookup_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator = "lco_" + "7" * 128
+    monkeypatch.setattr(
+        settings, "router_operator_sha256", hashlib.sha256(operator.encode()).hexdigest()
+    )
+    monkeypatch.setattr(settings, "router_lookups_per_minute", 2)
+
+    async def administration_cells(name: str | None = None) -> dict[str, Any]:
+        return {"version": 1, "cell" if name else "cells": name or []}
+
+    monkeypatch.setattr(directory, "administration_cells", administration_cells)
+    client = TestClient(router_app.build_app(router_app.Router()))
+    headers = {"Authorization": f"Bearer {operator}"}
+    # One census and a point read per cell, for more cells than the lookup budget.
+    paths = ["/cells/v1/operator/cells"]
+    paths += [f"/cells/v1/operator/cells/cell-{i}/administration" for i in range(5)]
+    assert [client.get(path, headers=headers).status_code for path in paths] == [200] * 6

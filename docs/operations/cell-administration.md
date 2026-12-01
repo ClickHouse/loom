@@ -138,6 +138,29 @@ state, then check that cell's audit log and the state the command changes before
 new run; do not edit away uncertainty or automatically replay the command. Action
 correlation is not idempotency, and an HTTP error alone does not prove no action ran.
 
+## Read the outcome file
+
+Each cell's entry under `outcomes` has a `status` and, for a cell that did not complete,
+a `code`. These codes are written by `loom cell each` to its own file; they are not
+server error codes.
+
+| `status`          | `code`               | Meaning                                                                                        |
+| ----------------- | -------------------- | ---------------------------------------------------------------------------------------------- |
+| `pending`         | empty                | Not attempted yet.                                                                             |
+| `completed`       | empty                | The cell confirmed the action.                                                                 |
+| `known-no-action` | `PREFLIGHT_REFUSED`  | A check before the action failed: the router point read, the bot token or the capability read. |
+| `known-no-action` | `RATE_LIMITED`       | A call before the action got HTTP 429. Resume later.                                           |
+| `known-no-action` | `READ_INCOMPLETE`    | A read was sent but not confirmed. A read changes nothing, so resume repeats it.               |
+| `known-no-action` | a cell refusal code  | The cell refused before running the action; the code is the cell's, in upper case.             |
+| `dispatching`     | empty                | The action may have been sent; the run stopped before recording an answer.                     |
+| `UNSETTLED`       | `COMPLETION_UNKNOWN` | A mutation was sent and its completion is not confirmed.                                       |
+
+The cell refusal codes are `AUTOMATION_REQUIRED`, `SECURITY_UNAVAILABLE`,
+`SHORT_TOKEN_REQUIRED`, `CELL_UNAVAILABLE`, `CELL_IDENTITY_CHANGED`,
+`AUTOMATION_UNPROVISIONED`, `AUTOMATION_IDENTITY_CHANGED`, `AUTOMATION_KEY_CHANGED`,
+`AUTOMATION_REVOKED` and `INVALID_ARGUMENTS`. A `known-no-action` cell is attempted again
+on resume; `dispatching` and `UNSETTLED` stop resume as described above.
+
 Keep outcome files private. They contain public target identities, command arguments,
 completion hashes and result digests, with no access token or private key. Command
 arguments can still contain sensitive setting values or blacklist text. Preserve the

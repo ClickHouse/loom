@@ -356,6 +356,32 @@ async def test_repeated_preflight_refusals_are_durable_without_dispatch(
 
 
 @pytest.mark.asyncio
+async def test_a_rate_limited_preflight_is_recorded_as_rate_limited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, path = _state(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "60"}, json={})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), trust_env=False
+    ) as session:
+        assert not await client._cell(
+            session,
+            _target(),
+            state,
+            {},
+            state["router"],
+            "unit-root",
+            path,
+            time.monotonic() + 60,
+        )
+    saved = history.read_state(path)["outcomes"]["alpha"]
+    assert saved["status"] == "known-no-action" and saved["code"] == "RATE_LIMITED"
+
+
+@pytest.mark.asyncio
 async def test_recorded_revocation_without_finished_cleanup_remains_unsettled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

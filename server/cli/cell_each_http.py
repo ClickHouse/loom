@@ -55,6 +55,10 @@ class Refused(ValueError):
     """A locally diagnosed input, identity or preflight failure."""
 
 
+class RateLimited(Refused):
+    """A 429 answer: the call was refused before any work and may be run again later."""
+
+
 def _refuse() -> Refused:
     return Refused("Cell administration refused")
 
@@ -219,6 +223,8 @@ async def request_json(
     async with asyncio.timeout(remaining):
         # A local deadline stops admission, not a remote handler already given work.
         async with client.stream(method, url, **arguments) as response:
+            if response.status_code == 429:
+                raise RateLimited("Cell administration rate limited")
             if response.headers.get("content-encoding", "identity").lower() != "identity":
                 raise _refuse()
             length = response.headers.get("content-length")
@@ -355,10 +361,6 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
     return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": thumbprint})
 
 
-def _access(answer: dict[str, Any], target: dict[str, Any], issued: float) -> tuple[str, float]:
-    return bot_access(answer, target["automation"]["name"], issued)
-
-
 def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, float]:
     """Bound the normal token response for an explicitly selected bot."""
     import jwt
@@ -435,7 +437,7 @@ async def _token(
     )
     if status != 200:
         raise _refuse()
-    return _access(answer, target, issued)
+    return bot_access(answer, target["automation"]["name"], issued)
 
 
 def _context(target: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -632,10 +634,11 @@ async def _cell(
         preview["attempt"] += 1
         if len(_encoded({"context": preview, **state["command"]["arguments"]})) > 65536:
             raise _refuse()
-    except Exception:  # noqa: BLE001 — preflight has invoked no administration business helper
-        _mark(state, target, "known-no-action", code="PREFLIGHT_REFUSED")
+    except Exception as e:  # noqa: BLE001 — preflight has invoked no administration business helper
+        refusal = history.RATE_LIMITED if isinstance(e, RateLimited) else history.PREFLIGHT_REFUSED
+        _mark(state, target, "known-no-action", code=refusal)
         history.write_state(path, state)
-        print(target["cell"] + " known-no-action PREFLIGHT_REFUSED", file=sys.stderr)
+        print(target["cell"] + " known-no-action " + refusal, file=sys.stderr)
         return False
     _mark(state, target, "dispatching")
     history.write_state(path, state)
@@ -657,7 +660,9 @@ async def _cell(
         completion = _completion(answer, target, state) if code is None else None
     except Exception:  # noqa: BLE001 — every post-send failure must retain uncertain completion
         outcome_status = "UNSETTLED" if state["command"]["mutating"] else "known-no-action"
-        code = "COMPLETION_UNKNOWN" if state["command"]["mutating"] else "READ_INCOMPLETE"
+        code = (
+            history.COMPLETION_UNKNOWN if state["command"]["mutating"] else history.READ_INCOMPLETE
+        )
         _mark(state, target, outcome_status, code=code)
         history.write_state(path, state)
         print(target["cell"] + " " + outcome_status + " " + code, file=sys.stderr)

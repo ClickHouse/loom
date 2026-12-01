@@ -23,6 +23,12 @@ if TYPE_CHECKING:
 MAX_STATE_BYTES = 32 * 1024 * 1024  # not a setting: private state has one fixed custody bound
 MAX_TARGETS = 4096  # not a setting: persisted target lists share the directory's protocol ceiling
 _STATES = {"pending", "known-no-action", "dispatching", "completed", "UNSETTLED"}
+# Outcome codes the coordinator writes to its state file. They are named here, not
+# written as `code="..."` literals, because they are not server error codes.
+PREFLIGHT_REFUSED = "PREFLIGHT_REFUSED"
+RATE_LIMITED = "RATE_LIMITED"
+READ_INCOMPLETE = "READ_INCOMPLETE"
+COMPLETION_UNKNOWN = "COMPLETION_UNKNOWN"
 _READS = {"settings_list", "settings_history", "signing_keys_list", "blacklist_global_list"}
 _ACTIONS = _READS | {
     "settings_set",
@@ -167,11 +173,6 @@ def _command(value: Any) -> None:
     if type(value["arguments"]) is not dict or len(_json(value["arguments"])) > 65536:
         raise _bad()
     if value["arguments"].keys() != _ARGUMENTS[value["action"]]:
-        raise _bad()
-    if any(
-        type(item) not in {str, bool, int, float, type(None)}
-        for item in value["arguments"].values()
-    ):
         raise _bad()
     if any(
         type(item) not in _ARGUMENT_TYPES.get(key, (str,))
@@ -322,7 +323,7 @@ def resume_read(path: Path, state: dict[str, Any]) -> None:
         return
     for outcome in state["outcomes"].values():
         if outcome["status"] == "dispatching":
-            outcome.update(status="known-no-action", code="READ_INCOMPLETE")
+            outcome.update(status="known-no-action", code=READ_INCOMPLETE)
             write_state(path, state)
 
 
