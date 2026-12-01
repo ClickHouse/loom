@@ -656,6 +656,40 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
 
 
 @pytest.mark.asyncio
+async def test_a_row_of_another_namespace_whose_postgres_head_is_redacted_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    ident = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1}
+    ch = _OwnCH(
+        {
+            "records": [
+                _row("kept", "v", actor=_ME, **ident, content_sha256="h"),
+                _row("redacted", "stale mirror text", actor=_ME, **ident, content_sha256="h"),
+            ]
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        head = {"version": 1, "content_sha256": "h", "status": "active"}
+        return {
+            k: head
+            | {
+                "memory_id": f"id-{k[-1]}",
+                "redacted_at": "2026-09-25" if k[-1] == "redacted" else None,
+            }
+            for k in keys
+        }
+
+    monkeypatch.setattr(mff.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
+    out = await mff.handle_memory_for_file(_request())
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "kept")]
+    assert "stale mirror text" not in out.rendered
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("session_rows", [0, 1])
 async def test_a_row_from_elsewhere_prints_capped_with_or_without_a_row_of_the_requests_own(
     monkeypatch: pytest.MonkeyPatch, fixed_now: None, session_rows: int
