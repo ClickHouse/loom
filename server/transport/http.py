@@ -577,8 +577,8 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
 
 
 async def _grant_capture_level(call: _HttpCall) -> None:
-    """Grant the namespace's capture consent; after the replay gate, so a replay
-    makes no lookup."""
+    """Set the call's capture level to its namespace's consent. Runs after the
+    replay gate, so a replay makes no consent lookup."""
     level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
     genai.set_capture_level(level)
 
