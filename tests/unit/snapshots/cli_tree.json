@@ -13524,7 +13524,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": "pathlib._local:Path",
+           "type": "pathlib:Path",
            "required": false,
            "help": "Nonsecret version: 1 settings YAML overlaid on this CLI's effective settings; does not install the file",
            "metavar": null
