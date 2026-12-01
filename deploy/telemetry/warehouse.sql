@@ -446,8 +446,9 @@ WITH
     -- one of the last two complete days so that it covers this window, and its peak daily
     -- users on days with successful requests. A build that sends no window count, or whose
     -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many. `lower_bound` marks an installation whose count is its daily peak because
-    -- no window count reaches it. One with neither stays unknown.
+    -- that many. `is_floor` marks an installation whose count is its daily peak, a floor
+    -- (lower bound) on its users, because no window count reaches it; `floor_installations`
+    -- counts them. One with neither stays unknown.
     measured AS (
         SELECT installation_id, range_days,
                argMaxOrNullIf(window_accounts, day,
@@ -455,7 +456,7 @@ WITH
                maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
                if(isNull(window_count), daily_peak,
                   if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts,
-               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS lower_bound
+               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS is_floor
         FROM (
             SELECT installation_id, day, active_accounts, successful_requests, range_days,
                    multiIf(range_days = 30, active_accounts_30d,
@@ -489,7 +490,7 @@ FROM (
         domain, range_days, scoped_activity.day AS day, in_window,
         sumOrNullIf(period_accounts, count_installation) AS active_accounts,
         countIf(count_installation AND isNotNull(period_accounts)) AS account_reporting_installations,
-        countIf(count_installation AND measured.lower_bound) AS floor_installations,
+        countIf(count_installation AND measured.is_floor) AS floor_installations,
         sum(scoped_activity.successful_requests) AS successful_requests,
         groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
         argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,
