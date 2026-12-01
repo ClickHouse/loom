@@ -212,7 +212,7 @@ export async function handle(
 
 async function main() {
   const event = String(process.argv[2] || "");
-  let found = NOTHING;
+  let found;
   try {
     found = await handle(event, await readStdinJson());
   } catch {
