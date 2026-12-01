@@ -103,10 +103,12 @@ finish is unsettled too; running `loom revoke-token` again on that cell finishes
 The command runs one cell at a time and stops at the first cell that does not complete,
 whether its outcome is a known no-action refusal or unsettled; `--resume` continues from
 that cell. A run starts no new cell when less than one action's time is left of its hour; it
-then stops and says so, leaves that cell pending, and `--resume` continues it. It reads the
-directory before the run, again for each target, and once after all attempts. Exit zero
-requires every target to have a confirmed completion and the final identities to match.
-Directory drift discovered at the end fails the run while retaining the completed history.
+then stops and says so, leaves that cell pending, and `--resume` continues it. A cell whose
+checks before the action end with less than that time left, for any reason, also stays
+pending under the same message. It reads the directory before the run, again for each
+target, and once after all attempts. Exit zero requires every target to have a confirmed
+completion and the final identities to match. Directory drift discovered at the end fails
+the run while retaining the completed history.
 
 ## Resume confirmed failures
 
