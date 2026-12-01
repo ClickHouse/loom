@@ -71,13 +71,16 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 `~/.codex/config.toml`, or `loom install --client codex`).
 
 Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
-writes a short block into `AGENTS.md`: `loom_code_search` is for code the
-agent's own search misses and for a task that names no file or symbol. Without
-that block the agent rarely searches the index. It writes nothing under `LOOM_MODE=memory` or in a checkout no
-index holds. With `LOOM_PROMPT_PACK=on`, which adds the code index's pointers
-to each prompt, the block says instead that the pointers arrive with a prompt
-and the search is for a task they do not cover: run the skill again after
-setting or unsetting it. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
+writes a short block into `AGENTS.md`. Without that block the agent rarely
+searches the index. It writes nothing under `LOOM_MODE=memory` or in a checkout no
+index holds. In an indexed checkout each prompt is searched in the code index
+and up to three pointers are added to it, and the block says that the
+pointers arrive with a prompt and the search is for a task they do not cover.
+`LOOM_PROMPT_PACK=off` stops the pointers, and the block then says
+`loom_code_search` is for code the agent's own search misses and for a task
+that names no file or symbol: run the skill again after setting or unsetting
+it. Codex has no install option, so the variable is the setting: unset or
+`auto`, `on`, or `off`. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
 add to a prompt, the pointers and the memory recall, for a session whose
 prompt already carries Loom's answer; it does not change the block.
 

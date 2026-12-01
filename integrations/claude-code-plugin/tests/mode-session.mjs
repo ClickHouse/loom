@@ -1,13 +1,14 @@
 // One scripted session through the hooks a plugin directory wires in
 // hooks/hooks.json, the way Claude Code starts them (one `node <script>
 // <Event>` per wired hook, the payload on stdin), against a stub Loom server
-// that reports the checkout as indexed and answers every other op with an
-// empty result. No client, no model and no Loom server.
+// that reports the checkout as indexed, or as in no index, and answers every
+// other op with an empty result. No client, no model and no Loom server.
 //
 // The session: the MCP entry's headers helper, start, one prompt, a whole-file read, a one-file grep, an
 // edit, a test run, a stop and the session's end. `runSession` returns the
-// ops the stub received, and what the hooks printed for the first request:
-// the SessionStart text and the prompt's additional context.
+// ops the stub received, each request with its body, and what the hooks
+// printed for the first request: the SessionStart text and the prompt's
+// additional context.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -16,7 +17,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { instructionBlock } from "../lib/agent-instructions.mjs";
+import { blockPointers, instructionBlock } from "../lib/agent-instructions.mjs";
+import { promptPointersSetting } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -28,14 +30,17 @@ const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
-async function stub() {
+/** The stub server. `indexed` false: its code.repos lists no repository. */
+async function stub(indexed) {
   const ops = [];
+  const requests = [];
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
       const op = (req.url || "").replace(/^\/v1\//, "");
       ops.push(op);
+      requests.push({ op, raw });
       let body = {};
       try {
         body = JSON.parse(raw || "{}");
@@ -44,9 +49,8 @@ async function stub() {
       }
       let answer = {};
       if (op === "code.repos") {
-        answer = {
-          repos: [{ repo: "example/app", org: "acme", namespace: "code-app", branch: "main", readable: true }],
-        };
+        const listed = { repo: "example/app", org: "acme", namespace: "code-app", branch: "main", readable: true };
+        answer = { repos: indexed ? [listed] : [] };
       } else if (op === "code.index_status") {
         answer = { repo: "example/app", git_head: "abc", branch: "main", path_prefixes: [], indexed_files: 2 };
       } else if (op === "run.begin") answer = { run_id: body.run_id };
@@ -58,6 +62,7 @@ async function stub() {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     ops,
+    requests,
     close: () => {
       server.closeAllConnections();
       server.close();
@@ -65,8 +70,8 @@ async function stub() {
   };
 }
 
-/** A checkout set up for Loom: its instruction files hold the block for
- *  `pointers`, the setting of the prompt's code pointers. */
+/** A checkout set up for Loom: its instruction files hold the pointers block
+ *  (`pointers`) or the search one. */
 function sandbox(pointers) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
@@ -132,16 +137,21 @@ async function settled(box, server, timeoutMs = 45000) {
 
 /**
  * Run the scripted session. `mode` is the plugin's `mode` option (unset when
- * undefined); `pointers` turns the `prompt_pack` option on; `plugin` is the
- * plugin directory, this checkout's by default.
- * Resolves to {ops, startText, promptContext, outputs}: the distinct ops the
- * stub received, sorted, without the health probe; the SessionStart text;
- * the prompt's additional context; and the scripts that printed, per event.
+ * undefined); `pointers` is the `prompt_pack` option, `auto`, `on` or `off`
+ * (unset when undefined, which reads as `auto`); `indexed` false runs it in a
+ * checkout no index holds; `plugin` is the plugin directory, this checkout's
+ * by default.
+ * Resolves to {ops, requests, startText, promptContext, outputs}: the
+ * distinct ops the stub received, sorted, without the health probe; every
+ * request as {op, raw}, its body as sent; the SessionStart text; the prompt's
+ * additional context; and the scripts that printed, per event.
  */
-export async function runSession({ mode, pointers = false, plugin = PLUGIN, env: extra = {} } = {}) {
+export async function runSession({ mode, pointers, indexed = true, plugin = PLUGIN, env: extra = {} } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
-  const server = await stub();
-  const box = sandbox(pointers);
+  const server = await stub(indexed);
+  // The block setup writes for the setting in this checkout.
+  const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
+  const box = sandbox(blockPointers(setting, indexed));
   const sid = `mode-${process.pid}-${Date.now()}`;
   const env = hostEnv({
     PATH: process.env.PATH,
@@ -153,7 +163,7 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
     CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
     LOOM_AUTO_SIGNUP: "off",
     ...(mode === undefined ? {} : { CLAUDE_PLUGIN_OPTION_MODE: mode }),
-    ...(pointers ? { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" } : {}),
+    ...(pointers === undefined ? {} : { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers }),
     ...extra,
   });
   const outputs = [];
@@ -256,6 +266,7 @@ export async function runSession({ mode, pointers = false, plugin = PLUGIN, env:
     });
     return {
       ops: [...new Set(server.ops)].filter((op) => op !== "health").sort(),
+      requests: server.requests.filter((r) => r.op !== "health"),
       startText: start.map((d) => d.stdout).join(""),
       promptContext: context.join(""),
       outputs,

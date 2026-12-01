@@ -143,11 +143,13 @@ writes [the instruction block](claude-code.md#the-instruction-block) into `AGENT
 the repository root; without that block the agent rarely searches Loom's code index. It
 writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
 Codex has no install option, so the variables decide
-[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK=on` adds the
-code index's pointers to each prompt, `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. The block's text follows `LOOM_PROMPT_PACK` alone,
-so run the skill again after setting or unsetting it; `LOOM_PROMPT_CONTEXT` does not
-change the block.
+[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK` is `auto`
+when unset, which adds the code index's pointers to each prompt in an indexed checkout
+and sends nothing elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall
+and `LOOM_PROMPT_CONTEXT=off` stops both. The block's text follows `LOOM_PROMPT_PACK` and
+whether the checkout is indexed, so run the skill again after setting or unsetting the
+variable or once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the
+block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
 checkout has none.
 

@@ -12,11 +12,20 @@
 // memory mode (the plugin's `mode` option as the last session saved it, else
 // LOOM_MODE) or in a checkout a session found unindexed. Its text follows the
 // prompt's code pointers (the `prompt_pack` option as the last session saved
-// it, else LOOM_PROMPT_PACK): a run after it changed replaces the block. The
+// it, else LOOM_PROMPT_PACK): the pointers text under `on`, and under `auto`
+// where the plugin's last lookup of the checkout found it in an index; the
+// search text otherwise. A run after either changed replaces the block. The
 // `prompt_context` option does not change the text. No server is called.
-import { applyInstructions, noBlockReason, setupMode, setupPointers } from "../lib/agent-instructions.mjs";
+import {
+  applyInstructions,
+  blockPointers,
+  noBlockReason,
+  setupMode,
+  setupPointers,
+} from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
 import { entryIsFixed, installMode, installPointers } from "../lib/plugin-options.mjs";
+import { lastFoundIndexed } from "../lib/repo-scope.mjs";
 
 const SAID = {
   written: "wrote the Loom block to",
@@ -40,7 +49,7 @@ if (args.some((a) => a !== "--remove")) {
     const { file, action } = applyInstructions(root, {
       client: entryIsFixed() ? "codex" : "claude-code",
       remove,
-      pointers: setupPointers(process.env, installPointers()),
+      pointers: blockPointers(setupPointers(process.env, installPointers()), lastFoundIndexed(root)),
     });
     process.stdout.write(`loom: ${SAID[action]} ${file}\n`);
   } catch (e) {

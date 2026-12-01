@@ -13,7 +13,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersAsked } from "./loom-client.mjs";
+import { planeEnabled, pluginMode, promptPointersSetting } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -28,19 +28,18 @@ const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- l
 const MARKER_RE = /<!-- loom:(?:start|end)/;
 
 const CHECK = "- The index holds committed code: check what it returns against the files.";
-// The block has one text for each setting of the prompt's code pointers
-// (`promptPointersAsked`, the `prompt_pack` option alone). Off, which is the
-// default, nothing has searched the index for the agent: the block says when
-// a call to it is worth a request, and asks for none before the agent's own
-// search. A line that puts the search ahead of that search costs every task
-// a tool lookup and the call, also where the agent's own command finds the
-// code.
+// The block has two texts, one for prompts that get the index's pointers and
+// one for prompts that do not (`blockPointers`). Without them nothing has
+// searched the index for the agent: the block says when a call to it is
+// worth a request, and asks for none before the agent's own search. A line
+// that puts the search ahead of that search costs every task a tool lookup
+// and the call, also where the agent's own command finds the code.
 const SEARCH_LINES = [
   "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
   "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
   CHECK,
 ];
-// On, the prompt hook has searched the index with the prompt before the agent
+// With them, the prompt hook has searched the index with the prompt before the agent
 // reads it (`lib/prompt-pack.mjs`), so the block asks for no first call: a
 // search for the same task is one more request for an answer whose pointers
 // the prompt already carries. It names the tool for a task they do not cover.
@@ -143,12 +142,20 @@ export function setupMode(env = process.env, saved = "") {
   return pluginMode({ LOOM_MODE: env.CLAUDE_PLUGIN_OPTION_MODE || saved || env.LOOM_MODE });
 }
 
-/** Whether the install asks for the prompt's code pointers, as a script in
- *  the agent's shell knows it: what the last SessionStart saved from the
- *  options Claude Code gives hooks alone (`saved`), else the environment
- *  (Codex, a hand-wired client). */
+/** The setting of the prompt's code pointers (`auto`, `on` or `off`), as a
+ *  script in the agent's shell knows it: what the last SessionStart saved
+ *  from the options Claude Code gives hooks alone (`saved`), else the
+ *  environment (Codex, a hand-wired client). */
 export function setupPointers(env = process.env, saved = undefined) {
-  return saved ?? promptPointersAsked(env);
+  return saved ?? promptPointersSetting(env);
+}
+
+/** Whether a checkout's block is the pointers text: under `on`, and under
+ *  `auto` where the checkout is in an index (`indexed`), which is where its
+ *  prompts get pointers. `prompt_context` is not asked: it silences a
+ *  session, and the block is a committed file. */
+export function blockPointers(setting, indexed) {
+  return setting === "on" || (setting === "auto" && Boolean(indexed));
 }
 
 /** Why a checkout gets no block, "" when it gets one. The block names a code
@@ -161,8 +168,8 @@ export function noBlockReason(dir, mode) {
   return cachedUnindexed(dir) ? "no Loom code index holds this checkout" : "";
 }
 
-/** Where the repository's block stands for `client` and the setting of the
- *  prompt's code pointers: {file, state, client}. */
+/** Where the repository's block stands for `client` and for prompts that
+ *  get the index's pointers or do not (`blockPointers`): {file, state, client}. */
 export function instructionStatus(root, client, pointers = false) {
   const file = instructionFile(root, client);
   return { file, state: blockState(read(file), pointers), client };
@@ -205,7 +212,7 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
 export function missingBlockMessage(file, state, client) {
   const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
   return state === "outdated"
-    ? `${file} holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; \`${run}\` updates it`
+    ? `${file} holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;
 }
 

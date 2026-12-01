@@ -151,6 +151,15 @@ export function lookupDue(cwd, { now = Date.now(), tmp = os.tmpdir() } = {}) {
   return Boolean(dir) && !readCache(dir, now, tmp);
 }
 
+/** Whether the last lookup of the checkout at `root` (`scopeKey`) found it in
+ *  an index: the shared cache's entry at any age, so no request. False for an
+ *  entry that says not indexed or that the server did not answer, and where
+ *  nothing has looked the checkout up. The prompt's code pointers under
+ *  `auto`, and the instruction block setup writes for them, follow this. */
+export function lastFoundIndexed(root, tmp = os.tmpdir()) {
+  return Boolean(root) && readJsonFile(cachePathFor(root, tmp), {}).indexed === true;
+}
+
 export function writeCache(root, entry, tmp = os.tmpdir()) {
   writeJsonFile(cachePathFor(root, tmp), entry); // tmp not writable: fine
 }

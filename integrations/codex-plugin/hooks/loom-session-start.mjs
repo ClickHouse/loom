@@ -30,7 +30,7 @@ import {
   planeEnabled,
   probeHealth,
   postBounded,
-  promptPointersAsked,
+  promptPointersSetting,
   readStdinJson,
   recordRoundTrip,
   requestTimeoutMs,
@@ -62,7 +62,7 @@ import {
   startPackBody,
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, scopeKey, writeCache } from "../lib/repo-scope.mjs";
-import { setupNotice } from "../lib/agent-instructions.mjs";
+import { blockPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
@@ -154,10 +154,15 @@ async function main() {
   // this session's own lookup found the checkout in an index, so the line
   // stays out where setup writes no block and where the session cannot tell:
   // memory mode and LOOM_CODE_MAP=false (no lookup), a checkout with no
-  // remote or in no index, a lookup the server did not answer.
+  // remote or in no index, a lookup the server did not answer. The block it
+  // is held to is the one for what this session's prompts get in an indexed
+  // checkout: the pointers unless the setting is `off`.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
-      ? setupNotice(gitToplevel(checkoutDir(payload)), { client, pointers: promptPointersAsked() })
+      ? setupNotice(gitToplevel(checkoutDir(payload)), {
+          client,
+          pointers: blockPointers(promptPointersSetting(), true),
+        })
       : "";
   process.stdout.write(
     renderPrimer({

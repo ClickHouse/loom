@@ -296,26 +296,31 @@ test("sameServer compares origins and folds the loopback spellings", () => {
   assert.equal(sameServer("", "http://localhost:7777"), false);
 });
 
-test("the hook saves whether the install asks for the prompt's code pointers, for the setup script", () => {
+test("the hook saves the setting of the prompt's code pointers, for the setup script", () => {
   const state = { tmp: tmp() };
   try {
     assert.equal(installPointers(state), undefined, "no session saved an install");
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
-    assert.equal(installPointers(state), false, "off by default");
+    assert.equal(installPointers(state), "auto", "auto by default");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }, state);
+    assert.equal(installPointers(state), "auto");
+    // An install that set the option before it had three values keeps what it set.
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, state);
+    assert.equal(installPointers(state), "off");
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, state);
-    assert.equal(installPointers(state), true);
+    assert.equal(installPointers(state), "on");
     // Turning off everything a prompt gets, by the option or for one session, is not a
     // change of the pointers setting: the answer the committed block follows stays.
     for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
       saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", ...silenced }, state);
-      assert.equal(installPointers(state), true);
+      assert.equal(installPointers(state), "on");
     }
     // the environment outranks the option, as for the hooks
     saveInstall(
       { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", LOOM_PROMPT_PACK: "off" },
       state,
     );
-    assert.equal(installPointers(state), false);
+    assert.equal(installPointers(state), "off");
     // a hand-wired hook saves nothing: the setup script reads the environment itself
     saveInstall({ LOOM_PROMPT_PACK: "on" }, state);
     assert.equal(installPointers(state), undefined);

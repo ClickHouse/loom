@@ -1,8 +1,15 @@
 #!/usr/bin/env node
-// loom-prompt-pack — UserPromptSubmit. Off by default: LOOM_PROMPT_PACK=on or
-// the install option `prompt_pack` turns it on, and LOOM_PROMPT_CONTEXT=off
-// (the option `prompt_context`) keeps it off. Off, it sends no request, not
-// the repository lookup either.
+// loom-prompt-pack — UserPromptSubmit. LOOM_PROMPT_PACK, else the install
+// option `prompt_pack`, says `auto`, `on` or `off`, and LOOM_PROMPT_CONTEXT=off
+// (the option `prompt_context`) keeps it off. `auto`, when nothing is set:
+// the hook runs where the plugin's last lookup of the checkout found it in an
+// index (lib/repo-scope.mjs: the entry SessionStart writes, and the hooks
+// around a read, a search or an edit renew once it has lapsed), and renews
+// that entry itself when it has lapsed. Where the entry says anything else,
+// or there is none, it sends no request: not the repository lookup, and
+// nothing that carries the prompt. `on`: it also looks up a checkout with no
+// current entry (`code.repos`, which names the checkout's remotes and no
+// prompt text) and searches where that finds an index. `off`: no request.
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
@@ -31,7 +38,7 @@
 // about tests, and nothing where LOOM_TEST_GATE says off or block: the line is
 // the test gate's.
 //
-//   LOOM_PROMPT_PACK=on             enable
+//   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
 //                                   0.7 by default). A search with no semantic leg
@@ -55,14 +62,14 @@ import {
   gitToplevel,
   planeEnabled,
   postBounded,
-  promptPointersOn,
+  promptPointersMode,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { lastFoundIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import {
   PICK_CAP,
   accept,
@@ -78,7 +85,8 @@ import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
-const ENABLED = planeEnabled("code") && promptPointersOn();
+// `auto`, `on` or `off`; off too in a mode without the code plane.
+const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
 // The user's prompt waits on this lookup; pointers that arrive later help no one.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
 // Unset, the gate is the index's own low-risk label.
@@ -92,8 +100,12 @@ const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS",
 const TEST_LINE = gateAdvises();
 
 /** The checkout's indexed repository: the resolver every hook shares
- *  (lib/repo-scope.mjs — its cache, its candidates). */
-function indexedRepo(root) {
+ *  (lib/repo-scope.mjs — its cache, its candidates). Under `auto` a checkout
+ *  whose last lookup did not find an index is not looked up from here: the
+ *  hooks that keep the entry renew it, and the next prompt reads what they
+ *  found. */
+async function indexedRepo(root) {
+  if (POINTERS === "auto" && !lastFoundIndexed(root)) return { indexed: false };
   return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs: TIMEOUT_MS });
 }
 
@@ -164,7 +176,7 @@ async function testLine(pointers, body, prompt, root, payload, started) {
 }
 
 async function main() {
-  if (!ENABLED) {
+  if (POINTERS === "off") {
     scheduleExit(0);
     return;
   }

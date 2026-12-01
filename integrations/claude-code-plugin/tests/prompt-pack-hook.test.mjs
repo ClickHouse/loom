@@ -1,8 +1,10 @@
-// loom-prompt-pack as the host runs it: off unless asked for, and then it sends
-// no request at all; on, in an indexed checkout, against a server that answers
-// code.search, it injects the index's pointers — and it never fails silently
-// on its own code (a missing import once made every prompt throw inside
-// runHookMain, which swallows the error).
+// loom-prompt-pack as the host runs it: off, it sends no request at all; on,
+// in an indexed checkout, against a server that answers code.search, it
+// injects the index's pointers; with nothing set (`auto`) it does that where
+// the plugin's last lookup found the checkout indexed and sends no request
+// anywhere else — and it never fails silently on its own code (a missing
+// import once made every prompt throw inside runHookMain, which swallows the
+// error).
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS, UNRESOLVED_TTL_MS, cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -105,33 +107,43 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
   }
 });
 
+/** The entry SessionStart's lookup leaves for an indexed repository. */
+const INDEXED = { indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] };
+const PROMPT = "How are nested record prefixes combined before validation?";
+/** The repository as code.repos lists it once it is indexed. */
+const LISTED = { repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true };
+
 /** A checkout, a temp directory and a server that records every request it
  *  gets and answers code.search with one definition. `cached` writes the
- *  checkout's lookup as SessionStart leaves it: an indexed repository. */
-async function listening(t, { cached }) {
+ *  checkout's lookup as SessionStart leaves it: an indexed repository when
+ *  true, else the entry given, `age` milliseconds old. `repos` is what the
+ *  server's code.repos lists, nothing by default; `stall` holds every answer
+ *  back that long. */
+async function listening(t, { cached, age = 0, repos = [], stall = 0 }) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-pack-off-")));
   if (cached) {
-    fs.writeFileSync(
-      cachePathFor(dir, tmp),
-      JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
-    );
+    const entry = cached === true ? INDEXED : cached;
+    fs.writeFileSync(cachePathFor(dir, tmp), JSON.stringify({ ts: Date.now() - age, ...entry }));
   }
   const seen = [];
+  const bodies = [];
   const server = http.createServer((req, res) => {
-    req.resume();
+    let body = "";
+    req.on("data", (c) => (body += c));
     req.on("end", () => {
       seen.push(req.url);
+      bodies.push(body);
       res.setHeader("content-type", "application/json");
-      res.end(
-        JSON.stringify({
-          abstain: false,
-          retrieval_confidence: 0.8,
-          retrieval_risk: "low",
-          repos: [],
-          results: [{ path: "src/parser.py", start_line: 10, end_line: 14, symbol: "combine", kind: "function" }],
-        }),
-      );
+      const answer = JSON.stringify({
+        abstain: false,
+        retrieval_confidence: 0.8,
+        retrieval_risk: "low",
+        repos,
+        results: [{ path: "src/parser.py", start_line: 10, end_line: 14, symbol: "combine", kind: "function" }],
+      });
+      // Unreferenced: an answer still held back when the test ends does not keep the run open.
+      setTimeout(() => res.end(answer), stall).unref();
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -147,7 +159,7 @@ async function listening(t, { cached }) {
         session_id: "s",
         cwd: dir,
         hook_event_name: "UserPromptSubmit",
-        prompt: "How are nested record prefixes combined before validation?",
+        prompt: PROMPT,
       },
       hostEnv({
         PATH: process.env.PATH,
@@ -159,16 +171,17 @@ async function listening(t, { cached }) {
         ...switches,
       }),
     );
-  return { seen, ask };
+  return { seen, bodies, ask, dir, tmp, entry: () => JSON.parse(fs.readFileSync(cachePathFor(dir, tmp), "utf8")) };
 }
 
 const SILENT = { code: 0, out: "", err: "" };
 /** Every setting that leaves the prompt's code pointers off. */
 const POINTERS_OFF = [
-  ["no option and no variable", {}],
   ["the option off", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
+  ["the option's off word", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "off" }],
+  ["a value that names no setting", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "sometimes" }],
+  ["the variable off over the option's default", { LOOM_PROMPT_PACK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }],
   ["the variable off over the option", { LOOM_PROMPT_PACK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }],
-  ["only the pick asked for", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }],
   [
     "prompt_context off over the option",
     { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
@@ -198,7 +211,9 @@ for (const [name, switches] of POINTERS_OFF) {
 /** Every setting that turns the prompt's code pointers on. */
 const POINTERS_ON = [
   ["the option", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }],
+  ["the option's on word", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "on" }],
   ["the variable", { LOOM_PROMPT_PACK: "on" }],
+  ["the variable over the option's default", { LOOM_PROMPT_PACK: "on", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }],
   ["the variable over the option", { LOOM_PROMPT_PACK: "on", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
   [
     "LOOM_PROMPT_CONTEXT on over its option",
@@ -218,6 +233,100 @@ for (const [name, switches] of POINTERS_ON) {
     assert.deepEqual(unknown.seen, ["/v1/code.repos"]);
   });
 }
+
+/** Every setting that leaves the prompt's code pointers to the checkout's index. */
+const POINTERS_AUTO = [
+  ["no option and no variable", {}],
+  ["the option's default", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }],
+  ["the variable over the option", { LOOM_PROMPT_PACK: "auto", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
+  ["a blank variable", { LOOM_PROMPT_PACK: " " }],
+  ["only the pick asked for", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }],
+];
+/** What the plugin's last lookup can have left for a checkout no index holds. */
+const NOT_INDEXED = [
+  ["found in no index", { cached: { indexed: false } }],
+  ["found in no index, the entry lapsed", { cached: { indexed: false }, age: CACHE_TTL_MS + 1000 }],
+  ["a lookup the server did not answer", { cached: { indexed: false, unresolved: true } }],
+  [
+    "a lookup the server did not answer, the entry lapsed",
+    { cached: { indexed: false, unresolved: true }, age: UNRESOLVED_TTL_MS + 1000 },
+  ],
+  ["nothing looked the checkout up", { cached: false }],
+];
+
+for (const [name, switches] of POINTERS_AUTO) {
+  test(`auto, the hook searches an indexed checkout as on does: ${name}`, async (t) => {
+    const known = await listening(t, { cached: true });
+    const sent = await known.ask(switches);
+    assert.equal(sent.err, "");
+    assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(known.seen, ["/v1/code.search"]);
+  });
+
+  test(`auto, the hook sends no request where the last lookup found no index: ${name}`, async (t) => {
+    // The server lists the repository by now: the hook still asks nothing, and
+    // the next lookup of a hook that keeps the entry is what finds it.
+    for (const [state, fixture] of NOT_INDEXED) {
+      const { seen, ask } = await listening(t, { ...fixture, repos: [LISTED] });
+      assert.deepEqual(await ask(switches), SILENT, state);
+      assert.deepEqual(seen, [], state);
+    }
+  });
+}
+
+test("auto renews a lapsed entry that said indexed, and searches when the repository is still listed", async (t) => {
+  const still = await listening(t, { cached: true, age: CACHE_TTL_MS + 1000, repos: [LISTED] });
+  const sent = await still.ask({});
+  assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+  assert.deepEqual(still.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  // The lookup names the checkout's remote and the hook, and carries none of the prompt.
+  assert.deepEqual(JSON.parse(still.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["x/y"] });
+  assert.deepEqual(JSON.parse(still.bodies[1]), {
+    org: "o",
+    namespace: "code-x",
+    consumer: "claude-code-prompt-pack",
+  });
+  for (const body of still.bodies.slice(0, 2)) assert.ok(!body.includes("nested"), body);
+
+  // The repository left the index: the renewal finds that, nothing carries the
+  // prompt, and the next prompt asks nothing.
+  const gone = await listening(t, { cached: true, age: CACHE_TTL_MS + 1000 });
+  assert.deepEqual(await gone.ask({}), SILENT);
+  assert.deepEqual(gone.seen, ["/v1/code.repos"]);
+  assert.equal(gone.entry().indexed, false);
+  assert.deepEqual(await gone.ask({}), SILENT);
+  assert.deepEqual(gone.seen, ["/v1/code.repos"]);
+});
+
+test("auto: a renewal the server does not answer in time sends nothing, and the prompt goes on", async (t) => {
+  // The answer, which lists the repository, comes long after the hook's bound.
+  const slow = await listening(t, { cached: true, age: CACHE_TTL_MS + 1000, repos: [LISTED], stall: 8000 });
+  assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
+  // Only the repository lookup was asked, and it holds none of the prompt: a
+  // hook that had waited for the answer would have searched.
+  assert.deepEqual(slow.seen, ["/v1/code.repos"]);
+  assert.ok(!slow.bodies.join("").includes("nested"));
+  // The entry says the lookup did not answer: the next prompt asks nothing.
+  assert.equal(slow.entry().unresolved, true);
+  assert.deepEqual(await slow.ask({}), SILENT);
+  assert.deepEqual(slow.seen, ["/v1/code.repos"]);
+});
+
+test("auto: a checkout that becomes indexed gets pointers from the first prompt after its entry is renewed", async (t) => {
+  const { seen, ask, entry, dir, tmp } = await listening(t, { cached: { indexed: false }, repos: [LISTED] });
+  assert.deepEqual(await ask({}), SILENT);
+  assert.deepEqual(seen, []);
+  // A hook that keeps the entry renews it: SessionStart, or one around a read,
+  // a search or an edit once it has lapsed.
+  assert.equal(entry().indexed, false);
+  const { lookupIndexedRepo } = await import("../lib/repo-scope.mjs");
+  const post = async (op) => (op === "code.repos" ? { repos: [LISTED] } : { repo: "x/y", git_head: "abc" });
+  await lookupIndexedRepo(dir, { tmp, token: "t", post, env: {} });
+  assert.equal(entry().indexed, true);
+  const sent = await ask({});
+  assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+  assert.deepEqual(seen, ["/v1/code.search"]);
+});
 
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/code-query-wire.json", import.meta.url), "utf8"));
 const REPLIES = WIRE.responses;

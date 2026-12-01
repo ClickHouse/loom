@@ -176,24 +176,31 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(at("SessionEnd", "both"), []);
 });
 
-test("at a prompt the launcher loads a lookup's script only where its option turns the lookup on", () => {
+test("at a prompt the launcher loads a lookup's script only where its option leaves the lookup on", () => {
   const at = (env) => waitedScripts("UserPromptSubmit", {}, env);
   const PACK = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
-  // The default install: the recall, and no code pointers.
-  assert.deepEqual(at({}), ["loom-prompt-recall"]);
-  assert.deepEqual(at({ LOOM_MODE: "code" }), []);
+  // The default install: the recall, and the code pointers' script, which sends
+  // them where the checkout is indexed, in a mode with the code plane.
+  assert.deepEqual(at({}), ["loom-prompt-pack", "loom-prompt-recall"]);
+  assert.deepEqual(at({ LOOM_MODE: "code" }), ["loom-prompt-pack"]);
   assert.deepEqual(at({ LOOM_MODE: "memory" }), ["loom-prompt-recall"]);
-  // The pointers turned on, by the option or the variable, in a mode with the code plane.
+  // The pointers turned on, by the option or the variable.
   assert.deepEqual(at(PACK), ["loom-prompt-pack", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "on", LOOM_MODE: "code" }), ["loom-prompt-pack"]);
   assert.deepEqual(at({ ...PACK, LOOM_MODE: "memory" }), ["loom-prompt-recall"]);
+  // Turned off, by the option, the variable or a value that names no setting.
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }), ["loom-prompt-recall"]);
+  assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_MODE: "code" }), []);
+  assert.deepEqual(at({ ...PACK, LOOM_PROMPT_PACK: "off" }), ["loom-prompt-recall"]);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "sometimes" }), ["loom-prompt-recall"]);
   // The recall turned off, or set to a value that names no mode.
-  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), []);
-  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), []);
+  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack"]);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), ["loom-prompt-pack"]);
   assert.deepEqual(at({ ...PACK, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), ["loom-prompt-pack"]);
   // Everything a prompt gets turned off: no script is loaded, whatever the others say.
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
     assert.deepEqual(at({ ...PACK, LOOM_PROMPT_RECALL: "on", ...silenced }), []);
+    assert.deepEqual(at(silenced), []);
   }
 });
 

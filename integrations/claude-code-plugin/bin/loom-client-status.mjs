@@ -4,6 +4,7 @@ import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  blockPointers,
   instructionStatus,
   missingBlockMessage,
   noBlockReason,
@@ -35,6 +36,7 @@ import {
   sameServer,
   statusServerUrl,
 } from "../lib/plugin-options.mjs";
+import { lastFoundIndexed } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -210,7 +212,11 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     exchangeUrl: resolveServerUrl(),
     instructions:
       root && !noBlockReason(root, mode)
-        ? instructionStatus(root, fixed ? "codex" : "claude-code", setupPointers(process.env, installPointers()))
+        ? instructionStatus(
+            root,
+            fixed ? "codex" : "claude-code",
+            blockPointers(setupPointers(process.env, installPointers()), lastFoundIndexed(root)),
+          )
         : undefined,
     // The option reaches hooks alone: the one the last SessionStart saved
     // stands in for it, below the variable as for the hooks. Code mode has
