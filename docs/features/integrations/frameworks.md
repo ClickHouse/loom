@@ -506,14 +506,32 @@ copies a crew (`kickoff_for_each`, `train`, `test`) it rebuilds each agent's mem
 own `Memory`, with a local store, and keeps only the crew's. Install with
 `pip install 'clickhouse-loom[crewai]==1.3.0'` (`crewai` 1.15, Python 3.11 to 3.13).
 
+Pass the application's configured agents and tasks, the authenticated user's ID, and
+the conversation's [session protection](../../reference/python-sdk.md#session-protection).
+Reuse that protection when the conversation resumes.
+
 ```python
-from crewai import Crew
+from crewai import Agent as CrewAgent
+from crewai import Crew, CrewOutput, Task
 from loom import SyncAgent
 from loom.integrations.crewai import LoomCrewMemory
+from loom.session_protection import SessionProtection
 
-with SyncAgent(org="acme", namespace="research") as agent:
-    crew = Crew(agents=[...], tasks=[...], memory=LoomCrewMemory(agent=agent))
-    crew.kickoff()
+
+def run_crew(
+    agents: list[CrewAgent],
+    tasks: list[Task],
+    user_id: str,
+    protection: SessionProtection,
+) -> CrewOutput:
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
+        raise ValueError("Crew memory needs an authenticated user ID")
+
+    with SyncAgent(org="acme", namespace="research", session_protection=protection) as loom_agent:
+        memory = LoomCrewMemory(agent=loom_agent, user_id=user_id)
+        crew = Crew(agents=agents, tasks=tasks, memory=memory)
+        with protection.automatic():
+            return crew.kickoff()
 ```
 
 Use one `LoomCrewMemory` per conversation, bound to that conversation's logical session
