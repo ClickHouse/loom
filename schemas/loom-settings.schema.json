@@ -1548,7 +1548,7 @@
         "code_org_readable": {
           "default": false,
           "type": "boolean",
-          "description": "True lets every authenticated principal of the org read every configured code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry \"org_readable\" in LOOM_CODE_REPOS_JSON."
+          "description": "True lets every authenticated principal of the org read every configured standard (not restricted) code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry \"org_readable\" in LOOM_CODE_REPOS_JSON."
         },
         "code_parse_memory_mb": {
           "default": 256,
@@ -2605,7 +2605,7 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: guarded workers such as the entity extractor skip a namespace whose rolling 24 h cost reached it; transcript extraction does not check it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: guarded workers and request-path synthesis skip their model step for a namespace whose rolling 24 h cost reached it; transcript extraction does not check it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,

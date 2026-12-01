@@ -22,7 +22,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `question` | `str` | required | The question to answer about the indexed code (grounded on a code.search of it). |
-| `synthesize` | `bool` | `True` | True (default) = a grounded server-side answer with citations, cached until a cited file changes; False = no fresh synthesis (add no_cache=True to exclude cached answers). |
+| `synthesize` | `bool` | `True` | True (default) = a grounded server-side answer with citations, reused from the answer cache while its entry is valid; False = no fresh synthesis (add no_cache=True to exclude cached answers). |
 | `rerank` | `str` | `''` | Reranker for the retrieval: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL). |
 | `no_cache` | `bool` | `False` | Skip answer and pre-synthesis prompt-cache lookups without disabling writes to the answer cache for eligible results. |
 | `token_budget` | `int \| None` | `None` | Retrieval context handed to synthesis, in tokens. |
@@ -35,7 +35,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |
 | `coverage` | `Literal['', 'full', 'partial', 'none']` | Synthesis self-assessment, not verified correctness; empty on cached answers. |
 | `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized. |
-| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now (or retrieval-only when synthesize=false) \| abstained = no grounded answer (`abstain_reason` says why). |
+| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false or the namespace is over its cost cap \| abstained = no grounded answer (`abstain_reason` says why). |
 | `cache_similarity` | `float` | Cosine between this question and the served cached question; 0.0 unless source=cached. |
 | `cache` | `str` | What the answer cache did. hit (a cached answer whose key, identifiers and files all matched) \| miss \| stale (the nearest entry's files, prompt version or age invalidated it) \| guarded (the nearest cached question names different… |
 | `cache_saved_ms` | `int` | On a served entry: the synthesis wall (ms) and upstream cost (USD) the entry recorded when it was written, i.e. what this call did not pay. |

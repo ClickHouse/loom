@@ -713,7 +713,7 @@ Query embeddings and the explicitly selected rerankers described below can still
 call providers, send query or candidate content and incur charges. The HTTP and MCP
 transports mark each read request (`Operation.read_only`) while its handler runs
 (`server/core/llm_free.py`). Memory search reads this mark through `_is_llm_free`,
-alongside the fast posture and `context.pack`; the other listed guards use
+the gate the fast posture and `context.pack` use; the other listed guards use
 `reads_llm_free()`:
 
 - `memory.search`, `search.query` (the MCP `loom_search` tool), `context.pack` and every read built on

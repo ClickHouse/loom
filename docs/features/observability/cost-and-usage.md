@@ -37,11 +37,10 @@ flowchart LR
 1. **Accumulator.** The transport binds a cost accumulator
    (`server/observability/cost_accumulator.py`) per operation; embedders and LLM clients
    report tokens and dollars into it. Prices come from `PRICE_PER_1K_TOKENS` in the same
-   module. A model missing from the table contributes a zero cost estimate, and missing
-   embedding usage also leaves the numeric ledger incomplete. Generation spans flag
-   unpriced cost with `loom.llm.cost_unknown`; embedding spans use
-   `loom.embed.cost_unknown` or `loom.embed.usage_unknown` and omit unavailable cost or
-   usage. Include those gaps and provider billing records when measuring total cost.
+   module. A model missing from the table, or missing usage, leaves a gap in the
+   estimate, which spans flag
+   ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)). Include
+   those gaps and provider billing records when measuring total cost.
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
    `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).

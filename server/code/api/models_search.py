@@ -352,8 +352,9 @@ class CodeSearchOutput(_LessonsOut):
 class CodeAskInput(_CodeIdentity):
     # The question to answer about the indexed code (grounded on a code.search of it).
     question: str = Field(min_length=1, max_length=2000)
-    # True (default) = a grounded server-side answer with citations, cached until a cited
-    # file changes; False = no fresh synthesis (add no_cache=True to exclude cached answers).
+    # True (default) = a grounded server-side answer with citations, reused from the
+    # answer cache while its entry is valid; False = no fresh synthesis (add
+    # no_cache=True to exclude cached answers).
     synthesize: bool = True
     # Reranker for the retrieval: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" /
@@ -382,8 +383,9 @@ class CodeAskOutput(BaseModel):
     # The units the answer used (or was shown when none is cited): {path, start_line,
     # end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized.
     citations: list[dict[str, Any]] = Field(default_factory=list)
-    # cached = served from the answer cache | synthesized = answered now (or retrieval-only
-    # when synthesize=false) | abstained = no grounded answer (`abstain_reason` says why).
+    # cached = served from the answer cache | synthesized = answered now, or with no answer
+    # when synthesize=false or the namespace is over its cost cap | abstained = no grounded
+    # answer (`abstain_reason` says why).
     source: Literal["cached", "synthesized", "abstained"]
     # Cosine between this question and the served cached question; 0.0 unless source=cached.
     cache_similarity: float = 0.0
