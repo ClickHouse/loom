@@ -287,7 +287,17 @@ async def worker_run(args: argparse.Namespace, head: str) -> _Run:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
+    _share_cpus(embedder, args.workers)
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
+
+
+def _share_cpus(embedder: Any, processes: int) -> None:
+    """A local model embeds on this process's share of the CPUs when `processes` embed
+    side by side, as one-thread streams (`LocalEmbedder.one_thread_streams`); a hosted
+    model's calls are left as they are."""
+    streams = getattr(embedder, "one_thread_streams", None)
+    if streams is not None:
+        streams(processes)
 
 
 def _workers_for(
@@ -411,6 +421,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
         print(f"embedding inline with {embedder.model_name}")
+        _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     else:
         model = get_embedder().model_name
         print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
