@@ -507,8 +507,8 @@ async def prepare(
     router: httpx.URL,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> int:
-    """Prepare the cell through one ATTACH backend. A later cell's registration records
-    its fingerprint pair."""
+    """Prepare the cell while holding the attach lock (`cell_control.run`). A later cell's
+    registration records its fingerprint pair."""
     try:
         return await cell_control.run(
             "prepare", lambda owner: _prepare_locked(ch, args, router, transport, owner)
@@ -586,7 +586,8 @@ async def _prepare_locked(
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)
     if later:
-        _keys_fp(beats, registered=True)
+        if _keys_fp(beats, registered=True) != body["keys_fp"]:  # the registered value
+            raise Refused("this command's root-secret fingerprint changed during prepare; rerun it")
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)
     current, nxt = _own_rows(rows, answer, every)
