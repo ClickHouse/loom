@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import ssl
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from server.knowledge.app.mcp_worker_enrollment_flow import EnrollmentRoute
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel
+from server.settings import settings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 
 _MAX_WORKERS = 256  # not a setting: bounds the in-memory route directory
 _MAX_PROFILES_PER_WORKER = 4096  # not a setting: bounds profile lookup for one worker
+# not a setting: a 4,000,000-byte document at worst-case JSON escaping, plus its envelope
+_MAX_WORKER_RESPONSE_BYTES = 25_000_000
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -151,8 +155,9 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
                 origin=route.tls_origin,
                 issuer=route.issuer,
                 signing_key=route.grant_key,
-                grant_seconds=8,
-                max_response_bytes=25_000_000,
+                # The grant lives as long as the live read may wait for it.
+                grant_seconds=max(1, math.ceil(settings.knowledge_source_worker_live_timeout_s)),
+                max_response_bytes=_MAX_WORKER_RESPONSE_BYTES,
                 max_inflight=route.max_live_requests,
                 tls=route.tls,
             )

@@ -299,3 +299,30 @@ def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, tran
     assert body["ignored_args"] == [name]
     assert not arg_check._NOTED
     assert "private-note" not in caplog.text
+
+
+def test_live_ledger_classifies_a_fail_closed_refusal_as_the_servers(monkeypatch) -> None:
+    dispatch = Mock(return_value=False)
+    monkeypatch.setattr(ledger, "_dispatch_event", dispatch)
+    refusal = PermissionError("grant read failed")
+    refusal.unverified = True  # type: ignore[attr-defined]
+    ledger.emit_agent_event(
+        op_name=KNOWLEDGE_SOURCE_LIVE,
+        identity={
+            "org": "test-org",
+            "namespace": "docs",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+        },
+        request_id="req-2",
+        latency_ms=5,
+        success=False,
+        error_code="AUTH_INSUFFICIENT",
+        raw_args={"name": "docs"},
+        error=refusal,
+    )
+    event = dispatch.call_args.args[0]
+    # The payload is dropped, yet the outage still counts against the server.
+    assert event.status_class == "server"
+    assert "grant read failed" not in str(event.args)

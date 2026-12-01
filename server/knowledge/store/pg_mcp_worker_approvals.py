@@ -15,8 +15,7 @@ if TYPE_CHECKING:
     from asyncpg import Connection, Record
 
     from server.knowledge.domain.mcp_worker_setup import WorkerMode
-
-from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
+    from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 
 LIVE = 1
 SNAPSHOT = 2

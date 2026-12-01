@@ -207,8 +207,9 @@ def emit_agent_event(
         response_tokens_of,
     )
 
+    # The status class still reads the error; only what is written leaves it out.
     if retains_no_payload(op_name):
-        raw_args = result = error = None
+        raw_args = result = None
     acc = cost_accumulator.current()
     run_id = run_id_of(raw_args)
     # A request addressed at a restricted namespace
@@ -258,7 +259,7 @@ def emit_agent_event(
     _hint = current_hint_code()
     if _hint and "out_hint_code" not in args:
         args["out_hint_code"] = _hint
-    if not success and error is not None:
+    if not success and error is not None and not retains_no_payload(op_name):
         _cls, _msg = bounded_error(error)
         args["error_class"] = _cls
         if _msg:
