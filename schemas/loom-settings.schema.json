@@ -2199,13 +2199,13 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Maximum lines of source shown for a leading search place. 0 = omit source."
+          "description": "Maximum lines in the full body of the leading search place. 0 = omit the full body."
         },
         "code_search_places_token_budget": {
           "default": 600,
           "minimum": 0,
           "type": "integer",
-          "description": "Token budget for MCP search places when the request omits token_budget. 0 = unlimited."
+          "description": "Token target for MCP search places when the request omits token_budget. A lone place or cursor page can exceed it. 0 = unlimited."
         },
         "code_search_pr_leg": {
           "default": "issue",

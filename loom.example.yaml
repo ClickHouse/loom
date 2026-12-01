@@ -2045,11 +2045,12 @@ settings:
   # unlimited. An explicit request budget overrides this default. [restart]
   # code_search_token_budget: 0
 
-  # Token budget for MCP search places when the request omits token_budget. 0 =
-  # unlimited. [restart]
+  # Token target for MCP search places when the request omits token_budget. A lone place
+  # or cursor page can exceed it. 0 = unlimited. [restart]
   # code_search_places_token_budget: 600
 
-  # Maximum lines of source shown for a leading search place. 0 = omit source. [restart]
+  # Maximum lines in the full body of the leading search place. 0 = omit the full body.
+  # [restart]
   # code_search_places_source_max_lines: 30
 
   # Maximum distinct query words used to select matching lines in search places.
