@@ -429,6 +429,7 @@ export interface CodeCalibrateInput {
 export interface CodeCalibrateOutput {
   noise_floor: number;
   abstain_threshold: number;
+  rerank_skip_above: number;
   embedder_model: string;
   positives: number;
   distractors: number;
@@ -768,12 +769,14 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Definition name, path:symbol, or path:line. File path with clues if known. */
+  /** Name, path:symbol, path:line, or file with clues. */
   name?: string;
-  /** Fragments for one target, or exact declaration fragments across files. */
+  /** Text fragments or exact declarations. */
   clues?: string[];
-  /** Batch name, path:symbol or path:line. Replaces name and clues. */
+  /** Exact names or locations. */
   names?: string[];
+  /** Set false after reading extra bodies. */
+  include_related_source?: boolean;
 }
 
 export interface CodeUnit {
@@ -792,6 +795,8 @@ export interface CodeUnit {
   score?: number;
   recent_prs?: Array<Record<string, unknown>>;
   examples?: Array<Record<string, unknown>>;
+  tests?: Array<Record<string, unknown>>;
+  test_link_state?: string;
   lessons?: Array<Record<string, unknown>>;
   lessons_unread?: boolean;
   churn?: number;
@@ -844,8 +849,9 @@ export interface CodeSymbolOutput {
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
-  uses?: Array<Record<string, unknown>> | Record<string, unknown>;
+  uses?: Array<Record<string, unknown>> | Record<string, unknown> | null;
   uses_truncated?: boolean;
+  uses_skipped?: string;
   uses_tokens?: number;
   picked_by?: string;
   resolved_by?: string;
@@ -1392,7 +1398,7 @@ export interface CodeReadInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  ranges?: string[] | Array<CodeReadRangeInput | string>;
+  ranges?: string[] | Array<CodeReadRangeInput | string> | number[][];
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
@@ -1617,6 +1623,7 @@ export interface CodeRepoSummary {
   org: string;
   namespace: string;
   repo: string;
+  repo_key?: string;
   branch: string;
   git_head?: string;
   clone_head?: string;
@@ -1748,6 +1755,7 @@ export interface CodeSearchInput {
   consumer?: string;
   /** Issue, task, behavior question or identifier to locate in indexed code. */
   query: string;
+  report?: string;
   top_k?: number;
   token_budget?: number | null;
   path_prefix?: string;
@@ -1757,9 +1765,9 @@ export interface CodeSearchInput {
   rerank?: string;
   expand?: boolean;
   annotate?: boolean;
-  /** Source response mode: auto includes source, none returns pointers. Omit to use the deployment default. */
+  /** auto includes source, none returns pointers. Omitted: the deployment default over HTTP, places over MCP. */
   bodies?: "auto" | "none" | null;
-  kind_prior?: "off" | "default" | "flat" | "structural" | null;
+  kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
   embedding_model?: string;
   fresh?: boolean;
@@ -1793,6 +1801,7 @@ export interface CodeSearchOutput {
   abstain_reason?: string;
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
+  pick_confidence?: "" | "high" | "medium" | "low";
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;
@@ -1911,13 +1920,17 @@ export interface CodeTestGateInput {
 export interface CodeTestGateOutput {
   tests?: Array<Record<string, unknown>>;
   untested?: Array<Record<string, unknown>>;
+  unlinked?: Array<Record<string, unknown>>;
   changed_files?: string[];
   touched_symbols?: Array<Record<string, unknown>>;
   obligations?: boolean;
   tests_total?: number;
+  tests_unnamed?: number;
   untested_total?: number;
+  unlinked_total?: number;
   tests_capped?: boolean;
   untested_capped?: boolean;
+  unlinked_capped?: boolean;
   counts_floor?: boolean;
   epistemic?: string;
   causes?: string[];
@@ -2045,6 +2058,29 @@ export interface CodeVerifyCitationsOutput {
   as_of?: Record<string, unknown>;
   note?: string;
   trace_run_id?: string;
+}
+
+export interface CollectionBudgetSetInput {
+  org: string;
+  namespace: string;
+  /** Collection cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
+  daily_cost_cap_usd?: number | null;
+  /** Named-user cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
+  daily_user_cost_cap_usd?: number | null;
+  /** An existing task inbox owned by this collection; '' disables warnings, omit keeps it, null is refused. */
+  budget_alert_inbox?: string | null;
+}
+
+export interface CollectionBudgetSetOutput {
+  namespace: string;
+  /** Whether the stored policy differed and a new row was written. */
+  changed: boolean;
+  /** The stored collection cap; 0 inherits the default. */
+  daily_cost_cap_usd: number;
+  /** The stored named-user cap; 0 inherits the default. */
+  daily_user_cost_cap_usd: number;
+  /** The stored warning inbox; '' sends no warnings. */
+  budget_alert_inbox: string;
 }
 
 export interface CollectionCreateInput {
@@ -2185,6 +2221,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   total?: number | null;
+  proposals?: number | null;
   keys?: string[] | null;
 }
 
@@ -2376,6 +2413,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor">;
   include_decisions?: boolean;
+  deadline_ms?: number;
 }
 
 export interface ContextBlock {
@@ -2405,6 +2443,8 @@ export interface ContextPackOutput {
   stable_hash?: string;
   procedure_keys?: string[];
   procedure_keys_withheld?: string[];
+  partial?: boolean;
+  partial_reason?: string;
 }
 
 export interface ConversationAppendInput {
@@ -4576,6 +4616,7 @@ export interface KnowledgeSourceListOutput {
   sources?: KnowledgeSourceEntry[];
   enabled?: boolean;
   accepts_sources?: boolean;
+  self_service?: boolean;
 }
 
 export interface KnowledgeSourceParseLinksInput {
@@ -5169,7 +5210,10 @@ export interface MemorySearchHit {
   version?: number;
   created_at?: string;
   namespace?: string;
-  code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
+  code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unlinked" | "";
+  code_changed_since?: string;
+  code_rev?: string;
+  code_moved?: CodeLink[];
   body_truncated?: boolean;
   next?: string;
   source_resource_id?: string;
@@ -5182,6 +5226,19 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+}
+
+export interface CodeLink {
+  code_namespace: string;
+  path: string;
+  symbol?: string;
+  start_line?: number;
+  end_line?: number;
+  state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
+  changed_since?: string;
+  suggestion?: string;
+  was_path?: string;
+  was_symbol?: string;
 }
 
 export interface MemoryAskOutput {
@@ -5434,15 +5491,6 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
-}
-
-export interface CodeLink {
-  code_namespace: string;
-  path: string;
-  symbol?: string;
-  state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
-  changed_since?: string;
-  suggestion?: string;
 }
 
 export interface RecallByAgent {
@@ -6005,6 +6053,7 @@ export interface MemoryForFileHit {
   source_resource_id?: string;
   verification?: "human" | "process" | "stale" | "none";
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
+  code_moved?: CodeLink[];
 }
 
 export interface MemoryForFileOutput {
@@ -6806,6 +6855,7 @@ export interface MemoryProposalsInput {
   tags?: string[];
   only?: "" | "ready";
   limit?: number;
+  count_only?: boolean;
 }
 
 export interface MemoryProposal {
@@ -7220,6 +7270,7 @@ export interface MemorySearchInput {
 
 export interface MemorySearchOutput {
   results: MemorySearchHit[];
+  code_note?: string;
   reader_block?: string;
   reader_instructions?: string;
   bodies_returned?: number;
@@ -7404,6 +7455,12 @@ export interface Message {
   name?: string;
 }
 
+export interface ChangedFile {
+  path: string;
+  modified_at: string;
+  definitions?: string[];
+}
+
 export interface MemorySetFromMessagesInput {
   org: string;
   namespace: string;
@@ -7415,6 +7472,7 @@ export interface MemorySetFromMessagesInput {
   extra_tags?: string[];
   recalled_keys?: string[];
   session_values?: string[];
+  changed_files?: ChangedFile[] | null;
   max_tokens?: number;
   judge_extraction?: boolean;
   record_schema?: Record<string, string | string[]> | null;
@@ -8696,6 +8754,7 @@ export interface NamespaceValidateFinding {
   count: number;
   samples?: Array<Record<string, unknown>>;
   detail: string;
+  totals?: Record<string, number>;
 }
 
 export interface NamespaceValidateOutput {
@@ -9230,6 +9289,7 @@ export interface ProcedureReviseOutput {
   prior_revision: number;
   digest: string;
   steps?: string[];
+  outcome?: "opened" | "superseded" | "withdrawn";
 }
 
 export interface ProfileActivityInput {
@@ -10725,6 +10785,7 @@ export type OpName =
   | "code.trace"
   | "code.verify"
   | "code.verify_citations"
+  | "collection.budget_set"
   | "collection.create"
   | "collection.delete"
   | "collection.list"
@@ -11106,6 +11167,7 @@ export interface OpMap {
   "code.trace": { input: CodeTraceInput; output: CodeTraceOutput };
   "code.verify": { input: CodeVerifyInput; output: CodeVerifyOutput };
   "code.verify_citations": { input: CodeVerifyCitationsInput; output: CodeVerifyCitationsOutput };
+  "collection.budget_set": { input: CollectionBudgetSetInput; output: CollectionBudgetSetOutput };
   "collection.create": { input: CollectionCreateInput; output: CollectionCreateOutput };
   "collection.delete": { input: CollectionDeleteInput; output: CollectionDeleteOutput };
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
@@ -11467,7 +11529,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.refresh", group: "code", method: "refresh", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.reindex", group: "code", method: "reindex", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
@@ -11487,6 +11549,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.trace", group: "code", method: "trace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.verify", group: "code", method: "verify", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.verify_citations", group: "code", method: "verifyCitations", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "collection.budget_set", group: "collection", method: "budgetSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.create", group: "collection", method: "create", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
@@ -11783,13 +11846,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "tracker.links", group: "tracker", method: "links", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "tracker.release", group: "tracker", method: "release", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "tracker.similar", group: "tracker", method: "similar", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: true },
-  { name: "tracker.source.add", group: "tracker", method: "sourceAdd", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.add", group: "tracker", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.source.check", group: "tracker", method: "sourceCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 10000, audit: false, readOnly: true },
   { name: "tracker.source.inspect", group: "tracker", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "tracker.source.list", group: "tracker", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "tracker.source.remove", group: "tracker", method: "sourceRemove", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
-  { name: "tracker.source.rotate", group: "tracker", method: "sourceRotate", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
-  { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.remove", group: "tracker", method: "sourceRemove", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.rotate", group: "tracker", method: "sourceRotate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.test_signal", group: "tracker", method: "testSignal", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "ui.vitals", group: "ui", method: "vitals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "webhook.deliveries", group: "webhook", method: "deliveries", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
@@ -11808,4 +11871,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 378;
+export const GENERATED_OP_COUNT = 379;

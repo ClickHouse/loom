@@ -66,13 +66,14 @@ jobs:
           lines.extend(f"{rule}: {count}" for rule, count in sorted(counts.items()))
           lines.append("")
           for finding in findings:
-              primary = next(location for location in finding["locations"]
-                             if location["symbolic"]["kind"] == "Primary")
-              path = primary["symbolic"]["key"]["Local"]["verbatim_path"]
-              line = primary["concrete"]["location"]["start_point"]["row"] + 1
               severity = finding["determinations"]["severity"]
               confidence = finding["determinations"]["confidence"]
-              lines.append(f"{path}:{line}: {finding['ident']} [{severity}/{confidence}]")
+              # A finding can mark several lines, such as each undocumented permission.
+              for primary in (location for location in finding["locations"]
+                              if location["symbolic"]["kind"] == "Primary"):
+                  path = primary["symbolic"]["key"]["Local"]["verbatim_path"]
+                  line = primary["concrete"]["location"]["start_point"]["row"] + 1
+                  lines.append(f"{path}:{line}: {finding['ident']} [{severity}/{confidence}]")
               lines.append(f"  {finding['desc']}")
           summary = ("## Workflow security findings\n\n"
                      "Hosted scanner: zizmor 1.32.0; network mode offline; auditor persona; workflows and dependency-update configuration.\n\n"
@@ -166,7 +167,7 @@ jobs:
             --format=sarif . > "$RUNNER_TEMP/zizmor.sarif"
           test "$(wc -c < "$RUNNER_TEMP/zizmor.sarif")" -le 8388608
       - name: Upload workflow findings to code scanning
-        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: ${{ runner.temp }}/zizmor.sarif
           category: zizmor-workflows

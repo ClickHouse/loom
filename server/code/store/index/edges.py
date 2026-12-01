@@ -1,10 +1,12 @@
 """Reads over loom.code_edges, loom.code_call_sites_unresolved and
 loom.code_caller_guards: call edges in both directions, declined call
-sites, caller guards, caller counts and include edges.
+sites, caller guards, caller counts, the test files calling a set of
+definitions and include edges.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN
@@ -16,6 +18,21 @@ from server.code.store.index.sql import _batched
 # `caller_counts` applies it; one source of truth with the
 # Python predicate in server/code/domain/extract/registration.py.
 REGISTRAR_NAME_RE = r"^(REGISTER_[A-Z0-9_]+|register[A-Z]\w*)$"
+
+# `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
+# namespace. Only the compiler tier writes edges to names the index does not define, so
+# only its targets are looked up: they come from the `by_from` projection for the
+# statement's own sources (`tier` is the key column ahead of the source id there), and
+# the id table sorts by (org, namespace, symbol_id). A parser edge is `own` unread.
+_OWN_TARGET_SQL = """(tier != 'scip' OR to_symbol_id IN (
+                       SELECT symbol_id FROM loom.code_symbol_ids
+                       WHERE org = {org:String} AND namespace = {ns:String}
+                         AND symbol_id IN (
+                             SELECT to_symbol_id FROM loom.code_edges
+                             WHERE org = {org:String} AND namespace = {ns:String}
+                               AND tier = 'scip'
+                               AND from_symbol_id IN {ids:Array(String)}
+                               AND edge_kind IN {kinds:Array(String)})))"""
 
 
 class EdgesMixin(CodeRepoBase):
@@ -474,6 +491,8 @@ class EdgesMixin(CodeRepoBase):
         tests_only: bool = False,
         caller_revision: str = "",
         sites_per_caller: int = 1,
+        first_paths: Sequence[str] = (),
+        own_first: bool = False,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -515,9 +534,25 @@ class EdgesMixin(CodeRepoBase):
         cannot crowd out test examples. `caller_revision` reads live incoming
         edges at one revision and keeps up to `sites_per_caller` per caller ID.
         With `tests_only`, that read also excludes fixture and data paths.
+
+        `first_paths` are call-site paths ordered ahead of tier and confidence, so
+        `limit` cuts the other paths' sites first: the test modules named after the
+        definition's module, for the example read.
+
+        `own_first` (callees) adds `own` to each row: 1 when the namespace holds a
+        definition row for the target, and for every parser edge. The compiler tier
+        writes an edge for every call it resolves, built-ins and libraries included,
+        so a function's first rows by line are mostly those. `own` rows are ordered
+        ahead within a tier, so `per_match` cuts the calls to names the index does
+        not define first. The test reads the id table by key for the compiler targets
+        of this read's own sources: about one granule of that table per target, none
+        for a parser edge. It does not look at tombstones, so a deleted definition's
+        id still counts.
         """
         if not symbol_ids:
             return []
+        if own_first and direction != "callees":
+            raise ValueError("own_first reads callees")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
             raise ValueError(
                 "Revision-scoped caller reads require incoming revisioned edges without per_match"
@@ -534,13 +569,16 @@ class EdgesMixin(CodeRepoBase):
         if tests_only and caller_revision:
             tests_sql += " AND NOT match(path, {payload_path_pattern:String})"
         current_sql = "AND indexed_commit = {source_revision:String}" if caller_revision else ""
+        first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
+        own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
+        own_order_sql = "own DESC," if own_first else ""
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
                    argMax(from_qualified_name, version) AS from_qualified_name,
                    argMax(to_qualified_name, version) AS to_qualified_name,
                    argMax(confidence, version) AS confidence,
-                   argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}
+                   argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}{own_sql}
             FROM loom.code_edges
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
@@ -549,8 +587,8 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY tier DESC, confidence DESC, path, line, to_qualified_name, from_qualified_name,
-                     to_symbol_id, from_symbol_id
+            ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
+                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,
@@ -573,6 +611,7 @@ class EdgesMixin(CodeRepoBase):
                     else {}
                 ),
                 **({"per_match": int(per_match)} if per_match else {}),
+                **({"first_paths": list(first_paths)} if first_paths else {}),
             },
         )
         return rows
@@ -620,6 +659,47 @@ class EdgesMixin(CodeRepoBase):
             }
             for r in rows
         }
+
+    async def test_files_calling(
+        self, org: str, ns: str, definitions: dict[str, str], *, limit: int
+    ) -> list[dict[str, Any]]:
+        """Test files with a live `calls` edge into `definitions` (edge target id -> the
+        definition it is an id of; the first 1,000 ids in the caller's order), each with
+        how many of the definitions it calls (`callees`), most first, then by path. One
+        grouped read on the edge table's (org, namespace, tier, to_symbol_id) prefix; the
+        test-path filter runs before the cap, so production callers take none of it."""
+        ids = [s for s in definitions if s][:1000]
+        if not ids:
+            return []
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            """
+            SELECT path,
+                   uniqExact(transform(to_symbol_id, {ids:Array(String)},
+                                       {names:Array(String)}, to_symbol_id)) AS callees
+            FROM (
+                SELECT tier, to_symbol_id, from_symbol_id, path, line,
+                       argMax(tombstoned_at IS NULL, version) AS is_live
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND to_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
+                  AND match(path, {test_path_pattern:String})
+                GROUP BY tier, to_symbol_id, from_symbol_id, path, line
+                HAVING is_live = 1
+            )
+            GROUP BY path
+            ORDER BY callees DESC, path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "ids": ids,
+                "names": [definitions[s] for s in ids],
+                "test_path_pattern": TEST_PATH_PATTERN,
+                "limit": int(limit),
+            },
+        )
+        return rows
 
     async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
         """(from_path, include_target) pairs, live, both tiers."""

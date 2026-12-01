@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from typing import Any
 
+from server.code.app.own_callees import own_callees
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.coverage import _scip_coverage
 from server.code.domain.index.epistemic import classify
@@ -148,8 +150,9 @@ async def _attach_enclosing_neighbours(
     """Per distinct enclosing function (first-appearance order, at most 20): up to `k`
     callers, `k` callees, `k` mapped tests, the module and the epistemic envelope. One
     edge read per direction with the per-anchor cap in SQL, one test-map read, one
-    declined-sites read and the compiler-coverage read, gathered, each fail-open. Returns
-    (entries, anchors_capped, tokens)."""
+    declined-sites read and the compiler-coverage read, gathered, each fail-open. An
+    anchor whose callers were cut at `k`, at the read's row cap, or not read is a lower
+    bound with cause `truncated`. Returns (entries, anchors_capped, tokens)."""
     from server.code.domain.external_symbols import is_external_symbol
     from server.code.domain.units import estimate_tokens
 
@@ -183,7 +186,15 @@ async def _attach_enclosing_neighbours(
     paths = list(dict.fromkeys(str(a["path"]) for a in anchors))
     names = [n for n in dict.fromkeys(str(a.get("symbol") or "") for a in anchors) if n]
 
-    async def edges(direction: str) -> list[dict[str, Any]]:
+    async def edges(direction: str) -> tuple[list[dict[str, Any]], set[str]]:
+        """(rows, the anchors whose read came back full: edges past its rows were not
+        read). Callees are the ones the repository defines."""
+        # headroom per anchor for the rows the tier collapse and the
+        # external / plumbing filters below drop (callees lose more);
+        # the SQL order (tier, a defined callee, confidence) decides which
+        # survive the cap
+        outgoing = direction == "callees"
+        per_match = k * (3 if outgoing else 2)
         rows = await repo.edges_for_symbols(
             org,
             ns,
@@ -192,12 +203,13 @@ async def _attach_enclosing_neighbours(
             edge_kinds=["calls"],
             limit=len(ids) * k * 4,
             min_confidence=_NEIGHBOUR_MIN_CONFIDENCE,
-            # headroom per anchor for the rows the tier collapse and the
-            # external / plumbing filters below drop (callees lose more);
-            # the SQL order (tier, confidence) decides which survive the cap
-            per_match=k * (3 if direction == "callees" else 2),
+            per_match=per_match,
+            own_first=outgoing,
         )
-        return _prefer_scip_edges(rows)
+        match_col = "from_symbol_id" if outgoing else "to_symbol_id"
+        read = Counter(str(r[match_col]) for r in rows)
+        full = {anchor_of[sid] for sid, n in read.items() if n >= per_match and sid in anchor_of}
+        return (own_callees(rows) if outgoing else _prefer_scip_edges(rows)), full
 
     async def citing_docs() -> list[dict[str, Any]]:
         # The documents whose sections cite the anchor: `reads` edges written by the
@@ -217,14 +229,16 @@ async def _attach_enclosing_neighbours(
         return [r for r in rows if is_doc_path(str(r.get("path") or ""))]
 
     with code_span("enclosing.neighbours", results=len(anchors), depth=k) as sp:
-        callers, callees, docs, tmap, misses, scip_paths = await asyncio.gather(
-            _soft(edges("callers"), []),
-            _soft(edges("callees"), []),
+        callers_read, (callees, _), docs, tmap, misses, scip_paths = await asyncio.gather(
+            _soft(edges("callers"), None),
+            _soft(edges("callees"), ([], set())),
             _soft(citing_docs(), []),
             _soft(repo.test_map_for(org, ns, paths, limit=len(paths) * k * 2), []),
             _soft(repo.call_misses_for_names(org, ns, names), {}),
             _scip_coverage(repo, org, ns, paths, anchors),
         )
+        # a failed callers read: no anchor's callers are known
+        callers, callers_cut = callers_read if callers_read is not None else ([], set(anchor_name))
         span_attrs(sp, edges=len(callers) + len(callees), rows=len(tmap), docs=len(docs))
 
     def fold(
@@ -241,7 +255,7 @@ async def _attach_enclosing_neighbours(
             if not plumbing and _is_plumbing_callee(name):
                 continue
             lst = out.setdefault(aid, [])
-            if name not in lst and len(lst) < k:
+            if name not in lst:
                 lst.append(name)
         return out
 
@@ -262,21 +276,23 @@ async def _attach_enclosing_neighbours(
         aid = str(a["symbol_id"])
         path = str(a["path"])
         m = misses.get(str(a.get("symbol") or ""), {})
+        callers_of = by_callers.get(aid, [])
         epistemic, causes = classify(
             unresolved=int(m.get("unresolved", 0)),
             ambiguous=int(m.get("ambiguous", 0)),
             seed_paths=[path],
             scip_paths=scip_paths,
+            truncated=len(callers_of) > k or aid in callers_cut,
         )
         entry = {
             "symbol_id": aid,
             "qualified_name": anchor_name[aid],
             "path": path,
             "module": module_of(path),
-            "callers": by_callers.get(aid, []),
-            "callees": by_callees.get(aid, []),
+            "callers": callers_of[:k],
+            "callees": by_callees.get(aid, [])[:k],
             "tests": tests_by_path.get(path, []),
-            "docs": by_docs.get(aid, []),
+            "docs": by_docs.get(aid, [])[:k],
             "epistemic": epistemic,
             "causes": causes,
         }

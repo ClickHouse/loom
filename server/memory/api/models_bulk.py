@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from server.memory.api.models_common import MemorySetPeer, MemoryType, _Identity
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
+from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
 
@@ -148,6 +149,19 @@ class _Message(BaseModel):
     name: str = Field(default="", max_length=80)
 
 
+class _ChangedFile(BaseModel):
+    # Relative to the checkout.
+    path: str = Field(min_length=1, max_length=1024)
+    # When the file was last written, ISO 8601 with its offset.
+    modified_at: str = Field(max_length=64)
+    # The definitions its changed lines are in, by name (the plugin reads them from
+    # `git diff`), as many and as long as a fix record states. A deployment that turned
+    # the model calls of a session capture off states the record from them.
+    definitions: list[Annotated[str, Field(max_length=NAME_CHARS)]] = Field(
+        default_factory=list, max_length=MAX_NAMES
+    )
+
+
 class MemorySetFromMessagesInput(_Identity):
     """Run LLM extraction on `messages` and write the extracted facts.
 
@@ -174,6 +188,14 @@ class MemorySetFromMessagesInput(_Identity):
     # restates one is an echo of what the tool already persisted or served.
     session_values: list[str] = Field(
         default_factory=list, max_length=100, json_schema_extra=MCP_HIDDEN
+    )
+    # The files of the checkout that differ from their state when the session began,
+    # with the time each was last written (the plugin reads them from git at
+    # SessionEnd). A session capture's fix record takes the session's changes from
+    # them. None = not known: the changes are then read from the session's edit-tool
+    # observations.
+    changed_files: list[_ChangedFile] | None = Field(
+        default=None, max_length=200, json_schema_extra=MCP_HIDDEN
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
@@ -250,7 +272,8 @@ class _RefusedFact(BaseModel):
     memory_key: str
     # Why: blacklisted | blacklist_unchecked (too long to check in this request's
     # budget; retry in a smaller one, or shorten it) | pinned | locked | rejected
-    # (close to a pinned row).
+    # (close to a pinned row) | forgotten (its writer deleted the value, or text it
+    # contains).
     verdict: str
 
 
@@ -262,7 +285,8 @@ class MemorySetFromMessagesOutput(BaseModel):
     # Key and version of each extracted fact written; empty on a deferred call.
     written: list[_BulkSetResult] = Field(default_factory=list)
     # The extracted facts the write refused (a blacklisted or unchecked value, a pinned or
-    # locked key, or a pinned row close by), with the verdict; not in `written` or the counts.
+    # locked key, a pinned row close by, or a value its writer deleted), with the verdict;
+    # not in `written` or the counts.
     refused: list[_RefusedFact] = Field(default_factory=list)
     # Prompt tokens of the extraction LLM calls.
     tokens_in: int = 0
@@ -371,6 +395,10 @@ PINNED = "pinned"
 LOCKED = "locked"
 # The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT).
 REJECTED = "rejected"
+# The verdict of an extracted fact whose value, or text in it, its writer deleted: the
+# extraction skips it before the write (memory.set and memory.bulk_set answer 422
+# VALIDATION_FAILED with reason `forgotten`).
+FORGOTTEN = "forgotten"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.

@@ -7,8 +7,8 @@ and a tool call runs the same authorization, rate limit, audit and idempotency
 path as `POST /v1/<op>`. The transport is `server/transport/mcp.py`, with a
 tool call in `mcp_call.py` and `mcp_outcome.py`, bearer checks in `mcp_auth.py`, its
 listing in `mcp_tools.py`, schema shaping in `mcp_schemas.py`, protocol and
-session constants in `mcp_config.py` and the curated descriptions in
-`mcp_descriptions.py`.
+session constants in `mcp_config.py`, the curated descriptions in
+`mcp_descriptions.py` and the served skills in `mcp_skills.py`.
 
 Wiring a specific client (Claude Code, Codex, Cursor, VS Code, Claude Desktop
 and others) with `loom install` or by hand is in
@@ -28,28 +28,87 @@ Query parameters on the URL select what `tools/list` shows for that connection:
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`) or `compact` (the first paragraph and the
-  argument tree).
+  argument tree). A URL may also name `plugin`, the profile of a coding-agent
+  plugin whose hooks carry the routing: the compact shapes, every tool of the
+  toolset listed with the repository header or without it, and, on a toolset
+  with a `coding` part, startup instructions of one paragraph. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
+- `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
+  plane, for a plugin installed in that mode. `memory` lists the toolset without
+  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
+  alone, with the repository header or without it, and no prompt and no
+  resource. The startup paragraph says that plane's sentence, and in `code` it is
+  the whole of the instructions: the caller's authored profile is not read. The
+  value is trimmed and read in any case. `both`, any other value, and a `mode`
+  beside another profile change nothing.
+- The `X-Loom-Tool-Loading: on-demand` request header asks a `plugin` connection
+  to mark no tool schema for up-front loading: every tool stays listed for the
+  client's tool search, and the startup paragraph says nothing about the code
+  tools, so in `code` mode there are no instructions. The Claude Code plugin
+  sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
+  its instruction block names the search only for code the agent's own search misses
+  and for a task that names no file or symbol. Any other value, and the header on
+  another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
+  list still loads its tools. A `plugin` connection's `tools/list` follows this
+  header, so its `cacheScope` is `private`.
 
 Compact coding connections describe the common source workflows in the
-startup instructions. Find the other tools through discovery. When the
-`coding` toolset is bound to a repository, the primer uses the task context pack
-for prior decisions or procedures beyond the lessons returned with indexed source.
+startup instructions. Find the other tools through discovery. When the `coding`
+toolset is bound to a repository, the primer uses the task context pack for
+prior decisions or procedures beyond the lessons returned with indexed source.
+The listing of code tools alone, described next, lists neither `loom_op` nor
+`loom_context_pack`.
 
-With the automatic loading policy, compact coding connections load
-`code.edit_context` and `code.grep` up front. Use `code.edit_context` with a
+A `coding` connection that the `X-Loom-Code-Scope` header binds to a repository
+lists the code tools alone when its URL carries `schema_profile=compact`. A
+compact profile that comes only from `LOOM_MCP_SCHEMA_PROFILE` does not narrow
+the listing: a client that did not ask for it keeps every tool of the roster.
+
+The listing of code tools alone leaves out:
+
+| Part                                | Left out                                                                                                                                                                                                                                                              |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools/list`                        | `loom_op`, `loom_search`, `loom_context_pack`, `loom_activate`, the memory tools and `loom_tracker_duplicate_check`.                                                                                                                                                  |
+| `prompts/list` and `resources/list` | Every entry: both are empty.                                                                                                                                                                                                                                          |
+| Startup instructions                | Memory, workspace and `loom_op` guidance. They carry the source workflows and the repository binding. The `loom` prompt, `loom://primer` and `loom_activate`, asked for by name, carry the same source workflows.                                                     |
+| `loom_code_grep` arguments          | Beyond what every compact coding listing leaves out: `namespace`, which the binding fills; `namespaces`, which only a presence check across several repositories takes; and `path_prefix` and `langs`, which `path_globs` expresses. The call still accepts all four. |
+
+Every other tool stays callable by name, but a client that calls only listed
+tools cannot save or recall memory on this connection: leave
+`schema_profile=compact` off the URL for that. Lessons linked to source still
+arrive with code results. A mentor hint, and the `OP_NOT_ON_MCP` refusal of an
+op kept off MCP, name an op outside the listing by its dotted name; other
+refusals keep the tool names they spell.
+
+The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
+resolve to a repository, so those connections are bound. The Codex plugin's URL
+names no profile and the Claude Code plugin's names `plugin`, so both list the
+memory tools; the Claude Code plugin installed in code mode (`?mode=code`) lists
+the code tools alone, and its `initialize` and `server/discover` answers declare
+the `tools` capability alone. The lists of a `coding` connection whose URL carries
+`schema_profile=compact` follow that header, so their `cacheScope` is `private`
+with the header or without it.
+
+With the automatic loading policy, a connection on the `coding` toolset loads
+`code.edit_context` and `code.grep` up front, and `code.symbol` outside the
+compact shapes; a `plugin` connection loads `code.search` with them, and none of
+the three when its request carries `X-Loom-Tool-Loading: on-demand`. Use `code.edit_context` with a
 definition name or location to read implementation, indexed tests, and linked
 lessons together. Supply multiple literal clues from the same definition to
 resolve it when individual clues also appear in other definitions. A method
 with no direct tests or lessons can receive
 examples or notes labeled with its verified owning type. Clients can discover
-`code.symbol` and `code.search` as needed.
+the other listed tools as needed. Every other toolset, a union such as
+`coding+tracker` included, loads `code.search`, `code.symbol`, `code.grep`,
+`search.query` and `loom_op` up front where listed.
 An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
+It marks tools the listing carries and adds none: on the listing of code tools
+alone, a named tool outside the code tools is not listed.
 
 Compact coding connections list grep's main inputs for reading enclosing
-definitions. Use `mode: "files"` to list matching paths. Use `loom_op` with
-`{"op": "help", "query": "code.grep"}` to find controls for match excerpts,
-full bodies, related source, neighbours and deadlines. Calls accept the full
-argument set.
+definitions. Use `mode: "files"` to list matching paths. Where `loom_op` is
+listed, use it with `{"op": "help", "query": "code.grep"}` to find controls for
+match excerpts, full bodies, related source, neighbours and deadlines. Calls
+accept the full argument set.
 
 On coding connections, `code.symbol` includes related indexed tests and nearby
 source with the definition. Set `include_examples: false` to omit the tests,
@@ -69,13 +128,14 @@ Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
 sessions with different default bindings. When a call needs a namespace
 argument, the instructions name the available namespaces. Authored profiles
-remain in the instructions. Usage hints are available in tool results and
-through `mentor.brief`.
+remain in the instructions, except on a plugin connection in code mode. Usage
+hints are available in tool results and through `mentor.brief`.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
 `prompts/get` (the `loom` prompt: the session primer), `resources/list`,
-`resources/read` (`loom://primer`) and `server/discover`. List results carry
+`resources/read` (`loom://primer` and the files of a served [skill](#skills)),
+`skills/list`, `skills/get` and `server/discover`. List results carry
 `ttlMs` and `cacheScope` hints so a client can cache them.
 
 **Protocol versions.** `2025-11-25`, `2025-06-18`, `2025-03-26` and
@@ -144,6 +204,52 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
 
 [Security](../architecture/security.md) covers the token model behind this.
 
+## Skills
+
+Loom serves two skills through the MCP skills extension
+(`io.modelcontextprotocol/skills`), so a client without a Loom plugin can load the
+guidance the plugin installs: `loom-memory` (what is a durable fact, the shape of a
+write, how to read the answer) and `loom-code` (which code tool answers which
+question). Each is a `SKILL.md` and a `reference.md`.
+
+| Request                                         | Answer                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize` or `server/discover`               | `capabilities.extensions` names the extension when the client's own capabilities name it.                                                                     |
+| `skills/list`                                   | `skills`: each skill's `uri` (`skill://<name>/SKILL.md`), its `frontmatter` (`name`, `description`) and `resources`, every file's `uri`, `digest` and `size`. |
+| `skills/get` with `uri`                         | `skill`: the same entry for one `SKILL.md` URI. Another URI is error `-32602`.                                                                                |
+| `resources/read` with a file's `skill://` `uri` | The file as `text/markdown`. Its UTF-8 bytes have the listed `size` and SHA-256 `digest`.                                                                     |
+
+- **Negotiation.** The extension is specified for protocol revision `2026-07-28`,
+  which this transport does not serve. On the revisions it serves, the extension is
+  negotiated in the handshake: the client lists it under `capabilities.extensions` in
+  `initialize` and the answer lists it back. `server/discover` reads the client's
+  capabilities from the request's `_meta`. To a client that does not name the
+  extension, `initialize`, `server/discover` and every list answer as they do with
+  skills off. A client that loads served skills only on a `2026-07-28` connection
+  loads none from Loom.
+- **Which connection.** A skill is served where `tools/list` shows the tool it routes
+  to: `loom-memory` with `loom_memory_set`, `loom-code` with `loom_code_search`. The
+  default `core` toolset serves `loom-memory` and `coding` serves both. `readonly`
+  lists no write tool and serves no `loom-memory`. With `LOOM_MCP_CODE_TOOLS` on,
+  `core` and `readonly` serve `loom-code` too. A connection whose URL names the
+  `plugin` profile, as the Claude Code plugin's does, is served none, because the
+  plugin installs the same skills. A connection served no skill answers `skills/list`
+  and `skills/get` as unknown methods.
+- **Content.** The files are generated from the Claude Code plugin's skills
+  (`scripts/codegen/served_skills.py`) without the text that depends on its hooks.
+  They are the same for every caller and hold no tenant data and no script. The
+  digests are in the generated manifest, so a changed file shows as a changed digest.
+  A file is at most 100,000 bytes, a skill 400,000, and the names and descriptions
+  together 700 characters: the generator fails past any of them.
+- **Not listed as resources.** `resources/list` does not name the skill files: that
+  listing is not negotiated, and a client reads a file only when it loads the skill.
+- **Authentication.** These methods need a bearer where every other method does
+  ([Authentication](#authentication)): on every request by default.
+- **Off switch.** `LOOM_MCP_SKILLS_ENABLED=false` serves no skill.
+
+What a client gets with and without a plugin is in
+[MCP clients](../features/integrations/mcp-clients.md#skills-from-the-server).
+
 ## Sessions and identity
 
 - **Session id.** `initialize` assigns an `Mcp-Session-Id` and every response
@@ -172,7 +278,24 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   org and the caller may read that repository; with such a scope, a write into another
   configured code namespace takes that namespace's repository tag instead. A scope that
   names no configured, readable repository adds no tag, and an explicit `repo:` tag
-  always stays.
+  always stays. On a `coding` connection whose URL carries `schema_profile=compact`
+  the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
+  startup instructions to the code tools ([Endpoint](#endpoint)).
+- **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
+  on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
+  repository (`owner/name`), its name, or a code namespace without its `code-` prefix
+  names that repository's code namespace. A code namespace that ends in a commit hash
+  is also named by the same name with a longer or shorter hash (7 to 40 hexadecimal
+  characters, one a prefix of the other), when the caller can read exactly one such
+  namespace; one the caller cannot read is never resolved to or counted. While the
+  read check of any such namespace cannot run, the call resolves to none of them: it
+  is refused as an unknown name, and the refusal does not suggest the unchecked
+  namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
+  that ends in such a word or number is matched the same way. Any other unknown name
+  is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
+  told of (`did_you_mean`). A token whose claim covers every namespace is not
+  refused on the name it gives, so its call runs on that name and nothing is
+  resolved. Over HTTP a namespace is taken as given.
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -221,7 +344,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   tools never runs a state change unprompted. They are hints; the role check at
   call time is the boundary.
 
-Three synthetic tools are listed on every toolset but `assistant`:
+Three synthetic tools are listed on every toolset but `assistant`, except on the
+listing of code tools alone ([Endpoint](#endpoint)), where they stay callable by name:
 
 | Tool            | Does                                                                                                                                                                                                                 |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -243,7 +367,8 @@ listed or callable. See
 listed nor callable over MCP: the per-store searches `loom_search` replaces
 (`memory.search`, `knowledge.search`, `conversation.search`), review queues,
 snapshot and restore, policy administration, audit and cost dashboards, code-index
-ingest. A call to one answers `isError` with code `OP_NOT_ON_MCP` and what to use
+ingest, adding a repository to the code index and setting who reads it. A call to one
+answers `isError` with code `OP_NOT_ON_MCP` and what to use
 instead. They stay reachable over HTTP and the SDKs. On the `assistant` toolset
 `memory.search` and `knowledge.search` are listed and callable, and a call to any
 other hidden op answers `UNKNOWN_OP`. The rule for hiding an op: would a typical end
@@ -326,6 +451,11 @@ its per-hit score breakdown).
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
+
+A `loom_code_search` reply lists places (path, span, definition, `reason` and
+matching lines) within 600 estimated tokens, without `next_cursor`. Pass
+`bodies: "auto"` for source and paging
+([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 
 ### The assistant toolset
 
@@ -436,12 +566,16 @@ arguments."` followed by each field error, every unknown key with the field
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
-  protocol version `-32022`, and a server fault `-32000 "tool execution
-failed"`. A fault Loom names (`OVERLOADED`, `BACKEND_TIMEOUT`,
-  `SCHEMA_PENDING`, `EMBED_TIMEOUT`) states its code and message in that error, and
-  `error.data` is the HTTP `detail` plus `status`, `tool` and `request_id` (with
-  `retry_after_s` when the error names a wait); any other fault says only `internal error` and the
-  request id.
+  protocol version `-32022`, and a server fault `-32000`. A handler fault
+  names the operation and request ID in its message. Its `error.data` carries
+  `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
+  `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
+  `detail`, `status` and, when specified, `retry_after_s`. For a retryable fault
+  without a specific next step, the message tells the caller when to retry. An unexpected fault
+  carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
+  Loom administrator. For an operation that can change state, it also sets
+  `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
+  The server logs the traceback under the request ID.
 
 Every refusal body with a `code` and every fault's `error.data` also carries `category`
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class

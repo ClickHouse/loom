@@ -149,7 +149,9 @@ def _explain_score(
     use_history, history_stats, history_cap = st.use_history, st.history_stats, st.history_cap
     intent, history_section, fuzzy_hit = st.intent, st.history_section, st.fuzzy_hit
     fan_in_explain, fusion_signals = st.fan_in_explain, st.fusion_signals
-    kind_explain, tiebreak_applied = st.kind_explain, st.tiebreak_applied
+    kind_explain = st.kind_explain
+    # a reranker's order stands for the units it read, whatever the tie-break swapped
+    tiebreak = ("before_rerank" if st.reranked else "applied") if st.tiebreak_applied else ""
     saturation_explain = st.saturation_explain
     if use_history:
         history_explain = (
@@ -190,15 +192,20 @@ def _explain_score(
         + (", " + fan_in_explain if fan_in_explain else "")
         + (", " + kind_explain if kind_explain else "")
         + (", " + history_explain if history_explain else "")
-        + (", user_tiebreak=applied" if tiebreak_applied else "")
+        + (", user_tiebreak=" + tiebreak if tiebreak else "")
         + (", " + saturation_explain if saturation_explain else "")
         + (", " + result.score_explanation_extra if result.score_explanation_extra else "")
     )
 
 
 def _work_explain(work: dict[str, int]) -> str:
-    """score_explanation fragments read off the work counters: the long-question trim."""
+    """score_explanation fragments read off the work counters: the long-question trim
+    and the definition leg."""
     out = ""
+    if "frame_definitions" in work:
+        out += f", frame_definitions={work['frame_definitions']}"
+    if "named_definitions" in work:
+        out += f", named_definitions={work['named_definitions']}"
     if "query_trimmed_tokens_in" in work:
         out += (
             f", query_trimmed(tokens_in={work['query_trimmed_tokens_in']}, "

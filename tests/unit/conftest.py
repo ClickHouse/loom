@@ -469,6 +469,27 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An extraction write reads the refusal policy for the values it is about to write
+    (`pipeline.drop_deleted_values`). The unit tests of that write stub `memory.bulk_set`
+    and hold no policy, so the read finds nothing deleted unless a test is marked
+    `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of the
+    settings guard."""
+    if request.node.get_closest_marker("deleted_value_check"):
+        yield
+        return
+    from server.memory.app import pipeline
+
+    async def _none_deleted(*_a: object) -> bool:
+        return False
+
+    before = pipeline._any_deleted
+    pipeline._any_deleted = _none_deleted
+    yield
+    pipeline._any_deleted = before
+
+
+@pytest.fixture(autouse=True)
 def _no_doctor_tier_read(request: pytest.FixtureRequest) -> Iterator[None]:
     """`loom doctor` reads the failing code-index tiers from ClickHouse with the server's
     client (`_doctor_tier_failures`): off in unit tests, which would otherwise reach a
@@ -601,6 +622,23 @@ def _not_draining() -> Iterator[None]:
     readiness._draining = False
     yield
     readiness._draining = False
+
+
+@pytest.fixture(autouse=True)
+def _no_session_tool_observations() -> Iterator[None]:
+    """A session capture reads its session's tool observations before it is extracted
+    (`fix_records.session_steps`), and the unit fakes hold none: every test starts with
+    a session that made no tool call. test_fix_record.py sets the steps itself. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.memory.app import fix_records
+
+    async def _none(state: object) -> list[dict[str, Any]]:
+        return []
+
+    before = fix_records.session_steps
+    fix_records.session_steps = _none
+    yield
+    fix_records.session_steps = before
 
 
 @pytest.fixture(autouse=True)
@@ -1199,6 +1237,26 @@ def no_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     monkeypatch.setattr("server.knowledge.app.mirrors.mirrors_of", _none)
+
+
+@pytest.fixture(autouse=True)
+def _no_code_erasure_running() -> Iterator[None]:
+    """No erasure reaches a code namespace and no work holds one, for every test that
+    does not say otherwise: unit fakes answer statements by shape, so the ledger read and
+    the purge's in-use check would read rows nobody wrote. Not through `monkeypatch`, so a
+    test's own monkeypatch is undone before the settings check."""
+    from server.code.app.index import erasing
+
+    async def _not_erased(org: str, namespace: str) -> bool:
+        return False
+
+    async def _free(*_a: object, **_k: object) -> str:
+        return ""
+
+    before = erasing.being_erased, erasing._holder
+    erasing.being_erased, erasing._holder = _not_erased, _free  # type: ignore[assignment]
+    yield
+    erasing.being_erased, erasing._holder = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

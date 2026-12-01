@@ -524,6 +524,10 @@
         "collection": {
           "class": "CollectionOps",
           "methods": {
+            "budget_set": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2128,6 +2132,14 @@
           "kinds",
           "token_budget",
           "include_lessons"
+        ],
+        "pointer_block": [
+          "prompt",
+          "namespace",
+          "top_k",
+          "checkout_prefix",
+          "org",
+          "server_defaults"
         ],
         "pr_check": [
           "title",

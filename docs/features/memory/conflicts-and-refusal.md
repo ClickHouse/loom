@@ -44,7 +44,8 @@ judged:
   `conflict_with`.
 - Under `newest_wins`, a value of the same shape with a different fill ("The office
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
-  unless the peer's `valid_at` is later than the new row's, which answers `conflict`.
+  unless the peer's `valid_at` is later than the new row's, or the peer's source stands
+  above the new row's ([standing](#standing)): either answers `conflict`.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
@@ -82,7 +83,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                         | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
 | `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                             | Yes, `status='duplicate'` with `duplicate_of`.                     |
 | `conflict`  | Close to a peer but different.                                                                                                                                                                  | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later.                                                                                           | Yes; the replaced peer is superseded.                              |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                  | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
@@ -102,7 +103,9 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                      |
 
 Superseded rows are served only to reads that pass `include_superseded=true` (or an
-`as_of` read of a time they held), and a served one names its successor.
+`as_of` read of a time they held), and a served one names its successor. Under every
+policy, a row is retired only behind a row whose source stands at least as high
+([standing](#standing)).
 
 ### Pinned facts
 
@@ -170,9 +173,10 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 - an update it is sure of (confidence 0.98 or more) under `auto_reinforce` (the default)
   or `newest_wins` retires the older row, recorded for Undo (reason `conflict_resolver`),
-  when the older row's value was asserted first (to the nanosecond) and the two facts are
-  not dated the same day; otherwise the pair is flagged. Under `manual_review` it is
-  flagged;
+  when the older row's value was asserted first (to the nanosecond), the two facts are
+  not dated the same day and the newer row's source stands at least as high as the older
+  row's ([standing](#standing)); otherwise the pair is flagged. Under `manual_review` it
+  is flagged;
 - a contradiction at 0.95 or more, and an update between 0.95 and 0.98, flag both rows
   for review;
 - a compatible pair (elaboration, restatement, related, unrelated) at 0.90 or more has its
@@ -214,7 +218,55 @@ A write that retires rows through several paths leaves one record per path, and 
 that retires more than 200 rows splits them across several records. A record names each
 retired memory, the row it retired behind and the reason; it holds ids, keys and
 identity, never value text. On every path listed, a locked or pinned row, or one
-already retired since it was read, is left as it is.
+already retired since it was read, is left as it is, and so is a row whose source stands
+above the source of the row that would retire it.
+
+#### Standing
+
+A memory from a lower-standing source does not retire a higher-standing one on these
+paths. The older row stays live, both rows are flagged `conflicted` and cross-linked, and
+the pair waits in the Review queue like any other conflict: `conflicts.resolve` settles
+it, or a writer revises or deletes the row it names. Both rows are served until then, and
+the newer claim is never dropped.
+
+A row's standing is its `source_class`, raised by an attestation (`memory.verify`) that
+still binds its content. From highest to lowest:
+
+1. `asserted` and `observed`;
+2. `extracted` and `derived`;
+3. `imported`;
+4. `external`;
+5. a class that is unknown or cannot be read.
+
+- An attested row of any class but `external` stands above every unattested row, so an
+  unattested write does not retire an attested row of its own class. Attested `external`
+  content stands with unattested `extracted` content.
+- A `derived` row that would retire another counts no higher than the lowest class among
+  the rows it was derived from (its `derived_from` lineage and the classes its own
+  earlier versions held). One with no recorded source counts as `derived`; a recorded
+  source that cannot be read counts lowest.
+- A row whose class cannot be read retires nothing of a known class.
+- Rows of equal standing retire as the path's own rules say.
+
+The rule applies only where Loom would retire a row nobody named. A call that asks for
+the change itself is not held to it: `memory.update`, `memory.delete`,
+`conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate` and `memory.restore`
+act whatever the rows' sources.
+
+Each refusal leaves a `memory.auto_supersede_refused` audit row with `reason`
+`lower_standing_successor`, the `path` that refused (the retirement reason it would have
+recorded), and `kept`: the rows left live with the row each would have retired behind,
+as ids, keys and identity, never value text. A row already under review beside that row
+is not recorded again. The conflict resolver's own audit row carries the same `reason`
+on the pair.
+
+Only a refused templated substitution changes what the write answers: `conflict`, not
+`refines`, with the rows left live as its `peers` (a peer that did retire is not
+listed). A refusal on any other path is settled after the write's verdict. A write
+whose same-key retirement was refused, or a `memory.bulk_set` whose pair inside the
+batch was refused, answers the verdict and `status` the row was written with, and its
+`conflicted` list does not name the key; the pair shows in the Review queue, on a read
+of either row and in the audit row.
 
 A row is listed once a re-read after the write finds its superseded version at the head;
 one a later write overtook is not. One the re-read could not see is listed with
@@ -308,6 +360,13 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 `memory.update` answer 422 `BLACKLISTED` with the `pattern_id`, scope and reason. The
 bulk and extraction paths skip the entry and count it.
 
+A value its writer deleted is refused without a pattern
+([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
+`memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
+that is, or contains, the deleted one. An extraction skips such a fact:
+`memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
+the other facts.
+
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pattern`      | Up to 4,096 characters.                                                            |
@@ -394,6 +453,10 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 
 - **A conflict is a flag, not a refusal.** Both rows are served until resolved. A reader
   should prefer the later `valid_at`, or ask.
+- **Standing compares sources, not truth.** A true correction from a lower-standing
+  source waits for review beside the row it corrects. When two `active` rows state one
+  attribute with two values, `memory.ask` answers from the later-written row whatever
+  their sources; a flagged pair is left as it is.
 - **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.

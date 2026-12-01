@@ -8,14 +8,22 @@ reorder or skip steps. Each step is addressed by a registered step ID
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import caller_text
+from server.core.errors import ValidationError, caller_text
 from server.core.hashing import hash_text
-from server.memory.api.models_bulk import REFUSED, MemoryBulkSetInput, _BulkSetEntry, refused_facts
+from server.memory.api.models_bulk import (
+    FORGOTTEN,
+    REFUSED,
+    MemoryBulkSetInput,
+    _BulkSetEntry,
+    _RefusedFact,
+    refused_facts,
+)
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -214,6 +222,8 @@ async def _step_llm_extract(
         extract_from_messages,
     )
 
+    if _is_session_capture(state) and not settings.memory_extract_session_captures:
+        return await _session_capture_unread(state)
     judge_enabled = bool(config.get("judge", False))
     segments = await _plan_segments(state)
     state.segments = len(segments)
@@ -228,17 +238,23 @@ async def _step_llm_extract(
         if state.coverage_sweep is not None
         else await _resolve_sweep(state.org, state.namespace)
     )
-    # In a one-shot coding session (a lookup, a test run) the
-    # statement-dense reply is a report of tool results; the density/uncovered
-    # auto-gates (tuned on multi-session conversations) fire on it and re-read that
-    # report. A working session keeps the sweep. An explicit namespace/per-call switch still wins.
+    # The density/uncovered auto-gates are tuned on multi-session conversations.
+    # A session capture never takes them: under its coding-session rules a turn
+    # without a fact is the answer, and the sweep's prompt carries none of those
+    # rules. In a short trajectory replay (a lookup, a test run) the
+    # statement-dense turn is a report of tool results; a longer replay keeps the
+    # sweep. An explicit namespace/per-call switch still wins.
     min_turns = int(settings.memory_extract_coding_sweep_min_user_turns)
-    coding_off = (
-        sweep_override is None
-        and _is_coding_capture(state)
-        and _user_turns(state.messages) < min_turns
+    coding_off = sweep_override is None and (
+        _is_session_capture(state)
+        or (_is_coding_capture(state) and _user_turns(state.messages) < min_turns)
     )
     sweep_override = False if coding_off else sweep_override
+    # What the session's tool calls show of a change its tests passed on: only then is
+    # the extractor asked for a fix record.
+    from server.memory.app import fix_records
+
+    activity = await fix_records.activity_of(state) if _is_session_capture(state) else None
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         return await extract_from_messages(
@@ -265,6 +281,8 @@ async def _step_llm_extract(
             # segment of a long transcript keeps the full prompt.
             compact_prompt=_use_compact_prompt(state.messages),
             agent_learnings=_agent_learnings_on(state),
+            coding_session=_is_session_capture(state),
+            fix_record=activity is not None,
         )
 
     if len(segments) == 1:
@@ -356,6 +374,24 @@ async def _step_llm_extract(
         }
         for f in extraction.facts
     ]
+    if _is_session_capture(state):
+        fix_records.settle(state, activity, _repository_tags(state))
+    return state
+
+
+async def _session_capture_unread(state: WorkflowState) -> WorkflowState:
+    """The extract step of a session capture on a deployment that turned its model calls
+    off (`memory_extract_session_captures`): no model reads its turns, so what the user
+    said and what the session worked out are not extracted. Its one extracted fact is
+    the fix record stated from what the client named (`fix_record.written`), when the
+    session's tests passed on a change whose definitions the client named. It is marked
+    as a model's record is (`fix_records.mark`)."""
+    from server.memory.app import fix_records
+    from server.memory.domain import fix_record
+
+    activity = await fix_records.activity_of(state)
+    record = fix_record.written(activity, _repository_tags(state), str(state.session_id))
+    fix_records.mark(state, [record] if record else [])
     return state
 
 
@@ -588,12 +624,18 @@ async def _step_drop_activity_narration(
 _CODING_SOURCES = ("source:claude-code", "source:codex", "source:cursor")
 
 
+def _is_session_capture(state: WorkflowState) -> bool:
+    """A coding plugin's capture of a session's own turns (not a trajectory replay,
+    whose turns are tool actions read under their own instructions)."""
+    return any(str(t).lower().startswith(_CODING_SOURCES) for t in (state.extra_tags or []))
+
+
 def _is_coding_capture(state: WorkflowState) -> bool:
     from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
 
     if TRAJECTORY_EXTRACTION_INSTRUCTIONS in (state.extraction_instructions or ""):
         return True
-    return any(str(t).lower().startswith(_CODING_SOURCES) for t in (state.extra_tags or []))
+    return _is_session_capture(state)
 
 
 def _agent_learnings_on(state: WorkflowState) -> bool:
@@ -651,8 +693,9 @@ async def _step_drop_non_durable(
 
 
 def _verify_clients(state: WorkflowState) -> list[Any]:
-    """The durable-fact verifier models, primary first; cached like the
-    extractor's clients so a replayed capture is not re-billed."""
+    """The durable-fact verifier models, primary first, behind the extractor's response
+    cache when it is on. A replayed capture is answered from it unless the primary
+    model is shown other stored memories than before."""
     names = [m.strip() for m in str(settings.memory_extract_verify_models).split(",")]
     if settings.llm_provider == "fake":  # a dev/test stack: no model to ask
         return []
@@ -672,16 +715,117 @@ def _verify_clients(state: WorkflowState) -> list[Any]:
     return clients
 
 
+# Stored memories read for each fact the verifier judges, and how much of each it sees.
+STORED_PER_FACT = 3  # not a setting: a restated memory is among a fact's nearest or absent
+STORED_VALUE_CHARS = 400
+
+
+def _repository_tags(state: WorkflowState) -> list[str]:
+    """The tags that name the capture's repository: its `repo:` tags, or its
+    `project:` tags when it has none. The same sentence about another repository is
+    another claim, and a read scoped to this one would not find it."""
+    for prefix in ("repo:", "project:"):
+        mine = [str(t) for t in state.extra_tags if str(t).startswith(prefix)]
+        if mine:
+            return mine
+    return []
+
+
+async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) -> list[list[Any]]:
+    """For each fact, the served rows with no end nearest it among this agent's and
+    user's in any session, of the capture's repository when its tags name one: what an
+    earlier session may already have stored of this capture's claims. One `embed_many`
+    call for the capture, and the reads bounded like the conflict checks of the write
+    that follows. None for a fact that carries `valid_at`, `valid_to` or `foresight`:
+    the verifier compares text and sees no validity. The call's own `valid_at` default
+    is not read: a fact that takes its start from it is still compared. None under
+    `append_only`, where every write is its own event, or under a policy that could not
+    be read. Fail-open: with none, no fact is dropped as already stored."""
+    import server.memory.store as memory_repo
+    from server.embedding import get_embedder
+    from server.memory.app.handlers import nearest_existing_rows
+    from server.memory.app.restore import served_now
+    from server.memory.domain.conflicts import APPEND_ONLY_POLICY
+
+    if await _conflict_policy(state) in (APPEND_ONLY_POLICY, ""):
+        return []
+    identity = memory_repo.Identity(
+        org=state.org,
+        namespace=state.namespace,
+        agent=state.agent,
+        user_id=state.user_id,
+        session_id=state.session_id,
+    )
+    tags = _repository_tags(state)
+    dated = ("valid_at", "valid_to", "foresight")
+    texts = [
+        "" if any(f.get(k) for k in dated) else str(f.get("value") or "").strip()[:1024]
+        for f in facts
+    ]
+    wanted = list(dict.fromkeys(t for t in texts if t))
+    sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
+
+    async def _near(text: str, vec: list[float]) -> list[Any]:
+        async with sem:
+            rows = await nearest_existing_rows(
+                identity, text, STORED_PER_FACT, query_vec=vec, tags=tags
+            )
+        # A hit is read back as its key's newest row in any session, which may be a
+        # retired one. A row that ends is not shown either: a fact dropped for it would
+        # stop being served when it does.
+        return [r for r in rows if served_now(r) and r.valid_to is None and r.expires_at is None]
+
+    try:
+        # Document vectors, the space the stored rows are in.
+        vectors = await get_embedder().embed_many(wanted)
+        found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
+    except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
+        log.warning("verify_durable: stored-memory read failed (non-fatal): %s", e)
+        return []
+    return [found.get(t, []) for t in texts]
+
+
+async def _reinforce_restated(state: WorkflowState, memory_ids: list[str]) -> None:
+    """Reinforce: one `evidence` usage event on each stored row a dropped fact
+    restated, as a merge at the write records. Fail-open."""
+    from server.memory.store.usage import record_usage_event
+
+    for memory_id in dict.fromkeys(memory_ids):
+        try:
+            await record_usage_event(
+                memory_id=memory_id,
+                org=state.org,
+                namespace=state.namespace,
+                event_type="evidence",
+                event_count=1,
+                agent=state.agent,
+            )
+        except Exception as e:  # noqa: BLE001 — a usage bump; the drop stands
+            log.warning("verify_durable: restatement reinforcement failed (non-fatal): %s", e)
+
+
 async def _step_verify_durable(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:
     """The durability verifier over a coding capture's
-    remaining facts. Drops a fact every verifier model calls non-durable and
-    folds same-claim paraphrases into the most complete member.
+    remaining facts but a session capture's fix record. Drops a fact every verifier
+    model calls non-durable, folds same-claim paraphrases into the most complete
+    member, and drops a fact a stored memory already states, reinforcing that memory.
     `state.skipped_unverified` counts the drops. Fails open."""
     del config
-    facts = list(state.extracted_facts or [])
+    from server.memory.domain import fix_record
+
+    # The fix record is not the verifier's to judge: it reports an edit, which the
+    # verifier's rules drop, and the session's tool calls are what vouch for it. A
+    # capture that holds nothing else makes no verifier call. Only a session capture
+    # has one (`fix_records.settle`): the tag on any other capture's fact vouches for
+    # nothing.
+    settled = _is_session_capture(state)
+    held = [f for f in state.extracted_facts or [] if settled and fix_record.is_fix_record(f)]
+    facts = [
+        f for f in state.extracted_facts or [] if not (settled and fix_record.is_fix_record(f))
+    ]
     if not facts or not _is_coding_capture(state):
         return state
     clients = _verify_clients(state)
@@ -689,16 +833,23 @@ async def _step_verify_durable(
         return state
     from server.memory.app import durability_verifier
 
+    near = await _stored_neighbours(state, facts)
     result = await durability_verifier.verify(
         facts,
         clients,
         timeout_s=float(settings.memory_extract_verify_timeout_s),
         # The goal and what the lookups returned
         context=durability_verifier.capture_context(state.messages, state.session_values),
+        session_capture=_is_session_capture(state),
+        stored=[
+            [(str(r.memory_id), str(r.value or "")[:STORED_VALUE_CHARS]) for r in rows]
+            for rows in near
+        ],
     )
+    await _reinforce_restated(state, [f["_stored"] for f in result.dropped if "_stored" in f])
     state.extracted_facts = [
         {k: v for k, v in f.items() if not k.startswith("_")} for f in result.kept
-    ]
+    ] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out
     if result.dropped:
@@ -744,18 +895,22 @@ async def _step_hash_dedup(
     return state
 
 
-async def _newest_wins(state: WorkflowState) -> bool:
-    """Whether the namespace's conflict policy is `newest_wins`; False when
-    the lookup fails, so the batch falls back to `_2` disambiguation."""
+async def _conflict_policy(state: WorkflowState) -> str:
+    """The namespace's conflict policy; "" when the lookup fails."""
     try:
         from server.core.ch import get_client
         from server.memory.app.conflicts import namespace_conflict_policy
 
-        policy = await namespace_conflict_policy(state.org, state.namespace, ch=get_client())
-        return policy == "newest_wins"
-    except Exception as e:  # noqa: BLE001 — policy unknown: keep `_2` disambiguation
-        log.debug("conflict policy lookup failed; keeping `_2` disambiguation: %s", e)
-        return False
+        return await namespace_conflict_policy(state.org, state.namespace, ch=get_client())
+    except Exception as e:  # noqa: BLE001 — policy unknown: the caller keeps its default
+        log.debug("conflict policy lookup failed: %s", e)
+        return ""
+
+
+async def _newest_wins(state: WorkflowState) -> bool:
+    """Whether the namespace's conflict policy is `newest_wins`; False when
+    the lookup fails, so the batch falls back to `_2` disambiguation."""
+    return await _conflict_policy(state) == "newest_wins"
 
 
 # Stored confidence for facts the coverage sweep added.
@@ -839,7 +994,6 @@ async def _step_bulk_write(
     if not state.extracted_facts and not forget_requests_from_messages(state.messages):
         return state
 
-    from server.memory.app.bulk_set import handle_memory_bulk_set
     from server.memory.app.drops import record_drop
 
     # Under `newest_wins` two facts in one batch that share a
@@ -997,20 +1151,64 @@ async def _step_bulk_write(
             )
         )
 
-    if not entries:
-        return state
-
-    bulk_input = MemoryBulkSetInput(
-        org=state.org,
-        namespace=state.namespace,
-        agent=state.agent,
-        user_id=state.user_id,
-        session_id=state.session_id,
-        run_id=state.run_id,
-        entries=entries,
-    )
-    _record_bulk_out(state, await handle_memory_bulk_set(bulk_input))
+    await _write_entries(state, entries)
     return state
+
+
+async def _any_deleted(ch: Any, scope: dict[str, Any], values: list[Any]) -> bool:
+    """Whether the write fence would refuse one of `values` because its writer deleted
+    it, or text it contains. A value too large to verify and an erasure in progress
+    still raise."""
+    from server.memory.store.refusals import check_intake
+
+    try:
+        await check_intake(ch, scope, *values)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        return True
+    return False
+
+
+async def drop_deleted_values(
+    ch: Any, scope: dict[str, Any], entries: list[_BulkSetEntry]
+) -> tuple[list[_BulkSetEntry], list[_RefusedFact]]:
+    """The entries an extraction may write, and a `forgotten` refusal for each whose value
+    its writer deleted. The write fence refuses a whole batch for one such value, with an
+    error a queued capture retries; a deletion is a decision, so the fact is skipped here
+    and the rest are written. One policy read for the batch, then one per entry only when
+    it matches. The fence still checks what is written: a delete that lands after this
+    read raises there, and the next replay skips the fact."""
+    if not entries or not await _any_deleted(ch, scope, [e.value for e in entries]):
+        return entries, []
+    kept: list[_BulkSetEntry] = []
+    refused: list[_RefusedFact] = []
+    for entry in entries:
+        if await _any_deleted(ch, scope, [entry.value]):
+            refused.append(_RefusedFact(memory_key=entry.memory_key, verdict=FORGOTTEN))
+        else:
+            kept.append(entry)
+    return kept, refused
+
+
+async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
+    """Write the batch through memory.bulk_set, less the facts whose value its writer
+    deleted; `state.refused` lists those first, then the entries bulk_set refused."""
+    from server.core.ch import get_client
+    from server.memory.app.bulk_set import handle_memory_bulk_set
+
+    scope: dict[str, Any] = {
+        "org": state.org,
+        "namespace": state.namespace,
+        "agent": state.agent,
+        "user_id": state.user_id,
+        "session_id": state.session_id,
+    }
+    entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
+    if entries:
+        bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
+        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input))
+    state.refused = [f.model_dump() for f in forgotten] + state.refused
 
 
 def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:

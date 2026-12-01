@@ -2,7 +2,12 @@
 PR; on a miss, build it from the ledger and the mirror, store it, serve it. A PR the ledger
 never saw is built from the merge commit the mirror's first-parent chain names for it
 (`source: built_from_mirror`, `ledger: absent`), and the on-demand store is the caller's
-`store` flag — never for a measurement consumer."""
+`store` flag — never for a measurement consumer.
+
+A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
+stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
+`history_bound.holds`. One outside the head answers `missing`, as a PR nobody knows. An
+open PR (`open: true`) is by definition outside it and is briefed against it."""
 
 from __future__ import annotations
 
@@ -22,10 +27,10 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
+from server.code.app.index import history_bound, review_brief_build, review_brief_sources
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
-from server.code.app.index import review_brief_build, review_brief_sources
-from server.code.app.index.mirrors import history_dir
+from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo
@@ -92,7 +97,7 @@ async def handle_code_review_brief(input: Any) -> Any:
                 # for other readers.
                 store = False
             else:
-                head_sha, overlay_note = await _open_head(org, ns, pr_number)
+                head_sha, overlay_note = await _open_head(repo, org, ns, pr_number)
             span_attrs(sp, results=int(bool(head_sha)))
 
     payload, source = await _payload_for(
@@ -244,6 +249,9 @@ async def _payload_for(
             payload = None
         if payload is not None and is_open and not payload.get("overlay"):
             payload = None  # a merged brief under this number is not the open one
+        if payload is not None and not is_open:
+            if not await _stored_inside_head(repo, org, ns, payload):
+                payload = None  # stored while the head held the merge; it no longer does
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
@@ -272,6 +280,22 @@ async def _payload_for(
             )
         span_attrs(sp, results=int(payload is not None))
     return payload, source
+
+
+async def _stored_inside_head(repo: CodeRepo, org: str, ns: str, payload: dict[str, Any]) -> bool:
+    """Whether a stored merged brief is of a change the indexed head contains. The
+    point read left out a PR the ledger places after the head; a brief built from the
+    mirror has no ledger row to place it, so its merge commit is asked of the mirror.
+    A host without the mirror serves what the point read returned."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    provenance = payload.get("provenance") or {}
+    if provenance.get("ledger") != review_brief_sources.LEDGER_ABSENT:
+        return True
+    git_dir = await present_dir(repo_for_namespace(org, ns))
+    if not git_dir:
+        return True
+    return await history_bound.holds(repo, org, ns, git_dir, str(payload.get("merge_sha") or ""))
 
 
 async def _rationale_section(
@@ -367,9 +391,9 @@ def _overlay_added(payload: dict[str, Any] | None) -> int:
     return sum(1 for r in rows if str(r.get("via") or "") == "added")
 
 
-async def _open_head(org: str, ns: str, pr_number: int) -> tuple[str, str]:
-    """(head sha, reason) for an open PR: the mirror's `refs/pull/N/head` tip, or '' with why."""
-    from server.code.app.index import gitrepo
+async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple[str, str]:
+    """(head sha, reason) for an open PR: the mirror's `refs/pull/N/head` tip, or '' with
+    why. A PR merged after the indexed head has no head here (`history_bound.pull_head`)."""
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
@@ -379,9 +403,9 @@ async def _open_head(org: str, ns: str, pr_number: int) -> tuple[str, str]:
     if gap:
         return "", gap
     try:
-        head = await gitrepo.pull_head_sha(git_dir, pr_number)
-    except Exception as e:  # noqa: BLE001 — a mirror that cannot answer is a missing head
-        logger.info("code.review_brief: head of open PR %s unknown: %s", pr_number, e)
+        head = await history_bound.pull_head(repo, org, ns, git_dir, cfg.git_branch, pr_number)
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
+        logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
         head = ""
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
@@ -395,8 +419,9 @@ async def _build_open(
     head_sha: str,
     store: bool,
 ) -> dict[str, Any] | None:
-    """The brief of an open PR's head against its merge-base, title from the items ledger
-    when it has the number."""
+    """The brief of an open PR's head against its merge-base, title and author from the
+    items ledger when it has the number and does not record it as merged after the indexed
+    head (`gh_pr_head`), whether the head is the mirror's or a posted post-image."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -458,7 +483,8 @@ async def _build_on_miss(
     commit and the mirror's diff, through the same builder. Without a
     ledger row (the PR predates the backfill horizon) the merge commit, title and files come
     from the mirror's first-parent chain and the reviewers from the tracker record.
-    (None, "missing") when neither names the PR or the namespace has no mirror."""
+    (None, "missing") when neither names the PR inside the indexed head, or the namespace
+    has no mirror."""
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
@@ -469,7 +495,7 @@ async def _build_on_miss(
     source: Source = "built"
     provenance: dict[str, Any] | None = None
     if not facts or not sha_text(facts.get("merge_sha")):
-        facts = await _mirror_facts(cfg, pr_number=pr_number, merge_sha=merge_sha)
+        facts = await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha=merge_sha)
         if not facts:
             return None, "missing"
         source = "built_from_mirror"
@@ -496,17 +522,27 @@ async def _build_on_miss(
     return payload, source
 
 
-async def _mirror_facts(cfg: Any, *, pr_number: int, merge_sha: str) -> dict[str, Any] | None:
+async def _mirror_facts(
+    repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int, merge_sha: str
+) -> dict[str, Any] | None:
     """The merge commit the mirror names for the PR (or the PR the merge
-    commit names); None on a miss, a git failure (a miss, logged) or no mirror here."""
+    commit names); None on a miss, a merge the indexed head does not contain (the
+    mirror's branch runs ahead of an index of an older commit), a git failure (a miss,
+    logged) or no mirror here."""
     git_dir, gap = await history_dir(cfg)
     if gap:
         logger.info("code.review_brief: mirror lookup for PR %s skipped: %s", pr_number, gap)
         return None
     try:
         if pr_number:
-            return await review_brief_sources.mirror_merge_facts(git_dir, cfg.git_branch, pr_number)
-        return await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+            facts = await review_brief_sources.mirror_merge_facts(
+                git_dir, cfg.git_branch, pr_number
+            )
+        else:
+            facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+        if facts and not await history_bound.holds(repo, org, ns, git_dir, str(facts["merge_sha"])):
+            return None
+        return facts
     except Exception as e:  # noqa: BLE001 — the mirror not answering is a miss
         logger.info(
             "code.review_brief: mirror lookup for PR %s / %s failed: %s",
