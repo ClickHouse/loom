@@ -66,6 +66,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from server.core import cell as cell_state
+from server.core.cell_identity import NAME as CELL_NAME
 from server.core.cell_probe import PATH as PROBE_PATH
 from server.router import cell_admin, directory, fingerprints, routing
 from server.router.limits import (
@@ -267,7 +268,7 @@ class Router:
         caches it, else the refusal: 401, or 503 while the directory cannot be read. A
         wrong credential reads nothing; each route checks the hash against its row too."""
         token = _bearer(request)
-        if not token or not cell_state.NAME.fullmatch(name):
+        if not token or not CELL_NAME.fullmatch(name):
             return _refused(401, "the credential names no cell of this directory")
         try:
             expected = await self._credential(name)
@@ -285,7 +286,7 @@ class Router:
         if not isinstance(body, dict):
             return _refused(400, "a placement is a JSON object: org, cell, fingerprint")
         org, name = cell_state.named_org(body.get("org")), body.get("cell")
-        if org is None or not isinstance(name, str) or not cell_state.NAME.fullmatch(name):
+        if org is None or not isinstance(name, str) or not CELL_NAME.fullmatch(name):
             return _refused(400, "a placement names an org and a cell")
         presented = await self._authenticated(request, name)
         if isinstance(presented, JSONResponse):
@@ -1157,7 +1158,7 @@ def proxy_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.Asy
 
 def _malformed_cell_refusal(request: Request) -> JSONResponse | None:
     """The refusal of a cell name no cell can have, before the directory is asked."""
-    if not cell_state.NAME.fullmatch(request.path_params["cell"]):
+    if not CELL_NAME.fullmatch(request.path_params["cell"]):
         return _refused(404, "no cell has that name", code="NO_SUCH_CELL")
     return None
 

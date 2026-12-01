@@ -32,6 +32,7 @@ from uuid import UUID
 
 from server.core import cell as cell_state
 from server.core import pg
+from server.core.cell_identity import IDENTITY_BYTES
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import cell_admin, fingerprints
 from server.settings import settings
@@ -295,7 +296,7 @@ _ROUTING = "SELECT cell, host, state, is_first, issuers, upstream_url FROM loom_
 # Public administration identities are projected before driver materialization. The
 # generation is the update foundation's existing UUID, never a locally invented counter.
 _ADMINISTRATION = (
-    "cell, left(deployment_id, 257) AS deployment_id, "
+    f"cell, left(deployment_id, {IDENTITY_BYTES + 1}) AS deployment_id, "
     "left(break_glass::text, 1025) AS administration"
 )
 _ADMINISTRATION_READ_S = 2.0  # not a setting: fresh identity reads fit the fixed action envelope
