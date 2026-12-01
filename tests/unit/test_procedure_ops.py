@@ -370,6 +370,57 @@ def test_revise_opens_a_gated_revision_and_carries_stats(monkeypatch: pytest.Mon
     ]
 
 
+def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_procedure import ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_revise
+
+    row = _pending_row()
+    _ledger_fixture(monkeypatch, row)
+    out = asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(org="o", namespace="ns", memory_key="p:ship", graph=_graph_ab())
+        )
+    )
+    assert (out.prior_revision, out.revision) == (1, 3)
+    assert "pending_revision" not in row and row["revision"] == 3
+    assert [n["id"] for n in row["graph"]["nodes"]] == ["n1", "n2"]
+    assert row["revisions"][-1]["outcome"] == "withdrawn"
+    assert not row.get("rejected")
+
+
+def test_evolve_judges_a_superseding_revision_against_the_accepted_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_procedure import ProcedureEvolveInput, ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_evolve, handle_procedure_revise
+
+    row = _pending_row()
+    _ledger_fixture(monkeypatch, row)
+    other = _graph_ab()
+    other["nodes"].append({"id": "n4", "text": "check"})
+    other["edges"].append({"src": "n2", "dst": "n4"})
+    asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(org="o", namespace="ns", memory_key="p:ship", graph=other)
+        )
+    )
+    # Revision 2's runs (all failed) must count for neither side.
+    _stub_by_revision(monkeypatch, {1: (10, 9), 2: (40, 0), 3: (6, 3)})
+    out = asyncio.run(
+        handle_procedure_evolve(
+            ProcedureEvolveInput(
+                org="o", namespace="ns", memory_key="p:ship", gate_mode="margin", gate_min_runs=5
+            )
+        )
+    )
+    assert out.gate == "revert"
+    assert out.gate_before == {"total": 10, "ok": 9} and out.gate_after == {"total": 6, "ok": 3}
+    assert [n["id"] for n in row["graph"]["nodes"]] == ["n1", "n2"]
+    assert row["rejected"][-1]["revision"] == 3
+
+
 def test_revise_refusal_reaches_mcp_as_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     """A refused revision is a 4xx MCP returns with its message, not an internal error."""
     from server.memory.api.models_procedure import ProcedureReviseInput

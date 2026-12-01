@@ -520,7 +520,8 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     with enough runs on both sides accepts or reverts it. A revision still
     under test is superseded: the new one serves at once and is judged against
     the last accepted revision, since a procedure nobody records runs for would
-    otherwise refuse every edit."""
+    otherwise refuse every edit. Proposing the accepted graph again withdraws
+    the revision under test."""
     from server.memory.domain.procedure_graph import (
         GraphValidationError,
         ProcedureGraph,
@@ -556,9 +557,24 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         pend = value.get("pending_revision")
         if isinstance(pend, dict):
             baseline = {k: pend.get(k) for k in ("prior_revision", "graph", "steps")}
+            prior = ProcedureGraph.model_validate(baseline["graph"] or {})
+            withdrawn = graph_digest(prior) == digest
             for r in revisions:
                 if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
-                    r["outcome"] = "superseded"
+                    r["outcome"] = "withdrawn" if withdrawn else "superseded"
+            if withdrawn:
+                # Proposing the accepted graph again withdraws the revision under test:
+                # testing a graph against itself could only reject the accepted one.
+                restored = carry_stats(current, prior)
+                value.pop("pending_revision")
+                value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
+                value["graph"] = restored.model_dump()
+                value["steps"] = live_steps(restored) or list(baseline["steps"] or [])
+                value["revision"] = cur_rev + 1
+                out["revision"] = cur_rev + 1
+                out["prior_revision"] = int(baseline["prior_revision"])
+                out["steps"] = list(value["steps"])
+                return value
         else:
             baseline = {
                 "prior_revision": cur_rev,
@@ -587,7 +603,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         value["template"] = False  # must re-prove itself
         value["revision"] = cur_rev + 1
         out["revision"] = cur_rev + 1
-        out["prior_revision"] = int(baseline["prior_revision"] or cur_rev)
+        out["prior_revision"] = int(baseline["prior_revision"])
         out["steps"] = list(value["steps"])
         return value
 

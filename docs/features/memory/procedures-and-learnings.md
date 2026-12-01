@@ -150,8 +150,11 @@ a run (with an empty path) for any procedure key in `memories_used`; an agent th
 ### Revisions are gated
 
 `procedure.revise` takes a full `graph` and a `reason`, keeps the statistics of surviving
-node ids, and holds the prior graph as `pending_revision`. Later runs carry the new
-revision, and `procedure.evolve` compares them with the prior revision's:
+node ids, serves the new graph at once, and holds the last accepted graph as
+`pending_revision`. Later runs carry the new revision, and `procedure.evolve` compares them
+with the accepted revision's. A revision proposed while another is still under test
+replaces it (`superseded` in the history) and is judged against the same accepted
+revision; proposing the accepted graph again withdraws the revision under test:
 
 | Gate                         | Parameters (defaults)                                                                                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
