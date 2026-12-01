@@ -560,7 +560,8 @@ def readiness_check() -> readiness.CheckResult:
 
 
 async def first_missing(conn: Any) -> list[Defect]:
-    """Restore verifies the immutable first guards' definitions and function too."""
+    """Restore verifies the immutable first guards' definitions and function too;
+    missing() reports an absent or disabled guard."""
     found = []
     function = "loom.cell_first_immutable"
     fn = await conn.fetchrow(_FUNCTION, function + "()")
@@ -585,18 +586,11 @@ async def first_missing(conn: Any) -> list[Defect]:
     expected = await _expected_first(conn) if fn is not None else {}
     for name in CELL_FIRST_TRIGGERS:
         row = first.get(("cell_first", name))
-        if (
-            row is None
-            or row["enabled"] != "A"
-            or fn is None
-            or row["function_oid"] != fn["oid"]
-            or row["definition"] != expected[name]
+        if row is not None and (
+            fn is None or row["function_oid"] != fn["oid"] or row["definition"] != expected[name]
         ):
             found.append(
-                Defect(
-                    "cell_first",
-                    f"loom.cell_first: {name} has another definition, function or enabled state",
-                )
+                Defect("cell_first", f"loom.cell_first: {name} has another definition or function")
             )
     return found
 
@@ -632,9 +626,7 @@ async def _expected_first(conn: Any) -> dict[str, str]:
                 "WHERE tgrelid='loom_first_probe'::regclass AND tgname=$1",
                 name,
             )
-            out[name] = definition.replace(
-                " ON pg_temp.loom_first_probe ", " ON loom.cell_first "
-            ).replace(" ON loom_first_probe ", " ON loom.cell_first ")
+            out[name] = definition.replace(" ON loom_first_probe ", " ON loom.cell_first ")
         return out
     finally:
         await tx.rollback()
