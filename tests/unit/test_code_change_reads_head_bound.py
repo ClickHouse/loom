@@ -6,7 +6,9 @@ clickhouse-local; the mirror predicate runs real git on a repository the test bu
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import logging
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -585,3 +587,95 @@ async def test_a_pull_head_that_cannot_be_placed_is_not_read(
 
     with pytest.raises(RuntimeError):
         await history_bound.pull_head(_Unread(head), ORG, NS, git_dir, "main", 2)
+
+
+@pytest.mark.asyncio
+async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    """`code.conventions` answers when the state or the record read fails while it
+    places a `head_sha`. No diff is read, at that commit or at the ledger's merge commit
+    in its stead, a note says so, and the failure is logged as a warning."""
+    from server.code.app import conventions
+
+    git_dir, (first, head, _later) = chain
+    opened = _off_branch(git_dir, head)
+
+    class _Unread(_Placed):
+        def __init__(self, failing: str) -> None:
+            super().__init__(head)
+            self.failing = failing
+
+        async def pr_facts(self, org: str, ns: str, pr_number: int) -> dict[str, Any]:
+            return {"title": "Fix quota", "files": _PATHS, "merge_commit_sha": first}
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            if self.failing == "state":
+                raise ConnectionError("the store did not answer")
+            return await super().get_state(org, ns, key)
+
+        async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+            raise ConnectionError("the store did not answer")
+
+    async def mirror(cfg: Any) -> tuple[str, str]:
+        return git_dir, ""
+
+    monkeypatch.setattr(conventions, "history_dir", mirror)
+    cfg = SimpleNamespace(git_dir=git_dir, git_branch="main")
+    asked = SimpleNamespace(pr_number=2, head_sha=opened, diff="", files=[])
+    for failing in ("state", "record"):
+        commit_coverage.reset()
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=conventions.logger.name):
+            src = await conventions.resolve_source(_Unread(failing), ORG, NS, cfg, asked)
+        assert (src.source, src.post_sha, src.diff.files) == ("ledger", "", {}), failing
+        assert src.notes == ["head_sha not placed: diff-dependent rules are unknown"]
+        logged = [r for r in caplog.records if r.name == conventions.logger.name]
+        assert [r.levelno for r in logged] == [logging.WARNING], failing
+        assert "the store did not answer" in logged[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_pull_head_is_placed_by_one_git_process(
+    chain: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by `pr_number` places the pull head every time, ahead of the overlay
+    cache. One git process reads the pull head and the branch tip, and the mirror is
+    asked for an ancestry once per pair of commits, so a head, a branch tip and an
+    indexed head that stand still cost that one process. The indexed head and the merge
+    record are read every time. A branch that moves is asked again: once it holds the
+    head, the head is of a change merged after the indexed head."""
+    git_dir, (_first, head, _later) = chain
+    commit_coverage.reset()
+    opened = _off_branch(git_dir, head)
+    _pull_heads(git_dir, {3: opened})
+
+    class _Counted(_Placed):
+        records = 0
+
+        async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
+            self.records += 1
+            return await super().merged_past_head(org, ns, pr_number)
+
+    spawned: list[tuple[Any, ...]] = []
+    real = asyncio.create_subprocess_exec
+
+    async def spawn(*argv: Any, **kw: Any) -> Any:
+        spawned.append(argv)
+        return await real(*argv, **kw)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    repo = _Counted(head)
+
+    async def read() -> str:
+        return await history_bound.pull_head(repo, ORG, NS, git_dir, "main", 3)
+
+    assert await read() == opened
+    assert len(spawned) == 3, "the two refs, then the head against the indexed head and the tip"
+    spawned.clear()
+    assert [await read() for _ in range(3)] == [opened] * 3
+    assert len(spawned) == 3 and all("for-each-ref" in argv for argv in spawned)
+    assert (len(repo.reads), repo.records) == (4, 4)
+    _git(Path(git_dir).parent, "update-ref", "refs/heads/main", opened)
+    assert await read() == "", "on the branch outside the indexed head"
+    assert repo.records == 4, "the mirror alone places a head on the branch"
