@@ -31,8 +31,9 @@ class SourceTreeContracts(unittest.TestCase):
         # Without literal pathspecs, ':/src/x' matches src/x from the top and
         # ls-tree refuses ':(glob)' magic.
         for root in (":/src/x", ":(glob)src/**"):
-            with self.assertRaisesRegex(PermissionError, "Indexed text tree is empty"):
-                source_files(repo, commit, [root])
+            with self.subTest(magic_root=root):
+                with self.assertRaisesRegex(PermissionError, "Indexed text tree is empty"):
+                    source_files(repo, commit, [root])
         for roots in (["src/../private"], [".private"], ["src\0"], []):
             with self.subTest(refused_roots=roots):
                 with patch("examples.software_factory.harbor.source_tree.git") as run:
