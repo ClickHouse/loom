@@ -25,11 +25,11 @@
 // Below the pointers of a search answer goes one test line, when the first
 // pointer sent whose definition the prompt names is a Python file with exactly one
 // tracked test file named after it, in a checkout that configures pytest
-// (`promptCheck` in lib/test-gate.mjs): that test's command and what its
-// output ends with. It costs no request, a session gets a test once, and the
-// test gate does not name it again at edit time. Otherwise nothing is said
-// about tests, and nothing where LOOM_TEST_GATE says off or block: the line is
-// the test gate's.
+// (`promptCheck` in lib/test-gate.mjs): that test's command, written the way
+// the checkout runs pytest. It costs no request, a session gets a test once,
+// and the test gate does not name it again at edit time. Otherwise nothing
+// is said about tests, and nothing where LOOM_TEST_GATE says off or block:
+// the line is the test gate's.
 //
 //   LOOM_PROMPT_PACK=on             enable
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
@@ -63,17 +63,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import {
-  PICK_CAP,
-  accept,
-  checkPointer,
-  codeLookup,
-  lookupBody,
-  packPayload,
-  pickHolds,
-  places,
-  renderPack,
-} from "../lib/prompt-pack.mjs";
+import { checkPointer, codeLookup, lookupBody, packPayload, pointerBlock, renderPack } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
@@ -103,17 +93,6 @@ function requestLookup(op, body, options) {
   if (op === "code.impact") return postBounded("code.impact", body, options);
   return postBounded("code.search", body, options);
 }
-
-/** The most pointers a search answer sends: fewer for a picked one. */
-const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
-
-/** The pointers a search answer sends for the prompt: none unless the answer
- *  passes the gates, then its places to edit. A file or a definition is named
- *  by the whole prompt, not only by the request the search was asked with. */
-const sentPointers = (body, response, prompt) =>
-  accept(response, MIN_CONF) && pickHolds(body, response)
-    ? places(response, { query: body.query, text: prompt, cap: searchCap(body), picked: Boolean(body.rerank) })
-    : [];
 
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
@@ -208,11 +187,10 @@ async function main() {
     timeoutMs: left,
   });
   // A search answer sends its places to edit, and the test line reads the same ones.
-  const pointers = lookup.op === "code.search" ? sentPointers(body, res, prompt) : null;
-  const text = pointers
-    ? renderPack({ results: pointers }, { cap: pointers.length }).text
-    : renderLookup(lookup, body, res, repo);
-  const check = TEST_LINE && text && pointers ? await testLine(pointers, body, prompt, root, payload, started) : "";
+  const sent =
+    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
+  const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  const check = TEST_LINE && text && sent ? await testLine(sent.pointers, body, prompt, root, payload, started) : "";
   scheduleExit(0);
   return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }

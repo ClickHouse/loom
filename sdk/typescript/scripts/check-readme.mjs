@@ -19,6 +19,7 @@ const FREE = {
   userText: "string",
   reply: "string",
   buildLog: "string",
+  issueText: "string",
   model: "string",
   messages: "any[]",
   openai: "any",

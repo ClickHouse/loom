@@ -1754,6 +1754,7 @@ export interface CodeSearchInput {
   consumer?: string;
   /** Issue, task, behavior question or identifier to locate in indexed code. */
   query: string;
+  report?: string;
   top_k?: number;
   token_budget?: number | null;
   path_prefix?: string;

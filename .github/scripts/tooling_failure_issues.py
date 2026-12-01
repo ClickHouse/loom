@@ -9,7 +9,6 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.client import HTTPException
-from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -87,18 +86,8 @@ def trusted(run: dict[str, Any]) -> bool:
     )
 
 
-def select_workflows(event_name: str, event: dict[str, Any]) -> list[str]:
-    workflows = [*WORKFLOWS, *SHARED_WORKFLOWS]
-    if event_name in {"schedule", "workflow_dispatch"}:
-        return workflows
-    if event_name != "workflow_run":
-        return []
-    run = event.get("workflow_run") or {}
-    path = run.get("path", "").split("@", 1)[0]
-    workflow = path.removeprefix(".github/workflows/")
-    if trusted(run) and run.get("conclusion") in FAILURES and workflow in workflows:
-        return [workflow]
-    return []
+def select_workflows() -> list[str]:
+    return [*WORKFLOWS, *SHARED_WORKFLOWS]
 
 
 def recent_runs(api: Api, workflow: str) -> list[dict[str, Any]]:
@@ -247,8 +236,6 @@ def report(api: Api, findings: dict[str, Finding]) -> tuple[int, list[str]]:
 def main() -> None:
     if os.environ["GITHUB_REPOSITORY"] != REPO or os.environ["GITHUB_REF"] != "refs/heads/main":
         raise SystemExit("Tooling issues require the default branch of the owning repository")
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    event_name = os.environ["GITHUB_EVENT_NAME"]
     # Leave time in the job for reading issue history and publishing the results.
     lookup_deadline = time.monotonic() + LOOKUP_BUDGET_S
 
@@ -257,11 +244,10 @@ def main() -> None:
             raise TimeoutError("Tooling lookup budget exhausted")
         return github_api(path)
 
-    sources = select_workflows(event_name, event)
-    if event_name in {"schedule", "workflow_dispatch"}:
-        # Rotate so a consistently slow prefix cannot starve the last sources.
-        offset = int(time.time() // 3600) % len(sources)
-        sources = sources[offset:] + sources[:offset]
+    sources = select_workflows()
+    # Rotate so a consistently slow prefix cannot starve the last sources.
+    offset = int(time.time() // 3600) % len(sources)
+    sources = sources[offset:] + sources[:offset]
 
     findings: dict[str, Finding] = {}
     failed_sources: list[str] = []

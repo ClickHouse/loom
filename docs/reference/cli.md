@@ -366,6 +366,7 @@ python scripts/codegen/docs_reference.py
 | `loom call` | Call any operation or API route with the stored session (`loom call --help`). |  |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
+| `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

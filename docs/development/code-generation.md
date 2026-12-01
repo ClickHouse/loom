@@ -123,7 +123,7 @@ Caller and authorship inputs receive bound identity; reader filters remain expli
 including omitted fields and wildcards; its bound `run_id` labels revision authorship.
 Run-ledger targets keep their request IDs; a bound run labels reads through a header.
 The generator shares atomic writes and read-only checks with the other generators.
-Checks compare the formatted artifact's bytes; CI uses Rust 1.84.1.
+Checks compare the formatted artifact's bytes; CI uses Rust 1.85.1.
 The handwritten `sdk/rust/src/models.rs` preserves the memory facade's public
 types and decoding defaults. Full wire contracts have separate names such as
 `MemorySetInput` and `MemoryGetOutput`; generation does not replace facade types.

@@ -1,8 +1,10 @@
 """code.search definition leg: the names a query spells out as code are read from the
-symbol table, and the chunks that define the first one are served directly after the
-first unit of the ranking, never above it. The innermost frames of a pasted Python
-traceback are read by file and name and served there first, and the name is then read
-outside the traceback. A plain word is never looked up, an owner is
+symbol table, and the chunks that define each name spelled with its owner, then the
+first other one, are served directly after the first unit of the ranking, never above
+it. The innermost frames of a pasted Python traceback are read by file and name and
+served there first, each as the chunk that holds its source line, and the names are
+then read outside the traceback. A caller that searches with the opening of a report
+sends the report for the leg to read. A plain word is never looked up, an owner is
 kept as written, an ambiguous name is dropped, and the fusion, every stage that orders
 the ranking and the confidence of the other units are those of the same search without
 the leg."""
@@ -188,12 +190,14 @@ class _Named:
 def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -> None:
     """A test word past the opening of an issue-length question asks for no tests: the
     name defined only on a test path is passed over for the next one. The same names in
-    a short question, read whole, give the test's definition."""
+    a short question, read whole, give the test's definition. A text sent as `report`
+    is read for its names: what is asked for is read from the query, as the ranking
+    reads it."""
     from server.code.app.search.definitions import _definition_leg
 
     monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
 
-    def leg(query: str) -> list[str]:
+    def leg(query: str, report: str = "") -> list[str]:
         rows = asyncio.run(
             _definition_leg(
                 _Named(),  # type: ignore[arg-type]
@@ -201,6 +205,7 @@ def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -
                 "n",
                 "m",
                 query=query,
+                report=report,
                 run=True,
                 work={},
                 path_prefix="",
@@ -213,6 +218,12 @@ def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -
     assert leg(names) == ["tests/q.py"]
     report = " ".join(f"word{i}" for i in range(50))  # an issue body with no test word
     assert leg(f"{report} {names}") == ["pkg/query.py", "pkg/tree.py"]
+    # a test word only the report holds asks for no tests
+    query = "the alias is dropped"
+    assert leg(query, f"{query}\n{names}") == ["pkg/query.py", "pkg/tree.py"]
+    # one the short query holds asks for them, past the opening of the report it is cut from
+    query = f"{' '.join(f'word{i}' for i in range(17))} in the test"
+    assert leg(query, f"{query} {report}\n{names}") == ["tests/q.py"]
 
 
 def test_a_definition_on_a_demoted_path_is_no_candidate_unless_the_query_asks_for_tests() -> None:
@@ -606,6 +617,47 @@ def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:
     assert [row["start_line"] for row in rows] == [13]
 
 
+def test_a_frame_is_served_as_the_chunk_that_holds_its_source_line() -> None:
+    interp = "xarray.core.dataarray::DataArray::interp"
+    # a function over the chunk size: its signature and docstring, then its body
+    chunks = [
+        _fn("xarray/core/dataarray.py", interp, 2262, 2336, "def interp(self, coords=None):"),
+        _fn("xarray/core/dataarray.py", interp, 2337, 2392, f"{_CONTINUED}def interp\nExamples"),
+        _fn(
+            "xarray/core/dataarray.py",
+            interp,
+            2393,
+            2421,
+            f"{_CONTINUED}def interp\nraise TypeError(",
+        ),
+        _fn(
+            "xarray/core/dataarray.py",
+            interp,
+            2422,
+            2440,
+            f"{_CONTINUED}def interp\nraise TypeError(",
+        ),
+    ]
+    path = "/env/lib/python3.12/site-packages/xarray/core/dataarray.py"
+
+    def served(line: int, source: str) -> list[int]:
+        report = f'File "{path}", line {line}, in interp\n    {source}\n'
+        rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+        return [row["start_line"] for row in rows]
+
+    # the printed source line says which chunk, and the line number which of two that hold it
+    assert served(2390, "Examples") == [2337]
+    assert served(2411, "raise TypeError(") == [2393]
+    assert served(2430, "raise TypeError(") == [2422]
+    # a line number of another version picks none: the first that holds the source line
+    assert served(9000, "raise TypeError(") == [2393]
+    # no chunk holds the line, or the frame prints none: the first chunk stands for the function
+    assert served(2411, "return ds.interp(coords)") == [2262]
+    report = f'File "{path}", line 2411, in interp\n'
+    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+    assert [row["start_line"] for row in rows] == [2262]
+
+
 def test_a_long_python_function_is_chunked_with_the_marker_the_leg_reads() -> None:
     from server.code.domain.extract.chunker import chunk_file
     from server.code.domain.extract.lang_python import parse_python
@@ -844,6 +896,88 @@ def test_a_traceback_whose_frames_resolve_to_nothing_adds_no_name_of_its_own() -
     assert repo.spelled == []
 
 
+class _Defined:
+    """The leg's reads over definitions given as `(path, qualified name)`."""
+
+    def __init__(self, *definitions: tuple[str, str]) -> None:
+        self.rows = [
+            {
+                "chunk_id": f"{path}:{name}",
+                "path": path,
+                "scope": name,
+                "name": name.rsplit("::", 1)[-1],
+                "qualified_name": name,
+                "content": "",
+            }
+            for path, name in definitions
+        ]
+
+    async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+        return []
+
+    async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        return [row for row in self.rows if row["name"] in names]
+
+    async def definition_chunks(self, org, ns, model, definitions, *, scope):
+        return [row for row in self.rows if (row["path"], row["scope"]) in definitions]
+
+
+def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -> None:
+    def served(repo: _Defined, report: str) -> list[str]:
+        return [scope.split("::", 1)[1] for scope in _framed_leg(repo, report)[0]]  # type: ignore[arg-type]
+
+    # the reproduction calls `union()` first; the report says where the fault is, with its owner
+    django = _Defined(
+        ("django/db/models/query.py", "django.db.models.query::QuerySet::union"),
+        ("django/db/models/sql/query.py", "django.db.models.sql.query::Query::clone"),
+        ("django/db/models/sql/query.py", "django.db.models.sql.query::Query::add_select_col"),
+    )
+    report = (
+        "On a combined query (e.g. `union()`) evaluating one queryset breaks its clones. "
+        "The cause appears to be that `Query.clone()` doesn't copy the dict, while "
+        "`Query.add_select_col()` mutates it in place."
+    )
+    assert served(django, report) == ["Query::clone", "Query::add_select_col", "QuerySet::union"]
+    pytest_repo = _Defined(
+        ("src/_pytest/nodeid.py", "src._pytest.nodeid::NodeId::child"),
+        ("src/_pytest/fixtures.py", "src._pytest.fixtures::FixtureDef::execute"),
+    )
+    report = "def child(parent): ...\nThe new registration guard in `FixtureDef.execute` checks the scope."
+    assert served(pytest_repo, report) == ["FixtureDef::execute", "NodeId::child"]
+    # one bare name, the first that has a definition: the second is not served
+    variants = "JumpStartInstanceTypeVariants::from_describe_hub_content_response"
+    sagemaker = _Defined(
+        (
+            "sagemaker-core/src/sagemaker/core/jumpstart/types.py",
+            f"sagemaker.core.jumpstart.types::{variants}",
+        ),
+        (
+            "sagemaker-core/src/sagemaker/core/common_utils.py",
+            "sagemaker.core.common_utils::walk_and_apply_json",
+        ),
+        (
+            "sagemaker-core/src/sagemaker/core/jumpstart/hub/parser_utils.py",
+            "sagemaker.core.jumpstart.hub.parser_utils::walk_and_apply_json",
+        ),
+        (
+            "sagemaker-core/src/sagemaker/core/common_utils.py",
+            "sagemaker.core.common_utils::camel_to_snake",
+        ),
+    )
+    report = (
+        "The defect is in `JumpStartInstanceTypeVariants.from_describe_hub_content_response`, "
+        "which applies `walk_and_apply_json(response, camel_to_snake)` to the whole document."
+    )
+    assert served(sagemaker, report) == [variants, "walk_and_apply_json", "walk_and_apply_json"]
+    # a definition spelled both ways, with its owner and as the first bare name, takes one place
+    astropy = _Defined(
+        ("astropy/io/fits/card.py", "astropy.io.fits.card::Card::_format_image"),
+        ("astropy/io/fits/card.py", "astropy.io.fits.card::_format_float"),
+    )
+    report = "`_format_float` is called by `_format_image`: see astropy.io.fits.card._format_float(value)."
+    assert served(astropy, report) == ["_format_float"]
+
+
 def _unit(cid: str, score: float) -> CodeUnit:
     return CodeUnit(unit_id=cid, path=f"src/{cid}.cpp", score=score, via="lexical")
 
@@ -964,6 +1098,21 @@ def test_a_query_of_plain_words_adds_no_reads() -> None:
     res = _search(repo, "how does quota enforcement work")
     assert repo.calls == [] and "named_definitions" not in res.score_explanation
     assert [u.unit_id for u in res.units] == ["a", "c", "b"]
+
+
+def test_the_leg_reads_the_report_a_caller_sends_with_its_query() -> None:
+    query = "how does quota enforcement work"
+    plain = _search(_Repo(), query)
+    repo = _Repo()
+    res = _search(repo, query, report=f"{query}\n\nparse_quota() returns nothing")
+    # the name is read from the report; every other leg reads the query
+    assert repo.kw["names"] == ["parse_quota"]
+    assert [u.unit_id for u in res.units] == ["a", "d", "c", "b"]
+    scores = {u.unit_id: u.score for u in res.units}
+    assert {u.unit_id: u.score for u in plain.units} == {k: scores[k] for k in "acb"}
+    assert res.retrieval_confidence == plain.retrieval_confidence
+    # no report: the query is the text the leg reads
+    assert [u.unit_id for u in _search(_Repo(), query, report="").units] == ["a", "c", "b"]
 
 
 def test_the_first_named_definition_is_served_after_the_first_unit() -> None:

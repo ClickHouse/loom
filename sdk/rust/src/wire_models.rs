@@ -14531,6 +14531,12 @@ pub struct CodeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub report: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub top_k: Option<Integer>,
     #[serde(
         default,
@@ -14706,6 +14712,7 @@ impl CodeSearchInput {
             user_id: None,
             consumer: None,
             query: query.into(),
+            report: None,
             top_k: None,
             token_budget: None,
             path_prefix: None,
@@ -14765,6 +14772,10 @@ impl CodeSearchInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn report(mut self, report: impl Into<String>) -> Self {
+        self.report = Some(report.into());
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {

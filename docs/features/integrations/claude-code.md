@@ -27,15 +27,17 @@ end of this section are the exceptions. The plugin sends:
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
 - the repository's identity. The owner and name of each git remote go to `code.repos`
-  to find its code index. The owner and name of the matched remote go with every
+  to find its code index, with the host of a remote on github.com;
+  [the MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
+  names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
   observations also carry the working subdirectory;
-- prompts: the first 2,000 characters, to fetch recalled memories for them
+- prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where the install turns the code pointers on, to search the code
-  index (`code.search`); `LOOM_PROMPT_CONTEXT=off` stops both
-  ([what a prompt gets](#what-a-prompt-gets));
+  index (`code.search`); `LOOM_PROMPT_CONTEXT=off` stops both, and the server keeps the
+  text of a code-index search for 180 days ([what a prompt gets](#what-a-prompt-gets));
 - each tool call's input, output or error (`observe.record`), and the paths of files read
   or edited, for the code shunt, file rules and blast radius; a symbol name taken from a
   redirected grep pattern (`code.symbol`); and the search query of a `gh` issue search the
@@ -227,9 +229,39 @@ writes one block between two markers into the repository's `CLAUDE.md` (at the r
 under `.claude/` where the repository keeps it there) and creates the file when there is
 none. Where `CLAUDE.md` imports `AGENTS.md` with a line `@AGENTS.md`, the block goes into
 `AGENTS.md`, so a repository that Codex also works in keeps one copy. A block that one of
-those files already holds stays in that file. Nothing outside the markers changes, the
-block takes the file's line endings, and no server is called. The block applies from the
-next session. Commit the file: teammates get the block from the repository.
+those files already holds stays in that file. Nothing outside the markers changes, apart
+from the two `CLAUDE.md` cases below, the block takes the file's line endings, and no
+server is called. The block applies from the next session. Commit the file: teammates get
+the block from the repository.
+
+Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
+it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count. The
+rule was checked on Claude Code 2.1.333; in a session, `/context` lists the instruction
+files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one without
+text, setup therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a
+`CLAUDE.md` holding only the block would replace the repository's own instructions in
+every session. Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of
+its own, the session-start line and `/loom:loom-status` say that `AGENTS.md` is not read,
+and the next `/loom:loom-setup` deletes that `CLAUDE.md` and puts the block in
+`AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the rule that it
+replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
+
+A file of your own ends the reading of `AGENTS.md` in the same way: a `CLAUDE.local.md` in
+the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder
+above it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`,
+or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under
+your home folder: the client reads it in every checkout, and `AGENTS.md` beside it.
+Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
+`CLAUDE.md` that imports it. Setup picks the block's file from the repository alone, so it
+names `AGENTS.md` on that machine too, and it adds the line `@AGENTS.md` to the
+`CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
+held only the block becomes that one line. Your sessions then read the repository's
+`AGENTS.md`, which they did not before. Every machine reads the two files, with or
+without a file of its own above the checkout, so commit them together. Where a
+teammate's setup wrote the block into `AGENTS.md` and your machine has such a file, the
+session-start line and `/loom:loom-status` say that the block is not read, and
+`/loom:loom-setup` adds the `CLAUDE.md`. `--remove` takes the block out and leaves the
+import line.
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -343,7 +375,8 @@ and does not execute it. Zero explicit calls alone does not establish that Loom 
 
 Check the setup in this order:
 
-1. Check that the repository's `CLAUDE.md` holds [the instruction block](#the-instruction-block);
+1. Check that the repository's `CLAUDE.md`, or its `AGENTS.md` where it has no `CLAUDE.md`
+   or one that imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
    `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
@@ -752,11 +785,27 @@ sends:
   front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
-rest) through `code.repos`. A GitHub fork with no index of its own resolves to its
-parent's index when you can read it. `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
-the `code_repo` option, or `code_repo` in `~/.loom/config.json`) is the fallback candidate
-after the remotes: it serves a session outside any git checkout, or a checkout with no
-index, and gives it that repository's index and scope header. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
+rest) through `code.repos`. The plugin names a remote on github.com as
+`github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
+names up among the repositories it indexes. When none has an index you can read, it asks
+GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
+its own resolves to its parent's index when you can read that one;
+`LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` on the server stops that request. The
+server names a remote on any other host to no outside service, so a fork there gets its
+parent's index through an `upstream` remote that names the parent, or through
+`LOOM_CODE_REPO`. So does a GitHub fork whose remote does not spell the host, such as an
+SSH host alias (`git@github-work:<owner>/<name>`). An older server asks GitHub about the
+first three remotes whatever their host. A plugin older than 1.2.123 names every remote by
+owner and name alone, so with this server a GitHub fork with no `upstream` remote reads
+as not indexed until the plugin is updated.
+
+`LOOM_CODE_REPO=<owner>/<name>` or a bare name (or the `code_repo` option, or `code_repo`
+in `~/.loom/config.json`) is the fallback candidate after the remotes: it serves a session
+outside any git checkout, or a checkout with no index, and gives it that repository's
+index and scope header. Name the indexed repository there: the server does not ask
+GitHub about a fork named as `<owner>/<name>`, which reads as not indexed, and resolves
+one named by its URL (`https://github.com/<owner>/<name>`) to its parent's index, as it
+does a remote. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
 See [code index overview](../code-index/overview.md) and the
 [MCP reference](../../reference/mcp.md) for how the server uses the scope.
 
@@ -868,7 +917,9 @@ the client's budget for a slower one
 
 Two lookups can answer a prompt before the model reads it. Each sends the first 2,000
 characters of the prompt, secrets redacted, to the server, and what comes back is added
-to the request as additional context.
+to the request as additional context. The code search also sends a prompt of more lines
+or characters with its lines, redacted and cut at 20,000 characters: the index reads the
+frames of a pasted traceback and the names a prompt spells as code from that text.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -885,7 +936,17 @@ and set the variable.
   [the instruction block](#the-instruction-block) says when to search. The hook has only
   the prompt's text to search with, and no rule it can apply tells a list that names the
   code a task changes from one that does not. Turn the pointers on for a repository
-  where they do name it.
+  where they do name it. A pipeline with no plugin builds the same block with the SDK
+  or `loom pointers` ([the recipe](../../guides/issue-code-pointers.md)).
+- **A searched prompt is kept for 180 days.** With `prompt_pack` on, the server stores
+  the search text of each prompt (at most 2,000 characters, after the plugin's redaction)
+  as the `query` of a row in `loom.code_search_trace`, under the repository's code
+  namespace, with the ids and paths of the results. The plugin's search names no user,
+  so the row's `user_id` is `-`. For a restricted repository the row holds a digest of the
+  text and no path. The row is deleted after 180 days or when the namespace is erased; a
+  `user_id` erasure deletes the rows a caller wrote under that user id, so it does not
+  reach the plugin's. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
+  search trace ([retention and erasure](../memory/retention-and-erasure.md)).
 - **`prompt_recall` is free text at install.** `true`, `yes` and `1` read as `on`, like
   every other switch. Any other value that is not `first` or an off word (`off`,
   `false`, `no`, `0`) turns the recall off, and `/loom:loom-status` names it in a
@@ -1027,10 +1088,31 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   interpreter: the checkout's `.venv` or `venv`, an active virtualenv, or `python3` or
   `python` on `PATH`, named without starting it. `LOOM_CODE_TEST_GATE_RUN_TEMPLATES` on
   the server gives your own harness a command.
-- **A command to copy, and what its output shows.** `pytest <path>` is printed as
-  `<python> -m pytest -q -rf <path>`. With those flags the output ends with one
-  `FAILED <file>::<test>` line per failing test and then the totals, so one run shows
-  which tests failed. A command over 200 characters is not sent.
+- **A command to copy, written the way the checkout runs pytest.** `pytest <path>` is
+  printed as `<python> -m pytest <options> <path>`. Each part is read from the checkout's
+  files, nothing is started, and a part that is not found is left out:
+  - `-q -rf` where pytest's settings file for the test sets no `addopts`. With those
+    flags the output ends with one `FAILED <file>::<test>` line per failing test and
+    then the totals, which the line says. Where the repository set its own options, the
+    line adds none to them.
+  - the repository's own `-n` form, where pytest-xdist is installed for the interpreter
+    and the repository's instructions run pytest with `-n auto` or `-n logical`:
+    `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`,
+    `noxfile.py` and `pyproject.toml` at the root, then the CI workflows. A number of
+    workers is not copied: it is the count of the machine the command was written for.
+    Neither is a command its line comments out, or one a sentence rules out
+    (``Never use `pytest -n auto` ``, `` `pytest -n auto` is not safe here``).
+    The line names the file it read, here in a checkout that sets its own `addopts`:
+
+    ```text
+    Loom test for src/app/router.py: .venv/bin/python -m pytest -n auto tests/test_router.py
+    It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.
+    ```
+
+    An `addopts` that sets `-n` already applies to every run, so the command adds none.
+
+  A command over 200 characters is not sent.
+
 - **Otherwise nothing.** A file with no test of its own, a checkout that configures no
   runner for it, no interpreter, or a prompt that ends by saying not to run tests: the
   tool result carries no line about tests. Loom does not list tests by path without a
@@ -1045,7 +1127,10 @@ It is the one test file named for that file. With -q -rf the last lines are one 
 - **When.** Once per file and once per test per session, on the result of the edit tool
   or shell command that changed the file. It costs no model request. A file is asked about at
   its first change only, so a function changed later in the same file is not named. A
-  test that shell command itself runs is not named on its own result. A shell command
+  test that shell command itself runs is not named on its own result: any pytest run in
+  the checkout that names the file counts, whatever its other options; a run of a part
+  of it (`<path>::<test>`, `-k <name>`, `-m <mark>`, `--lf`, `--sw`, `--deselect`,
+  `--collect-only`) does not. A shell command
   that only reads wrote no file, so the session waits for no git call and no request
   after it; a file changed out of the hooks' sight, by a formatter run that names no
   file, is named at the next command that names it and may have written.
@@ -1126,7 +1211,7 @@ the Grep tool and the Bash tool respectively.
 | `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                               |
 | `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                   |
 | `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked |
-| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md` (`bin/loom-setup.mjs`)                                                                                           |
+| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`)                                             |
 | `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                           |
 | `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                      |
 

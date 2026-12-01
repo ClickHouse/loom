@@ -1,16 +1,19 @@
 ---
 title: Code pointers for a coding agent's task prompt
-description: Before a coding agent starts on an issue, ask Loom once where the code is and put a short block of file and line pointers at the top of its task prompt. Loom makes no text-generation call for it.
+description: Before a coding agent starts on an issue, ask Loom once where the code is and put a short block of file and line pointers at the top of its task prompt. One SDK method or one command builds the block the coding-agent plugins build, and Loom makes no text-generation call for it.
 ---
 
 # Give a coding agent code pointers before it starts
 
 A pipeline that hands issues to a coding agent can ask Loom once, before the agent
-starts, which definitions the issue is about, and put a short block of pointers at the
-top of the task prompt. Loom answers this request from its index: it embeds the query
-once with the deployment's embedding model and makes no text-generation call. This page
-covers what to index first, the request, the block, when to send nothing, what the
-pattern costs and its limits.
+starts, which places in the code the issue is about, and put a short block of pointers
+at the top of the task prompt. `agent.code.pointer_block` in the Python SDK,
+`agent.pointerBlock` in the TypeScript SDK and the `loom pointers` command build that
+block. It is the block the coding-agent plugins' prompt hook adds to the same prompt:
+the same query, the same gate and the same text. Loom answers the request from its
+index: it embeds the query once with the deployment's embedding model and makes no
+text-generation call. This page covers what to index first, how to build the block,
+what is sent, when nothing is sent, what the pattern costs and its limits.
 
 The pipeline owns the agent, its tools and its prompt. Loom is called by the pipeline,
 not by the agent: the agent needs no Loom tool, plugin or credential. An agent that
@@ -26,71 +29,97 @@ The index follows that branch. The `code_ingest` worker fetches a configured rep
 every `LOOM_CODE_INGEST_INTERVAL_SECONDS`; a post-merge job that calls `code.refresh`
 indexes a merge at once ([pushing freshness from CI](../features/code-index/freshness.md#pushing-freshness-from-ci)).
 
-The pointers are those of the indexed commit. The reply's `as_of` block names it
-(`commit`) and says whether the index trails the branch (`stale`). An agent that starts
-from another commit, or from a branch the namespace does not track, finds the same
-definitions at other lines.
+The pointers are those of the indexed commit; `code.index_status` names it and says
+how far the index trails the branch. An agent that starts from another commit, or from
+a branch the namespace does not track, finds the same definitions at other lines.
 
 The pipeline's token needs the `viewer` role on the code namespace
 ([who can read](../features/code-index/repositories.md#who-can-read)).
 
-## Make the one request
+## Build the block
 
-[`sdk/python/examples/issue_code_pointers.py`](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/issue_code_pointers.py)
-is the whole pattern. In a pipeline:
+In Python:
 
 ```python
+from loom import Agent
+
 async with Agent("acme", "code-myrepo", "issue-pointers") as bot:
-    block = await pointer_block(bot, "code-myrepo", issue_text)
-prompt = with_pointers(task_prompt, block)
+    block = await bot.code.pointer_block(issue_text, namespace="code-myrepo")
+prompt = f"{block}\n\n{task_prompt}" if block else task_prompt
 ```
 
-From a shell, with `clickhouse-loom` installed, it prints the issue with the block above
-it:
+In TypeScript:
+
+```ts
+const block = await bot.pointerBlock(issueText, { namespace: "code-myrepo" });
+const prompt = block ? `${block}\n\n${taskPrompt}` : taskPrompt;
+```
+
+From a shell, with `clickhouse-loom` installed, the command reads the task on standard
+input and prints the block:
 
 ```bash
-LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… python sdk/python/examples/issue_code_pointers.py \
-  --org acme --code-namespace code-myrepo issue.md
+block=$(LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… \
+  python -m loom pointers --namespace code-myrepo < issue.md) || block=
 ```
 
-`pointer_block` sends one `code.search` request with this body:
+Where the server's `loom` command is installed, `loom pointers` is the same command.
 
-| Field             | Value          | Why                                                                                                                                         |
-| ----------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`           | the issue text | The whole text. The server clips it at 20,000 characters, and the lexical leg keeps its rarest terms (`LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`). |
-| `top_k`           | `25`           | The largest page. The block lists the first definitions on it.                                                                              |
-| `bodies`          | `"none"`       | Each result is a pointer with no source.                                                                                                    |
-| `token_budget`    | `2500`         | The reply's ceiling, whatever the deployment's default budget is.                                                                           |
-| `annotate`        | `false`        | No risk annotations: the block does not print them.                                                                                         |
-| `include_lessons` | `false`        | No memories about the files: the block does not print them.                                                                                 |
-| `rerank`          | `"none"`       | No reranker, whatever `LOOM_CODE_SEARCH_RERANK_DEFAULT` names.                                                                              |
-| `llm_legs`        | `"none"`       | No model-backed leg, whatever the deployment configures ([below](#the-request-makes-no-text-generation-call)).                              |
-| `expand`          | not sent       | The op's default: no query expansion.                                                                                                       |
+| Python            | TypeScript       | Command             | Meaning                                                                                                          |
+| ----------------- | ---------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `namespace`       | `namespace`      | `--namespace`       | The code namespace to search. Required.                                                                          |
+| `top_k`           | `topK`           | `--top-k`           | The most pointers listed, 1 to 5. Default 3.                                                                     |
+| `checkout_prefix` | `checkoutPrefix` | `--checkout-prefix` | Written before each path, such as `repo/`, when the checkout is a subdirectory of the agent's working directory. |
+| `org`             | `org`            | `--org`             | The namespace's org. Default: the Agent's org, and for the command the token's.                                  |
 
-The example calls `Agent.call("code.search", body)`: `agent.code.search()` has no
-parameter for `rerank` or `llm_legs`. The TypeScript SDK sends the same body with
-`agent.call("code.search", body)`.
+The result is the block, or an empty string when there is nothing to send
+([below](#send-nothing-when-the-index-does-not-stand-behind-its-answer)). The command
+prints nothing in that case and exits 0. A request that fails raises in the SDKs; the
+command prints nothing on standard output, says why on standard error and exits 1.
+Either way, start the agent with no block.
 
-Loom keeps the query text in its search trace (`loom.code_search_trace`). Remove
-credentials from an issue before sending it.
+The rule that builds the block runs in the client, so only these two SDKs carry it. The
+generators of the Go, Rust and Ruby SDKs write one method per operation and nothing
+else, and the Java and .NET clients cover the memory operations. A pipeline in another
+language runs the command.
 
-## Read what comes back
+## What is sent
 
-The example reads these fields of the [`code.search` reply](../reference/operations/code.md#codesearch):
+One `code.search` request with this body:
 
-| Field                                      | Meaning                                                                                                                                             |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `results[].path`, `start_line`, `end_line` | The file, relative to the repository root, and the definition's line span at the indexed commit.                                                    |
-| `results[].symbol`                         | The definition's qualified name, such as `uploads.retry::retry_upload`; empty for a unit that is not a definition.                                  |
-| `results[].kind`                           | `function`, `class_skeleton` or `symbol` for a definition. Any other kind is not one: a file's imports, module-level code, a section of a document. |
-| `results[].signature`                      | Set when the search resolved an exact name in the symbol table. A result of the hybrid route carries none.                                          |
-| `abstain`, `retrieval_risk`                | The index's verdict on its own answer ([when to send nothing](#send-nothing-when-the-index-does-not-stand-behind-its-answer)).                      |
-| `as_of`                                    | The indexed commit and its freshness.                                                                                                               |
-| `retrieval_work`                           | Counters of the work done, `embedding_calls` among them, and where the time went (`stage_ms_*`).                                                    |
+| Field             | Value            | Why                                                                                                            |
+| ----------------- | ---------------- | -------------------------------------------------------------------------------------------------------------- |
+| `query`           | the request text | At most 2,000 characters of the request inside the prompt, with credentials replaced (below).                  |
+| `top_k`           | `3`              | The block lists the places among the first results. `top_k` raises it to 5 at most.                            |
+| `bodies`          | `"none"`         | Each result is a pointer with no source.                                                                       |
+| `token_budget`    | `600`            | The reply's ceiling, whatever the deployment's default budget is.                                              |
+| `annotate`        | `false`          | No risk annotations: the block does not print them.                                                            |
+| `include_lessons` | `false`          | No memories about the files: the block does not print them.                                                    |
+| `rerank`          | `"none"`         | No reranker, whatever `LOOM_CODE_SEARCH_RERANK_DEFAULT` names.                                                 |
+| `llm_legs`        | `"none"`         | No model-backed leg, whatever the deployment configures ([below](#the-request-makes-no-text-generation-call)). |
+| `expand`          | not sent         | The op's default: no query expansion.                                                                          |
 
-An issue text is prose, so its answer comes from the hybrid route and most entries are
-a path, a line span and a name. A pipeline that wants the signature on each line reads
-the definition's first statement from its own checkout at the pointer's lines.
+`loom.pointers.search_request(prompt)` in Python and `pointerRequest(prompt)` in
+TypeScript return this body without sending it.
+
+The query is built in three steps, in the client:
+
+1. **The request inside the prompt.** A prompt that wraps its request in a
+   `<question>`, `<task>`, `<issue>`, `<request>`, `<query>` or `<problem>` block, or
+   that opens as a card of `label: value` lines with a request field, is searched with
+   that request alone. Sentences that only tell the agent how to work or answer
+   ("Do not edit the tests.", "Reply with a JSON list.") are left out: their words
+   match CI scripts and tests, not the code the request is about.
+2. **Credentials are replaced with `[redacted]`.** Private keys, cloud, code-host and
+   chat tokens, `password=…` and `api_key: …` assignments, signed tokens, bearer and
+   basic credentials and URL passwords. This covers common shapes only: remove a
+   credential of another shape from an issue before sending it.
+3. **The text is cut at 2,000 characters.**
+
+Nothing else of the prompt leaves the process. Whether the prompt names a file or a
+definition is read from the whole prompt in the client. Loom keeps the query text in its
+search trace (`loom.code_search_trace`) for 180 days
+([retention](../features/memory/retention-and-erasure.md)).
 
 ## Put the block at the top of the prompt
 
@@ -98,25 +127,76 @@ the definition's first statement from its own checkout at the pointer's lines.
 Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:
 - src/uploads/client.py:20-23 uploads.client::Client::put
 - src/uploads/retry.py:6-15 uploads.retry::retry_upload
-- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy
 ```
 
-The lead line and the shape of an entry (`- <path>:<first line>-<last line> <name> — <signature>`,
-the signature cut at 80 characters) are those of the
-[coding-agent plugins' prompt hook](../features/integrations/claude-code.md#what-the-hooks-do).
-The example builds the block this way:
+An entry is `- <path>:<first line>-<last line> <name> — <signature>`, the signature cut
+at 80 characters and present only when the search resolved an exact name. The block
+lists the answer's places to edit:
 
-- An entry is a definition (`function`, `class_skeleton` or `symbol`) outside a test
-  path. A file's imports, its module-level code, a document and a test are left out.
+- In Python, C and C++, TypeScript and JavaScript, Go, Rust and Java source a place is a
+  definition (`function`, `class_skeleton` or `symbol`). A file's leading comments and
+  imports and its module-level code are left out.
+- A unit of any other file is a place whatever its kind: a line window of a file the
+  index reads as text, a schema, configuration.
+- A test is a place when the request asks for tests or the prompt names its file. A
+  document is one when the request asks for documentation or the prompt names its file.
+  A numbered Python migration, a top-level `extern` or `release` directory and a
+  packaging script are places only when the prompt names the file.
+- A class and its own methods send one pointer: the method the prompt names, else the
+  class when the prompt names it, else the one the index ranked first. A range over 200
+  lines gives way to a definition the answer holds inside it, and is otherwise listed as
+  its first line and its length.
 - Entries keep the index's order, and a span is listed once.
-- At most 8 entries and 1,400 characters, about 350 tokens.
-- Paths are relative to the repository root. When the checkout is a subdirectory of the
-  agent's working directory, pass it as `--checkout-prefix repo/`.
+- Paths are relative to the repository root, after the checkout prefix when one is
+  given, and the lines are those of the indexed commit.
 
-`with_pointers` puts the block first, then a blank line, then the task. The lead line
-calls the entries candidates and tells the agent to check one or search. Keep that
-wording: a prompt that tells the agent to edit the listed code turns a wrong pointer
-into a wrong change.
+Put the block first, then a blank line, then the task. The lead line calls the entries
+candidates and tells the agent to check one or search. Keep that wording: a prompt that
+tells the agent to edit the listed code turns a wrong pointer into a wrong change.
+
+## The same block as the plugins
+
+One fixture of prompts, answers and the request and block expected for each holds the
+rule: `integrations/claude-code-plugin/tests/fixtures/pointer-block.json`. The plugins'
+tests (`integrations/claude-code-plugin/tests/prompt-pack.test.mjs`), the Python SDK's
+(`tests/unit/test_sdk_pointer_block.py`) and the TypeScript SDK's
+(`sdk/typescript/src/pointers.test.ts`) run every case against the function each one
+ships. For the same prompt the three send the same query, and for the same answer they
+build the same block, byte for byte.
+
+What the plugins do and the SDKs do not:
+
+- **Run the deployment's reranker and model-backed legs.** A plugin's request names
+  neither `rerank` nor `llm_legs`, so its search runs what the deployment configures.
+  The SDKs send `"none"` for both
+  ([below](#the-request-makes-no-text-generation-call)). All of those stages are off by
+  default; on a deployment that turns one on, the two searches can rank differently and
+  the blocks then list different places.
+- **Send the request with its lines.** Beside a query that is not the whole request
+  (a request of several lines, or of more than 2,000 characters) a plugin sends up to
+  20,000 characters of the request with its line breaks, credentials replaced
+  (`report`). The index reads the definitions the text names from it: the frames of a
+  pasted traceback and the names spelled as code. The SDKs send the query alone, so
+  for such a task the two searches can answer differently.
+- **Name themselves in the search trace.** A plugin's request carries
+  `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
+  built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
+  to tell its searches apart in `loom.code_search_trace`.
+- **Find the code namespace.** A plugin looks the checkout's remotes up in the index and
+  sends nothing for an unindexed checkout. The SDKs are told the namespace.
+- **Answer three questions about a named definition directly.** "Where is `X`
+  defined?", "Who calls `X`?" and "What would changing `X` affect?" get the definition,
+  its callers or its impact from a plugin. The SDK method returns an empty string for
+  them: call `code.symbol`, `code.callers` or `code.impact`.
+- **The install's options.** The test line under the pointers reads the checkout, and
+  the pick (`prompt_pack_pick`) and `LOOM_PROMPT_PACK_MIN_CONF` change the gate. The SDK
+  method has the default gate and no test line.
+- **Replace their own Loom token by its text.** An SDK keeps no readable copy of its
+  key. A Loom token is a signed token, which the shapes above replace.
+- **Cut inside a character.** A plugin cuts at 2,000 UTF-16 code units even inside a
+  character outside the Basic Multilingual Plane. The SDKs stop one character earlier.
+- **Wait 2.5 seconds at most.** The SDK call follows the Agent's timeout and retry
+  policy.
 
 ## With a coding-agent plugin installed
 
@@ -173,25 +253,34 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 
 ## Send nothing when the index does not stand behind its answer
 
-`pointer_block` returns an empty string, and the agent gets its task unchanged, when:
+The method returns an empty string, the command prints nothing, and the agent gets its
+task unchanged, when:
 
+- the prompt is not a task to search for: under 12 characters, a slash command, thanks
+  or a greeting, a task over supplied text only ("Use only the provided source …"), a
+  search for a literal string, a task about uncommitted work, a question about a change
+  in history or about saved memory, or one of the three questions about a named
+  definition. No request is sent for these;
+- replacing the credentials leaves no text to search with, as in a prompt of more than
+  about 120,000 characters that opens with a private-key block which has no end line.
+  No request is sent;
 - `abstain` is true;
 - `retrieval_risk` is not `low`. The risk is the band of `retrieval_confidence` at the
   deployment's cut-offs (`LOOM_CODE_SEARCH_MEDIUM_RISK_FROM`, `LOOM_CODE_SEARCH_LOW_RISK_FROM`).
   A search whose vector leg did not run or failed reads `medium`, and a namespace
   nobody has [calibrated](repository-questions.md#calibrate-the-embedding-model) can
   read an answerable issue `medium` or `high`;
-- the page holds no definition to list.
+- the answer holds no place to edit.
 
 `low` says the index probably holds code about the issue. It does not say the listed
-definitions are the ones to change.
+places are the ones to change.
 
 Treat a failed or timed-out request the same way: start the agent with no block.
 
 ## The request makes no text-generation call
 
 For this request Loom makes one model call, the query embedding, and no
-text-generation call. `retrieval_work.embedding_calls` in the reply is `1`.
+text-generation call. `retrieval_work.embedding_calls` in the `code.search` reply is `1`.
 
 The embedding is made with the deployment's embedding model (`LOOM_EMBEDDING_MODEL`,
 [models and keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
@@ -203,9 +292,9 @@ inside `LOOM_CODE_SEARCH_MEMO_TTL_S` is replayed from the stored answer and embe
 nothing.
 
 `code.search` has stages that call a text-generation model or a reranker. All are off
-by default, and the example's request keeps each one off whatever the deployment sets:
+by default, and the request keeps each one off whatever the deployment sets:
 
-| Stage                                                      | Turned on by                                                  | The example's request  |
+| Stage                                                      | Turned on by                                                  | The request            |
 | ---------------------------------------------------------- | ------------------------------------------------------------- | ---------------------- |
 | Query expansion: a model proposes identifiers              | `expand: true` in the request                                 | does not send `expand` |
 | Hypothetical-answer leg: a model writes a passage to embed | `LOOM_CODE_SEARCH_HYDE_MODEL`                                 | `llm_legs: "none"`     |
@@ -219,18 +308,15 @@ of searches after their replies are sent. The rate is 0 by default.
 `LOOM_READS_LLM_FREE=true` turns it off, with every other text-generation step of a read
 op, for the whole deployment.
 
-`tests/unit/test_sdk_example_issue_code_pointers.py` holds the claim: it runs the
-example against the `code.search` op on a deployment with a hypothetical-answer model,
-a concept-expansion model and a model reranker configured, and asserts no generation
-call and one embedding call. The same request without `llm_legs` or `rerank` reaches the
-model there.
+`tests/unit/test_sdk_pointer_block.py` holds the claim: it runs the method against the
+`code.search` op on a deployment with a hypothetical-answer model, a concept-expansion
+model and a model reranker configured, and asserts no generation call and one embedding
+call. The same request without `llm_legs` or `rerank` reaches the model there.
 
 ## What it costs
 
 - **One request per task, before the agent starts.** The pipeline waits for it. The time
-  goes to the query embedding and the index reads; `retrieval_work.stage_ms_*` in the
-  reply says where. `deadline_ms` in the body bounds it: the op then answers with the
-  page it has and `partial: true`.
+  goes to the query embedding and the index reads. The Agent's timeout bounds it.
 - **One embedding call.** A hosted embedding provider bills it; a local model spends
   server CPU.
 - **The block's tokens on every model request of the session.** The block is part of
@@ -239,7 +325,7 @@ model there.
 
 ## Limits
 
-- The block names a definition the fix needs for only part of real issues. An issue
+- The block names a place the fix needs for only part of real issues. An issue
   describes a symptom, and the code to change is not always the code the symptom's
   words match.
 - A wrong block saves nothing. The agent searches as it would have, and the block's
@@ -247,7 +333,7 @@ model there.
 - A small repository gains little: an agent finds the code there in a few searches.
 - Definitions come from the languages the index parses into functions and classes
   ([language support](../features/code-index/overview.md#language-support)). Source the
-  index reads as text is never listed.
+  index reads as text is listed as line windows, with no name.
 - This page quotes no measurement. Published measurements are on the
   [benchmark results](../benchmarks/results.md) page.
 

@@ -1,8 +1,6 @@
 import os
-import tempfile
 import unittest
 from http.client import IncompleteRead
-from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -35,7 +33,6 @@ def run(
         "event": event,
         "conclusion": conclusion,
         "status": status,
-        "path": ".github/workflows/external-links.yml",
         "raw_error": "information from the check output",
     }
 
@@ -73,6 +70,9 @@ def fake_api(
     return Mock(side_effect=request)
 
 
+MAIN_ENV = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/main"}
+
+
 def report_failures(api: Mock, workflows: list[str]) -> int:
     created, failed = report(api, collect_failures(api, workflows))
     assert not failed
@@ -83,22 +83,11 @@ class ToolingIssuesTests(unittest.TestCase):
     def test_scheduled_sweep_uses_only_workflow_metadata_and_issue_history(self) -> None:
         issues: list[dict] = []
         api = fake_api([run(2)], issues)
-        with tempfile.TemporaryDirectory() as directory:
-            event = Path(directory) / "event.json"
-            event.write_text("{}")
-            with (
-                patch.dict(
-                    os.environ,
-                    {
-                        "GITHUB_REPOSITORY": REPO,
-                        "GITHUB_REF": "refs/heads/main",
-                        "GITHUB_EVENT_PATH": str(event),
-                        "GITHUB_EVENT_NAME": "schedule",
-                    },
-                ),
-                patch("tooling_failure_issues.github_api", api),
-            ):
-                main()
+        with (
+            patch.dict(os.environ, MAIN_ENV),
+            patch("tooling_failure_issues.github_api", api),
+        ):
+            main()
         self.assertTrue(issues)
         for call in api.call_args_list:
             endpoint = urlsplit(call.args[0]).path
@@ -123,19 +112,6 @@ class ToolingIssuesTests(unittest.TestCase):
                 main()
             api.assert_not_called()
 
-    def test_workflow_run_requires_an_eligible_main_failure(self) -> None:
-        event = {"workflow_run": run(2, event="schedule")}
-        self.assertEqual(select_workflows("workflow_run", event), ["external-links.yml"])
-        for ignored in (
-            run(2, repository="fork/loom"),
-            run(2, branch="another"),
-            run(2, event="pull_request"),
-            run(2, conclusion="success"),
-            {**run(2), "path": ".github/workflows/unlisted.yml"},
-        ):
-            self.assertEqual(select_workflows("workflow_run", {"workflow_run": ignored}), [])
-        self.assertEqual(select_workflows("pull_request", event), [])
-
     def test_does_not_create_an_issue_for_an_old_failure(self) -> None:
         api = fake_api([run(2), run(3, event="schedule", conclusion="success")])
         self.assertEqual(report_failures(api, ["external-links.yml"]), 0)
@@ -156,25 +132,16 @@ class ToolingIssuesTests(unittest.TestCase):
                 raise HTTPError(path, 503, "Service unavailable", None, None)
             return api(path, payload=payload)
 
-        with tempfile.TemporaryDirectory() as directory:
-            event = Path(directory) / "event.json"
-            event.write_text("{}")
-            env = {
-                "GITHUB_REPOSITORY": REPO,
-                "GITHUB_REF": "refs/heads/main",
-                "GITHUB_EVENT_PATH": str(event),
-                "GITHUB_EVENT_NAME": "schedule",
-            }
-            with (
-                patch.dict(os.environ, env),
-                patch("tooling_failure_issues.github_api", request),
-                patch(
-                    "tooling_failure_issues.select_workflows",
-                    return_value=["external-links.yml", "http-contract.yml", "go-api.yml"],
-                ),
-                self.assertRaisesRegex(SystemExit, r"http-contract[.]yml"),
-            ):
-                main()
+        with (
+            patch.dict(os.environ, MAIN_ENV),
+            patch("tooling_failure_issues.github_api", request),
+            patch(
+                "tooling_failure_issues.select_workflows",
+                return_value=["external-links.yml", "http-contract.yml", "go-api.yml"],
+            ),
+            self.assertRaisesRegex(SystemExit, r"http-contract[.]yml"),
+        ):
+            main()
 
         self.assertEqual(len(issues), 2)
         self.assertTrue(any("external-links" in issue["title"] for issue in issues))
@@ -199,29 +166,18 @@ class ToolingIssuesTests(unittest.TestCase):
     def test_lookup_budget_leaves_time_to_report_collected_findings(self) -> None:
         issues: list[dict] = []
         api = fake_api([run(2)], issues)
-        with tempfile.TemporaryDirectory() as directory:
-            event = Path(directory) / "event.json"
-            event.write_text("{}")
-            with (
-                patch.dict(
-                    os.environ,
-                    {
-                        "GITHUB_REPOSITORY": REPO,
-                        "GITHUB_REF": "refs/heads/main",
-                        "GITHUB_EVENT_PATH": str(event),
-                        "GITHUB_EVENT_NAME": "schedule",
-                    },
-                ),
-                patch("tooling_failure_issues.github_api", api),
-                patch(
-                    "tooling_failure_issues.select_workflows",
-                    return_value=["external-links.yml", "http-contract.yml"],
-                ),
-                patch("tooling_failure_issues.time.time", return_value=0),
-                patch("tooling_failure_issues.time.monotonic", side_effect=[0, 1, 2, 3, 120, 121]),
-                self.assertRaisesRegex(SystemExit, r"http-contract[.]yml [(]TimeoutError[)]"),
-            ):
-                main()
+        with (
+            patch.dict(os.environ, MAIN_ENV),
+            patch("tooling_failure_issues.github_api", api),
+            patch(
+                "tooling_failure_issues.select_workflows",
+                return_value=["external-links.yml", "http-contract.yml"],
+            ),
+            patch("tooling_failure_issues.time.time", return_value=0),
+            patch("tooling_failure_issues.time.monotonic", side_effect=[0, 1, 2, 3, 120, 121]),
+            self.assertRaisesRegex(SystemExit, r"http-contract[.]yml [(]TimeoutError[)]"),
+        ):
+            main()
         self.assertEqual(len(issues), 1)
         self.assertTrue(issues[0]["title"].startswith("[tooling-ci:external-links]"))
         self.assertFalse(any("http-contract.yml" in call.args[0] for call in api.call_args_list))
@@ -253,11 +209,9 @@ class ToolingIssuesTests(unittest.TestCase):
         self.assertEqual(report_failures(api, ["missing.yml"]), 0)
 
     def test_contributor_and_contract_workflows_can_report_failures(self) -> None:
-        workflows = select_workflows("schedule", {})
+        workflows = select_workflows()
         for path in ("contributor-lab", "http-contract", "identity-testing", "zizmor"):
             with self.subTest(path=path):
-                event = {"workflow_run": {**run(2), "path": f".github/workflows/{path}.yml"}}
-                self.assertEqual(select_workflows("workflow_run", event), [f"{path}.yml"])
                 self.assertIn(f"{path}.yml", workflows)
 
     def test_dedicated_publisher_owns_the_issue_when_it_succeeds(self) -> None:

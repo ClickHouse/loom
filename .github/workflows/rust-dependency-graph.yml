@@ -18,6 +18,10 @@ on:
   schedule:
     - cron: "43 5 * * 2"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read # Resolution checks out the repository.
 
@@ -29,7 +33,7 @@ jobs:
     outputs:
       snapshot: ${{ steps.snapshot.outputs.snapshot }}
     env:
-      CARGO_TOOLCHAIN: "1.84.1"
+      CARGO_TOOLCHAIN: "1.85.1"
       CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
