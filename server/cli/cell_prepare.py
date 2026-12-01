@@ -249,7 +249,7 @@ async def write_nonces(
         nonces["postgres"],
     )
     # A key left by a stopped run is replaced (a KeeperMap insert replaces the key):
-    # prepare and restore write it only under the cell's operator lock.
+    # every caller writes it only under the cell's operator lock.
     await ch.execute(
         f"INSERT INTO {leases.LOCK_TABLE} (name, holder, acquired_at, renewed_at, ttl_s, "
         "build_commit) SETTINGS keeper_map_strict_mode = 0, async_insert = 0 "
