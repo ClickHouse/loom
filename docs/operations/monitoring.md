@@ -424,16 +424,16 @@ Each registered HTTP operation under `/v1/{op}` and each MCP `tools/call`
 that passes the endpoint's checks records one span with
 `loom.call.root=true`. Its attributes:
 
-| Attribute                                              | Meaning                                                                 |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `loom.call.transport`                                  | `http` or `mcp`                                                         |
-| `loom.call.origin`                                     | Declared `tool`, `hook` or `unknown`; `worker` on a worker pass         |
-| `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass   |
-| `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports |
-| `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                |
-| `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                          |
-| `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                          |
-| `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                          |
+| Attribute                                              | Meaning                                                                                |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `loom.call.transport`                                  | `http` or `mcp`                                                                        |
+| `loom.call.origin`                                     | Declared `tool` or `hook`; `unknown` when absent or invalid; `worker` on a worker pass |
+| `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass                  |
+| `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
+| `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
+| `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
+| `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
+| `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
 Origin and the supplied IDs are caller-declared. They grant no permissions
 and never change the stored session, tenant identity or capture consent. A

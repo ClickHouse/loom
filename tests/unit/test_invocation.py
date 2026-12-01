@@ -47,7 +47,7 @@ def mcp_client(monkeypatch):
 
 
 @contextmanager
-def instrumented(monkeypatch, app):
+def instrumented(monkeypatch, app, **options):
     """Serve `app` with FastAPI instrumentation on a fresh provider; yields its exporter."""
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
@@ -55,7 +55,7 @@ def instrumented(monkeypatch, app):
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
-    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
+    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider, **options)
     try:
         yield exporter
     finally:
@@ -299,7 +299,7 @@ async def test_http_prompt_binding_resets_after_a_refusal(monkeypatch, spans):
     assert "loom.prompt.prompt_id" not in spans.get_finished_spans()[-1].attributes
 
 
-def test_invocation_origin_and_benchmark_ids_do_not_require_prompt_ids():
+def test_origin_and_benchmark_ids_do_not_require_prompt_ids():
     parsed = invocation.from_headers(
         {
             "x-loom-call-origin": "hook",
@@ -327,7 +327,7 @@ def test_invocation_origin_and_benchmark_ids_do_not_require_prompt_ids():
     }
 
 
-def test_invocation_metadata_is_structured_and_does_not_copy_usage(spans):
+def test_metadata_is_structured_and_does_not_copy_usage(spans):
     with tool_call(
         {
             "_meta": {
@@ -352,7 +352,7 @@ def test_invocation_metadata_is_structured_and_does_not_copy_usage(spans):
 
 
 @pytest.mark.asyncio
-async def test_invocation_mcp_protocol_refusal_has_one_attempt_span(spans):
+async def test_mcp_protocol_refusal_has_one_attempt_span(spans):
     result = await handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []})
     assert "error" in result
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
@@ -362,7 +362,7 @@ async def test_invocation_mcp_protocol_refusal_has_one_attempt_span(spans):
 
 
 @pytest.mark.asyncio
-async def test_invocation_http_early_refusal_has_operation_and_outcome(monkeypatch, spans):
+async def test_http_early_refusal_has_operation_and_outcome(monkeypatch, spans):
     from fastapi import HTTPException, Request, Response
 
     from server.transport import http
@@ -392,7 +392,7 @@ async def test_invocation_http_early_refusal_has_operation_and_outcome(monkeypat
 
 
 @pytest.mark.parametrize("origin", [None, [], {}, 3, "automatic-guess"])
-def test_invocation_invalid_origin_remains_unknown(origin):
+def test_invalid_origin_remains_unknown(origin):
     assert invocation.parse({"origin": origin}) == {"origin": "unknown"}
 
 
@@ -415,7 +415,7 @@ def test_invocation_invalid_origin_remains_unknown(origin):
         ({"error": {"code": -32603, "message": "private failure"}}, "error"),
     ],
 )
-def test_invocation_outcomes_export_no_error_text(spans, response, expected):
+def test_outcomes_export_no_error_text(spans, response, expected):
     with tool_call({}) as span:
         invocation.record_outcome(span, _call_outcome(response))
     root = spans.get_finished_spans()[0]
@@ -424,7 +424,7 @@ def test_invocation_outcomes_export_no_error_text(spans, response, expected):
     assert not root.events
 
 
-def test_invocation_retry_identity_is_distinct_from_received_attempts(spans):
+def test_retry_identity_is_distinct_from_received_attempts(spans):
     for _ in range(2):
         with tool_call({"_meta": {"loom": {"origin": "tool", "tool_call_id": "stable"}}}) as span:
             invocation.record_outcome(span, _call_outcome({"result": {}}))
@@ -437,7 +437,7 @@ def test_invocation_retry_identity_is_distinct_from_received_attempts(spans):
     )
 
 
-def test_invocation_exception_is_safe_and_identity_restores(spans):
+def test_exception_is_safe_and_identity_restores(spans):
     genai.set_identity(org="outer", namespace="outside", operation="outer.op")
     with pytest.raises(TimeoutError):
         with tool_call({}):
@@ -474,7 +474,7 @@ def test_private_work_inside_a_call_drops_only_the_private_spans(monkeypatch):
     provider.shutdown()
 
 
-def test_invocation_catalog_and_unknown_tool_each_have_one_received_attempt(spans, mcp_client):
+def test_catalog_and_unknown_tool_each_have_one_received_attempt(spans, mcp_client):
     catalog = mcp_client.post(
         "/mcp",
         json={
@@ -588,7 +588,7 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
     assert "loom.prompt.prompt_id" not in by_outcome["refusal"]
 
 
-def test_invocation_worker_origin_is_scoped_without_counting_a_received_call(spans):
+def test_worker_origin_is_scoped_without_counting_a_received_call(spans):
     from server.observability import otel
 
     with otel.worker_pass_span("example") as root:
@@ -1228,3 +1228,15 @@ def test_a_meta_parent_never_takes_a_header_trace_state(spans, mcp_client):
     root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
     link = next(link for link in root.links if link.context.span_id == int("4" * 16, 16))
     assert not link.context.trace_state
+
+
+def test_an_excluded_url_still_records_the_call_span(monkeypatch, client, capture_lookups):
+    from tests.unit.test_http_idempotency_after_auth import BODY
+
+    http_client, _rows, _ran = client
+    headers = {"Authorization": "Bearer alice"}
+    with instrumented(monkeypatch, http_client.app, excluded_urls="/v1/memory.unlock") as exporter:
+        assert http_client.post("/v1/memory.unlock", json=BODY, headers=headers).status_code == 200
+    finished = exporter.get_finished_spans()
+    assert not [s for s in finished if s.kind is trace.SpanKind.SERVER]
+    assert [s.name for s in finished if s.attributes.get("loom.call.root")] == ["loom.http"]

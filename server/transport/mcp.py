@@ -46,7 +46,6 @@ from server.identity.app.caller_home import caller_org
 from server.observability import invocation
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
-from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.assistant_call import set_answer_run
@@ -89,13 +88,7 @@ from server.transport.mcp_identity import (
     _resolve_client_name,
     new_session_id,
 )
-from server.transport.mcp_op import (
-    CATALOG_ALIASES,
-    LOOM_OP_TOOL_NAME,
-    TOOLS_BY_NAME,
-    is_hidden,
-    resolve_op,
-)
+from server.transport.mcp_op import LOOM_OP_TOOL_NAME, TOOLS_BY_NAME, target_label
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
@@ -155,14 +148,7 @@ def _call_operation(params: dict[str, Any]) -> str:
     if name != LOOM_OP_TOOL_NAME:
         op = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
         return op.name if op else "tools/call"
-    arguments = params.get("arguments") or {}
-    if not isinstance(arguments, dict):
-        return LOOM_OP_TOOL_NAME
-    target = str(arguments.get("op") or "")
-    if target.strip().lower() in CATALOG_ALIASES:
-        return "loom_op.help"
-    op = resolve_op(target, OPERATIONS_BY_NAME)
-    return op.name if op and not is_hidden(op.name) else LOOM_OP_TOOL_NAME
+    return target_label(params.get("arguments") or {})
 
 
 # JSON-RPC errors that refuse a malformed or unsupported request.
