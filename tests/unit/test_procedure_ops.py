@@ -380,7 +380,14 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
     _ledger_fixture(monkeypatch, row)
     out = asyncio.run(
         handle_procedure_revise(
-            ProcedureReviseInput(org="o", namespace="ns", memory_key="p:ship", graph=_graph_ab())
+            ProcedureReviseInput(
+                org="o",
+                namespace="ns",
+                memory_key="p:ship",
+                graph=_graph_ab(),
+                reason="undo",
+                agent="refiner",
+            )
         )
     )
     # The accepted revision serves again under its own number, so its runs stay the
@@ -390,6 +397,8 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
     assert [n["id"] for n in row["graph"]["nodes"]] == ["n1", "n2"]
     assert out.steps == row["steps"] == ["a", "b"]
     assert row["revisions"][-1]["outcome"] == "withdrawn"
+    withdrawal = row["revisions"][-1]["withdrawn"]
+    assert (withdrawal["reason"], withdrawal["by"]) == ("undo", "refiner") and withdrawal["ts"]
     assert not row.get("rejected")
     nxt = asyncio.run(
         handle_procedure_revise(

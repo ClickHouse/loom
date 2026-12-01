@@ -154,7 +154,8 @@ node ids, serves the new graph at once, and holds the last accepted graph as
 `pending_revision`. Later runs carry the new revision, and `procedure.evolve` compares them
 with the accepted revision's. A revision proposed while another is still under test
 replaces it (`superseded` in the history) and is judged against the same accepted
-revision. Proposing the accepted graph again withdraws the revision under test.
+revision. Proposing the accepted graph again withdraws the revision under test, even if
+that graph was once rejected, and the accepted revision serves again under its own number.
 
 The gate:
 

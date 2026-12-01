@@ -339,9 +339,8 @@ class ProcedureReviseOutput(BaseModel):
     version: int
     # The new revision number; runs recorded from now on count against it.
     revision: int
-    # The last accepted revision: the one this revision is judged against and restored
-    # if the gate reverts. After a withdrawal it equals `revision`: the accepted revision
-    # serves again.
+    # The last accepted revision, which the gate judges `revision` against and restores on
+    # a revert, or which serves again after a withdrawal (then equal to `revision`).
     prior_revision: int
     # Hash of the proposed topology; the gate uses it to recognise a rejected one.
     digest: str

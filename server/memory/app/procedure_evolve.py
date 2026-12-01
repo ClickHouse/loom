@@ -53,7 +53,6 @@ def _apply_gate(
         ProcedureGraph,
         RevisionCost,
         RunStats,
-        carry_stats,
         cost_verdict,
         gate_revision,
         gate_revision_sprt,
@@ -119,11 +118,8 @@ def _apply_gate(
         value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
         return verdict
 
-    # revert: the revision under test lost. Restore the prior graph, carrying
-    # over the statistics the current graph accumulated on shared ids.
+    # revert: the revision under test lost. Record it, then restore the prior graph.
     current = ProcedureGraph.model_validate(value.get("graph") or {})
-    prior = ProcedureGraph.model_validate(pend.get("graph") or {})
-    restored = carry_stats(current, prior)
     rejected = [r for r in (value.get("rejected") or []) if isinstance(r, dict)]
     rejected.append(
         {
@@ -145,15 +141,28 @@ def _apply_gate(
         if int(r.get("revision", -1)) == cur_rev:
             r["outcome"] = "reverted"
             r["gate"] = {"before": before.model_dump(), "after": after.model_dump()}
+    # A new revision number so runs after the revert are not attributed to
+    # either judged side.
+    _restore_accepted(value, pend, revisions, cur_rev + 1)
+    return verdict
+
+
+def _restore_accepted(
+    value: dict[str, Any], pend: dict[str, Any], revisions: list[dict[str, Any]], revision: int
+) -> None:
+    """Serve the accepted graph `pend` holds again under `revision`, carrying over
+    the statistics the graph under test accumulated on shared ids, and close the
+    revision under test."""
+    from server.memory.domain.procedure_graph import ProcedureGraph, carry_stats, live_steps
+
+    current = ProcedureGraph.model_validate(value.get("graph") or {})
+    restored = carry_stats(current, ProcedureGraph.model_validate(pend.get("graph") or {}))
     value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
     value["graph"] = restored.model_dump()
     value["steps"] = live_steps(restored) or list(pend.get("steps") or value.get("steps", []))
     value["template"] = False
-    # A new revision number so runs after the revert are not attributed to
-    # either judged side.
-    value["revision"] = cur_rev + 1
+    value["revision"] = revision
     value.pop("pending_revision", None)
-    return verdict
 
 
 async def _rmw_procedure(
@@ -566,27 +575,27 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         issued = max(cur_rev, int(value.get("revision_issued", 0) or 0))
         new_graph = carry_stats(current, proposed)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
-        if pend is not None and prior is not None:
-            baseline = {k: pend.get(k) for k in ("prior_revision", "graph", "steps")}
+        if pend:
+            baseline: dict[str, Any] = {
+                k: pend.get(k) for k in ("prior_revision", "graph", "steps")
+            }
             for r in revisions:
                 if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
                     r["outcome"] = "withdrawn" if withdrawn else "superseded"
                     if withdrawn:
-                        r["withdrawn"] = {"reason": input.reason, "by": input.agent}
+                        r["withdrawn"] = {
+                            "reason": input.reason,
+                            "by": input.agent,
+                            "ts": _now_iso(),
+                        }
             if withdrawn:
                 # Testing the accepted graph against itself could only reject it. The
                 # accepted revision serves again under its own number, so its runs keep
                 # counting as the next revision's baseline.
-                restored = carry_stats(current, prior)
                 accepted = int(baseline["prior_revision"])
-                value.pop("pending_revision")
-                value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
-                value["graph"] = restored.model_dump()
-                value["steps"] = live_steps(restored) or list(baseline["steps"] or [])
-                value["revision"] = accepted
+                _restore_accepted(value, pend, revisions, accepted)
                 value["revision_issued"] = issued
-                out["revision"] = accepted
-                out["prior_revision"] = accepted
+                out["revision"] = out["prior_revision"] = accepted
                 out["steps"] = list(value["steps"])
                 return value
         else:
