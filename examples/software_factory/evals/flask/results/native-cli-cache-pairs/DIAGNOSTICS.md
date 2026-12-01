@@ -15,18 +15,18 @@ reconcile to the solver receipt for each attempt. Loom's provider ledger
 attributes zero additional provider cost. The last column is the remaining
 reduction needed to reach 20% below No Loom in the same cache condition.
 
-| Start | Arm | First response | Later responses | Total | First delta vs No Loom | Later delta vs No Loom | Above cost target |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cold | No Loom | 0.09187 | 0.08814 | 0.18001 | — | — | — |
-| Cold | Tree-sitter | 0.11351 | 0.07879 | 0.19230 | +0.02164 | −0.00935 | 0.04829 |
-| Cold | Tree-sitter + memory | 0.11580 | 0.07759 | 0.19339 | +0.02394 | −0.01055 | 0.04939 |
-| Cold | SCIP | 0.11322 | 0.08987 | 0.20309 | +0.02135 | +0.00173 | 0.05908 |
-| Cold | SCIP + memory | 0.11316 | 0.06078 | 0.17395 | +0.02130 | −0.02736 | 0.02994 |
-| Warm | No Loom | 0.00759 | 0.05835 | 0.06594 | — | — | — |
-| Warm | Tree-sitter | 0.00622 | 0.07299 | 0.07921 | −0.00137 | +0.01464 | 0.02646 |
-| Warm | Tree-sitter + memory | 0.00594 | 0.09622 | 0.10216 | −0.00166 | +0.03788 | 0.04941 |
-| Warm | SCIP | 0.00644 | 0.06948 | 0.07592 | −0.00115 | +0.01113 | 0.02317 |
-| Warm | SCIP + memory | 0.00594 | 0.08447 | 0.09040 | −0.00166 | +0.02612 | 0.03765 |
+| Start | Arm                  | First response | Later responses |   Total | First delta vs No Loom | Later delta vs No Loom | Above cost target |
+| ----- | -------------------- | -------------: | --------------: | ------: | ---------------------: | ---------------------: | ----------------: |
+| Cold  | No Loom              |        0.09187 |         0.08814 | 0.18001 |                      — |                      — |                 — |
+| Cold  | Tree-sitter          |        0.11351 |         0.07879 | 0.19230 |               +0.02164 |               −0.00935 |           0.04829 |
+| Cold  | Tree-sitter + memory |        0.11580 |         0.07759 | 0.19339 |               +0.02394 |               −0.01055 |           0.04939 |
+| Cold  | SCIP                 |        0.11322 |         0.08987 | 0.20309 |               +0.02135 |               +0.00173 |           0.05908 |
+| Cold  | SCIP + memory        |        0.11316 |         0.06078 | 0.17395 |               +0.02130 |               −0.02736 |           0.02994 |
+| Warm  | No Loom              |        0.00759 |         0.05835 | 0.06594 |                      — |                      — |                 — |
+| Warm  | Tree-sitter          |        0.00622 |         0.07299 | 0.07921 |               −0.00137 |               +0.01464 |           0.02646 |
+| Warm  | Tree-sitter + memory |        0.00594 |         0.09622 | 0.10216 |               −0.00166 |               +0.03788 |           0.04941 |
+| Warm  | SCIP                 |        0.00644 |         0.06948 | 0.07592 |               −0.00115 |               +0.01113 |           0.02317 |
+| Warm  | SCIP + memory        |        0.00594 |         0.08447 | 0.09040 |               −0.00166 |               +0.02612 |           0.03765 |
 
 The cost targets are $0.144007 cold and $0.052751 warm. The
 cold Loom prompts write 4,715–4,728 more cache tokens than cold No Loom
@@ -45,18 +45,18 @@ and queue time. The trial phase residual is native Harbor elapsed time minus
 environment setup, agent setup, agent execution and verification. The factory
 residual is the full elapsed timer minus native Harbor elapsed time.
 
-| Start | Arm | Model responses | Model API s | Agent outside API s | Harbor phase residual s | Factory residual s | Loom requests, ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cold | No Loom | 8 | 33.120 | 4.356 | 4.473 | 0.022 | 0 |
-| Cold | Tree-sitter | 6 | 21.579 | 4.322 | 5.944 | 1.511 | 63 |
-| Cold | Tree-sitter + memory | 6 | 20.527 | 3.944 | 6.206 | 1.702 | 264 |
-| Cold | SCIP | 9 | 25.471 | 4.776 | 6.510 | 1.705 | 31 |
-| Cold | SCIP + memory | 5 | 16.803 | 3.857 | 6.600 | 1.733 | 54 |
-| Warm | No Loom | 6 | 20.537 | 3.612 | 4.273 | 0.030 | 0 |
-| Warm | Tree-sitter | 5 | 19.110 | 3.747 | 5.717 | 1.452 | 58 |
-| Warm | Tree-sitter + memory | 8 | 26.026 | 3.901 | 5.946 | 1.511 | 114 |
-| Warm | SCIP | 6 | 20.117 | 3.902 | 6.300 | 1.599 | 33 |
-| Warm | SCIP + memory | 7 | 22.307 | 3.839 | 5.922 | 1.571 | 69 |
+| Start | Arm                  | Model responses | Model API s | Agent outside API s | Harbor phase residual s | Factory residual s | Loom requests, ms |
+| ----- | -------------------- | --------------: | ----------: | ------------------: | ----------------------: | -----------------: | ----------------: |
+| Cold  | No Loom              |               8 |      33.120 |               4.356 |                   4.473 |              0.022 |                 0 |
+| Cold  | Tree-sitter          |               6 |      21.579 |               4.322 |                   5.944 |              1.511 |                63 |
+| Cold  | Tree-sitter + memory |               6 |      20.527 |               3.944 |                   6.206 |              1.702 |               264 |
+| Cold  | SCIP                 |               9 |      25.471 |               4.776 |                   6.510 |              1.705 |                31 |
+| Cold  | SCIP + memory        |               5 |      16.803 |               3.857 |                   6.600 |              1.733 |                54 |
+| Warm  | No Loom              |               6 |      20.537 |               3.612 |                   4.273 |              0.030 |                 0 |
+| Warm  | Tree-sitter          |               5 |      19.110 |               3.747 |                   5.717 |              1.452 |                58 |
+| Warm  | Tree-sitter + memory |               8 |      26.026 |               3.901 |                   5.946 |              1.511 |               114 |
+| Warm  | SCIP                 |               6 |      20.117 |               3.902 |                   6.300 |              1.599 |                33 |
+| Warm  | SCIP + memory        |               7 |      22.307 |               3.839 |                   5.922 |              1.571 |                69 |
 
 Environment and agent setup together take 2.59–3.03 seconds. Verification
 takes 8.24–8.49 seconds. Exact time attribution within the phase residual
