@@ -29,11 +29,16 @@ Rows = list[dict[str, Any]]
 Answer = Rows | Callable[[str, dict[str, Any]], Rows]
 
 
+SERVER_URL = "http://db.invalid:8123"
+
+
 def server_error(message: str, code: int = 395) -> DatabaseError:
     """A ClickHouse server error as the HTTP driver raises it, `message` after the
     server's `Code: <n>. DB::Exception: `."""
     body = f"Code: {code}. DB::Exception: {message}"
-    return build_http_error(500, str(code), body, True, "http://db.invalid:8123", False)
+    return build_http_error(
+        500, str(code), body, show_clickhouse_errors=True, url=SERVER_URL, retried=False
+    )
 
 
 @dataclass(frozen=True)

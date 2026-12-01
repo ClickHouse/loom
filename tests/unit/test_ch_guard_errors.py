@@ -14,10 +14,9 @@ from server.core.ch import DEADLINE_MESSAGE, FENCE_MESSAGE
 from server.core.ch_errors import is_throw_if_refusal
 from server.core.errors import BackendUnavailableError
 from server.memory.store import records
-from tests.unit.ch_fake import server_error
+from tests.unit.ch_fake import SERVER_URL, server_error
 
 GUARDS = [FENCE_MESSAGE, DEADLINE_MESSAGE]
-URL = "http://db.invalid:8123"
 
 
 def _refusal(guard: str) -> str:
@@ -34,7 +33,12 @@ def test_every_shape_of_a_native_refusal_is_recognized(
     guard: str, detail: Any, retried: bool, header: str | None, ending: str
 ) -> None:
     body = f"{_refusal(guard)}{ending} (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.2.1)"
-    assert is_throw_if_refusal(build_http_error(500, header, body, detail, URL, retried), guard)
+    assert is_throw_if_refusal(
+        build_http_error(
+            500, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
+        ),
+        guard,
+    )
 
 
 @pytest.mark.parametrize("guard", GUARDS)
@@ -47,7 +51,12 @@ def test_every_shape_of_a_native_refusal_is_recognized(
         pytest.param(lambda g: server_error(f"{g}.", code=60), id="wrong_code"),
         pytest.param(
             lambda g: build_http_error(
-                500, "395", f"Code: 60. DB::Exception: {g}.", True, URL, False
+                500,
+                "395",
+                f"Code: 60. DB::Exception: {g}.",
+                show_clickhouse_errors=True,
+                url=SERVER_URL,
+                retried=False,
             ),
             id="wrong_body_code",
         ),
@@ -57,14 +66,26 @@ def test_every_shape_of_a_native_refusal_is_recognized(
         pytest.param(lambda g: RuntimeError(str(server_error(f"{g}."))), id="untyped"),
         pytest.param(lambda g: DatabaseError(f"{_refusal(g)}.", code=395), id="no_driver_prefix"),
         pytest.param(
-            lambda g: build_http_error(500, "395", f"{_refusal(g)}.", False, URL, False),
+            lambda g: build_http_error(
+                500,
+                "395",
+                f"{_refusal(g)}.",
+                show_clickhouse_errors=False,
+                url=SERVER_URL,
+                retried=False,
+            ),
             id="generic",
         ),
         pytest.param(lambda g: DatabaseError("", code=395), id="empty"),
         pytest.param(lambda g: server_error("rmt carry"), id="truncated"),
         pytest.param(
             lambda g: build_http_error(
-                500, None, f"Code: 395. DB::Exception: other SQL: {_refusal(g)}", True, URL, False
+                500,
+                None,
+                f"Code: 395. DB::Exception: other SQL: {_refusal(g)}",
+                show_clickhouse_errors=True,
+                url=SERVER_URL,
+                retried=False,
             ),
             id="missing_header_other",
         ),
