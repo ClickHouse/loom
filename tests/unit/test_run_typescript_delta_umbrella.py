@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_typescript_delta.sh"
@@ -18,13 +19,19 @@ _FAKE_SCIP = """#!/usr/bin/env bash
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
+# The member tsconfig the indexer reads, one line per target.
+for a in "$@"; do
+  if [[ -f "$a/tsconfig.json" ]]; then
+    printf '%s\\t%s\\n' "$a" "$(tr -d '\\n' <"$a/tsconfig.json")" >>"$CALLS.tsconfig"
+  fi
+done
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# Forward discover/filter/merge to the real helpers; stub only the converter.
+# Forward discover/filter/merge/paths to the real helpers; stub only the converter.
 case "${1-}" in
-  *scip_ts_projects.py|*scip_merge_indexes.py) exec "$REAL_PYTHON" "$@" ;;
+  *scip_ts_projects.py|*scip_merge_indexes.py|*scip_ts_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 {
   printf 'convert'
@@ -67,6 +74,7 @@ def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "calls"
     calls.unlink(missing_ok=True)
+    Path(f"{calls}.tsconfig").unlink(missing_ok=True)
     for name, body in (("scip-typescript", _FAKE_SCIP), ("python", _FAKE_PYTHON)):
         dest = bin_dir / name
         dest.write_text(body)
@@ -84,6 +92,7 @@ def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
     }
     # Don't leak a parent SCIP_TS_PROJECTS into the test.
     env.pop("SCIP_TS_PROJECTS", None)
+    env.pop("SCIP_TS_PATHS", None)
     subprocess.run(
         ["bash", str(_SCRIPT), str(repo), base, head],
         env=env,
@@ -112,6 +121,53 @@ def _targets(runs: list[list[str]]) -> list[str]:
         assert output_at == 2, run
         out.append(run[1])
     return out
+
+
+def _indexed_tsconfigs(tmp_path: Path) -> dict[str, dict[str, Any]]:
+    """The tsconfig.json each member had when the indexer ran, by target."""
+    out = {}
+    for line in (tmp_path / "calls.tsconfig").read_text().splitlines():
+        target, text = line.split("\t", 1)
+        out[target] = json.loads(text)
+    return out
+
+
+def test_umbrella_workspace_members_resolve_unbuilt_packages(tmp_path: Path) -> None:
+    """An umbrella over an unbuilt workspace keeps the dist-export paths rewrite.
+
+    `@x/lib` exports `dist/`, which exists only after a build. Each member is
+    indexed through its own tsconfig, so the rewrite must reach that tsconfig
+    or `app`'s import of `@x/lib` resolves to nothing and its edges are lost.
+    """
+    repo = tmp_path / "repo"
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": json.dumps(
+            {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+        ),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    app = _indexed_tsconfigs(tmp_path)["packages/app"]
+    assert app["compilerOptions"]["paths"] == {"@x/lib": ["../lib/src/index.ts"]}
+    # The rewrite is undone once the pass ends.
+    assert json.loads((repo / "packages/app/tsconfig.json").read_text()) == {"include": ["src"]}
 
 
 def test_umbrella_root_is_indexed_as_member_projects(tmp_path: Path) -> None:

@@ -48,10 +48,11 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
 elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
   # umbrella root tsconfig: index member projects instead of loading the root.
-  # One path per line (a member directory may contain a space).
+  # One path per line (a member directory may contain a space). SCIP_TS_PATHS
+  # stays as configured: the rewrite lands in each member's tsconfig.json, and
+  # in an unbuilt workspace it is what resolves imports between members.
   mapfile -t PROJECTS <<<"$discovered"
   WORKSPACES=""
-  SCIP_TS_PATHS=0
 fi
 # Ownership uses the full discovered set even when a delta indexes a subset,
 # so a root-level tsconfig cannot keep documents a more specific member owns.
