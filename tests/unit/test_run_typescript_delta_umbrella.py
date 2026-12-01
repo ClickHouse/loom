@@ -437,3 +437,21 @@ def test_mixed_member_tsconfig_and_typescript_converts_full_member_index(
     convert_args = _convert_args(log)
     assert "--changed-files" not in convert_args
     assert "--base" in convert_args
+
+
+def test_unowned_package_json_skips_the_indexer(tmp_path: Path) -> None:
+    """A config path no member owns must not reindex the full member set."""
+    repo = _repo(tmp_path)
+    other = repo / "tools/cli/package.json"
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text('{"name": "cli"}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add unowned package")
+    base = _git(repo, "rev-parse", "HEAD")
+    other.write_text('{"name": "cli", "version": "1.0.0"}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit unowned package")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()

@@ -53,6 +53,9 @@ elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKO
   WORKSPACES=""
   SCIP_TS_PATHS=0
 fi
+# Ownership uses the full discovered set even when a delta indexes a subset,
+# so a root-level tsconfig cannot keep documents a more specific member owns.
+ALL_PROJECTS=("${PROJECTS[@]}")
 
 if [[ -z "${WORKSPACES+x}" ]]; then
   if [[ -f "$CHECKOUT/pnpm-workspace.yaml" ]]; then
@@ -171,6 +174,9 @@ JSONEOF
   for t in "${targets[@]}"; do
     merge_args+=(--project "$t")
   done
+  for t in "${ALL_PROJECTS[@]}"; do
+    merge_args+=(--known-project "$t")
+  done
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
     "${merge_args[@]}" "${parts[@]}"
 }
@@ -192,12 +198,17 @@ if [[ "$BASE" != "--full" ]]; then
     filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
     if [[ -n "$filtered" ]]; then
       mapfile -t PROJECTS <<<"$filtered"
+    else
+      # An empty filter is a real empty selection (e.g. an unowned
+      # package.json). Do not keep the full member set.
+      PROJECTS=()
     fi
-    # A package manifest, lockfile, or tsconfig — at the root or in a
-    # selected member — can change resolution. Convert the full member
+    # A package manifest, lockfile, or tsconfig in a selected member (or a
+    # shared root config) can change resolution. Convert the full selected
     # indexes; keep TypeScript deletions so removed files still drop out
-    # of the compiler rows.
-    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+    # of the compiler rows. An unowned config does not rebuild anyone.
+    if [[ ${#PROJECTS[@]} -gt 0 ]] && \
+      "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi

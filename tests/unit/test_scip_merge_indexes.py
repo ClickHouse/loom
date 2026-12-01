@@ -211,3 +211,28 @@ def test_merge_prefers_a_nested_member_over_a_root_tsconfig(tmp_path: Path) -> N
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
     assert docs == {"src/main.ts": "from-root", "packages/app/src/a.ts": "from-app"}
+
+
+def test_merge_drops_followed_docs_from_a_root_tsconfig_when_the_member_is_absent(
+    tmp_path: Path,
+) -> None:
+    """A subset rebuild of tsconfig.app.json must not keep packages/app rows."""
+    root = tmp_path / "root.scip"
+    root.write_bytes(
+        _index_with_docs(
+            ["src/main.ts", "packages/app/src/a.ts"],
+            ["from-root", "from-root-ref"],
+        )
+    )
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [root],
+        out,
+        projects=["tsconfig.app.json"],
+        known_projects=["tsconfig.app.json", "packages/app"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {"src/main.ts": "from-root"}

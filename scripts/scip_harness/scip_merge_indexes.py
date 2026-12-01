@@ -67,7 +67,12 @@ def _preferred_owner(projects: list[str], relpath: str) -> str | None:
     return tied[0]
 
 
-def merge_indexes(paths: list[Path], output: Path, projects: list[str] | None = None) -> None:
+def merge_indexes(
+    paths: list[Path],
+    output: Path,
+    projects: list[str] | None = None,
+    known_projects: list[str] | None = None,
+) -> None:
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     scip_pb2 = _ensure_scip_pb2()
@@ -90,9 +95,13 @@ def merge_indexes(paths: list[Path], output: Path, projects: list[str] | None = 
                 # TypeScript project references into another package are
                 # dropped even when that package is not in this merge, so a
                 # subset rebuild cannot overwrite the other package's rows.
+                # known_projects is the full discovered set: a root-level
+                # tsconfig owns every path, so ownership still prefers a
+                # longer member that was not indexed in this run.
                 if not project_owns(project, rel):
                     continue
-                owner = _preferred_owner(projects, rel)
+                owners = known_projects if known_projects is not None else projects
+                owner = _preferred_owner(owners, rel)
                 if owner is not None and owner != project:
                     continue
             copied = scip_pb2.Document()
@@ -118,10 +127,19 @@ def main(argv: list[str] | None = None) -> int:
         help="member path for the corresponding index (same order); "
         "documents are kept from the owning member",
     )
+    parser.add_argument(
+        "--known-project",
+        action="append",
+        default=[],
+        help="full discovered member set used for ownership; a document is "
+        "dropped when a more specific member owns it, even if that member "
+        "was not indexed in this run",
+    )
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
     projects = args.project or None
-    merge_indexes(args.indexes, args.output, projects)
+    known = args.known_project or None
+    merge_indexes(args.indexes, args.output, projects, known)
     return 0
 
 
