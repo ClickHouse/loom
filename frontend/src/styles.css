@@ -1586,7 +1586,7 @@ textarea[aria-invalid="true"]:focus-visible {
 }
 
 /* Inline code in copy (an op name, a setting, a query example): Click UI's CodeInline tokens,
-   at the size of the text around it. 0.13 exports no inline code component. */
+   at the size of the text around it. 0.16 exports no inline code component. */
 @layer components {
   .code-inline {
     padding: 0 var(--click-codeInline-space-x);

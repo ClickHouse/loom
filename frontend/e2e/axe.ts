@@ -11,7 +11,7 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 // https://github.com/ClickHouse/loom/issues/1925): the header's namespace and account
 // triggers, list rows' open buttons, Click UI Select triggers, counted filter chips and
 // the task attention tiles.
-export const RULES_OFF = { "label-content-name-mismatch": { enabled: false } };
+const RULES_OFF = { "label-content-name-mismatch": { enabled: false } };
 
 export interface Violation {
   id: string;
@@ -26,26 +26,31 @@ export async function violations(page: Page): Promise<Violation[]> {
     await Promise.allSettled(entering?.getAnimations().map((animation) => animation.finished) ?? []);
   });
   await page.addScriptTag({ content: AXE });
-  return page.evaluate(async ({ tags, rules }) => {
-    // The injected axe global; the specs carry no axe types.
-    const axe = (
-      window as unknown as {
-        axe: {
-          run: (
-            ctx: Document,
-            opts: object,
-          ) => Promise<{
-            violations: Array<{ id: string; impact: string | null; nodes: Array<{ target: string[] }> }>;
-          }>;
-        };
-      }
-    ).axe;
-    const wcag = await axe.run(document, { runOnly: { type: "tag", values: tags }, rules });
-    const names = await axe.run(document, { runOnly: { type: "rule", values: ["aria-dialog-name", "heading-order"] } });
-    return [...wcag.violations, ...names.violations].map((v) => ({
-      id: v.id,
-      impact: v.impact,
-      nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
-    }));
-  }, { tags: TAGS, rules: RULES_OFF });
+  return page.evaluate(
+    async ({ tags, rules }) => {
+      // The injected axe global; the specs carry no axe types.
+      const axe = (
+        window as unknown as {
+          axe: {
+            run: (
+              ctx: Document,
+              opts: object,
+            ) => Promise<{
+              violations: Array<{ id: string; impact: string | null; nodes: Array<{ target: string[] }> }>;
+            }>;
+          };
+        }
+      ).axe;
+      const wcag = await axe.run(document, { runOnly: { type: "tag", values: tags }, rules });
+      const names = await axe.run(document, {
+        runOnly: { type: "rule", values: ["aria-dialog-name", "heading-order"] },
+      });
+      return [...wcag.violations, ...names.violations].map((v) => ({
+        id: v.id,
+        impact: v.impact,
+        nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
+      }));
+    },
+    { tags: TAGS, rules: RULES_OFF },
+  );
 }

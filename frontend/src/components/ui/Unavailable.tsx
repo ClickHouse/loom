@@ -34,7 +34,7 @@ export function Unavailable({
     );
   return (
     <>
-      <Tip content={content} disabled={!content} describes={!reason}>
+      <Tip content={content} disabled={!content}>
         {reason
           ? cloneElement(children, {
               "aria-disabled": "true",

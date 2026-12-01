@@ -17,8 +17,9 @@ import { Tooltip } from "@clickhouse/click-ui/Tooltip";
  * shows on touch or to keyboard focus.
  *
  * The open tooltip is the trigger's accessible description, unless it is the child's
- * `aria-label` or `describes` is false, so a tooltip that repeats the name, or a reason
- * the child points at, is not read twice.
+ * `aria-label`, the child points `aria-describedby` at a description of its own, or
+ * `describes` is false: a tooltip that repeats the name, or a reason the child points
+ * at, is not read twice.
  *
  * Under the provider main.tsx mounts (tests get the same one from src/test/rtl.tsx). Its
  * layer comes from styles.css, which lifts every Radix popper over dialogs and toasts.
@@ -44,11 +45,12 @@ export function Tip({ content, children, side = "top", disabled = false, describ
   // Radix compares a close with the `open` it last rendered and drops it if that is false.
   const [open, setOpen] = useState(false);
   if (disabled && open) setOpen(false); // an open state from before it was turned off
+  const own = children.props as { "aria-label"?: unknown; "aria-describedby"?: string };
   return (
     <Tooltip open={open} onOpenChange={(next) => flushSync(() => setOpen(next))}>
       <Tooltip.Trigger asChild>
         <Trigger
-          quiet={!describes || (children.props as { "aria-label"?: unknown })["aria-label"] === content}
+          quiet={!describes || own["aria-label"] === content || own["aria-describedby"]}
           {...(disabled && { onPointerMove: skipRadix, onFocus: skipRadix })}
         >
           {children}
@@ -64,9 +66,10 @@ export function Tip({ content, children, side = "top", disabled = false, describ
 // Radix hands the trigger the open content's id, and its Slot joins that to the child's
 // own `aria-describedby` rather than letting the child's replace it: a quiet trigger
 // drops the id.
-const Trigger = forwardRef<HTMLElement, ComponentPropsWithoutRef<typeof Slot> & { quiet: boolean }>(
-  ({ quiet, ...props }, ref) => <Slot {...props} ref={ref} {...(quiet && { "aria-describedby": undefined })} />,
-);
+const Trigger = forwardRef<
+  HTMLElement,
+  ComponentPropsWithoutRef<typeof Slot> & { quiet: boolean | string | undefined }
+>(({ quiet, ...props }, ref) => <Slot {...props} ref={ref} {...(quiet && { "aria-describedby": undefined })} />);
 
 // Radix's trigger handlers skip an event the child already marked as handled.
 function skipRadix(event: SyntheticEvent) {
