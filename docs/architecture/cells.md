@@ -621,8 +621,9 @@ refuses a placement call whose fields match neither value of the directory's row
 with SCIM off beside cells with it on.
 
 `loom cell prepare` checks every live process's deployment, bucket and prefix against the
-cell's configuration. Missing heartbeats or differing configurations refuse a new own row;
-an existing own row requires every process to match its current or next value.
+cell's configuration. A live process without a readable heartbeat row always refuses.
+Differing configurations refuse a new own row; an existing own row requires every process
+to match its current or next value.
 
 For the first cell, the pair stays local until first attach reserves it in the directory.
 For a later cell, prepare reads the pair its processes and own row agree on before probing,

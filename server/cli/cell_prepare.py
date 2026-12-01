@@ -206,12 +206,6 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
     return out
 
 
-def _keys_fp() -> str:
-    """This command's root-secret fingerprint: registration records it, and `loom cell
-    update` and a prepare rerun are checked against it."""
-    return deployment_config.fingerprints(settings)["keys_fp"]
-
-
 def _refuse_other_keys_fp(beats: list[_Beat], keys_fp: str, remedy: str) -> None:
     """Refused naming the live processes that report another root-secret fingerprint."""
     other = [b.instance_id for b in beats if b.keys_fp != keys_fp]
@@ -559,8 +553,9 @@ async def _prepare_locked(
     later = args.upstream_url is not None
     if later:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
-        # The row records it; `loom cell update` is checked against it.
-        body["keys_fp"] = _keys_fp()
+        # This command's root-secret fingerprint: the row records it, and `loom cell
+        # update` and a prepare rerun are checked against it.
+        body["keys_fp"] = deployment_config.fingerprints(settings)["keys_fp"]
         _refuse_other_keys_fp(beats, body["keys_fp"], "finish the root-secret rollout first")
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
