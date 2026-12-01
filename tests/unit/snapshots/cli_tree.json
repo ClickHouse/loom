@@ -3338,7 +3338,7 @@
         },
         {
          "dest": "answers-purge",
-         "help": "Tombstone cached code.ask answers (after a synthesis-model upgrade, stale weaker-model answers would otherwise be served forever — the cache only self-invalidates on cited-file change). Dry run by default (counts and samples the matches); --apply tombstones.",
+         "help": "Tombstone stored code.ask answers. Dry run by default (counts and samples the matches); --apply tombstones.",
          "metavar": "answers-purge"
         },
         {

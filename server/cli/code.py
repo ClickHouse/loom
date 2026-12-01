@@ -297,9 +297,7 @@ def _add_answers_purge_parser(csub: argparse._SubParsersAction[argparse.Argument
     """`loom code answers-purge`: tombstone cached code.ask answers."""
     p_purge = csub.add_parser(
         "answers-purge",
-        help="Tombstone cached code.ask answers (after a synthesis-model "
-        "upgrade, stale weaker-model answers would otherwise be served "
-        "forever — the cache only self-invalidates on cited-file change). "
+        help="Tombstone stored code.ask answers. "
         "Dry run by default (counts and samples the matches); --apply tombstones.",
     )
     p_purge.add_argument(

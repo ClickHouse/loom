@@ -764,11 +764,8 @@ search abstains.
 
 The fallback gates apply when adaptive thresholds are off or the embedder is a fake. If
 you pin `LOOM_ADAPTIVE_THRESHOLDS=false`, re-bench them after every embedder change.
-Over the cost cap, [guarded workers](../features/observability/cost-and-usage.md#daily-spend-caps)
-skip the namespace; `memory.ask` and `knowledge.synthesize` abstain with
-`budget_capped`; `code.search` query expansion and `code.ask` synthesis are skipped.
-Plain reads and writes are never refused for cost
-([cost and usage](../features/observability/cost-and-usage.md)).
+Over the cost cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
+skip their model work. Plain reads and writes are never refused for cost.
 
 ### Turning on an LLM-backed worker
 

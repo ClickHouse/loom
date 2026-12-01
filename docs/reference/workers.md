@@ -132,11 +132,9 @@ Turning on an LLM-backed worker (`profile_consolidation`, `reflection_distill`,
 Each namespace has a rolling 24-hour spend cap, `LOOM_DEFAULT_DAILY_COST_CAP_USD`
 (default `1.0`; `0` disables it), overridden per namespace by
 `daily_cost_cap_usd` (editable on the dashboard's **Usage** view). Over the
-cap, [guarded workers](../features/observability/cost-and-usage.md#daily-spend-caps)
-skip the namespace, and LLM-backed request paths stop spending instead of failing:
-`memory.ask` and `knowledge.synthesize` abstain with `budget_capped`, and `code.search`
-query expansion and `code.ask` synthesis are skipped. Plain reads and writes are never
-refused for cost.
+cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
+skip their model work instead of failing. Plain reads and writes are never refused for
+cost.
 `cost.summary` and `cost.budget_status` report spend; see
 [Cost and usage](../features/observability/cost-and-usage.md).
 

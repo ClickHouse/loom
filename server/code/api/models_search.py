@@ -352,7 +352,7 @@ class CodeSearchOutput(_LessonsOut):
 class CodeAskInput(_CodeIdentity):
     # The question to answer about the indexed code (grounded on a code.search of it).
     question: str = Field(min_length=1, max_length=2000)
-    # True (default) = a grounded server-side answer with citations, reused from the
+    # True = a grounded server-side answer with citations, reused from the
     # answer cache while its entry is valid; False = no fresh synthesis (add
     # no_cache=True to exclude cached answers).
     synthesize: bool = True
