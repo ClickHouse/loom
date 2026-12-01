@@ -131,9 +131,10 @@ def test_owner_budget_is_recorded_before_cleanup_without_replacing_the_result(
     assert calls == [("provenance", {"settings": instance.cli_settings})]
     raw = (instance.w / "provenance-budget.jsonl").read_text()
     rows = [json.loads(line) for line in raw.splitlines()]
+    work_ms = native.WORK_SECONDS * 1000
     assert rows == [
-        [0, 1, 0, 6990000, 30000, 0, 0],
-        [0, 1, 1, 7021000, 0, 31000, int(mode == "returned")],
+        [0, 1, 0, 6990000, work_ms - 6990000, 0, 0],
+        [0, 1, 1, 7021000, work_ms - 7021000, 31000, int(mode == "returned")],
     ]
     assert "private" not in raw
 

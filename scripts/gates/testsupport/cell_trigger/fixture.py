@@ -37,6 +37,10 @@ POLICY = dict(
     drain_reserve_seconds=180,
 )
 WORK_SECONDS = POLICY["wall_seconds"] - POLICY["drain_reserve_seconds"]
+# Provenance progress file bounds, shared by its writer (native) and reader (the creator).
+PROGRESS_HEADER = [0, 1, 100, 45500]
+PROGRESS_RECORDS = 3217
+PROGRESS_BYTES = 823552
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"

@@ -752,7 +752,21 @@ def dependency_receipt(root: Path, output: Path) -> dict:
     return {"path": str(output), "sha256": sha(output)}
 
 
+def _progress_bounds():
+    if str(SUPPORT) not in sys.path:
+        sys.path.insert(0, str(SUPPORT))
+    import fixture
+
+    return fixture
+
+
 def _progress_row(row, *, budget: bool) -> bool:
+    bounds = _progress_bounds()
+    header, records, work_ms = (
+        bounds.PROGRESS_HEADER,
+        bounds.PROGRESS_RECORDS,
+        bounds.WORK_SECONDS * 1000,
+    )
     if type(row) is not list or not row or not all(type(n) is int and 0 <= n < 2**63 for n in row):
         return False
     if budget:
@@ -760,19 +774,19 @@ def _progress_row(row, *, budget: bool) -> bool:
             len(row) == 7
             and row[:2] == [0, 1]
             and row[2] in (0, 1)
-            and row[4] <= 7020000
+            and row[4] <= work_ms
             and row[6] in (0, 1)
         )
     if row[0] == 0:
-        return row == [0, 1, 100, 45500]
+        return row == header
     if row[0] == 1:
         return (
             len(row) == 6
             and row[1] in (*range(1, 9), *range(10, 26))
             and row[2] <= 456
-            and row[3] <= 45500
+            and row[3] <= header[3]
         )
-    return len(row) == 4 and row[0] == 2 and row[1] <= 3216 and row[3] in (0, 1)
+    return len(row) == 4 and row[0] == 2 and row[1] <= records - 1 and row[3] in (0, 1)
 
 
 def _read_provenance_progress(path: Path, *, budget: bool):
@@ -784,7 +798,8 @@ def _read_provenance_progress(path: Path, *, budget: bool):
         stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
         "Owned regular provenance diagnostic",
     )
-    cap, records = (512, 2) if budget else (823552, 3217)
+    bounds = _progress_bounds()
+    cap, records = (512, 2) if budget else (bounds.PROGRESS_BYTES, bounds.PROGRESS_RECORDS)
     require(info.st_size <= cap, "Bounded provenance diagnostic")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -813,7 +828,7 @@ def _read_provenance_progress(path: Path, *, budget: bool):
     if budget:
         require(all(row[2] == index for index, row in enumerate(rows)), "Ordered budget snapshots")
     elif rows:
-        require(rows[0] == [0, 1, 100, 45500], "Provenance diagnostic header")
+        require(rows[0] == bounds.PROGRESS_HEADER, "Provenance diagnostic header")
         require(
             all(row[0] == 1 for row in rows[1:-1]) and (len(rows) == 1 or rows[-1][0] in (1, 2)),
             "Ordered provenance records",

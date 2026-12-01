@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import datetime
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -13,7 +14,8 @@ import socket
 import sys
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from functools import wraps
 from pathlib import Path
 
 from capture import (
@@ -34,6 +36,9 @@ from fixture import (
     GIB,
     HERE,
     POLICY,
+    PROGRESS_BYTES,
+    PROGRESS_HEADER,
+    PROGRESS_RECORDS,
     PROTOCOL_SHA,
     WORK_SECONDS,
     Refused,
@@ -399,7 +404,7 @@ class _ProofProgress:
 
     def __init__(self, path, *, budget=False):
         self.budget = budget
-        self.limit = 2 if budget else 3217
+        self.limit = 2 if budget else PROGRESS_RECORDS
         self.emitted = self.dropped = self.bytes = self.page = self.verified = 0
         self.wall, self.cpu = time.perf_counter_ns(), time.process_time_ns()
         self.stream = None
@@ -412,7 +417,7 @@ class _ProofProgress:
 
     def __enter__(self):
         if not self.budget:
-            self.emit([0, 1, 100, 45500])
+            self.emit(PROGRESS_HEADER)
         return self
 
     def emit(self, row):
@@ -425,7 +430,7 @@ class _ProofProgress:
         reserve = int(not self.budget and row[0] != 2)
         if (
             len(data) > 256
-            or self.bytes + len(data) > 823552
+            or self.bytes + len(data) > PROGRESS_BYTES
             or self.emitted >= self.limit - reserve
         ):
             self.dropped += 1
@@ -724,47 +729,39 @@ async def _independent_provenance(context, output, progress):
     write(output, summary)
 
 
-def _observe_request_phase(function, stage, sample_var, origin, emit, tag, *, asynchronous):
-    from contextlib import contextmanager
-    from functools import wraps
-
+def _observe_request_phase(function, stage, sample_var, origin, emit, tag):
     @contextmanager
     def observation(sample):
-        started = cpu = None
-        try:
-            started, cpu = time.perf_counter_ns(), time.process_time_ns()
-        except Exception:  # noqa: BLE001 — optional clocks cannot prevent the original call.
-            pass
+        started, cpu = time.perf_counter_ns(), time.process_time_ns()
         try:
             yield
         finally:
             failed = int(sys.exc_info()[0] is not None)
-            if started is not None and cpu is not None:
-                try:
-                    # _begin_request binds its request tag inside the original call.
-                    current = tag()
-                    correlation = (
-                        int.from_bytes(hashlib.sha256(current.encode()).digest()) if current else 0
-                    )
-                    emit(
-                        [
-                            1,
-                            sample["ordinal"],
-                            stage,
-                            started - origin,
-                            time.perf_counter_ns() - started,
-                            time.process_time_ns() - cpu,
-                            correlation,
-                            0,
-                            failed,
-                            sample["done"],
-                            0,
-                        ]
-                    )
-                except Exception:  # noqa: BLE001 — optional diagnostics cannot replace a result or failure.
-                    pass
+            try:
+                # _begin_request binds its request tag inside the original call.
+                current = tag()
+                correlation = (
+                    int.from_bytes(hashlib.sha256(current.encode()).digest()) if current else 0
+                )
+                emit(
+                    [
+                        1,
+                        sample["ordinal"],
+                        stage,
+                        started - origin,
+                        time.perf_counter_ns() - started,
+                        time.process_time_ns() - cpu,
+                        correlation,
+                        0,
+                        failed,
+                        sample["done"],
+                        0,
+                    ]
+                )
+            except Exception:  # noqa: BLE001 — optional diagnostics cannot replace a result or failure.
+                pass
 
-    if asynchronous:
+    if inspect.iscoroutinefunction(function):
 
         @wraps(function)
         async def async_phase(*args, **kwargs):
@@ -787,19 +784,21 @@ def _observe_request_phase(function, stage, sample_var, origin, emit, tag, *, as
     return sync_phase
 
 
+# Existing endpoint boundaries in server.transport.http, not replacement admission decisions.
+HTTP_PHASES = (
+    "_begin_request",
+    "_extract_auth",
+    "_read_body",
+    "_authorize",
+    "_bind_context_and_policy",
+    "_idempotency_gate",
+    "_start_telemetry",
+    "_run_handler",
+    "_finish_success",
+)
+
+
 def _observe_http_phases(http, sample_var, origin, emit, tag):
-    # These are existing endpoint boundaries, not replacement admission decisions.
-    names = (
-        "_begin_request",
-        "_extract_auth",
-        "_read_body",
-        "_authorize",
-        "_bind_context_and_policy",
-        "_idempotency_gate",
-        "_start_telemetry",
-        "_run_handler",
-        "_finish_success",
-    )
     saved = []
 
     def restore():
@@ -807,17 +806,9 @@ def _observe_http_phases(http, sample_var, origin, emit, tag):
             setattr(http, name, original)
 
     try:
-        for stage, name in enumerate(names, start=10):
+        for stage, name in enumerate(HTTP_PHASES, start=10):
             original = getattr(http, name)
-            observed = _observe_request_phase(
-                original,
-                stage,
-                sample_var,
-                origin,
-                emit,
-                tag,
-                asynchronous=name != "_begin_request",
-            )
+            observed = _observe_request_phase(original, stage, sample_var, origin, emit, tag)
             setattr(http, name, observed)
             saved.append((name, original))
     except BaseException:  # Partial instrumentation restores before propagating setup failure.
@@ -2653,7 +2644,7 @@ class Fixture:
                         1,
                         terminal,
                         elapsed,
-                        max(0, 7020000 - elapsed),
+                        max(0, WORK_SECONDS * 1000 - elapsed),
                         max(0, int((now - started) * 1000)),
                         returned,
                     ]

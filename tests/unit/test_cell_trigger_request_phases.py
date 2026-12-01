@@ -35,7 +35,7 @@ async def test_selected_phase_preserves_result_arguments_signature_and_bound_tag
     monkeypatch.setattr(native.time, "perf_counter_ns", lambda: 120)
     monkeypatch.setattr(native.time, "process_time_ns", lambda: 70)
     wrapped = native._observe_request_phase(
-        original, 10, sample, 100, rows.append, lambda: state["tag"], asynchronous=asynchronous
+        original, 10, sample, 100, rows.append, lambda: state["tag"]
     )
     result = (
         await wrapped(marker, option=marker) if asynchronous else wrapped(marker, option=marker)
@@ -73,7 +73,6 @@ async def test_unselected_phase_touches_no_clock_tag_or_writer(
         0,
         forbidden,
         forbidden,
-        asynchronous=asynchronous,
     )
     assert (await wrapped() if asynchronous else wrapped()) is marker
 
@@ -93,9 +92,7 @@ async def test_original_async_failure_survives_diagnostic_storage_failure(
         assert row[8] == 1
         raise OSError("diagnostic disk")
 
-    wrapped = native._observe_request_phase(
-        original, 12, sample, 0, broken_writer, lambda: "", asynchronous=True
-    )
+    wrapped = native._observe_request_phase(original, 12, sample, 0, broken_writer, lambda: "")
     with pytest.raises(type(error)) as caught:
         await wrapped()
     assert caught.value is error
@@ -111,7 +108,7 @@ def test_sync_failure_survives_unencodable_optional_tag(keeper_config_case):
         raise error
 
     wrapped = native._observe_request_phase(
-        original, 10, sample, 0, lambda row: None, lambda: "\ud800", asynchronous=False
+        original, 10, sample, 0, lambda row: None, lambda: "\ud800"
     )
     with pytest.raises(ValueError) as caught:
         wrapped()
@@ -166,25 +163,12 @@ def test_partial_installation_restores_before_raising(keeper_config_case):
     assert vars(http) == originals
 
 
-def test_optional_clock_failure_keeps_the_original_call(keeper_config_case, monkeypatch):
+def test_observed_phases_exist_in_the_http_transport(keeper_config_case):
+    from server.transport import http
+
     native, _, _, _, _ = keeper_config_case
-    sample = ContextVar("sample", default=None)
-    sample.set({"ordinal": 8192, "done": 0})
-    marker = object()
-    calls, rows = [], []
-
-    def original():
-        calls.append(1)
-        return marker
-
-    def broken_clock():
-        raise OSError("optional clock")
-
-    monkeypatch.setattr(native.time, "perf_counter_ns", broken_clock)
-    wrapped = native._observe_request_phase(
-        original, 10, sample, 0, rows.append, lambda: "", asynchronous=False
-    )
-    assert wrapped() is marker and calls == [1] and rows == []
+    missing = [name for name in native.HTTP_PHASES if not callable(getattr(http, name, None))]
+    assert missing == []
 
 
 def test_native_phase_installation_restores_after_server_startup_error(request_cost_api_case):
