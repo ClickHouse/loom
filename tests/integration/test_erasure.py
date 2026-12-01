@@ -225,17 +225,31 @@ async def test_user_id_erasure_deletes_a_graph_with_an_entity_name_past_a_form_f
     not stored ones): the user's triples, edges and communities naming it still go."""
     from loom import Agent
 
+    from tests.integration._eventually import eventually
+
+    org = "erasure-test-org"
     ns = admin_agent.namespace
     target = f"gail-{uuid.uuid4().hex[:6]}"
     huge = "harbour " * 20_000  # 160 KB, past ClickHouse's 128 KiB field limit
     async with Agent(
-        org="erasure-test-org",
+        org=org,
         namespace=ns,
         agent="dwaine",
         base_url=admin_agent.transport._base_url,
     ) as a:
         await a.memory.set("port", "The port is busy", memory_type="semantic", user_id=target)
-    org = "erasure-test-org"
+
+    async def owner_visible() -> bool:
+        rows = ch_client.query(
+            "SELECT 1 FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND user_id = {uid:String} AND memory_key = 'port' LIMIT 1",
+            parameters={"org": org, "ns": ns, "uid": target},
+        ).result_rows
+        return bool(rows)
+
+    # Under Postgres authority the write can return before the graph's owner reaches ClickHouse.
+    await eventually(owner_visible, description="the graph's owner is visible in ClickHouse")
+
     ch_client.insert(
         "loom.entity_triple_memories",
         [[org, ns, "user", "works_at", huge, "port"]],
