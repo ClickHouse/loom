@@ -139,9 +139,14 @@ def test_discover_preserves_explicit_tsconfig_file_references(tmp_path: Path) ->
     assert discover_umbrella_projects(tmp_path) == ["packages/app/tsconfig.build.json"]
 
 
-def test_delta_falls_back_when_any_typescript_path_is_unowned() -> None:
+def test_a_typescript_path_no_member_owns_selects_no_member() -> None:
+    """The merge keeps a document only from a member that owns it, so no member's
+    index can hold an unowned path: indexing every member for it converts nothing."""
     projects = ["packages/app", "packages/lib"]
-    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == projects
+    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["tools/build.ts"]) == []
     assert select_projects_for_delta(
         ["packages/app/tsconfig.build.json", "packages/lib"],
         ["packages/app/src/a.ts"],

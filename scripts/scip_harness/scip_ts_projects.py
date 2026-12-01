@@ -6,8 +6,9 @@ projects, typically with `"files": []` — cannot be indexed as a single
 workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
-members that contain a changed path. A change to a shared config or lockfile,
-or a TypeScript path that no member owns, falls back to the full member set.
+members that contain a changed path. A change to a shared config or lockfile
+falls back to the full member set. A TypeScript path that no member owns
+selects none: the merge keeps a document only from a member that owns it.
 """
 
 from __future__ import annotations
@@ -249,8 +250,9 @@ def is_index_trigger(relpath: str) -> bool:
 
 
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
-    """Projects to index for this window. Shared config/lockfile changes, or
-    any TypeScript path that no named project owns, keep the full set.
+    """Projects to index for this window. Shared config/lockfile changes keep
+    the full set. A TypeScript path that no named project owns selects none:
+    the merge would drop it from every member's index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
@@ -264,13 +266,6 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
         for project in projects
         if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
     ]
-    unowned_ts = [
-        path
-        for path in changed_paths
-        if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
-    ]
-    if unowned_ts:
-        return list(projects)
     return selected
 
 
