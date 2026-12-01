@@ -726,7 +726,7 @@ def _assert_authenticated_replay_roots(roots):
     assert roots[0].attributes["loom.request_id"] != roots[1].attributes["loom.request_id"]
 
 
-def test_a_bad_bearer_is_a_call_on_http_but_precedes_the_mcp_call(monkeypatch, client, spans):
+def test_a_bad_bearer_records_a_call_span_on_http_but_not_on_mcp(monkeypatch, client, spans):
     from server.auth import bearer, jwt
     from server.transport import mcp
 
@@ -1022,3 +1022,82 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
 def test_a_caller_cannot_claim_the_worker_origin():
     headers = {"x-loom-call-origin": "worker", "x-loom-caller-type": "worker"}
     assert invocation.from_headers(headers) == {"origin": "unknown"}
+
+
+@pytest.mark.parametrize("level", ["query", "all"])
+def test_http_handler_runs_at_the_granted_capture_level(monkeypatch, client, spans, level):
+    from server.transport import http
+    from tests.unit.test_http_idempotency_after_auth import BODY
+
+    lookups = []
+
+    async def resolve(org, namespace):
+        lookups.append((org, namespace))
+        return level
+
+    monkeypatch.setattr("server.observability.capture_consent.resolve", resolve)
+    seen = []
+    run_handler = http._run_handler
+
+    async def recording(*args):
+        seen.append(genai.current_capture_level())
+        return await run_handler(*args)
+
+    monkeypatch.setattr(http, "_run_handler", recording)
+    http_client, _rows, _ran = client
+    headers = {"Authorization": "Bearer alice", "Idempotency-Key": f"consent-{level}"}
+    for _ in range(2):
+        assert http_client.post("/v1/memory.unlock", json=BODY, headers=headers).status_code == 200
+    assert seen == [level]
+    assert lookups == [("o", "n")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", ["query", "all"])
+async def test_mcp_handler_runs_at_the_granted_capture_level(monkeypatch, gated, spans, level):
+    from dataclasses import replace
+
+    from pydantic import BaseModel
+
+    from server.transport import mcp_call
+    from tests.unit.test_mcp_idempotency_replay_conflict import TOOL, _principal
+
+    class ScopedInput(BaseModel):
+        text: str
+        org: str
+        namespace: str
+        agent: str
+
+    lookups = []
+
+    async def resolve(org, namespace):
+        lookups.append((org, namespace))
+        return level
+
+    monkeypatch.setattr("server.observability.capture_consent.resolve", resolve)
+    original = mcp_call.TOOLS_BY_NAME[TOOL]
+    seen = []
+
+    async def recording(payload):
+        seen.append(genai.current_capture_level())
+        return await original.handler(payload)
+
+    op = replace(original, input_model=ScopedInput, handler=recording)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)
+    arguments = {"text": "t", "org": "o", "namespace": "n", "agent": "a"}
+    for req_id in (1, 2):
+        result = await handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {
+                    "name": TOOL,
+                    "arguments": {**arguments, "_idempotency_key": f"consent-{level}"},
+                },
+            },
+            auth=_principal("alice"),
+        )
+        assert not result["result"]["isError"]
+    assert seen == [level]
+    assert lookups == [("o", "n")]

@@ -180,6 +180,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
 _identity: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_genai_identity", default=None
 )
+# Capture levels, least to most permissive.
+_LEVELS = ("off", "query", "all")
 
 
 def set_identity(
@@ -216,7 +218,7 @@ def set_identity(
     # path never queries for it. Absent means "the transport did not resolve it",
     # which `_capture_level` falls back to the operator level for — a worker or CLI
     # path is not a consent decision either way.
-    if capture_level in ("off", "query", "all"):
+    if capture_level in _LEVELS:
         ident["capture_level"] = capture_level
     _identity.set(ident)
 
@@ -338,7 +340,7 @@ def _capture_level() -> str:
     two failure directions are not symmetric.
     """
     ident = _identity.get()
-    if ident and ident.get("capture_level") in ("off", "query", "all"):
+    if ident and ident.get("capture_level") in _LEVELS:
         return str(ident["capture_level"])
     return global_default()
 
@@ -348,10 +350,9 @@ def narrow_capture_level(level: str) -> None:
     restrictive (`off` < `query` < `all`); never raises it. A handler that
     reads more namespaces than the one the transport resolved consent for
     calls this before any provider call."""
-    order = ("off", "query", "all")
-    wanted = level if level in order else "off"
+    wanted = level if level in _LEVELS else "off"
     ident = dict(_identity.get() or {})
-    if order.index(wanted) < order.index(_capture_level()):
+    if _LEVELS.index(wanted) < _LEVELS.index(_capture_level()):
         ident["capture_level"] = wanted
         _identity.set(ident)
 
@@ -360,7 +361,7 @@ def set_capture_level(level: str) -> None:
     """Set this request's capture level to the namespace consent the transport
     resolved; an unknown level captures nothing."""
     ident = dict(_identity.get() or {})
-    ident["capture_level"] = level if level in ("off", "query", "all") else "off"
+    ident["capture_level"] = level if level in _LEVELS else "off"
     _identity.set(ident)
 
 

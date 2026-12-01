@@ -601,9 +601,9 @@ ORDER BY Duration DESC
 LIMIT 20
 ```
 
-Table panel, by call duration. Click TraceId → drills into the trace waterfall (the child
-spans excluded above are exactly what the waterfall shows: `embed.compute`,
-`ch.insert.memory`, `ch.insert.memory_embeddings`, …).
+Table panel, by call duration. Click TraceId → drills into the trace
+waterfall (the child spans excluded above are exactly what the waterfall
+shows: `embed.compute`, `ch.insert.memory`, `ch.insert.memory_embeddings`, …).
 
 ---
 

@@ -32,7 +32,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
-from server.observability import genai
+from server.observability import capture_consent, genai
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
@@ -350,13 +350,10 @@ async def _call_tool(
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
     if span_identity is not None:
-        from server.observability import capture_consent
-
-        genai.set_capture_level(
-            await capture_consent.resolve_or_off(
-                str(span_identity.get("org") or ""), str(span_identity.get("namespace") or "")
-            )
+        capture_level = await capture_consent.resolve_or_off(
+            span_identity["org"], span_identity["namespace"]
         )
+        genai.set_capture_level(capture_level)
 
     with required_call_exit(
         op_name=op.name,

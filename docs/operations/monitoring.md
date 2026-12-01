@@ -421,8 +421,8 @@ way. Bucket fill itself stays per host.
 ## Loom call observations
 
 Each registered HTTP operation under `/v1/{op}` and each MCP `tools/call`
-that reaches dispatch records one span with `loom.call.root=true`. Its
-attributes:
+that passes the endpoint's checks records one span with
+`loom.call.root=true`. Its attributes:
 
 | Attribute                                              | Meaning                                                                 |
 | ------------------------------------------------------ | ----------------------------------------------------------------------- |
@@ -470,16 +470,16 @@ drops request spans but not call spans. Builds that do not set
 build still serves during a rolling upgrade.
 
 A call span covers the call's gates, its handler and the rows written after
-it; op budgets measure the handler alone. Over HTTP the span opens before the
-token check. Over MCP it opens after the endpoint's own checks, so a
-`tools/call` refused by them (a missing or invalid bearer, an unsupported
-`MCP-Protocol-Version` header, a tool not served on MCP, an oversized batch)
-records no call span; its request span still records the refusal. The request span adds response
-serialization and the request's tail writes, which is what a client waits
-for. A call that fails with `error` or `timeout` sets the span status to
-`Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does
-not, so the error-rate panel leaves out load shedding. Count refusals by
-`loom.call.outcome`.
+it; op budgets measure the handler alone. The request span adds response
+serialization and the request's tail writes, which is what a client waits for.
+Over HTTP the call span opens before the token check. Over MCP it opens after
+the endpoint's own checks: an end-user token, a missing or invalid bearer, an
+unloaded revocation list, an unsupported `MCP-Protocol-Version` header and an
+oversized batch (answered with HTTP 200) record no call span, only the request
+span with its HTTP status. A call that fails with `error` or `timeout` sets
+the span status to `Error`. A `refusal` (bad input, auth, or capacity such as
+`OVERLOADED`) does not, so the error-rate panel leaves out load shedding.
+Count refusals by `loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their
 own measured usage; missing usage or price stays unknown.
