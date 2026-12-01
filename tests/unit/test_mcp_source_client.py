@@ -897,6 +897,34 @@ def test_search_mapping_requires_a_string_cursor_argument(cursor_argument: str |
         client(replace(conf, search=search))
 
 
+def test_search_mapping_refuses_a_required_cursor_argument() -> None:
+    conf = paginated_config()
+    assert conf.search is not None
+    conf.search.input_schema["required"].append("cursor")
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(conf)
+
+
+@pytest.mark.parametrize(
+    "cursor", [{"cursor_argument": "cursor"}, {"next_cursor_path": ("cursor",)}]
+)
+def test_read_mapping_refuses_pagination(cursor: dict[str, Any]) -> None:
+    conf = config(tools=True)
+    assert conf.read is not None
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(replace(conf, read=replace(conf.read, **cursor)))
+
+
+@pytest.mark.parametrize("argument_name", ["undeclared", "numeric"])
+def test_tool_mapping_requires_a_string_argument(argument_name: str) -> None:
+    conf = config(tools=True)
+    assert conf.read is not None
+    read = replace(conf.read, argument_name=argument_name)
+    read.input_schema["properties"]["numeric"] = {"type": "integer"}
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(replace(conf, read=read))
+
+
 @pytest.mark.asyncio
 async def test_state_guard_mapped_search_accepts_final_optional_cursor_omission(
     monkeypatch: pytest.MonkeyPatch,

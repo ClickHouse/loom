@@ -539,6 +539,11 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         await self.inner.aclose()
 
 
+def _string_property(schema: dict[str, Any], name: str) -> bool:
+    child = schema.get("properties", {}).get(name)
+    return child is not None and child["type"] == "string"
+
+
 def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
     _string(mapping.name, 128)
     _string(mapping.argument_name, 128)
@@ -548,10 +553,14 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
         raise MCPSourceError("config")
     if not isinstance(mapping.fixed_arguments, dict):
         raise MCPSourceError("config")
+    # Every call sends a string argument, and the first page sends no cursor.
+    if not _string_property(mapping.input_schema, mapping.argument_name):
+        raise MCPSourceError("config")
     if mapping.cursor_argument is not None:
         _string(mapping.cursor_argument, 128)
-        cursor_schema = mapping.input_schema.get("properties", {}).get(mapping.cursor_argument)
-        if cursor_schema is None or cursor_schema["type"] != "string":
+        if not _string_property(
+            mapping.input_schema, mapping.cursor_argument
+        ) or mapping.cursor_argument in mapping.input_schema.get("required", []):
             raise MCPSourceError("config")
     elif mapping.next_cursor_path is not None:
         raise MCPSourceError("config")
@@ -618,9 +627,16 @@ class MCPSourceClient:
         mappings = [m for m in (self._config.search, self._config.read) if m is not None]
         if set(config.approved_tools) != {m.name for m in mappings}:
             raise MCPSourceError("config")
-        if (self._config.read is not None and not self._config.read.text_path) or (
-            self._config.search is not None and not self._config.search.items_path
-        ):
+        read = self._config.read
+        # A read makes one call and keeps its whole response, so it takes no cursor.
+        if (
+            read is not None
+            and (
+                not read.text_path
+                or read.cursor_argument is not None
+                or read.next_cursor_path is not None
+            )
+        ) or (self._config.search is not None and not self._config.search.items_path):
             raise MCPSourceError("config")
         for mapping in mappings:
             _validate_tool_mapping(mapping)
