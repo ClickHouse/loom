@@ -155,9 +155,7 @@ async def lessons_for_symbol(
             "memory_key": str(row["memory_key"]),
             "namespace": str(row["namespace"]),
             "excerpt": str(row["excerpt"]),
-            "code_state": (
-                "unknown" if a["memory_id"] in trunk_only and state in ("fresh", "moved") else state
-            ),
+            "code_state": state,  # as recorded; `unchecked` below holds back the guidance
             "rev": str(a.get("anchored_commit") or "")[:12],
             "first_written": str(row.get("created_at") or "")[:10],
             "changed_since": a["changed_since"] if state == "changed" else "",

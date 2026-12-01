@@ -318,9 +318,81 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     rows = await _served_by_authority(input, rows, _served)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
+    total, today = await _list_counts(
+        input, identity, tag_filter, _served, scope, namespace_version
+    )
+    VALUE_PREVIEW_BYTES = 2048
+    # The caller's preview length, at most the stored one.
+    preview_chars = min(
+        VALUE_PREVIEW_BYTES,
+        int(input.preview_chars or VALUE_PREVIEW_BYTES),
+    )
+    return _project_entries(
+        MemoryListOutput(
+            total=total,
+            today=today,
+            namespace_version=namespace_version,
+            **await _hidden_under_prefix(input, identity, tag_filter, _served, total),
+            entries=[
+                _MemoryListEntry(
+                    memory_key=r.memory_key,
+                    memory_type=r.memory_type,
+                    confidence=r.confidence,
+                    version=r.version,
+                    created_at=r.created_at,
+                    updated_at=r.updated_at or r.created_at,
+                    expires_at=r.expires_at,
+                    valid_at=r.valid_at,
+                    tombstoned_at=r.tombstoned_at,
+                    status=r.status or "active",
+                    pinned=r.pinned,
+                    verified_by=r.verified_by,
+                    verification=_trust.verification_state(
+                        r.verified_by,
+                        r.verified_sha256,
+                        _trust.row_content_sha256(r),
+                    ),
+                    evidence_count=r.evidence_count,
+                    recall_count=r.recall_count,
+                    last_recalled_at=r.last_recalled_at,
+                    sensitivity=r.sensitivity,
+                    tags=list(r.tags or []),
+                    # A row labelled high after the extractor ran keeps entities mined from
+                    # its value.
+                    entities=[] if r.sensitivity == "high" else public_entities(r.entities),
+                    agent=r.agent or "",
+                    user_id=r.user_id or "",
+                    session_id=r.session_id or "",
+                    source_trace=r.source_trace,
+                    value=pv,
+                    value_truncated=pcut,
+                    # A short secret's hash can be guessed; a high row's comes with the value.
+                    content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
+                    char_limit=r.char_limit,
+                )
+                for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
+            ],
+            truncated=truncated,
+            rows_read=rows_read,
+        ),
+        keep,
+    )
+
+
+async def _list_counts(
+    input: MemoryListInput,
+    identity: Any,
+    tag_filter: Any,
+    _served: ServedFlags,
+    scope: Any,
+    namespace_version: str,
+) -> tuple[int, int]:
+    """The total and today counts, remembered per (scope, namespace version, UTC day)."""
     # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
     # changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
+
+    import server.memory.store as memory_repo
 
     _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     count_key = (
@@ -381,62 +453,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             if len(_list_counts_cache) > 2048:
                 _list_counts_cache.clear()
             _list_counts_cache[count_key] = (total, today)
-    VALUE_PREVIEW_BYTES = 2048
-    # The caller's preview length, at most the stored one.
-    preview_chars = min(
-        VALUE_PREVIEW_BYTES,
-        int(input.preview_chars or VALUE_PREVIEW_BYTES),
-    )
-    return _project_entries(
-        MemoryListOutput(
-            total=total,
-            today=today,
-            namespace_version=namespace_version,
-            **await _hidden_under_prefix(input, identity, tag_filter, _served, total),
-            entries=[
-                _MemoryListEntry(
-                    memory_key=r.memory_key,
-                    memory_type=r.memory_type,
-                    confidence=r.confidence,
-                    version=r.version,
-                    created_at=r.created_at,
-                    updated_at=r.updated_at or r.created_at,
-                    expires_at=r.expires_at,
-                    valid_at=r.valid_at,
-                    tombstoned_at=r.tombstoned_at,
-                    status=r.status or "active",
-                    pinned=r.pinned,
-                    verified_by=r.verified_by,
-                    verification=_trust.verification_state(
-                        r.verified_by,
-                        r.verified_sha256,
-                        _trust.row_content_sha256(r),
-                    ),
-                    evidence_count=r.evidence_count,
-                    recall_count=r.recall_count,
-                    last_recalled_at=r.last_recalled_at,
-                    sensitivity=r.sensitivity,
-                    tags=list(r.tags or []),
-                    # A row labelled high after the extractor ran keeps entities mined from
-                    # its value.
-                    entities=[] if r.sensitivity == "high" else public_entities(r.entities),
-                    agent=r.agent or "",
-                    user_id=r.user_id or "",
-                    session_id=r.session_id or "",
-                    source_trace=r.source_trace,
-                    value=pv,
-                    value_truncated=pcut,
-                    # A short secret's hash can be guessed; a high row's comes with the value.
-                    content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
-                    char_limit=r.char_limit,
-                )
-                for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
-            ],
-            truncated=truncated,
-            rows_read=rows_read,
-        ),
-        keep,
-    )
+    return total, today
 
 
 async def _served_by_authority(

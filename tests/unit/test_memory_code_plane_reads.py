@@ -718,7 +718,9 @@ async def test_a_fallback_to_trunks_state_gives_no_positive_guidance(monkeypatch
             monkeypatch, [_link("m1")], [_excerpt("m1", "k1")], branch, ns="code-a-26-8", **kw
         )
 
-        assert lesson["code_state"] == "unknown"  # trunk's check is not the branch's
+        assert (
+            lesson["code_state"] == "fresh"
+        )  # the recorded link state; only the guidance is held back
 
         assert lesson["use_guidance"]["freshness"]["code"] == "unknown"
 
@@ -847,7 +849,7 @@ async def test_a_lesson_names_no_place_in_a_trunk_the_caller_may_not_read(monkey
     (lesson,) = await _lessons(
         monkeypatch, [_renamed("m1")], [_excerpt("m1", "k1")], [], has_mirror=False
     )
-    assert (lesson["code_state"], "code_moved" in lesson) == ("unknown", False)
+    assert (lesson["code_state"], "code_moved" in lesson) == ("moved", False)
 
 
 @pytest.mark.asyncio
