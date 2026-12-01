@@ -20,7 +20,19 @@ describe("resolveSearchWriter under a narrowed token", () => {
       entries: [{ memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" }],
       total: 1,
       truncated: false,
+      namespace_version: "1",
     } as never);
+  });
+
+  it("names no writer from a single complete page that carries no namespace version", async () => {
+    vi.mocked(storedToken).mockReturnValue(jwt({}));
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [{ memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" }],
+      total: 1,
+      truncated: false,
+      namespace_version: "",
+    } as never);
+    expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
   });
 
   it("sends the pinned user and no user wildcard", async () => {
@@ -105,8 +117,14 @@ describe("resolveSearchWriter under a narrowed token", () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
     vi.mocked(listMemories)
-      .mockResolvedValueOnce({ entries: [row], rows_read: 1, total: 3, truncated: true } as never)
-      .mockResolvedValueOnce({ entries: [], rows_read: 0, total: 3, truncated: true } as never);
+      .mockResolvedValueOnce({
+        entries: [row],
+        rows_read: 1,
+        total: 3,
+        truncated: true,
+        namespace_version: "1",
+      } as never)
+      .mockResolvedValueOnce({ entries: [], rows_read: 0, total: 3, truncated: true, namespace_version: "1" } as never);
     expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
   });
 
@@ -114,8 +132,20 @@ describe("resolveSearchWriter under a narrowed token", () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     const row = (u: string) => ({ memory_key: "deploy_note", agent: "claude-desktop", user_id: u, session_id: "s1" });
     vi.mocked(listMemories)
-      .mockResolvedValueOnce({ entries: [row("u1")], rows_read: 1, total: 1, truncated: true } as never)
-      .mockResolvedValueOnce({ entries: [row("u2")], rows_read: 1, total: 2, truncated: false } as never);
+      .mockResolvedValueOnce({
+        entries: [row("u1")],
+        rows_read: 1,
+        total: 1,
+        truncated: true,
+        namespace_version: "1",
+      } as never)
+      .mockResolvedValueOnce({
+        entries: [row("u2")],
+        rows_read: 1,
+        total: 2,
+        truncated: false,
+        namespace_version: "1",
+      } as never);
     expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
     expect(vi.mocked(listMemories).mock.calls.map((c) => c[2]?.offset)).toEqual([0, 1]);
   });
@@ -124,8 +154,14 @@ describe("resolveSearchWriter under a narrowed token", () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
     vi.mocked(listMemories)
-      .mockResolvedValueOnce({ entries: [row], rows_read: 1, total: 1, truncated: true } as never)
-      .mockResolvedValueOnce({ entries: [], rows_read: 0, total: 1, truncated: true } as never);
+      .mockResolvedValueOnce({
+        entries: [row],
+        rows_read: 1,
+        total: 1,
+        truncated: true,
+        namespace_version: "1",
+      } as never)
+      .mockResolvedValueOnce({ entries: [], rows_read: 0, total: 1, truncated: true, namespace_version: "1" } as never);
     expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
     expect(listMemories).toHaveBeenCalledTimes(2);
   });

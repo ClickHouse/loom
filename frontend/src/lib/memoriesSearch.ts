@@ -28,7 +28,7 @@ export function namesWriter(r: { agent?: string; user_id?: string; session_id?: 
  *  it read, and a page that read none ends the read. A truncated page is never `done`, even at
  *  `total`, so the read goes on while rows come back. The last page yielded says whether
  *  the list was read to its end (`done`). Offsets only line up while the namespace holds still,
- *  so a page whose `namespace_version` differs from the first page's (or lacks it) ends the
+ *  so a page whose `namespace_version` differs from the first page's, or a page that lacks it, ends the
  *  read incomplete. */
 const MAX_PAGES = 10;
 export async function* listPages(
@@ -44,7 +44,8 @@ export async function* listPages(
     // A truncated page never completes the list (its total is cached apart from the page, so
     // it can lag): paging goes on while rows are read, and an empty truncated page ends it incomplete.
     if (n === 0) version = page.namespace_version;
-    const stable = n === 0 || (!!version && page.namespace_version === version);
+    // A page without a version cannot show the namespace held still, the first one included.
+    const stable = !!version && page.namespace_version === version;
     const done = stable && !page.truncated && (offset >= page.total || !read);
     yield { ...page, done };
     if (done || !read || !stable) return;

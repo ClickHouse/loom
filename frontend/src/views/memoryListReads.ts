@@ -11,7 +11,15 @@ import { CARD_VALUE_CHARS } from "../components/MemoryCard";
 import { errorRequestId } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
-import { KEYWORD_PAGE, keywordThenRanked, listPages, namesWriter, rowIdentity, rowIds } from "../lib/memoriesSearch";
+import {
+  KEYWORD_PAGE,
+  keywordThenRanked,
+  listPages,
+  namesWriter,
+  resolveSearchWriter,
+  rowIdentity,
+  rowIds,
+} from "../lib/memoriesSearch";
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
 // the page does not read costs on every row. `sensitivity`, which marks a high row sent
@@ -69,16 +77,24 @@ export function useSameFilter<T extends AnyFilter>(next: T): T {
 }
 
 // A search card is a list preview even when its row was outside the loaded pages.
-async function readSearchPreview(
+export async function readSearchPreview(
   identity: Identity,
   hit: SearchHit,
   signal: AbortSignal,
 ): Promise<MemoryListEntry | null> {
-  const writer = namesWriter(hit);
-  const scope = writer ? { ...identity, user_id: hit.user_id, session_id: hit.session_id } : identity;
-  const key = rowIdentity(identity.namespace, hit);
+  // A hit that names no user or session is read only once one writer holds its key, as the
+  // header search and Recall Lab read it: a namesake's row is not this hit's preview.
+  const writer = await resolveSearchWriter(identity, hit, signal);
+  if (!writer) return null;
+  const scope = {
+    ...identity,
+    namespace: writer.namespace || identity.namespace,
+    user_id: writer.user_id,
+    session_id: writer.session_id,
+  };
+  const key = rowIdentity(identity.namespace, { ...hit, ...writer });
   for await (const page of listPages(scope, KEYWORD_PAGE, {
-    agent: writer ? hit.agent : undefined,
+    agent: writer.agent,
     prefix: hit.memory_key,
     fields: MEMORIES_LIST_FIELDS,
     previewChars: CARD_VALUE_CHARS,
