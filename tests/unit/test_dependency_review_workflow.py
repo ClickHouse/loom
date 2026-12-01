@@ -205,6 +205,9 @@ class DependencyReviewTests(unittest.TestCase):
             ".github/scripts/rust-dependency-snapshot.py",
             ".github/scripts/test_rust_dependency_snapshot.py",
             ".github/workflows/maven-dependency-graph.yml",
+            "unittest/__init__.py",
+            "pathlib.py",
+            "sitecustomize.py",
         ):
             with self.subTest(path=path), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), comparison([path]))
