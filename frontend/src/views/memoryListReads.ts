@@ -86,13 +86,15 @@ export async function readSearchPreview(
   // header search and Recall Lab read it: a namesake's row is not this hit's preview.
   const writer = await resolveSearchWriter(identity, hit, signal);
   if (!writer) return null;
+  // The list is read in the writer's namespace, so its entries (which carry none) match there.
+  const namespace = writer.namespace || identity.namespace;
   const scope = {
     ...identity,
-    namespace: writer.namespace || identity.namespace,
+    namespace,
     user_id: writer.user_id,
     session_id: writer.session_id,
   };
-  const key = rowIdentity(identity.namespace, { ...hit, ...writer });
+  const key = rowIdentity(namespace, { ...hit, ...writer });
   for await (const page of listPages(scope, KEYWORD_PAGE, {
     agent: writer.agent,
     prefix: hit.memory_key,
@@ -100,7 +102,7 @@ export async function readSearchPreview(
     previewChars: CARD_VALUE_CHARS,
     signal,
   })) {
-    const entry = page.entries.find((row) => rowIds(identity.namespace, row).includes(key));
+    const entry = page.entries.find((row) => rowIds(namespace, row).includes(key));
     if (entry) return { ...entry, value: entry.value ?? null };
   }
   return null;

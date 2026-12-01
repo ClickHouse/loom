@@ -38,4 +38,15 @@ describe("readSearchPreview for a hit that names no user or session", () => {
     } as never);
     expect(await readSearchPreview(identity, hit, ABORT)).toMatchObject({ user_id: "u1" });
   });
+
+  it("matches the row in the writer's namespace when it differs from the page's", async () => {
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [row("u1")],
+      total: 1,
+      truncated: false,
+      namespace_version: "1",
+    } as never);
+    const named = { ...hit, namespace: "bob", user_id: "u1", session_id: "s1" } as SearchHit;
+    expect(await readSearchPreview(identity, named, ABORT)).toMatchObject({ user_id: "u1" });
+  });
 });
