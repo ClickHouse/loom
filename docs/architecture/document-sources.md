@@ -373,8 +373,9 @@ directory, so it expands no group ([below](#who-may-read)).
 
 A `crawl` source's credential is a service-account key whose client id the org's
 workspace administrator granted domain-wide delegation for `drive.readonly`,
-`admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its `crawl_options` field
-holds `directory_subject` (a workspace administrator the directory reads impersonate)
+`admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its
+`crawl_options` field holds `directory_subject` (a workspace administrator the directory
+reads impersonate)
 and `subjects`: people (emails) and groups (group emails), whose members the directory
 read lists at each turn, at most 2000 people (not a setting). For each person the sync
 exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`)
@@ -1285,18 +1286,19 @@ statements and census keys against these, and its tests pin each one:
   (all of them until they are known) until raw document ACL, group membership, source
   selector, approval and capsule histories have been scrubbed and their censuses pass.
   Only a workspace with an active crawl source is read for the proof: a removed
-  source's copies are retired with it. A retried SCIM DELETE prepares a capture an
-  earlier try could not, after re-proving the captured person. Other writers' content and the registering administrator's
-  service-account key remain intact. The capsule is physically erased; only keyed
-  refusal intent survives until explicit readmission. Reactivation cannot clear it.
+  source's copies are retired with it. SCIM deactivates the person at once, but writes
+  the deletion's tombstone only once the capture is prepared, so a retried DELETE can
+  still prove the person and finish it. Other writers' content and the registering
+  administrator's service-account key remain intact. The capsule is physically erased;
+  only keyed refusal intent survives until explicit readmission. Reactivation cannot
+  clear it.
 - The canonical-person control registry is cross-namespace and uses its real identity
   axes rather than inventing a namespace or memory `user_id`. SCIM capsules have an
   identity-lease-protected history reseal; exclusion keys and pending manifests reseal
   without changing the keyed identities, cleanup phase or Keeper fence. A deletion no
-  capture recorded (a build without crawls wrote it) fences every org's crawls rather
-  than guessing whom an old email denoted. Before the deployment's first crawl source
-  nothing holds crawl data, so nothing is fenced, and that first registration marks
-  every earlier deletion's cleanup done and clears its capsule.
+  capture recorded (a build without crawls wrote it) fences nothing and guesses nothing
+  about whom an old email denoted: every crawl turn leaves a deactivated person out, so
+  their presence goes within one sync interval.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

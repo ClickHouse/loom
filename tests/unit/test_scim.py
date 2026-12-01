@@ -946,9 +946,8 @@ async def test_a_token_the_person_revoked_still_takes_its_children(world) -> Non
     assert world.table.live_tokens() == []
 
 
-@pytest.mark.parametrize("recreate", [False, True])
-async def test_delete_retry_without_durable_identity_proof_stays_inactive_and_pending(
-    world, monkeypatch, recreate: bool
+async def test_a_delete_whose_capture_failed_deactivates_and_its_retry_finishes(
+    world, monkeypatch
 ) -> None:
     world.person("lee@example.com", "lee")
     uid = await _create("lee@example.com")
@@ -966,22 +965,16 @@ async def test_delete_retry_without_durable_identity_proof_stays_inactive_and_pe
     with pytest.raises(RuntimeError, match="identity backend unavailable"):
         await scim.delete(uid)
     row = world.table.newest(uid)
-    assert row is not None and row["deleted"] and not row["active"]
+    # Deactivated and fenced, but no tombstone yet: the retry can still prove the person.
+    assert row is not None and not row["active"] and not row["deleted"]
     assert row["crawl_erasure_required"] and not row["crawl_erasure_done"]
-    assert not row["crawl_erasure_enc"] and not world.person_cleanup.finalized
-    with pytest.raises(BackendUnavailableError):
-        await scim.delete(uid)
-    assert world.table.newest(uid) == row
+    assert row["crawl_erasure_orgs"] == ["*"] and not row["crawl_erasure_enc"]
     assert await world.keeps_out("lee")
-    assert not world.person_cleanup.finalized
-    if recreate:
-        with pytest.raises(BackendUnavailableError):
-            await scim.create("lee@example.com", "lee@example.com", active=False, emails=[])
-        current = world.table.newest(uid)
-        assert current is not None and not current["deleted"] and not current["active"]
-        assert current["crawl_erasure_required"] and not current["crawl_erasure_done"]
-        assert not current["crawl_erasure_enc"] and not world.person_cleanup.finalized
-        assert await world.keeps_out("lee")
+    await scim.delete(uid)
+    row = world.table.newest(uid)
+    assert row is not None and row["deleted"] and not row["active"]
+    assert row["crawl_erasure_done"] and world.person_cleanup.finalized
+    assert await world.keeps_out("lee")
 
 
 async def test_an_older_cleanup_attempt_refuses_after_another_request_finishes_raw_erasure(

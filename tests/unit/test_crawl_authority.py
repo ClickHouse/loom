@@ -91,8 +91,6 @@ class _World(_AuthorityWorld):
         )
 
     async def query_one(self, query: str, params: dict[str, Any] | None = None, **kwargs: Any):
-        if query.startswith("SELECT count() AS n FROM loom.knowledge_sources WHERE"):
-            return {"n": 1}  # the deployment has a crawl source, so the fence applies
         if query.startswith("SELECT 1 AS pending FROM loom.scim_users FINAL"):
             assert params == {"org": "team"}
             return {"pending": 1} if self.person_erasure_pending else None
@@ -262,6 +260,20 @@ async def test_a_turn_checks_each_person_in_the_directory_only_at_its_drive_gran
         async with authority.using((person,)):
             await authority.drive(person)
     assert lookups() == granted
+
+
+async def test_a_presenter_deactivated_after_its_drive_read_stops_publication(
+    crawl_world: _World,
+) -> None:
+    authority, person = await _ready(crawl_world)
+    published = False
+    with pytest.raises(CredentialRefused, match="person unavailable"):
+        async with authority.using((person,)):
+            await authority.drive(person)
+            crawl_world.ended_people.add(person.email)
+            async with crawl_authority.current(crawl_world.source).publication_guard():
+                published = True
+    assert not published
 
 
 async def test_unexpanded_or_email_shaped_loom_subject_cannot_select_delegation(

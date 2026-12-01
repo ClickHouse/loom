@@ -289,53 +289,21 @@ async def finalize(uid: str, encoded: str) -> None:
     await _finalizer(pending)
 
 
-async def _crawled(client: Any) -> bool:
-    """Whether a crawl source has ever been registered in this deployment."""
-    row = await client.query_one(
-        "SELECT count() AS n FROM loom.knowledge_sources WHERE credential_mode = 'crawl'"
-    )
-    return bool(row and row["n"])
-
-
 async def require_settled(org: str, *, ch: Any = None) -> None:
-    """Stop `org`'s crawls while a deleted person's crawl cleanup is unfinished.
+    """Stop `org`'s crawls while a deleted person's captured crawl cleanup is unfinished.
 
-    A pending capture fences the orgs it names (`*`: every org, until they are known). A
-    deletion no capture recorded, written by a build without crawls, fences every org:
-    its identity can no longer be proven. Before any crawl source exists nothing holds
-    crawl data, so nothing is fenced.
+    A capture fences the orgs it names (`*`: every org, until they are known). A deletion
+    with no capture fences nothing: every crawl turn leaves a deactivated person out.
     """
-    client = ch or get_client()
     with own_write_reads():
-        if not await _crawled(client):
-            return
-        row = await client.query_one(
-            "SELECT 1 AS pending FROM loom.scim_users FINAL WHERE NOT crawl_erasure_done AND ("
-            "(crawl_erasure_required = 1 AND (has(crawl_erasure_orgs, '*') "
-            "OR has(crawl_erasure_orgs, {org:String}))) "
-            "OR (deleted = 1 AND crawl_erasure_required = 0)) LIMIT 1",
+        row = await (ch or get_client()).query_one(
+            "SELECT 1 AS pending FROM loom.scim_users FINAL "
+            "WHERE crawl_erasure_required = 1 AND NOT crawl_erasure_done "
+            "AND (has(crawl_erasure_orgs, '*') OR has(crawl_erasure_orgs, {org:String})) LIMIT 1",
             params={"org": org},
         )
     if row is not None:
         raise unavailable()
-
-
-async def settle_before_first_crawl(*, ch: Any = None) -> None:
-    """Before the deployment's first crawl source, mark every deletion's cleanup done.
-
-    No crawl data exists yet, so none of them has anything to clean. Their sealed
-    capsules are cleared in every stored version, as finalization clears them.
-    """
-    client = ch or get_client()
-    set_query_tag("auth.person_erasure.settle")
-    with own_write_reads():
-        if await _crawled(client):
-            return
-    await client.execute(
-        "ALTER TABLE loom.scim_users UPDATE crawl_erasure_done = true, crawl_erasure_enc = '' "
-        "WHERE NOT crawl_erasure_done AND (deleted = 1 OR crawl_erasure_required = 1)",
-        settings={"mutations_sync": 2},
-    )
 
 
 async def _reseal_user(uid: str, *, dry_run: bool, ch: Any) -> tuple[int, bool]:

@@ -334,19 +334,28 @@ async def delete(uid: str) -> bool:
             deleted = bool(row["deleted"])
             # A retry finishes a failed try. The addresses beside the email keep no one out.
             cleanup_row = row
-            if not row.get("crawl_erasure_enc") and not row.get("crawl_erasure_orgs"):
-                # Until a capture names the person's orgs, its fence holds every org's crawls.
-                row["crawl_erasure_orgs"] = ["*"]
+            # A deletion a build without crawls wrote has no capture: every crawl turn already
+            # leaves the deactivated person out, so it stays as it is.
+            uncaptured = deleted and not row.get("crawl_erasure_required", False)
+            if not uncaptured and not row.get("crawl_erasure_enc"):
+                if not row.get("crawl_erasure_orgs"):
+                    # Until a capture names the person's orgs, its fence holds every org's.
+                    row["crawl_erasure_orgs"] = ["*"]
+            prepared = uncaptured
             try:
-                row = await _capture_person_erasure(row)
+                if not uncaptured:
+                    row = await _capture_person_erasure(row)
+                prepared = True
             finally:
-                # Downstream capture can fail, but SCIM must still deactivate the identity.
+                # SCIM deactivates the identity whatever the capture did. The tombstone
+                # (deleted, emails cleared) waits for a prepared capture, so a retried DELETE
+                # can still prove the person and prepare it.
+                tombstone = {"deleted": 1, "emails": "[]"} if prepared or deleted else {}
                 row, _ = await _set_active(
                     row,
                     False,
-                    deleted=1,
-                    emails="[]",
-                    crawl_erasure_required=True,
+                    **tombstone,
+                    crawl_erasure_required=not uncaptured,
                     crawl_erasure_done=bool(deleted and row.get("crawl_erasure_done", False)),
                 )
     except BaseException:  # A failed or cancelled deactivation still fences its connections.
@@ -425,7 +434,7 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
         respect_cutoff=True,
     )
     await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
-    if row["deleted"] or row.get("crawl_erasure_required", False):
+    if row.get("crawl_erasure_required", False):
         await _finish_person_erasure(row)
 
 
@@ -444,15 +453,17 @@ async def _capture_person_erasure(row: dict[str, Any]) -> dict[str, Any]:
                 )
                 if person_erasure.load(row["id"], observed).people != captured.people:
                     # Preserve both intents instead of finishing an old deletion as
-                    # though it proved a newly assigned email's canonical identity.
+                    # though it proved a newly assigned email's canonical identity: the
+                    # merged capture is prepared again, which re-proves every person in it.
                     row["crawl_erasure_enc"] = person_erasure.interrupted(
                         row["id"], encoded, observed
                     )
                     await _write(row)
-                    raise person_erasure.unavailable()
+                    return await _prepare_person_erasure(row)
             return row
-        # A retry prepares a capture an earlier try could not. `prepare` re-proves the
-        # captured canonical person first, so a reused provider email cannot complete it.
+        if row["deleted"]:
+            # A reused provider email must not complete a failed historical capture.
+            raise person_erasure.unavailable()
         return await _prepare_person_erasure(row)
     if row["deleted"]:
         # A historical tombstone cannot be joined to a newly reused email on retry.
@@ -548,8 +559,10 @@ async def _deactivate(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
             **row,
             **changes,
             "active": 0,
+            # Set only by a deletion that captures; never derived from `deleted`.
             "crawl_erasure_required": bool(
-                row["deleted"] or row.get("crawl_erasure_required", False) or changes.get("deleted")
+                row.get("crawl_erasure_required", False)
+                or changes.get("crawl_erasure_required", False)
             ),
         }
         found = await _subjects(row["email"])
@@ -592,7 +605,7 @@ async def _converge_active(
         **row,
         **changes,
         "active": 1,
-        "crawl_erasure_required": bool(row["deleted"] or row.get("crawl_erasure_required", False)),
+        "crawl_erasure_required": bool(row.get("crawl_erasure_required", False)),
     }
     subjects = sorted(set(row["subjects"]) | set(await _subjects(row["email"])))
     rows = await revocation.scim_revocations(subjects)
@@ -791,7 +804,7 @@ async def _write(row: dict[str, Any]) -> None:
     entries = [e for e in emails_of(row) if normalized(e["value"])]
     row.setdefault("crawl_erasure_enc", "")
     row.setdefault("crawl_erasure_done", False)
-    row.setdefault("crawl_erasure_required", bool(row["deleted"]))
+    row.setdefault("crawl_erasure_required", False)
     row["crawl_erasure_orgs"] = _capsule_orgs(row)
     row.update(
         addresses=[normalized(e["value"]) for e in entries],

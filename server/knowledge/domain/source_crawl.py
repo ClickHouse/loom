@@ -251,7 +251,7 @@ class Union:
             previous = next_files.get(identifier)
             # A single publication must not pair one revision's text with another's ACL, so a
             # file edited while the people are listed keeps only the newest revision and the
-            # access of those who saw it: an older observation can only narrow its readers.
+            # access of those who saw it; an older revision's observation is dropped.
             if previous is None or _revision(file) > _revision(previous.metadata):
                 next_files[identifier] = File(identifier, dict(file), access, (person.id,))
             elif _revision(file) < _revision(previous.metadata):

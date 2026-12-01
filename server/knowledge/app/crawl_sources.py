@@ -247,8 +247,6 @@ async def add(
             source, input.credential, expected=None, dry_run=input.dry_run
         )
         if not input.dry_run:
-            # Deletions from before the first crawl source have no crawl data to clean.
-            await person_erasure.settle_before_first_crawl(ch=get_client())
             await _commit(source, draft)
         return KnowledgeSourceAddOutput(
             name=name,

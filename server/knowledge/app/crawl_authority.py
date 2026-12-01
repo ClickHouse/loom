@@ -67,10 +67,10 @@ class Checkout:
     people: tuple[Person, ...]
 
     async def validate(self) -> None:
-        # The reading presenter's standing is checked on each of its Drive requests; here
-        # the authority's local fences and the presenters' membership in this turn suffice.
+        # Local reads only: the Directory is asked at each person's Drive grant.
         await self.authority.validate()
-        self.authority._listed(self.people)
+        for person in self.people:
+            await self.authority._standing(person)
 
     @asynccontextmanager
     async def publication_guard(self) -> AsyncIterator[None]:
@@ -238,13 +238,15 @@ class Authority:
         finally:
             _CURRENT.reset(marker)
 
-    async def validate(self) -> None:
+    async def validate(self, *, fresh: bool = False) -> None:
+        """`fresh` re-reads the registrant's grants, as the turn's start and the publication
+        lease need; every other check uses the cached grant reads."""
         if _now() >= self.deadline:
             raise TimeoutError("crawl deadline elapsed")
         async with asyncio.timeout_at(self.deadline):
             _shape(self.source)
             await person_erasure.require_settled(self.source.org, ch=get_client())
-            await self.approval.validate()
+            await self.approval.validate(fresh=fresh)
             if self._presenter is not None:
                 await self._presenter.validate(self.source.org)
             await self.exclusions.version()
@@ -395,6 +397,6 @@ class Authority:
             wait_s=self.bounds.lease_wait_s,
         ):
             async with source_ops.sources_lease(self.source.org, self.source.namespace):
-                await self.validate()
+                await self.validate(fresh=True)
                 yield
-                await self.validate()
+                await self.validate(fresh=True)
