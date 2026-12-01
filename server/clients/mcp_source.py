@@ -1122,8 +1122,9 @@ class MCPSourceClient:
         arguments = dict(mapping.fixed_arguments)
         arguments[mapping.argument_name] = _string(value, 4096)
         if cursor is not None:
-            if mapping.cursor_argument is None:
-                raise MCPSourceError("unsupported")
+            # The mapping check pairs a cursor argument with a cursor path, so only a
+            # mapping that issues cursors receives one.
+            assert mapping.cursor_argument is not None
             arguments[mapping.cursor_argument] = cursor
         _validate(mapping.input_schema, arguments, 32_768)
         async with self._tool_dispatch_lock:
