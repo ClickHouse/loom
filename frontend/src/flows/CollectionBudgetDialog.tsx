@@ -23,7 +23,7 @@ function shownCap(value: number): string {
 
 /** The largest cap the server accepts, in USD. */
 const MAX_CAP_USD = 1_000_000;
-const CAP_RANGE = "Enter a number from 0 to 1,000,000";
+const CAP_RANGE = "Enter a number from 0 to 1,000,000.";
 
 /** Why a cap field's text is not a cap the server accepts, or null. */
 function capProblem(text: string): string | null {

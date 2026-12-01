@@ -91,7 +91,7 @@ it.each([
   fireEvent.change(field, { target: { value } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
   expect(field).toHaveAttribute("aria-invalid", "true");
-  expect(field).toHaveAccessibleDescription(/^Enter a number from 0 to 1,000,000 Caps count spend/);
+  expect(field).toHaveAccessibleDescription(/^Enter a number from 0 to 1,000,000\. Caps count spend/);
   expect(api.setCollectionBudget).not.toHaveBeenCalled();
 });
 
