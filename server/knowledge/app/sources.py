@@ -1290,7 +1290,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "namespace": input.namespace,
             "name": response["name"],
             "kind": response["kind"],
-            "credential_mode": input.credential_mode,
+            "credential_mode": "connected",
             "dry_run": input.dry_run,
         }
     return {

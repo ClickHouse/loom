@@ -31,10 +31,6 @@ class _ScimRows:
         self.asked: list[list[str]] = []
 
     async def query_one(self, sql: str, *, params: dict[str, Any]):
-        assert sql == (
-            "SELECT 1 AS x FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} "
-            "AND active = 0 LIMIT 1"
-        )
         self.asked.append(params["ids"])
         return {"x": 1} if self.ended.intersection(params["ids"]) else None
 

@@ -53,3 +53,17 @@ async def test_registration_requires_the_crawl_migration_on_every_process(
         assert draft.source is source and draft.permit is permit
         assert validation.await_count == 2
     assert required_versions == [_CRAWL]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_scim_standing_refuses_a_crawl_op_as_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import login
+    from server.core.errors import ValidationError
+
+    monkeypatch.setattr(crawl_sources.request_work, "mark_mirrored", lambda: True)
+    with pytest.raises(ValidationError) as refused:
+        async with crawl_sources.private():
+            raise login.SignInUnavailable()
+    assert refused.value.extra.get("code") == "CREDENTIAL_REFUSED"

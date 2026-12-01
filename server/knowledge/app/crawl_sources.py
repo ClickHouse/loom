@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
-from server.auth import machines, source_registration
+from server.auth import login, machines, source_registration
 from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._vendor import VendorError
@@ -54,7 +54,13 @@ async def private() -> AsyncIterator[None]:
     with private_work():
         try:
             yield
-        except (VendorError, source_registration.Refused, ValueError, TimeoutError):
+        except (
+            VendorError,
+            source_registration.Refused,
+            login.SignInUnavailable,  # the SCIM standing read failed: retry, never admit
+            ValueError,
+            TimeoutError,
+        ):
             raise unavailable() from None
 
 
@@ -108,7 +114,6 @@ async def _approve(
     credential: str,
     *,
     expected: KnowledgeSource | None,
-    dry_run: bool = False,
 ) -> tuple[KnowledgeSource, _Draft]:
     draft = await _draft(source, expected)
     async with asyncio.timeout_at(draft.deadline):
@@ -200,9 +205,7 @@ async def add(
             crawl_options=_options(input.crawl_options.model_dump()),
         )
         source = _renew(source, input.credential)
-        source, draft = await _approve(
-            source, input.credential, expected=None, dry_run=input.dry_run
-        )
+        source, draft = await _approve(source, input.credential, expected=None)
         if not input.dry_run:
             await _commit(source, draft)
         return KnowledgeSourceAddOutput(

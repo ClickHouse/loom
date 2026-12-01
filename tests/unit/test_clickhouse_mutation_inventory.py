@@ -20,8 +20,9 @@ _MUTATION_RE = re.compile(
 _EXPECTED_MUTATIONS = Counter(
     {
         # An offline restore clears every raw crawl version's approval, so no restored
-        # history reactivates delegated source authority.
-        ("server/knowledge/store/sources.py", "knowledge_sources", "UPDATE"): 1,
+        # history reactivates delegated source authority; a root-secret reseal rewrites
+        # every raw version's sealed approval, so no old part keeps the retired seal.
+        ("server/knowledge/store/sources.py", "knowledge_sources", "UPDATE"): 2,
         # The contradiction repair's edge close, end_edges, which ends a dropped fact's
         # edge with its triples (only when no live row keeps the pair), and the undo of
         # a close's own ends (reopen_closed_by).

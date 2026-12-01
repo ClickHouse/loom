@@ -420,7 +420,7 @@ Workspace addresses (primary and aliases) are checked against `scim_users` in on
 since a SCIM id is the uuid5 of the email. The same read runs at every checkout of that
 person's Drive grant, so a deactivation during a turn stops that person's reads and the
 publication that would follow them. A reactivated person is expanded again on the next
-turn; nothing needs readmitting.
+turn.
 
 ## Access follows the source
 
@@ -1276,16 +1276,17 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
-- A crawl keeps no per-person record to erase. A person SCIM deactivates or deletes is
-  left out of every later crawl turn and cannot authenticate as a mirrored reader. The
-  copies only they presented drop out of the union, so the next complete turn writes an
-  empty permission list for them and they stop answering reads within one sync interval:
-  the same bound the crawl accepts for any permission change. They retire once the people
-  still selected confirm the files are gone. Copies other people still present keep the
-  permissions Drive reports for them. An earlier design captured the person's provider
-  identity in a sealed capsule at deletion and fenced the org's crawls until a scrub of
-  every raw history finished; its failure states could stop an org's crawls with no
-  repair, and deactivation-based exclusion gives the same one-sync-interval bound.
+- A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
+  authenticate as a mirrored reader. The copies only they presented drop out of the
+  union, so the next complete turn writes an empty permission list for them and they stop
+  answering reads within one sync interval: the same bound the crawl accepts for any
+  permission change. They retire once the people still selected confirm the files are
+  gone. Three records can still name the person by address: a source's selection names a
+  selected person until an admin updates it; the group membership rows name them until
+  the next complete turn rewrites them; and a copy other people still present keeps the
+  permission list Drive reports, which drops them when Drive does. None of these admits
+  them, since they cannot sign in; erasing them is the namespace's or the source's
+  erasure.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

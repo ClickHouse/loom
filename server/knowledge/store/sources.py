@@ -115,7 +115,7 @@ async def reseal_crawl_approval(
     )
     params = {"org": org, "ns": namespace, "id": source_id, "old": before, "new": after}
     await ch.execute(
-        f"ALTER TABLE {TABLE} UPDATE approval_enc = {{new:String}} WHERE {where}",
+        f"ALTER TABLE loom.knowledge_sources UPDATE approval_enc = {{new:String}} WHERE {where}",
         params=params,
         settings={"mutations_sync": 2},
     )
@@ -413,11 +413,7 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     now = naive_utc_now_seconds()
     options = json.dumps(
         _crawl_options(
-            {
-                "credential_mode": src.credential_mode,
-                "active": src.active,
-                "options_json": json.dumps(src.crawl_options),
-            }
+            {"credential_mode": src.credential_mode, "options_json": json.dumps(src.crawl_options)}
         ),
         sort_keys=True,
         separators=(",", ":"),
