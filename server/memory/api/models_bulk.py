@@ -272,7 +272,8 @@ class _RefusedFact(BaseModel):
     memory_key: str
     # Why: blacklisted | blacklist_unchecked (too long to check in this request's
     # budget; retry in a smaller one, or shorten it) | pinned | locked | rejected
-    # (close to a pinned row).
+    # (close to a pinned row) | forgotten (its writer deleted the value, or text it
+    # contains).
     verdict: str
 
 
@@ -284,7 +285,8 @@ class MemorySetFromMessagesOutput(BaseModel):
     # Key and version of each extracted fact written; empty on a deferred call.
     written: list[_BulkSetResult] = Field(default_factory=list)
     # The extracted facts the write refused (a blacklisted or unchecked value, a pinned or
-    # locked key, or a pinned row close by), with the verdict; not in `written` or the counts.
+    # locked key, a pinned row close by, or a value its writer deleted), with the verdict;
+    # not in `written` or the counts.
     refused: list[_RefusedFact] = Field(default_factory=list)
     # Prompt tokens of the extraction LLM calls.
     tokens_in: int = 0
@@ -393,6 +395,10 @@ PINNED = "pinned"
 LOCKED = "locked"
 # The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT).
 REJECTED = "rejected"
+# The verdict of an extracted fact whose value, or text in it, its writer deleted: the
+# extraction skips it before the write (memory.set and memory.bulk_set answer 422
+# VALIDATION_FAILED with reason `forgotten`).
+FORGOTTEN = "forgotten"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.
