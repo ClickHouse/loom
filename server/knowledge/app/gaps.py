@@ -5,7 +5,7 @@ its behalf: a `loom_search` whose knowledge section answers is not a gap because
 memory section abstained. A miss stores the query, so it is recorded only when the
 operator opted in (`knowledge_gaps_enabled`) and the request's capture level is not
 `off`, the answer the trace log reads for its query column (an unreadable consent reads as
-`off`). The asker is the person the token stands for (`_asker`), never a body field, so
+`off`). The asker is the person the token stands for (`token_person`), never a body field, so
 tokens a person mints for themselves count once. A user erasure deletes the misses whose
 asker or `user_id` is the user.
 """
@@ -24,6 +24,7 @@ from server.knowledge.api.models_gaps import (
     KnowledgeGapsListOutput,
     _KnowledgeGap,
 )
+from server.knowledge.app.people import one_person, token_person
 from server.knowledge.domain.gaps import normalize_query
 from server.knowledge.store import gaps as gaps_store
 from server.memory.domain.sensitivity import detect_sensitivity, reads_high
@@ -73,7 +74,7 @@ def record_miss(
         if settings.effective_identity_provider() == "single-user":
             # One identity for every caller: a gap, which needs several askers, never forms.
             return
-        asker, end_user = _asker()
+        asker, end_user = token_person()
         if not asker or not _capturing():
             return
         normalized = normalize_query(query)
@@ -131,7 +132,7 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
     unfinished at `started_s` or has finished since, and delete it if one starts before
     the row lands."""
     try:
-        asker = await _person(row["org"], row["asker"])
+        asker = await one_person(row["org"], row["asker"])
         if not asker:
             return
         org, namespace = row["org"], row["namespace"]
@@ -205,71 +206,6 @@ def _invoked(op: str) -> bool:
     """True when the transport stamped `op` on this request: a search a worker or
     another op runs is not a question someone asked."""
     return current_operation() == op
-
-
-def _asker() -> tuple[str, str]:
-    """(asker, end user): the person the token stands for. The end user of an end-user
-    token; else the token's `creator` claim, the person at the root of a delegated token
-    or service account, so the tokens a person mints for themselves count once; else the
-    token's subject. ('', '') without a token."""
-    from server.auth.context import current_auth
-    from server.core.principals import USER, principal_id
-
-    auth = current_auth()
-    if auth is None:
-        return "", ""
-    end_user = principal_id(auth.subject, USER)
-    if end_user:
-        return end_user, end_user
-    root = auth.creator or auth.subject
-    return root or "", ""
-
-
-async def _person(org: str, asker: str) -> str:
-    """The asker folded onto one spelling per person: a service account's creator, and a
-    human's spelling as the directory ties it (the login handle for a contact email), so
-    one person's two spellings count once and a user erasure finds them. '' when either
-    cannot be read."""
-    from server.auth.aliases import login_handle
-
-    asker = await _registered_creator(org, asker)
-    if not asker:
-        return ""
-    try:
-        folded = await login_handle(org, asker)
-        if folded is None:  # tied to two accounts: not one person
-            return ""
-        return folded
-    except Exception as e:  # noqa: BLE001 — an unreadable tie records no miss, never a guess
-        log.warning("knowledge gap asker not resolved: %s", type(e).__name__)
-        return ""
-
-
-# Service accounts a creator chain may climb before it is treated as unresolved.
-_MAX_CREATOR_HOPS = 8  # not a setting: a bound on a registry walk, not a deployment's capacity
-
-
-async def _registered_creator(org: str, asker: str) -> str:
-    """The person behind a service account, for a token minted without the `creator`
-    claim: the first subject in its creator chain that is not a service account, as the
-    registry records it; any other asker as given. '' when the chain cannot be read, has
-    no person in it, or is longer than `_MAX_CREATOR_HOPS`: an unknown principal is
-    never counted as a separate person."""
-    from server.auth.service_accounts import sa_creator
-
-    subject = asker
-    for _ in range(_MAX_CREATOR_HOPS):
-        if not subject.startswith("sa:"):
-            return subject
-        creator = await sa_creator(org, subject)
-        if creator is None or not creator.subject:
-            return ""
-        if creator.kind == "agent":
-            # An agent sign-up: the namespace made its own account, and no person stands
-            # behind it.
-            return ""
-        subject = creator.subject
-    return ""
 
 
 def every_replica_erases_gaps() -> bool:
