@@ -352,3 +352,22 @@ async def test_a_linear_team_takes_the_records_one_writer_lease(env):
     await configure()
     await sync()
     assert set(env.leases) == {app._key(TARGET)}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_comment_rewrite_writes_nothing(env, monkeypatch):
+    from server.tracker.domain.github_feed import FeedCapacityError
+
+    await configure()
+    issues = [dict(number=3, title="gone", trashed=True, createdAt=stamp(0), updatedAt=stamp(8))]
+    monkeypatch.setattr(linear_feed.client, "pages", AsyncMock(return_value=Batch(issues, True)))
+
+    async def refused(*_a):
+        raise FeedCapacityError("trashed items hold too many comments")
+
+    monkeypatch.setattr(app.store, "item_comments", refused)
+    writes = len(env.writes)
+    with pytest.raises(FeedCapacityError):
+        await sync()
+    # Nothing was published and visibility was not renewed: it lapses on its own.
+    assert not env.records and len(env.writes) == writes

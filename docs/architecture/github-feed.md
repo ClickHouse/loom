@@ -163,6 +163,15 @@ never vary. Requests use POST on the fixed API origin, refuse redirects and non-
 answers, send ids only as variables and report failures by error class, never by
 response text.
 
+When a Linear scan sees a trashed issue, its publication also reads that issue's stored
+comments that still carry text or an author back from the team's record and writes them
+again without either, so the view stops serving them whether or not a comment scan sees
+them again. The read happens before any write of the turn and is bounded by
+`MAX_RETRACTED_COMMENTS` (10,000): past it the turn is refused with a capacity error,
+writes nothing and leaves the cursor, and visibility lapses on its usual expiry. A
+comment archived on its own, or before its issue was, is taken as deleted and written
+the same way; one archived with its issue keeps its text.
+
 ## Validation and rollout
 
 Fakes cover pagination ties, partial responses, rate limits, retries, visibility changes,

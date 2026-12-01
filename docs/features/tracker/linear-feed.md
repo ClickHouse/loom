@@ -95,6 +95,12 @@ a Loom namespace does not erase the team's record.
 - An issue moved to another team leaves its copy under the old team until erased.
 - A comment copied without its text still takes one of the item's 64 comment places in
   the searchable body, as an empty line.
+- A turn whose trashed issues hold more than 10,000 stored comments with text is refused
+  with a capacity error and publishes nothing; lower `--max-pages` so fewer trashed
+  issues fall in one turn.
+- Whether a comment counts as deleted rests on its archive stamp against its issue's: one
+  archived after its issue was is kept, and one Linear stamps just before the issue in
+  the same archive loses its text.
 - A comment is read when its own `updatedAt` enters the window. An issue moved into the
   team brings comments that are older than the window, and those are read only once
   edited; an issue restored from the trash gets back only comments edited afterwards.

@@ -49,7 +49,8 @@ class _Provider:
     validate: Callable[[str], str]
     # (repository id, private, context) from one visibility check.
     observe: Callable[[str, str], Awaitable[tuple[int, bool, str]]]
-    # (rows read, records by table, the stream's next cursor or None to keep it).
+    # (rows read, records by table plus the `domain.RETRACTED` item numbers, the stream's
+    # next cursor or None to keep it).
     fetch: Callable[[dict[str, Any], str, Any, str, str], Awaitable[tuple[int, _Records, Any]]]
 
 
@@ -350,6 +351,14 @@ async def _publish(
             if _restricts(current, proof):
                 await _invalidate(ch, current, uncertain, spec.purpose)
             return False
+        # The retracted items' stored comments are read before anything is written, so a
+        # refused rewrite leaves visibility as it was.
+        retracted = [int(item["number"]) for item in records.get(domain.RETRACTED, [])]
+        stored = (
+            await store.item_comments(ch, row["org"], row["repository"], retracted)
+            if retracted
+            else []
+        )
         # Reset before the first public write so an interrupted replay resumes.
         if current["is_private"] and not proof.private:
             current["cursors"] = "{}"
@@ -360,10 +369,8 @@ async def _publish(
         )
         uncertain(True)
         await _put(ch, current, spec.purpose)
-        retracted = [int(item["number"]) for item in records.get(domain.RETRACTED, [])]
         tables = {table: items for table, items in records.items() if table != domain.RETRACTED}
-        if retracted:
-            stored = await store.item_comments(ch, row["org"], row["repository"], retracted)
+        if stored:
             blank = [comment | {"body": "", "author": ""} for comment in stored]
             tables["feed_comments"] = [*tables.get("feed_comments", []), *blank]
         for table, items in tables.items():

@@ -9,6 +9,7 @@ from typing import Any
 from server.core.repo_base import _CHClient
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.contract import concrete_type, uuid5_sql
+from server.tracker.domain.github_feed import FeedCapacityError
 
 IDENTITY = {
     "org": "String",
@@ -235,19 +236,21 @@ MAX_RETRACTED_COMMENTS = 10000
 async def item_comments(
     ch: _CHClient, org: str, repo: str, numbers: list[int]
 ) -> list[dict[str, Any]]:
-    """The stored comments of `numbers` that still carry text, refused past
-    MAX_RETRACTED_COMMENTS rather than rewritten in part."""
+    """The stored comments of `numbers` that still carry text or an author, refused
+    past MAX_RETRACTED_COMMENTS rather than rewritten in part."""
     if not numbers:
         return []
     rows = await ch.query_all(
         "SELECT comment_id, item_number, review, created_at, updated_at FROM feed_comments FINAL "
         "WHERE org = {org:String} AND repository = {repo:String} "
-        "AND item_number IN {numbers:Array(UInt64)} AND body != '' "
+        "AND item_number IN {numbers:Array(UInt64)} AND (body != '' OR author != '') "
         "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
         {"org": org, "repo": repo, "numbers": numbers, "limit": MAX_RETRACTED_COMMENTS + 1},
     )
     if len(rows) > MAX_RETRACTED_COMMENTS:
-        raise ValueError("retracted items hold too many comments to rewrite")
+        raise FeedCapacityError(
+            "trashed items hold too many comments to rewrite in one turn; lower --max-pages"
+        )
     return rows
 
 
