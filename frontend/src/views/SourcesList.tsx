@@ -186,19 +186,24 @@ function ScopedSourcesList({
   const [reloadingItems, setReloadingItems] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
-  const [connectionKind, setConnectionKind] = useState<string | null>(null);
+  // `opened` counts each pick, so picking the note's source again moves the focus again.
+  // An ended session keeps open dialogs and their input; no new action starts until sign-in.
+  const expired = useStore((s) => s.sessionExpired);
+  const blocked = busy || reloadingItems || expired;
+  const [connection, setConnection] = useState<{ kind: string; opened: number } | null>(null);
+  const connectionKind = connection?.kind ?? null;
   const connectionNote = useRef<HTMLDivElement>(null);
   // The note appears at the list's end, away from the menu that opened it: its link takes
   // focus so a keyboard or screen-reader user lands on what appeared.
   useEffect(() => {
-    if (connectionKind) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
-  }, [connectionKind]);
+    if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
+  }, [connection]);
   // Details is a read: any reader may open it.
   const [details, setDetails] = useState<string | null>(null);
   const id = { org, namespace };
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
-    setConnectionKind(null);
+    setConnection(null);
     setReading(true);
     setNonce((n) => n + 1);
   };
@@ -218,7 +223,10 @@ function ScopedSourcesList({
       } catch (e) {
         if (!live()) return;
         if (isOpAbsent(e)) setState({ kind: "absent" });
-        else if (e instanceof ApiError && (e.status === 403 || e.status === 401)) setState({ kind: "refused" });
+        else if (e instanceof ApiError && e.status === 403) setState({ kind: "refused" });
+        // An ended session keeps the list it showed; signing in again lets a retry read it.
+        else if (e instanceof ApiError && e.status === 401)
+          setState((prior) => (prior.kind === "ready" ? prior : { kind: "error", error: e }));
         else setState({ kind: "error", error: e });
       } finally {
         if (live()) {
@@ -239,7 +247,7 @@ function ScopedSourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
-    const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: busy || reloadingItems }));
+    const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: blocked }));
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
     if (s.credential_mode === "connected" && !(connectedManageable && owned))
@@ -256,7 +264,7 @@ function ScopedSourcesList({
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
         icon: "connect",
-        onSelect: () => setConnectionKind(s.kind),
+        onSelect: () => setConnection((c) => ({ kind: s.kind, opened: (c?.opened ?? 0) + 1 })),
       });
     // Push notifications serve only a shared-credential source read by the whole namespace.
     const pushes = (s.credential_mode ?? "shared") === "shared" && (s.access ?? "namespace") === "namespace";
@@ -319,13 +327,7 @@ function ScopedSourcesList({
         </ul>
       )}
       {canAdd && state.kind === "ready" && state.accepts && state.selfService && (
-        <Button
-          type="empty"
-          htmlType="button"
-          iconLeft="plus"
-          disabled={busy || reloadingItems}
-          onClick={() => setAdding(true)}
-        >
+        <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
           Add a source
         </Button>
       )}
@@ -362,13 +364,7 @@ function ScopedSourcesList({
         </div>
       )}
       {state.kind === "ready" && (
-        <BusyButton
-          type="secondary"
-          htmlType="button"
-          busy={reading}
-          disabled={busy || reloadingItems}
-          onClick={reload}
-        >
+        <BusyButton type="secondary" htmlType="button" busy={reading} disabled={blocked} onClick={reload}>
           Refresh sources
         </BusyButton>
       )}

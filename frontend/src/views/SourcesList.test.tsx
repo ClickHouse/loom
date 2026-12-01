@@ -74,7 +74,7 @@ describe("SourcesList", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    useStore.setState({ whoami: null });
+    useStore.setState({ whoami: null, sessionExpired: false });
   });
 
   it("shows a failed read's error and request id, and Retry reads the sources again", async () => {
@@ -125,6 +125,20 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
     expect(await screen.findByRole("button", { name: "Add a source" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Refresh sources" })).toBeEnabled();
+  });
+
+  it("keeps an open Add dialog's draft when the session ends, and starts nothing new", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+    const name = await screen.findByLabelText(/^Name \(2-32/);
+    await userEvent.type(name, "team-notes");
+    act(() => useStore.setState({ sessionExpired: true }));
+    expect(screen.getByLabelText(/^Name \(2-32/)).toHaveValue("team-notes");
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Add a source" })).toBeDisabled();
   });
 
   it("offers a writer no Add where the deployment turned self-service off", async () => {

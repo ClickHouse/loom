@@ -27314,23 +27314,23 @@ pub struct KnowledgeSourceEntry {
     #[serde(default = "default_1251")]
     pub credential_mode: String,
     #[serde(default = "default_1252")]
-    pub access: String,
-    #[serde(default = "default_1253")]
-    pub owner_subject: String,
-    #[serde(default = "default_1254")]
-    pub items: Vec<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_1255")]
-    pub include: Vec<String>,
-    #[serde(default = "default_1256")]
-    pub config: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_1257")]
-    pub created_by: String,
-    #[serde(default = "default_1258")]
-    pub created_at: String,
-    #[serde(default = "default_1259")]
-    pub sync: KnowledgeSourceSync,
-    #[serde(default = "default_1260")]
     pub owned_by_caller: bool,
+    #[serde(default = "default_1253")]
+    pub access: String,
+    #[serde(default = "default_1254")]
+    pub owner_subject: String,
+    #[serde(default = "default_1255")]
+    pub items: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_1256")]
+    pub include: Vec<String>,
+    #[serde(default = "default_1257")]
+    pub config: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_1258")]
+    pub created_by: String,
+    #[serde(default = "default_1259")]
+    pub created_at: String,
+    #[serde(default = "default_1260")]
+    pub sync: KnowledgeSourceSync,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64392,32 +64392,32 @@ fn default_1250() -> Vec<KnowledgeSourceDocument> {
 fn default_1251() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
-fn default_1252() -> String {
-    serde_json::from_str("\"namespace\"").expect("schema default")
+fn default_1252() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_1253() -> String {
+    serde_json::from_str("\"namespace\"").expect("schema default")
+}
+fn default_1254() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1254() -> Vec<std::collections::HashMap<String, Value>> {
+fn default_1255() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1255() -> Vec<String> {
+fn default_1256() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_1256() -> std::collections::HashMap<String, Value> {
+fn default_1257() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
-}
-fn default_1257() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_1258() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1259() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+fn default_1259() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_1260() -> bool {
-    serde_json::from_str("false").expect("schema default")
+fn default_1260() -> KnowledgeSourceSync {
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_1261() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")

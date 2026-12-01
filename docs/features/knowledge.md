@@ -186,8 +186,9 @@ source sees the error. The table's role is the one each op needs: a shared-crede
 source also needs the namespace's admin, and a connected one its owner, or that admin for
 check, sync and retire. A caller with it gets the verbs: Add a source, Edit items, Check,
 Sync now, Rotate credential and Retire. A writer gets them for the sources they added from
-their own connected account, without Rotate credential; a namespace admin can also check,
-sync and retire those. Add a source takes a name, a kind and the account: your connected
+their own connected account, without Rotate credential, and with Manage connection, which
+opens their connected account: reconnecting it retires the sources that use it. A
+namespace admin can also check, sync and retire those. Add a source takes a name, a kind and the account: your connected
 account, where you can use one, or a shared credential for an admin. For every kind but
 `recording`, Select content then takes pasted links or ids: a `gdrive` folder or a
 `notion` page or database may be given as a link. A `recording` source takes Zoom meeting

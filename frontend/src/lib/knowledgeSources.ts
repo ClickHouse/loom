@@ -604,16 +604,15 @@ export function probeCount(p: KnowledgeSourceProbe): string {
 }
 
 /** The signed-in caller as one comparable string: a source view or dialog keyed by it
- *  resets, and a reply that lands under another caller is dropped. */
-export function actorScope(s: Pick<AppState, "identity" | "whoami" | "authed" | "sessionExpired">): string {
+ *  resets, and a reply that lands under another caller is dropped. An ended session is
+ *  the same caller, so open dialogs keep their input until the caller signs in again. */
+export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   return JSON.stringify([
     s.identity?.org,
     s.whoami?.org,
     s.whoami?.subject,
     s.whoami?.roles,
     s.whoami?.is_service_account,
-    s.authed,
-    s.sessionExpired,
   ]);
 }
 

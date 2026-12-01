@@ -109,6 +109,9 @@ class KnowledgeSourceEntry(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
+    owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
     # Canonical connected owner, only in the owner's permitted detail projection.
@@ -127,9 +130,6 @@ class KnowledgeSourceEntry(BaseModel):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
-    # Whether the caller is this connected source's canonical owner; false when that cannot
-    # be verified. Its private details may still be withheld (no items, empty sync).
-    owned_by_caller: bool = False
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -259,10 +259,10 @@ class KnowledgeSourceAddOutput(BaseModel):
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, or change a gdrive
     source's file kinds. A namespace admin may for a shared source, and its owner, with
-    writer, for a connected one. The added items are probed with the
-    stored credential (every one, or the 20 given last) before anything is stored, and
-    a changed `include` probes the file items the source keeps; a probe that fails
-    stores nothing. Removing every item is refused: remove the source instead."""
+    writer, for a connected one. The added items are probed with the stored credential
+    (every one, or the 20 given last) before anything is stored, and a changed `include`
+    probes the file items the source keeps; a probe that fails stores nothing. Removing
+    every item is refused: remove the source instead."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -468,15 +468,14 @@ class KnowledgeSourceRotateOutput(BaseModel):
 
 class KnowledgeSourceRemoveInput(BaseModel):
     """Retire a registered document source: its registry row goes inactive and its
-    credential is cleared. A namespace source's documents stay; with `delete_documents` true the
-    request to retire them is recorded on the row, and the sync worker retires them
-    over its next passes. With `delete_documents` true it also takes a source already
-    retired (removed keeping its documents, or retired with its namespace), so those
-    documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
+    credential is cleared. A namespace source's documents stay; with `delete_documents`
+    true the request to retire them is recorded on the row, and the sync worker retires
+    them over its next passes. With `delete_documents` true it also takes a source
+    already retired (removed keeping its documents, or retired with its namespace), so
+    those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
     namespace admin may, and a connected source's owner with writer; `confirm` must
-    equal the name. A mirrored source always
-    queues retirement of its own copies, regardless of `delete_documents`, and
-    answers no document count."""
+    equal the name. A mirrored source always queues retirement of its own copies,
+    regardless of `delete_documents`, and answers no document count."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

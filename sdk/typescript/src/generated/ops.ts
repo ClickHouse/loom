@@ -4605,6 +4605,7 @@ export interface KnowledgeSourceEntry {
   name: string;
   kind: string;
   credential_mode?: string;
+  owned_by_caller?: boolean;
   access?: string;
   owner_subject?: string;
   items?: Array<Record<string, unknown>>;
@@ -4613,7 +4614,6 @@ export interface KnowledgeSourceEntry {
   created_by?: string;
   created_at?: string;
   sync?: KnowledgeSourceSync;
-  owned_by_caller?: boolean;
 }
 
 export interface KnowledgeSourceListOutput {
