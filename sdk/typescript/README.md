@@ -442,6 +442,20 @@ whole-body or row omissions. Honor abstention, ambiguity, citations and graph lo
 bounds. See the [code tools guide](https://loom.clickhouse.com/docs/guides/code-tools/)
 and [`examples/code-lookup`](https://github.com/ClickHouse/loom/tree/main/sdk/typescript/examples/code-lookup/).
 
+A pipeline that writes a coding agent's prompt itself can put the code index's pointers
+above the task before the agent starts:
+
+```ts
+const block = await bot.pointerBlock(issueText, { namespace: "code-repo" });
+const taskPrompt = block ? `${block}\n\n${issueText}` : issueText;
+```
+
+It is the block the coding-agent plugins add to the same prompt, or `""` when the index
+does not stand behind its answer. One `code.search` with no reranker and no model-backed
+leg; of the prompt it sends at most 2,000 characters of the request inside it, with
+credentials replaced. See the
+[code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
+
 ## Probe before you rely
 
 ```ts

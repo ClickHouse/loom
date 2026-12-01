@@ -19,8 +19,10 @@ import {
   issueShaped,
   lookupBody,
   memoryRequested,
+  pickAsked,
   pickHolds,
   places,
+  pointerBlock,
   renderPack,
   searchBody,
   searchQuery,
@@ -31,6 +33,10 @@ import {
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
 const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
+// The pointer block's rule, which the Python and TypeScript SDKs follow too:
+// tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
+// run the same cases.
+const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -725,6 +731,29 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.include_lessons, false); // the hook renders pointers only
 });
 
+test("the hook sends the shared request and builds the shared block for every case", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  assert.ok(BLOCKS.cases.length > 50);
+  for (const c of BLOCKS.cases) {
+    const prompt = c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
+    const topK = c.top_k ?? BLOCKS.request.top_k;
+    const lookup = codeLookup(prompt, "");
+    if (c.query === null) {
+      // No pointer search: nothing at all, or one of the hook's named lookups.
+      assert.notEqual(lookup?.op, "code.search", c.name);
+      continue;
+    }
+    assert.equal(lookup?.op, "code.search", c.name);
+    const body = lookupBody(repo, lookup, { topK, token: "" });
+    const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
+    assert.deepEqual(body, sent, c.name);
+    assert.ok(body.query.length <= 2000, c.name);
+    const reply =
+      typeof c.reply?.results === "string" ? { ...c.reply, results: BLOCKS.results[c.reply.results] } : c.reply;
+    assert.equal(pointerBlock(body, reply, prompt, { topK }).text, c.block, c.name);
+  }
+});
+
 test("the hook reads a bug report as the search does", () => {
   assert.equal(ISSUE_MIN_WORDS, INTENT.issue_min_words);
   assert.deepEqual(ISSUE_WORD_PREFIXES, INTENT.issue_word_prefixes);
@@ -735,13 +764,16 @@ test("the pick is asked for a bug report with the option on, and its answer is h
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
   const plain = searchBody(repo, report, { token: "" });
-  // off, the request is the one sent without the option
-  assert.equal("rerank" in plain, false);
+  // off, the request names no reranker and no model-backed leg, whatever the deployment's default is
+  assert.equal(plain.rerank, "none");
+  assert.equal(plain.llm_legs, "none");
+  assert.equal(pickAsked(plain), false);
   assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
   const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
   assert.deepEqual(asked, { ...plain, rerank: PICK });
+  assert.equal(pickAsked(asked), true);
   // a question is not a bug report: the server would not pick for it
-  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  assert.equal(searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }).rerank, "none");
   // a typed lookup has no pick
   const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
   assert.equal("rerank" in typed, false);

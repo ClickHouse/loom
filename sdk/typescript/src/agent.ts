@@ -24,6 +24,7 @@
 import type { AccountClient } from "./account.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import type { OpName } from "./generated/ops.js";
+import { blockFor, searchRequest } from "./pointers.js";
 import { envVar, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
 import { AgentTools, type AgentToolsOptions } from "./tools.js";
@@ -223,6 +224,26 @@ export class Agent {
   /** One budgeted block of everything relevant for a prompt (`context.pack`). */
   contextPack(body: Body<"context.pack"> = {} as Body<"context.pack">, scope: Scope = {}) {
     return this.call("context.pack", body, scope);
+  }
+
+  /**
+   * The code pointer block for a task prompt, to put above it before a coding agent
+   * starts: the block the coding-agent plugins' prompt hook builds for the same prompt
+   * and indexed commit, or `""` when the index does not stand behind its answer or the
+   * prompt is one the hook sends no pointer search for. One `code.search` on the code
+   * namespace `namespace` with no reranker and no model-backed leg. It sends at most
+   * 2,000 characters of the request inside the prompt, with credentials replaced
+   * (`pointerRequest(prompt)` is the body). `topK` is the most pointers listed (1 to 5,
+   * default 3); `checkoutPrefix` is written before each path (`repo/`).
+   */
+  async pointerBlock(
+    prompt: string,
+    opts: { namespace: string; topK?: number; checkoutPrefix?: string },
+  ): Promise<string> {
+    const request = searchRequest(prompt, { topK: opts.topK });
+    if (!request) return "";
+    const reply = await this.call("code.search", { ...request, namespace: opts.namespace } as Body<"code.search">);
+    return blockFor(prompt, request, reply, { checkoutPrefix: opts.checkoutPrefix });
   }
 
   /**

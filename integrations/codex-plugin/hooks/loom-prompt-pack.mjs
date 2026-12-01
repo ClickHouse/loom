@@ -6,7 +6,10 @@
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
-// and local-only tasks skip it. Render the actual evidence without a cross-turn
+// and local-only tasks skip it. The search names no reranker and no
+// model-backed leg (`rerank: "none"`, `llm_legs: "none"`), so the query
+// embedding is its one model call whatever the deployment configures, unless
+// the pick below is on. Render the actual evidence without a cross-turn
 // cache; later prompts may follow working-tree or index changes. Each unit of
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
@@ -64,14 +67,12 @@ import {
 } from "../lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import {
-  PICK_CAP,
-  accept,
   checkPointer,
   codeLookup,
   lookupBody,
   packPayload,
-  pickHolds,
-  places,
+  pickAsked,
+  pointerBlock,
   renderPack,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
@@ -104,16 +105,8 @@ function requestLookup(op, body, options) {
   return postBounded("code.search", body, options);
 }
 
-/** The most pointers a search answer sends: fewer for a picked one. */
-const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
-
-/** The pointers a search answer sends for the prompt: none unless the answer
- *  passes the gates, then its places to edit. A file or a definition is named
- *  by the whole prompt, not only by the request the search was asked with. */
-const sentPointers = (body, response, prompt) =>
-  accept(response, MIN_CONF) && pickHolds(body, response)
-    ? places(response, { query: body.query, text: prompt, cap: searchCap(body), picked: Boolean(body.rerank) })
-    : [];
+/** What a prompt waits for its lookup at most: longer while the pick is asked for. */
+const boundMs = (body) => (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS);
 
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
@@ -154,7 +147,7 @@ function renderLookup(lookup, body, response, repo) {
  *  such a file, and the test is noted so the gate does not name it again. */
 async function testLine(pointers, body, prompt, root, payload, started) {
   const rel = checkPointer(pointers, prompt);
-  const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = started + boundMs(body) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
   const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
@@ -196,7 +189,7 @@ async function main() {
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
-  const left = started + (body?.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = started + boundMs(body) - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);
@@ -208,11 +201,10 @@ async function main() {
     timeoutMs: left,
   });
   // A search answer sends its places to edit, and the test line reads the same ones.
-  const pointers = lookup.op === "code.search" ? sentPointers(body, res, prompt) : null;
-  const text = pointers
-    ? renderPack({ results: pointers }, { cap: pointers.length }).text
-    : renderLookup(lookup, body, res, repo);
-  const check = TEST_LINE && text && pointers ? await testLine(pointers, body, prompt, root, payload, started) : "";
+  const sent =
+    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
+  const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  const check = TEST_LINE && text && sent ? await testLine(sent.pointers, body, prompt, root, payload, started) : "";
   scheduleExit(0);
   return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }

@@ -627,7 +627,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   the code a task changes from one that does not.
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
-  agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
+  agent how to work or answer; top 3, no bodies, no reranker and no
+  model-backed leg, so the query embedding is its one model call on any
+  deployment) and up to 3 unseen pointers,
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
