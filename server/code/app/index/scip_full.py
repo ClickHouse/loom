@@ -108,12 +108,18 @@ async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig
 
 
 async def run_full_harness(
-    checkout: Path, scip_clang: Path, delta_path: Path, *, timeout_s: float, jobs: int = 0
+    checkout: Path,
+    scip_clang: Path,
+    delta_path: Path,
+    *,
+    cfg: RepoConfig,
+    timeout_s: float,
+    jobs: int = 0,
 ) -> tuple[int, str]:
     """The full-index harness as a repository job, writing `delta_path`:
     (exit code, end of its output), 124 on a timeout."""
     env = {
-        **compiler_tier.passthrough_env(),
+        **compiler_tier.passthrough_env(cfg),
         **git_config_env(),
         "PATH": "/usr/bin:/bin:/usr/local/bin",
         "PYTHON": sys.executable,
@@ -182,7 +188,7 @@ async def _index_and_apply(
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
         rc, out = await run_full_harness(
-            checkout, scip_clang, delta_path, timeout_s=timeout_s, jobs=jobs
+            checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
         )
         if rc != 0:
             raise FullIndexFailed(rc, out)

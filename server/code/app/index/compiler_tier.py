@@ -682,10 +682,13 @@ async def git(
         return
 
 
-def passthrough_env() -> dict[str, str]:
-    """The worker's own values of the variables `code_tier_env_passthrough` names,
-    unset ones left out. A tier spreads it first, so a variable the tier sets keeps
-    the tier's value."""
+def passthrough_env(cfg: RepoConfig) -> dict[str, str]:
+    """The worker's own values of the variables `code_tier_env_passthrough` names, for
+    an operator's entry; unset ones left out. Any other entry gets none: a self-registered
+    repository is chosen by an org member, and its files would read them. A tier spreads
+    it first, so a variable the tier sets keeps the tier's value."""
+    if cfg.source != "config":
+        return {}
     names = {n.strip() for n in settings.code_tier_env_passthrough.split(",")} - {""}
     return {n: os.environ[n] for n in sorted(names) if n in os.environ}
 

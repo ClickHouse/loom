@@ -550,3 +550,4 @@ def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path):
     monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "GOPROXY_TOKEN")
     env = w._harness_env(tmp_path, [], _Cfg())
     assert env["GOPROXY_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env
+    assert "GOPROXY_TOKEN" not in w._harness_env(tmp_path, [], _Cfg(source="registry"))

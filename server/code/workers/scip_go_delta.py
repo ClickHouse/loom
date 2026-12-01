@@ -336,7 +336,7 @@ def _harness_env(out_dir: Path, modules: list[str], cfg: RepoConfig) -> dict[str
     private dependency the entry's token could read is not fetched."""
     modcache, gopath = _cache_dirs(cfg)
     env = {
-        **passthrough_env(),
+        **passthrough_env(cfg),
         **git_config_env(),
         "PATH": ":".join([*_bin_dirs(), os.environ.get("PATH", os.defpath)]),
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)

@@ -383,7 +383,7 @@ async def test_the_python_tier_refuses_an_over_count_delta_before_parsing(
     monkeypatch.setattr(scip_py_delta.settings, "code_scip_python_path", "/bin/sh")
     monkeypatch.setattr(settings, "code_scip_delta_max_nodes", 10)
 
-    async def harness(co, base, head, delta_path):
+    async def harness(co, base, head, delta_path, **_):
         delta_path.write_bytes(body)
 
     monkeypatch.setattr(scip_py_delta, "_run_harness", harness)
@@ -400,7 +400,7 @@ async def test_an_invalid_delta_fails_the_pass_with_a_short_error(monkeypatch, t
     _host(monkeypatch, tmp_path, scip_py_delta)
     monkeypatch.setattr(scip_py_delta.settings, "code_scip_python_path", "/bin/sh")
 
-    async def harness(co, base, head, delta_path):
+    async def harness(co, base, head, delta_path, **_):
         delta_path.write_bytes(b'{"commit":"c","files":[' + b",".join([b"0"] * 100_000) + b"]}")
 
     monkeypatch.setattr(scip_py_delta, "_run_harness", harness)
@@ -417,7 +417,7 @@ async def test_the_python_tier_refuses_a_delta_directory(monkeypatch, tmp_path: 
     _host(monkeypatch, tmp_path, scip_py_delta)
     monkeypatch.setattr(scip_py_delta.settings, "code_scip_python_path", "/bin/sh")
 
-    async def harness(co, base, head, delta_path):
+    async def harness(co, base, head, delta_path, **_):
         delta_path.mkdir()
 
     monkeypatch.setattr(scip_py_delta, "_run_harness", harness)
@@ -431,7 +431,7 @@ async def test_the_python_tier_refuses_a_linked_delta(monkeypatch, tmp_path: Pat
     _host(monkeypatch, tmp_path, scip_py_delta)
     monkeypatch.setattr(scip_py_delta.settings, "code_scip_python_path", "/bin/sh")
 
-    async def harness(co, base, head, delta_path):
+    async def harness(co, base, head, delta_path, **_):
         delta_path.symlink_to(target)
 
     monkeypatch.setattr(scip_py_delta, "_run_harness", harness)

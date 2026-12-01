@@ -942,7 +942,7 @@ async def test_a_scip_full_harness_timeout_is_reported_as_one(tmp_path: Path, mo
 
     monkeypatch.setattr(compiler_tier, "run_harness", _timed_out)
     rc, _ = await scip_full.run_full_harness(
-        tmp_path, tmp_path / "scip-clang", tmp_path / "delta.json", timeout_s=1
+        tmp_path, tmp_path / "scip-clang", tmp_path / "delta.json", cfg=repo_config(), timeout_s=1
     )
     assert rc == 124
 

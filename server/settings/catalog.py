@@ -1044,8 +1044,9 @@ class CodeSettings(BaseModel):
     # packs: turn it on only once no older replica serves, and off before a rollback.
     code_compiler_share_mirror_packs: bool = False
     # CSV of environment variable names the compiler tiers copy from the worker's own
-    # environment into each harness and dependency install (a registry token a
-    # repository's .npmrc reads, say). A name the tier sets itself keeps the tier's
+    # environment into the harness and dependency install of an operator entry
+    # (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A
+    # self-registered repository gets none. A name the tier sets itself keeps the tier's
     # value. Empty = none.
     code_tier_env_passthrough: str = ""
     # Resource limits (rlimits) for each process of a sandboxed repository job

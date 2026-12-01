@@ -1219,9 +1219,10 @@ settings:
   # code_compiler_share_mirror_packs: false
 
   # CSV of environment variable names the compiler tiers copy from the worker's own
-  # environment into each harness and dependency install (a registry token a
-  # repository's .npmrc reads, say). A name the tier sets itself keeps the tier's value.
-  # Empty = none. [restart]
+  # environment into the harness and dependency install of an operator entry
+  # (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A
+  # self-registered repository gets none. A name the tier sets itself keeps the tier's
+  # value. Empty = none. [restart]
   # code_tier_env_passthrough: ""
 
   # --- repository job sandbox ---

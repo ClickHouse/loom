@@ -38,6 +38,10 @@ tier and no compiler tier
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
+A repository added here gets none of the worker variables
+`LOOM_CODE_TIER_ENV_PASSTHROUGH` names: only the operator's `LOOM_CODE_REPOS_JSON`
+entries do, so a private registry token is never read by a repository an org member chose.
+
 Any signed-in member of an org can add a repository and becomes its first maintainer.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
 the rules below).

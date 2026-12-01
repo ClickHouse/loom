@@ -148,7 +148,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
             checkout,
             [scip_commit, target, "-"],
             {
-                **passthrough_env(),
+                **passthrough_env(cfg),
                 **git_config_env(),
                 "PATH": "/usr/bin:/bin:/usr/local/bin",
                 # converter needs the server's venv (protobuf runtime)
