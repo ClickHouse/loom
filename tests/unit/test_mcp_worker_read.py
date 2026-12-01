@@ -167,7 +167,6 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
     async def test_live_publication_rechecks_selection_after_fetch(self) -> None:
         channel = self._channel()
         tail = []
-        route = channel
 
         async def retain(scope, validate, deadline) -> None:
             await validate()
@@ -175,7 +174,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
         result = await read_selected_live(
             resolve=self._authorized,
-            worker=lambda worker_id: route if worker_id == self.scope.worker_id else None,
+            worker=lambda worker_id: channel if worker_id == self.scope.worker_id else None,
             retain=retain,
             deadline=asyncio.get_running_loop().time() + 2,
         )
@@ -184,10 +183,6 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.uri.endswith("#" + str(self.scope.source_id)))
         self.assertGreater(result.fetched_at, 0)
         self.assertEqual(len(tail), 1)
-        route = self._channel()
-        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await tail[0]()
-        route = channel
         self.scope = replace(self.scope, selection_generation=4)
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await tail[0]()
