@@ -349,10 +349,10 @@ pip install 'clickhouse-loom[openai-agents]==1.3.0'
 ```
 
 Pass a connected [Loom agent](../../reference/python-sdk.md#construction), a model already
-configured by your application and the authenticated user's stable ID. This example uses a
-read-only tool that checks the search result before passing a preference to the model. Loom
-can return matches even when it abstains. The tool discards those matches and skips any
-individual hit marked below the confidence threshold.
+configured by your application and the authenticated user's stable ID. Store seat preferences
+as `preference` memories for that agent and user. The read-only tool searches those memories
+in the connected namespace, not shared definitions. Loom can return matches even when it
+abstains. The tool discards those matches and skips hits below the confidence threshold.
 
 ```python
 from agents import Agent as OpenAIAgent, Runner
@@ -368,7 +368,12 @@ async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) ->
     async def recall_seat_preference(query: str) -> str:
         """Look up the authenticated user's seat preference."""
         matches = await loom_agent.memory.search(
-            query, user_id=user_id, agent_id=loom_agent.agent, auto_touch=False
+            query,
+            memory_type="preference",
+            user_id=user_id,
+            agent_id=loom_agent.agent,
+            namespace_scope="this",
+            auto_touch=False,
         )
         if not matches.abstain:
             for match in matches:
