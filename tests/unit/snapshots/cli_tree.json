@@ -8388,7 +8388,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Port to bind (default: LOOM_BIND_PORT, 7777)",
        "metavar": null
       },
       {
@@ -8403,7 +8403,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "uvicorn's log level",
        "metavar": null
       },
       {
@@ -9783,7 +9783,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The token's subject (sub claim).",
        "metavar": null
       },
       {
@@ -9798,7 +9798,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "The org the token belongs to.",
        "metavar": null
       },
       {
@@ -9834,7 +9834,7 @@
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Roles the token grants (default writer).",
        "metavar": null
       },
       {
@@ -15934,7 +15934,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16282,7 +16282,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
        "metavar": null
       },
       {
@@ -16297,7 +16297,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token).",
        "metavar": null
       },
       {
@@ -16327,7 +16327,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to search.",
        "metavar": null
       },
       {
@@ -16342,7 +16342,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Agent identifier sent with the search (default cli).",
        "metavar": null
       },
       {
@@ -16357,7 +16357,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "User whose memories to search (default '-': rows with no user).",
        "metavar": null
       },
       {
@@ -16372,7 +16372,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Text to search for.",
        "metavar": null
       },
       {
@@ -16387,7 +16387,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "Number of results to print (default 10).",
        "metavar": null
       },
       {
@@ -16402,7 +16402,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal (default bm25_hybrid).",
        "metavar": null
       },
       {

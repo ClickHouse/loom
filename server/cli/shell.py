@@ -457,15 +457,38 @@ def _add_shell_client_parsers(sub: Any) -> None:
             "through (a `{command, results}` JSON shape)."
         ),
     )
-    p_msearch.add_argument("--server-url", default=default_base_url())
-    p_msearch.add_argument("--token", default=None)
+    p_msearch.add_argument(
+        "--server-url",
+        default=default_base_url(),
+        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
+        f"{DEFAULT_BASE_URL}).",
+    )
+    p_msearch.add_argument(
+        "--token",
+        default=None,
+        help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
+        "~/.loom/config.json token, else ~/.loom/token).",
+    )
     p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
-    p_msearch.add_argument("--namespace", required=True)
-    p_msearch.add_argument("--agent", default="cli")
-    p_msearch.add_argument("--user-id", default="-")
-    p_msearch.add_argument("--query", required=True)
-    p_msearch.add_argument("--top-k", type=int, default=10)
-    p_msearch.add_argument("--search-mode", default="bm25_hybrid")
+    p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
+    p_msearch.add_argument(
+        "--agent", default="cli", help="Agent identifier sent with the search (default cli)."
+    )
+    p_msearch.add_argument(
+        "--user-id",
+        default="-",
+        help="User whose memories to search (default '-': rows with no user).",
+    )
+    p_msearch.add_argument("--query", required=True, help="Text to search for.")
+    p_msearch.add_argument(
+        "--top-k", type=int, default=10, help="Number of results to print (default 10)."
+    )
+    p_msearch.add_argument(
+        "--search-mode",
+        default="bm25_hybrid",
+        help="semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal "
+        "(default bm25_hybrid).",
+    )
     p_msearch.add_argument(
         "--json-agent",
         action="store_true",
