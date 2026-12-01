@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import struct
 from typing import Any
 
 from server.auth import sharing
@@ -11,6 +10,7 @@ from server.auth.grant_claims import account_change
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
+from server.core.numbers import float32
 from server.identity.api.models_collections import (
     CollectionBudgetSetInput,
     CollectionBudgetSetOutput,
@@ -22,17 +22,13 @@ from server.tasks.app.budget_notifications import inbox_owned_by
 _FIELDS = ("daily_cost_cap_usd", "daily_user_cost_cap_usd", "budget_alert_inbox")
 
 
-def _float32(value: float) -> float:
-    return float(struct.unpack("f", struct.pack("f", value))[0])
-
-
 def _patch(input: CollectionBudgetSetInput) -> dict[str, Any]:
     patch = {key: getattr(input, key) for key in _FIELDS if key in input.model_fields_set}
     if not patch or any(value is None for value in patch.values()):
         raise ValidationError("supply at least one budget field; null does not change a policy")
     if "daily_cost_cap_usd" in patch:
         # The column is Float32: compare and answer with the value it stores.
-        patch["daily_cost_cap_usd"] = _float32(patch["daily_cost_cap_usd"])
+        patch["daily_cost_cap_usd"] = float32(patch["daily_cost_cap_usd"])
     return patch
 
 
