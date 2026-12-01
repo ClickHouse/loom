@@ -29,6 +29,7 @@ def _hit(*, version: int = 42, user: str = "u") -> _MemorySearchHit:
         version=version,
     )
     hit._row_identity = ("a", user, "s")
+    hit._row_content_sha256 = "a" * 64
     return hit
 
 
@@ -136,6 +137,7 @@ async def test_parked_hit_cannot_keep_guidance_after_edit_or_erasure(
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
+    hit._row_content_sha256 = ""  # no served digest to tie a newer head to this body
     fresh = await guidance.attach_search_guidance(_INPUT, [hit])
     if head is not None and head.get("version") == 43:
         assert fresh == [hit]
@@ -480,3 +482,28 @@ async def test_replay_rechecks_ttl_and_keeps_confirmed_hits(monkeypatch, history
         _INPUT, [current, edited, expired], parked=True, replay=True
     )
     assert kept == ([current] if history_fails else [current, edited])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("served", "review"), [("a" * 64, "human"), ("", "unknown"), ("b" * 64, None)]
+)
+async def test_a_tier_hit_inherits_review_only_when_the_served_body_is_the_reviewed_one(
+    monkeypatch, served, review
+):
+    """A tier hit (recent_first) is read from the list; the authority's head at the same
+    version may hold a replacement body. Review follows the body served, so a hit with no
+    served digest has none, and one with another digest is not served."""
+
+    async def heads(keys):
+        return {_KEY: _head()}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit._row_content_sha256 = served
+    hit.score_components = {"recent_first": 1.0}
+    kept = await guidance.attach_search_guidance(_INPUT, [hit])
+    if review is None:
+        assert kept == []
+    else:
+        assert hit.use_guidance is not None and hit.use_guidance.review == review

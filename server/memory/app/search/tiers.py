@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from server.core.error_summary import error_summary
+from server.core.hashing import hash_text
 from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
 from server.memory.app.search import pg_validation
@@ -119,6 +120,8 @@ async def _prepend_tier(
         if None not in who:
             hit._row_identity = (str(who[0]), str(who[1]), str(who[2]))
         hit._row_version = int(getattr(r, "version", 0) or 0)
+        # The body served: guidance takes the head's review only for this one.
+        hit._row_content_sha256 = hash_text(getattr(r, "content_sha256", ""))
         # `_apply_bodies` reads them: a constraint keeps its excerpt.
         tier_rows.append(stamp_row_tags(hit, getattr(r, "tags", None)))
     try:

@@ -127,11 +127,21 @@ def _memory_evidence(
                 denied.add(i)
                 continue
             evidence[i] = dict(row, namespace=key[1], user_id=key[3])
-            if not parked and hit._row_chunk is None and is_content_hash(digest):
+            if (
+                not parked
+                and hit._row_chunk is None
+                and is_content_hash(digest)
+                and digest == served_digest
+            ):
                 hit._guidance_content_sha256 = digest
                 hit._guidance_head_version = int(row.get("version") or 0)
 
     return denied, evidence
+
+
+def _served_the_head(hit: _MemorySearchHit, row: dict[str, Any]) -> bool:
+    served = hit._row_content_sha256
+    return is_content_hash(served) and served == hash_text(row.get("content_sha256"))
 
 
 async def _replay_evidence(
@@ -272,6 +282,8 @@ async def attach_search_guidance(
         and not hits[i]._chunk_typed
         and hits[i]._row_chunk is None
         and (not parked or hits[i]._guidance_content_sha256)
+        # Review is the head's: it applies only to the body this hit served.
+        and (parked or _served_the_head(hits[i], row))
     }
     code_states: dict[int, str] = {}
     source_states: dict[int, str] = {}
