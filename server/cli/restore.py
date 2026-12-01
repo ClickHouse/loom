@@ -118,35 +118,6 @@ async def _restore_private_sources(ch: Any, *, apply: bool) -> None:
     await restore_crawls(apply=apply, ch=ch)
 
 
-async def _replay_erasures(
-    store: Any,
-    point: datetime,
-    erasures: list[dict[str, Any]],
-    still_open: list[dict[str, Any]],
-) -> int:
-    from server.erasure.app import replay as erasure_replay
-
-    failed = 0
-    for entry in erasures:
-        status = await _step(erasure_replay.replay(entry, store, point))
-        print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
-        failed += status != "completed"
-    for entry in still_open:
-        failed += await _step(erasure_replay.requeue(entry, store, point)) == "failed"
-    return failed
-
-
-async def _replay_redactions(redactions: list[dict[str, Any]], store: Any) -> int:
-    from server.memory.app import restore_reconcile
-
-    failed = 0
-    for entry in redactions:
-        state = await _step(restore_reconcile.replay_redaction(entry, store))
-        print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
-        failed += state == "failed"
-    return failed
-
-
 async def reconcile(
     restored: str, point: datetime, *, apply: bool, live: bool = False, ch: Any
 ) -> int:
@@ -220,12 +191,20 @@ async def reconcile(
         return 1
     # A step that raises is counted and the rest run: what `hold` held is published
     # whatever an erasure did.
-    failed += await _replay_erasures(store, point, erasures, still_open)
+    for entry in erasures:
+        status = await _step(erasure_replay.replay(entry, store, point))
+        print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
+        failed += status != "completed"
+    for entry in still_open:
+        failed += await _step(erasure_replay.requeue(entry, store, point)) == "failed"
     if store == "clickhouse":
         memory = await restore_reconcile.publish_held()
         knowledge = await knowledge_reconcile.publish_held()
         print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
-    failed += await _replay_redactions(redactions, store)
+    for entry in redactions:
+        state = await _step(restore_reconcile.replay_redaction(entry, store))
+        print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
+        failed += state == "failed"
     if failed:
         print(f"loom reconcile: {failed} step(s) did not complete; run again", file=sys.stderr)
         return 1

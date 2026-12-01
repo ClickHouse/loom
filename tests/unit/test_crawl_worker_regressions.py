@@ -352,3 +352,44 @@ async def test_only_the_completed_listing_guard_re_reads_grants_in_a_turn(
     assert result.changed == 1
     # The document's write keeps the cached grants; the completed listing comes last.
     assert guards[-1] is True and guards.count(True) == 1 and len(guards) > 1
+
+
+async def test_an_absence_ask_spends_one_unit_per_presenter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.domain.source_crawl import Expansion, Person
+
+    people = tuple(Person("workspace", f"id-{n}", f"p{n}@example.com", ()) for n in range(3))
+    asked: list[str] = []
+
+    class _Authority:
+        async def drive(self, person: Person) -> Any:
+            asked.append(person.id)
+            return SimpleNamespace(check=lambda: _done())
+
+    async def _done() -> None:
+        return None
+
+    async def gone(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(sync, "file_gone", gone)
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 2)
+    result = sync.TurnResult()
+    observations = {p.id: SimpleNamespace() for p in people}
+    expansion = Expansion("workspace", people, ())
+    got = await source_sync_crawl._gone(_Authority(), expansion, observations, "f", result, run)
+    # Two units ask two presenters; the third is never asked and the copy stays.
+    assert got is None and asked == ["id-0", "id-1"] and run.left == 0
+
+
+async def test_with_no_eligible_presenter_an_unreached_copy_retires() -> None:
+    from server.knowledge.domain.source_crawl import Expansion
+
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 5)
+    got = await source_sync_crawl._gone(
+        SimpleNamespace(), Expansion("workspace", (), ()), {}, "f", sync.TurnResult(), run
+    )
+    assert got is True and run.left == 4

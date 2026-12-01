@@ -2,12 +2,15 @@
 
 Run this module explicitly in the crawl-native-privacy workflow. The full app and
 inline workers share one process; ordinary integration jobs use an external server.
-Verified SSO contacts are trusted fixture inputs, not enrollment coverage.
+Verified SSO contacts are trusted fixture inputs, not enrollment coverage. Bearers are
+minted here with a session id, which a mirrored reader needs and `mint_test_token`
+does not set.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -22,6 +25,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+
+if not os.environ.get("LOOM_CH_HOST"):
+    pytest.skip("LOOM_CH_HOST not set", allow_module_level=True)
 
 
 # This process exercises normal boot instead of the integration suite's in-process

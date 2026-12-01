@@ -3203,34 +3203,30 @@ async def test_requests_at_once_keep_the_invariants() -> None:
 
 
 async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.MonkeyPatch) -> None:
-    sent: list[int] = []
+    sent: list[list[str]] = []
+    emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
+    ids = sorted({scim.user_id(e) for e in emails})
 
     class _Reads:
-        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-            sent.append(len(params["ids"]))
-            return None
+        def __init__(self, deactivated: set[str]) -> None:
+            self.deactivated = deactivated
 
-    monkeypatch.setattr(scim, "get_client", lambda: _Reads())
-    emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+            sent.append(list(params["ids"]))
+            return {"x": 1} if self.deactivated & set(params["ids"]) else None
+
+    monkeypatch.setattr(scim, "get_client", lambda: _Reads(set()))
     assert await scim.any_deactivated(emails) is False
-    assert sent == [scim._IDS_PER_READ, scim._IDS_PER_READ, 1]
+    assert [len(batch) for batch in sent] == [scim._IDS_PER_READ, scim._IDS_PER_READ, 1]
+    assert [i for batch in sent for i in batch] == ids, "every id once, in order"
 
-
-@pytest.mark.parametrize(("hit", "reads"), [(0, 1), (2, 3)])
-async def test_a_deactivated_id_in_any_statement_answers_at_once(
-    monkeypatch: pytest.MonkeyPatch, hit: int, reads: int
-) -> None:
-    sent: list[int] = []
-
-    class _Reads:
-        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-            sent.append(len(params["ids"]))
-            return {"x": 1} if len(sent) - 1 == hit else None
-
-    monkeypatch.setattr(scim, "get_client", lambda: _Reads())
-    emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
-    assert await scim.any_deactivated(emails) is True
-    assert len(sent) == reads
+    # A deactivated id answers at its own statement: one read for the first slice, three
+    # for the last.
+    for index, reads in ((0, 1), (len(ids) - 1, 3)):
+        sent.clear()
+        monkeypatch.setattr(scim, "get_client", lambda index=index: _Reads({ids[index]}))
+        assert await scim.any_deactivated(emails) is True
+        assert len(sent) == reads
 
 
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

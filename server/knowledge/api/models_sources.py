@@ -214,7 +214,8 @@ class KnowledgeSourceAddInput(BaseModel):
     listing) before anything is stored; a probe that fails stores nothing. A name is
     refused while documents the sync worker wrote for an earlier source of that name
     are live. The credential is stored encrypted and never returned. A crawl source
-    requires current org and namespace administration."""
+    requires current org and namespace administration, and its probe checks the
+    delegation, not the items: each turn checks the items as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -303,7 +304,8 @@ class KnowledgeSourceUpdateInput(BaseModel):
     a changed `include` probes the file items the source keeps; a probe that fails
     stores nothing. Removing every item is refused: remove the source instead. A
     crawl update requires org and namespace administration and reapproves its
-    exact selectors, items and credential for a fresh generation."""
+    exact selectors, items and credential for a fresh generation; it probes the
+    delegation, not the items, which each turn checks as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

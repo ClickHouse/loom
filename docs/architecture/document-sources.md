@@ -1036,10 +1036,16 @@ mirrored document once the stale bound passes.
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a
 copy retires only once every eligible presenter's complete listing no longer reaches it.
-A removed or retired source queues its copies for retirement under its mirror and source
-id, and its row keeps no credential, selection or approval. An offline restore retires
-every crawl source the same way and clears every stored approval, so no restored row
-admits a reader until an administrator registers the source again.
+Each presenter asked spends one unit of the pass budget, and with no eligible presenter
+left a copy nobody reaches retires. A removed or retired source queues its copies for
+retirement under its mirror and source id, and its row keeps no credential, selection or
+approval. An offline restore retires every crawl source the same way and clears every
+stored approval, so no restored row admits a reader until an administrator registers the
+source again. Every published file is checked against the source row, the registrant's
+cached approval and each presenter's standing before and after its write, under the
+namespace's sources lease, which the file's write takes twice; a turn at
+`knowledge_crawl_max_files` therefore makes on the order of a million local reads and
+competes with that namespace's other source writes for the lease.
 
 ### Threat model
 

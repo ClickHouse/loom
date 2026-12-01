@@ -208,8 +208,7 @@ async def _publish(
         if run.spent():
             result.mark(sync.TurnMark.PASS_BOUND)
             return
-        run.left -= 1
-        gone = await _gone(authority, expansion, observations, copy["file_id"], result)
+        gone = await _gone(authority, expansion, observations, copy["file_id"], result, run)
         if gone is None:
             return
         if gone:
@@ -234,11 +233,19 @@ async def _gone(
     observations: dict[str, items.Listing],
     file_id: str,
     result: sync.TurnResult,
+    run: sync.Pass,
 ) -> bool | None:
-    # Page movement can omit a reached file. Every eligible presenter must confirm absence.
+    """Page movement can omit a reached file: every eligible presenter must confirm its
+    absence, each ask one unit of the pass budget. With no eligible presenter left,
+    nobody reaches it and it retires. None when the budget ran out first."""
     if not expansion.people:
-        return False
+        run.left -= 1
+        return True
     for person in expansion.people:
+        if run.spent():
+            result.mark(sync.TurnMark.PASS_BOUND)
+            return None
+        run.left -= 1
         token = await authority.drive(person)
         gone = await sync.file_gone(token, file_id, observations[person.id], result)
         await token.check()
