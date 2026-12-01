@@ -1183,6 +1183,9 @@ class CodeSettings(BaseModel):
     # REST calls go anonymously (60 requests/h per IP, public repos only; one
     # warning) and the issue mirror is skipped.
     code_github_token: str = ""
+    # code.repos asks GitHub whether a remote the request names on github.com is a
+    # fork, to answer with its parent's index. False: it asks about no remote.
+    code_fork_upstream_lookup_enabled: bool = True
     # Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files →
     # tree-sitter symbols/edges → context pack → advance watermark. It polls every
     # configured repository; False = nothing polls, and `code.refresh` is the only trigger.

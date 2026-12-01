@@ -118,7 +118,8 @@ The query is built in three steps, in the client:
 
 Nothing else of the prompt leaves the process. Whether the prompt names a file or a
 definition is read from the whole prompt in the client. Loom keeps the query text in its
-search trace (`loom.code_search_trace`).
+search trace (`loom.code_search_trace`) for 180 days
+([retention](../features/memory/retention-and-erasure.md)).
 
 ## Put the block at the top of the prompt
 

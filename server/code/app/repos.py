@@ -13,6 +13,7 @@ from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRe
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain.index.remote import PUBLIC_HOST, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.grant_sql import LIVE_GRANT
@@ -38,7 +39,8 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
     checked here against the caller's own claims/grants and silently omitted
     on failure — a viewer with no code grant sees an empty list, not a 403.
     `repos` candidates resolve to the first one the caller
-    reads, else to a candidate fork's upstream (`_resolve_candidates`)."""
+    reads, else to the upstream of a candidate fork the request names on the public
+    code host (`_resolve_candidates`)."""
     require_code_intel()
     slugs = _candidate_slugs(input)
     out = await _code_repo_rows(input, set(slugs) if slugs else None)
@@ -56,6 +58,19 @@ def _candidate_slugs(input: CodeReposInput) -> list[str]:
     the full listing (an empty `repo`)."""
     raw = [input.repo, *input.repos]
     return [s for s in dict.fromkeys(repo_slug(r) for r in raw) if s]
+
+
+def _public_host_slugs(input: CodeReposInput) -> list[str]:
+    """The candidates the request names on the public code host, as owner/name: a URL,
+    a `user@host:path` remote or `host/owner/name` whose host is that one and whose
+    path is the owner and the name. A bare owner/name states no host; a repository of
+    that name on another forge is not the public host's to be asked about."""
+    out: list[str] = []
+    for r in (input.repo, *input.repos):
+        slug = repo_slug(r)
+        if slug and slug not in out and stated_repo_key(r) == f"{PUBLIC_HOST}/{slug}":
+            out.append(slug)
+    return out
 
 
 def _rows_for(rows: list[Any], slug: str) -> list[Any]:
@@ -78,15 +93,17 @@ async def _resolve_candidates(
     input: CodeReposInput, slugs: list[str], rows: list[Any]
 ) -> list[Any]:
     """The first candidate the caller reads wins. None → ask GitHub whether the first
-    candidates are forks and list the parent / source through the same per-entry gate (no new
-    access path): only a readable upstream answers. Nothing readable → the first candidate that
-    has request-only rows, else []."""
+    candidates the request names on its host (`_public_host_slugs`) are forks and list the
+    parent / source through the same per-entry gate (no new access path): only a readable
+    upstream answers. Nothing readable → the first candidate that has request-only rows,
+    else []."""
     from server.code.app.index.fork_upstream import fork_upstreams
 
     hit = _first_readable(rows, [(s, s) for s in slugs], "candidate")
     if hit:
         return hit
-    pairs = [(c, u) for c, u in await fork_upstreams(slugs) if u not in slugs]
+    asked = await fork_upstreams(_public_host_slugs(input))
+    pairs = [(c, u) for c, u in asked if u not in slugs]
     if pairs:
         up_rows = await _code_repo_rows(input, {u for _, u in pairs})
         hit = _first_readable(up_rows, pairs, "fork_of")

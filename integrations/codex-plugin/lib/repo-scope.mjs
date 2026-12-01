@@ -220,15 +220,30 @@ function displaySlug(remoteUrl) {
   return m ? `${m[1]}/${m[2]}` : "";
 }
 
+/** A remote on github.com whose path is the owner and the name: a URL or
+ *  `[user@]github.com:owner/name`. The host may be `ssh.github.com` or
+ *  `www.github.com`, which the server reads as github.com too. */
+const GITHUB_REMOTE =
+  /^(?:(?:https?|ssh|git|git\+ssh):\/\/(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+\/[^/]+$/i;
+
+/** The candidate as `code.repos` is told it. A remote on github.com is named
+ *  with its host (`github.com/owner/name`), which lets the server ask GitHub
+ *  whether it is a fork; any other is the slug alone, and the server names
+ *  that to no code host. */
+function statedCandidate(remoteUrl, slug) {
+  return GITHUB_REMOTE.test(String(remoteUrl || "").trim()) ? `github.com/${slug}` : slug;
+}
+
 /**
  * The checkout's repository candidates, in match order, as
- * [{slug, via, name}]: `origin`, then `upstream`, then every other remote in
+ * [{slug, stated, via, name}]: `origin`, then `upstream`, then every other remote in
  * `git remote` order (via "remote:<name>"), then the configured repository
  * (`resolveCodeRepo`: LOOM_CODE_REPO, the `code_repo` option or config key;
  * via "configured"). The first readable candidate wins, so a checkout's own
  * index comes first and the configured repository serves a session outside
  * any checkout, or one whose checkout has no index. Slugs are lower-case
- * owner/name, or a bare name (`loom`) as configured; de-duplicated; one
+ * owner/name, or a bare name (`loom`) as configured; `stated` is what the
+ * lookup sends for the candidate (`statedCandidate`); de-duplicated; one
  * bounded git call, none outside a checkout.
  */
 export function checkoutRemotes(root, env = process.env) {
@@ -237,7 +252,8 @@ export function checkoutRemotes(root, env = process.env) {
   if (configured) {
     const slug = repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "");
     if (!out.some((c) => c.slug === slug)) {
-      out.push({ slug, via: "configured", name: displaySlug(configured) || configured });
+      const stated = statedCandidate(configured, slug);
+      out.push({ slug, stated, via: "configured", name: displaySlug(configured) || configured });
     }
   }
   return out;
@@ -253,7 +269,7 @@ function gitRemotes(root) {
     const slug = repoSlug(r.url);
     if (!slug || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
-    out.push({ slug, via, name: displaySlug(r.url) });
+    out.push({ slug, stated: statedCandidate(r.url, slug), via, name: displaySlug(r.url) });
   }
   return out;
 }
@@ -445,7 +461,7 @@ async function askIndexedRepo(
     // caller one bound, not two.
     const budget = timeoutMs ?? resolveTimeoutMs(env);
     const deadline = Date.now() + budget;
-    const full = slugs.filter((s) => s.includes("/"));
+    const full = remotes.filter((r) => r.slug.includes("/")).map((r) => r.stated);
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, timeoutMs: budget });
     let match = candidateLookupOutcome(repos, remotes, branch);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
