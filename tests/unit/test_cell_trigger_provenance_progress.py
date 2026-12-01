@@ -146,7 +146,7 @@ def test_progress_publication_is_separate_from_the_acceptance_result(tmp_path):
     folder = tmp_path / "private"
     source = folder / "fixture"
     source.mkdir(parents=True)
-    child = [[0, 1, 100, 45500], [1, 2, 1, 0, 5, 3], [2, 2, 0, 0]]
+    child = [[0, 1, 100, 45500], [1, 2, 1, 0, 5, 3], [2, 2, 0]]
     budget = [[0, 1, 0, 8190000, 30000, 0, 0], [0, 1, 1, 8221000, 0, 31000, 0]]
     for name, rows in [("provenance-progress", child), ("provenance-budget", budget)]:
         (source / (name + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -319,7 +319,7 @@ def test_progress_stream_caps_records_and_keeps_its_numeric_drop_count(keeper_co
     raw = path.read_bytes()
     rows = [json.loads(line) for line in raw.splitlines()]
     assert len(rows) == 3217 and len(raw) <= 823552
-    assert rows[-1] == [2, 3216, 785, 0]
+    assert rows[-1] == [2, 3216, 785]
     assert all(len(line) + 1 <= 256 for line in raw.splitlines())
     assert path.stat().st_mode & 0o077 == 0
 

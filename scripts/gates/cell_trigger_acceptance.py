@@ -769,10 +769,10 @@ def _progress_row(row, *, budget: bool, bounds) -> bool:
         return (
             len(row) == 6
             and row[1] in bounds.PROGRESS_PHASES
-            and row[2] <= bounds.PROGRESS_HEADER[3] // bounds.PROGRESS_HEADER[2] + 1
-            and row[3] <= bounds.PROGRESS_HEADER[3]
+            and row[2] <= bounds.PROGRESS_PAGES
+            and row[3] <= bounds.PROGRESS_WORKLOAD_ROWS
         )
-    return len(row) == 4 and row[0] == 2 and row[1] < bounds.PROGRESS_RECORDS and row[3] in (0, 1)
+    return len(row) == 3 and row[0] == 2 and row[1] < bounds.PROGRESS_RECORDS
 
 
 def _read_provenance_progress(path: Path, *, budget: bool):

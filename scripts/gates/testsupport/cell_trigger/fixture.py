@@ -38,7 +38,11 @@ POLICY = dict(
 )
 WORK_SECONDS = POLICY["wall_seconds"] - POLICY["drain_reserve_seconds"]
 # Provenance progress file bounds, shared by its writer (native) and reader (the creator).
-PROGRESS_HEADER = [0, 1, 100, 45500]
+PROGRESS_PAGE_ROWS = 100
+PROGRESS_WORKLOAD_ROWS = 45500
+# Full pages plus the final read past the last one.
+PROGRESS_PAGES = PROGRESS_WORKLOAD_ROWS // PROGRESS_PAGE_ROWS + 1
+PROGRESS_HEADER = [0, 1, PROGRESS_PAGE_ROWS, PROGRESS_WORKLOAD_ROWS]
 PROGRESS_RECORDS = 3217
 PROGRESS_BYTES = 823552
 PROGRESS_LINE_BYTES = 256

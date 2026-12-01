@@ -33,6 +33,7 @@ from capture import (
     verify_token,
 )
 from fixture import (
+    BUDGET_BYTES,
     BUDGET_RECORDS,
     FILES,
     GIB,
@@ -408,6 +409,7 @@ class _ProofProgress:
     def __init__(self, path, *, budget=False):
         self.budget = budget
         self.limit = BUDGET_RECORDS if budget else PROGRESS_RECORDS
+        self.cap = BUDGET_BYTES if budget else PROGRESS_BYTES
         self.emitted = self.dropped = self.bytes = self.page = self.verified = 0
         self.wall, self.cpu = time.perf_counter_ns(), time.process_time_ns()
         self.stream = None
@@ -433,7 +435,7 @@ class _ProofProgress:
         reserve = int(not self.budget and row[0] != 2)
         if (
             len(data) > PROGRESS_LINE_BYTES
-            or self.bytes + len(data) > PROGRESS_BYTES
+            or self.bytes + len(data) > self.cap
             or self.emitted >= self.limit - reserve
         ):
             self.dropped += 1
@@ -462,7 +464,7 @@ class _ProofProgress:
 
     def __exit__(self, *exc):
         if not self.budget:
-            self.emit([2, self.emitted, self.dropped, int(self.disabled)])
+            self.emit([2, self.emitted, self.dropped])
         if self.stream is not None:
             try:
                 self.stream.close()
@@ -726,7 +728,7 @@ async def _independent_provenance(context, output, progress):
         first = error if first is None else first
     if first is not None:
         raise first
-    progress.mark(24)
+    progress.mark(24)  # Require a complete proof summary.
     need(summary is not None, "complete proof before closure")
     progress.mark(25)  # Final proof receipt write.
     write(output, summary)
