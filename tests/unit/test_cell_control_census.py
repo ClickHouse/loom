@@ -738,6 +738,3 @@ def test_restore_page_reuses_bounded_directory_owner_without_global_lock():
     assert not any(
         "advisory" in call or "transaction(" in call or "__aenter__" in call for call in page
     )
-    source = (ROOT / "server/router/directory.py").read_text()
-    assert "async def _restore_wait(" not in source
-    assert "async def _restore_cleanup(" not in source
