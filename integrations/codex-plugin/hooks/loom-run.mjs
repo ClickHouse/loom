@@ -22,6 +22,7 @@
 // recorded. LOOM_RUN_LEDGER=off disables.
 
 import {
+  planeEnabled,
   postBounded,
   postBoundedResult,
   readStdinJson,
@@ -46,7 +47,7 @@ import {
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { appendTurn, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 
-const ENABLED = runLedgerEnabled();
+const ENABLED = planeEnabled("ledger") && runLedgerEnabled();
 
 async function main() {
   const event = process.argv[2] || "";
@@ -66,7 +67,11 @@ async function main() {
     return;
   }
   const scope = resolveScope(payload.cwd || process.cwd());
-  const opts = { token, serverUrl: resolveServerUrl(), timeoutMs: Math.min(1500, requestTimeoutMs()) };
+  // Started by a host, the script answers inside the short budget a host gives
+  // an event. In loom-record's detached copy (a job file is its fourth
+  // argument) nothing waits for it, and a request has the hooks' own bound.
+  const timeoutMs = process.argv[4] ? requestTimeoutMs() : Math.min(1500, requestTimeoutMs());
+  const opts = { token, serverUrl: resolveServerUrl(), timeoutMs };
   const sp = sessionStatePath("run", sessionId);
 
   if (event === "UserPromptSubmit") {

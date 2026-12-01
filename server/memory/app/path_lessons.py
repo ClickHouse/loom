@@ -5,12 +5,10 @@ constraints and pins across all selected files; ties retain path and listing ord
 Read only; it
 records no served row (a code-plane annotation is not a memory recall, `served_reads`).
 
-Unlike the pre-edit block, a row that names the file only by another directory's path
-ending in its filename (`loom_search/handler.py` for `search/handler.py`) is left out (on
-every code answer, each `handler.py` would bring every other `handler.py`'s rows). Each
-file reads memory.for_file's 50-row ceiling before that filter, over the namespaces of one
-read ranked as memory.for_file ranks them (constraint, pinned, confidence, newest): 50
-rows about other files of the same name ranked ahead of the file's own rows cut those."""
+A row reaches a file as it reaches the pre-edit block: through a link to code in it, or
+by naming its path (`for_file._FILE_MATCH`), never by another directory's file of the same
+name. Each file reads memory.for_file's 50-row ceiling, over the namespaces of one read
+ranked as memory.for_file ranks them (constraint, pinned, confidence, newest)."""
 
 from __future__ import annotations
 
@@ -20,6 +18,7 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
@@ -29,6 +28,7 @@ from server.memory.app.code_plane_reads import PER_PATH_ROWS
 from server.memory.app.for_file import CHARS_PER_TOKEN, listing_rows, value_text
 from server.memory.domain import code_change
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, is_whole_row
+from server.memory.domain.files import names_file
 from server.memory.domain.lemmatize import snowball_stem_tokens
 from server.memory.domain.recall import query_tokens
 from server.memory.store import code_links
@@ -41,24 +41,6 @@ def _excerpt(hit: dict[str, Any]) -> str | None:
     return None if hit.get("value_truncated") else " ".join(value_text(hit).split())
 
 
-def _names_this_file(hit: dict[str, Any], path: str) -> bool:
-    """Linked to code in the file, or naming it by its path, by a tail of it (a bare
-    filename or `search/handler.py`), or, for a file below the root, by an absolute path
-    ending in it. A longer relative path is another directory's file:
-    `packages/web/src/index.ts` is not `src/index.ts`, and `frontend/Makefile` is not
-    the root `Makefile`. An absolute path is trusted to name the file it ends in: the
-    repository's root on the writer's machine is not known."""
-    if hit.get("code_state"):
-        return True
-    return any(_names_path(f, path) for f in hit.get("matched_files") or [])
-
-
-def _names_path(f: str, path: str) -> bool:
-    if f == path or path.endswith("/" + f):
-        return True
-    return f.startswith("/") and "/" in path and f.endswith("/" + path)
-
-
 def _tokens(lesson: dict[str, Any]) -> int:
     """The row's wire cost: its serialized JSON at 4 characters a token."""
     return len(json.dumps(lesson, ensure_ascii=False)) // CHARS_PER_TOKEN + 1
@@ -69,13 +51,20 @@ def _lesson(hit: dict[str, Any], path: str) -> dict[str, Any] | None:
     excerpt = _excerpt(hit)
     if excerpt is None:
         return None
+    state = str(hit.get("code_state") or "")
+    if not state and names_file(excerpt):
+        state = code_change.UNLINKED  # it says where code is, with no comparison to show
     lesson: dict[str, Any] = {
         "path": path,
         "memory_key": str(hit["memory_key"]),
         "namespace": str(hit["namespace"]),
         "excerpt": excerpt,
-        "code_state": str(hit.get("code_state") or ""),
+        "code_state": state,
     }
+    if hit.get("code_rev"):
+        lesson["rev"] = str(hit["code_rev"])[:12]
+    if state and isinstance(first := hit.get("created_at"), datetime):
+        lesson["first_written"] = first.date().isoformat()
     if hit.get("code_changed_since"):
         lesson["changed_since"] = str(hit["code_changed_since"])
     if hit.get("code_moved"):
@@ -282,7 +271,10 @@ async def lessons_for_paths(
     `supersedes_key`, and `memory.for_file` shows them. Each row: `path`, `memory_key`,
     `namespace`, `excerpt`, `code_state`: the worst state of its links to code in the file
     (`fresh`, `moved`, or `changed`, `unresolved` or `missing` when that code differs from
-    what the memory was written against), '' for a row that names the file only;
+    what the memory was written against), `unlinked` for a row with no link whose text
+    names a file by its path, '' for one that names the file only in `files`; `rev`, the
+    first 12 characters of the commit that link was anchored at, for a linked row;
+    `first_written`, the day a row with a code state was first written;
     `changed_since`, the commit that put its code in a `changed`, `unresolved` or `missing`
     state, when one is known; `code_moved`, its links to code in the file that is now at
     another path or symbol than the row was written against, when there are any; and
@@ -324,7 +316,6 @@ async def lessons_for_paths(
         (inp.path, hit)
         for inp, (hits, _skipped) in zip(reads, per_read, strict=True)
         for hit in hits
-        if _names_this_file(hit, inp.path)
     ]
     symbols = (matched_symbols or {}) if not token_budget else {}
     focused = (
@@ -381,13 +372,21 @@ def _source_lesson(
             | {
                 "code_state": code_change.worst([link["state"] for link in matching]),
                 "code_changed_since": code_change.worst_commit(matching),
+                "code_rev": code_change.anchored_commit(matching),
                 "code_moved": [link.model_dump() for link in relocated(matching)],
             },
             path,
         )
     if hit.get("pinned") or is_whole_row(hit.get("memory_type", ""), hit.get("tags") or []):
         return _lesson(
-            hit | {"code_state": "unresolved", "code_changed_since": "", "code_moved": []}, path
+            hit
+            | {
+                "code_state": "unresolved",
+                "code_changed_since": "",
+                "code_rev": "",
+                "code_moved": [],
+            },
+            path,
         )
     return None
 

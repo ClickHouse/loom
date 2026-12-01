@@ -333,6 +333,8 @@ def test_abstention_is_decided_on_the_fused_list_not_on_the_confidence() -> None
     assert weak.abstain and weak.abstain_code == "low_calibrated_confidence"
     assert (weak.retrieval_confidence, weak.retrieval_risk) == (1.0, "abstain")
     assert "top_similarity=0.40, margin=0.00, route_agreement=0.33" in weak.abstain_reason
+    # the reason names the score that decided, not the confidence that reads 1.0 beside it
+    assert weak.abstain_reason.startswith("the abstain score is too low for a grounded answer: ")
     # the legs agree on the best row: the same cosine is not an abstain
     agreed = _search(_agreeing(0.40), _Embedder(), **scale)
     assert not agreed.abstain
@@ -525,23 +527,6 @@ def test_track_path_lexical_only_reports_no_vector_side() -> None:
     assert repo.track_args["qvec"] is None
     assert res.tracked["verdict"] == "no lexeme match"
     assert res.tracked["best"]["distance"] is None
-
-
-def test_track_verdict_names_a_row_the_leg_cut_on_its_path_penalty() -> None:
-    lexical = [_lex("a", 40.0) | {"lex_rank": 2}, _lex("b", 10.0) | {"lex_rank": 9}]
-    out = track_verdict(
-        "tests/test_z.py",
-        [_chunk("z1", 55.0, None)],
-        lexical,
-        [],
-        served_ids=["a"],
-        pool=2,
-        vector_ran=False,
-        lexical_ran=True,
-    )
-    assert out["verdict"] == (
-        "beyond pool: lexical 55.00 over floor 10.00, cut on its path penalty"
-    )
 
 
 def test_track_verdict_beyond_full_pools_reports_floor_and_ceiling() -> None:

@@ -14,6 +14,11 @@ runs on the named namespace either way: a header naming a namespace the token ca
 read is refused, never widened. With no default set, a call that names no namespace is
 refused with a validation error.
 
+Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
+name, or an indexed namespace's name with a longer or shorter commit hash, when the
+caller can read exactly one match. The result says so in `namespace_resolved`
+([MCP reference](../../reference/mcp.md#sessions-and-identity)).
+
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
@@ -106,7 +111,20 @@ repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
-indirect_call` and a `via` source location.
+indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
+sites; those in a test module named after the definition's Python module
+(`test_app.py` or a `tests/app/` directory for `app.py`) are read first, so a
+definition with more test call sites than that keeps its own module's tests among
+the candidates.
+
+A definition with no test call site to show carries `tests` and
+`test_link_state` in place of `examples`. `tests` holds the first three test
+files [`code.test_gate`](#find-the-tests-a-change-obliges) lists for an edit of
+that definition, each with its `why`; there is no `tests` when the gate names
+none of the definition's leads. `test_link_state` is `executed` or
+`unexecuted` when a verified coverage run measured the definition, else
+`linked` when a call chain links a test to it and `unlinked` when none does.
+`unlinked` is not proof that no test runs it.
 
 When an exact call expression such as `convert(row.value)` is absent,
 `related_on_miss: true` looks for its qualified argument in the same scope.
@@ -172,6 +190,29 @@ served page appear once. Around exact matches, Loom fills gaps in retained
 source from the verified Git blob for that revision when available. Lines
 within the requested window that cannot be verified set
 `contexts_partial=true`. The option is available in matches mode.
+
+With `include_body=false`, the windows also show where each match sits. For
+every Python definition holding a match, they cover its decorators, signature
+and docstring, so the contract of that code is in the excerpt. A docstring
+longer than 12 lines keeps its first 9 and last 3 lines. The window before a
+gap of three or more lines carries `docstring_elided` with the `start_line`
+and `end_line` left out; a shorter gap is shown. `end_line` is absent when the
+docstring's end was not read. A page adds at most 48 such lines beyond its
+match windows, in match order; a definition that does not fit keeps only its
+match windows. Definitions in other languages keep their match windows.
+
+Header lines come from the indexed source the search read. Lines it does not
+hold are read from the verified Git blob after the match windows, for the
+definitions the page's 48 lines can still show. With `deadline_ms`, no file is
+read for a header alone. A header that cannot be verified is not shown and
+does not set `contexts_partial`. Definitions that share a name, such as a
+property's getter and setter, can share one indexed range: a header is shown
+only when the lines read place the match inside the definition they start.
+
+Over MCP, an excerpt reply names the full ranges to read with
+`loom_code_read` in `next`. When a listed definition's first line or part of
+its docstring is not shown, `next` says so and asks for the full read before
+an edit.
 
 The default returns matching lines. Bodies are read only for the served page
 and must contain the matching line at its retained revision. Page reruns remove
@@ -239,6 +280,14 @@ example's `context` contains `commit`, `start_line`, `end_line` and `text`.
 Source must match the indexed revision of the usage site. An explicit token
 budget reserves room for the definition before adding usage context.
 
+A `code.symbol` reply carries `uses` only when a read of the uses answered, so an
+empty list means the read found no line and an absent key means no uses were read.
+When the request asked for uses and the reply has none, `uses_skipped` names why
+(`several_definitions`, `read_failed` or `unsearchable_name`), or `uses_truncated`
+is true where the token budget withheld the compact block. A compact block whose own
+read did not answer has `count: 0` with a `note`; without the `note`, the read found
+no site.
+
 `code.search` fields worth knowing: `path_prefix`, `path_globs` / `exclude_globs`
 (rg `-g`), `langs` (rg `-t`), `pattern` (constrains both legs to chunks containing it),
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
@@ -259,13 +308,59 @@ for a follow-up lookup when the relevant notes are already in context.
 `code.search` has no response token cap by default. Set
 `LOOM_CODE_SEARCH_TOKEN_BUDGET` to a positive token count to set a deployment default;
 `0` means unlimited. A request's `token_budget` overrides that default, including
-`token_budget: 0` for an unlimited response. This applies to HTTP and MCP, cursor pages
-and searches across repositories. `top_k` still limits the number of results per page,
-and `bodies: "none"` still returns pointers without code bodies (the MCP default).
+`token_budget: 0` for an unlimited response. This applies to HTTP and to an MCP reply
+with source, cursor pages and searches across repositories. `top_k` still limits the
+number of results per page, and `bodies: "none"` still returns pointers without code bodies.
 Small finite budgets prioritize result heads over optional risk annotations.
 
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
+
+### Search replies over MCP
+
+Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
+two matching `lines` of at most 120 characters:
+
+```json
+{
+  "path": "src/Access/EnabledQuota.cpp",
+  "start_line": 212,
+  "end_line": 268,
+  "symbol": "DB::EnabledQuota::used",
+  "kind": "function",
+  "reason": "words #2, meaning #7",
+  "lines": ["231: if (used > max) throwQuotaExceed(...)", "240: intervals.used[type] += value;"]
+}
+```
+
+- `reason` is the unit's rank in the lexical leg's pool (`words`) and the vector
+  leg's (`meaning`), or the leg that proposed it: `exact name` for a symbol-table
+  match, `named in the query` for a definition the query names.
+- `lines` are the lines that hold most of the query's words. Each has its line number
+  when the indexed body covers the span line for line; a class skeleton's lines have none.
+- The first place has `body` in place of `lines` when the source is at most 30 lines
+  and it is the only result or its score is at least twice the second's.
+- A place also has `description` on the first three results when the index holds one,
+  `lessons` when memories are linked to it, `lessons_unread` when the read of them did
+  not finish, and `namespace` in a search across repositories. They count toward the
+  budget.
+- The places fit 600 tokens by the server's estimate of four characters a token.
+  Matching lines leave the last places first, then the last places leave and
+  `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
+  The budget bounds the places alone: the op reads every body without one, so a place
+  that fits keeps its lines, and `LOOM_CODE_SEARCH_TOKEN_BUDGET` does not apply.
+- The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
+  `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
+  lagging index keeps every `as_of` field.
+- `has_more` without a cursor: a larger `token_budget` returns the places the budget
+  cut, a larger `top_k` the results after them, and `bodies: "auto"` a cursor to page
+  with. A call that passes `cursor` keeps every place of its page, over the budget if
+  need be, because its `next_cursor` continues after that page.
+
+`bodies: "auto"` returns the op's page as HTTP does, lean of ranking internals: source,
+callees, risk annotations and `next_cursor`. HTTP and SDK replies do not change with
+the transport.
 
 ### Read caller lessons before editing a dependency
 
@@ -305,9 +400,9 @@ with a section and definition returned from your repository, rather than expecti
 example names to exist.
 
 1. Find the specification with `loom_code_search`, using the repository's `namespace`,
-   a question such as "where is request quota enforcement specified?", and
-   `path_prefix: "docs/"` when that directory is indexed. Read the returned section and
-   copy its exact `symbol` value.
+   a question such as "where is request quota enforcement specified?", `bodies: "auto"`
+   for the section's text, and `path_prefix: "docs/"` when that directory is indexed.
+   Read the returned section and copy its exact `symbol` value.
 2. Follow that section's recorded references with `code.callees` through `loom_op`:
 
    ```json
@@ -380,7 +475,7 @@ exists. These call shapes are not captured output from a document/code qualifica
 | `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers                                                         |
 | `code.callees`          | what this calls, `depth` hops                                                                                                                 |
 | `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners                                    |
-| `code.test_gate`        | which tests a change obliges, and which touched functions no test reaches                                                                     |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to              |
 | `code.tests_for`        | which tests cover something                                                                                                                   |
 | `code.test_home`        | where a new test belongs                                                                                                                      |
 | `code.coverage_claim`   | "is this already tested?"                                                                                                                     |
@@ -413,8 +508,13 @@ for row in r.get("co_change_missing", []):
     print("usually changes with this diff:", row)
 ```
 
-The diff shape returns the symbols the hunks overlap, the tests that reach them, and
+The diff shape returns the functions the changed lines sit in, the tests linked to them, and
 `co_change_missing`; `files` alone treats every function in those files as changed.
+`impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
+depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
+name the same tests; test-map rows of the impacted paths ride as `test_map` rows. A
+change with nothing but leads lists at most four of them here too, and
+`code.test_gate` says in `tests_unnamed` how many more there are.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
@@ -422,7 +522,7 @@ only when they already exist there.
 
 ### Check function changes and API contracts
 
-Use `code.impact` to find indexed callers and tests that reach a proposed change.
+Use `code.impact` to find indexed callers and the tests linked to a proposed change.
 Read `epistemic` and `causes` before treating the result as a complete dependency
 list. Dynamic calls and consumers outside the indexed repositories can be missing.
 
@@ -435,6 +535,104 @@ the clients that use that interface.
 Report the indexed revision, the callers and tests found, the contract checks
 performed, and any consumers outside the available scope. A caller list identifies
 where to investigate; it does not establish that an API remains compatible.
+
+### Find the tests a change obliges
+
+`code.test_gate` takes `files` and/or a `diff` against the revision the index holds: the
+working tree against `HEAD`, a pull request against its merge base. Each changed line
+touches the innermost function or class it sits in, so a diff with three lines of context
+touches only the definitions it edits. Added lines that replace nothing touch the
+definition that holds the lines on both sides of them. When the diff carries its lines
+and not only its hunk headers, the added text decides two more cases: lines that are all
+decorators touch the definition below them, and in Python a run indented as deep as the
+line above it touches the definition that line ends. Text added directly above a
+definition is otherwise a new definition, which the index does not hold. A run added after
+a definition's last line and indented less than that line is not placed: the index holds
+no column for a definition, so the run may sit in that definition or in one around it (a
+method appended to a class whose last line is its last method's). A changed line outside
+every definition, or one that is not placed, touches nothing and adds `unmapped_changes`
+to `causes`; so does a changed source file that touches no definition.
+
+Each row of `tests` is one test file with the kind of evidence in `why`, strongest first:
+
+- `changed_test`: the file is in the diff. It says nothing about a touched definition; a
+  changed test runs.
+- `coverage`: an imported coverage run the index verified measured the file executing a
+  touched definition, named in `links_to`. `confidence` is the specificity of the test-map
+  row that says so: how few tests share the most specific line the file's tests run. When
+  a call chain links the file too, `evidence` names the chain's test and the row carries
+  its `hop`, `callers` and `via`.
+- `static_call`: a call chain links one of the file's tests to a touched definition
+  (`links_to`), with the nearest `hop` and how many of its tests do (`callers`).
+- `stem_partner`: the file is named after an edited file: the `named_for` file of a
+  Python module, or a test-map row whose name holds the stem of an edited file. It says
+  nothing about a touched definition.
+- `test_map`: mined history ties the file to an edited file, and says nothing about a
+  touched definition. The history is the merged changes the indexed commit contains,
+  as of the last `code_graph_stats` pass
+  ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)).
+- `file_neighbor`: the file calls `callees` other definitions of the edited files and says
+  nothing about a touched definition. Neighbours are a lead when little else is known:
+  they are listed only while the other kinds leave fewer than four rows, and never more
+  than fill the list to four.
+
+A `static_call` row carries `via` when the chain does not start at the definition itself:
+`constructor` (the test calls the class of a touched `__init__` or `__new__`), `enclosing`
+(it calls the function a touched nested function is defined in) or `fixture` (it reaches
+through a fixture). Within a kind a file a call chain names a test in is first, the
+nearest hop before the others, then the file linked to more of the touched definitions,
+then the one with more tests doing so, then the more specific `coverage` row. A test file
+is listed once, under its strongest kind.
+
+One row stands ahead of its kind. The test file named after an edited Python module
+(`test_foo.py` for `foo.py`) carries `named_for` with the module's path and comes right
+after the `changed_test` and `coverage` rows: the repository keeps the module's tests
+there. The index reads the name from its file table, so the row needs no test-map row and
+no call chain; it is a `stem_partner` row unless a call chain links the file too. Of
+several files that carry the name, the one that shares more directories with the module
+is the named one. A tie names none, and a package's `__init__.py` has none.
+
+A `static_call` row at two or more hops and a `file_neighbor` row are leads: a base class
+that every test reaches through its subclasses, or a file many tests call into, links to
+dozens of test files. When every row of a change is a lead, `tests` names at most four of
+them, the strongest first, and `tests_unnamed` counts the ones left out. The cut does not
+fall between `file_neighbor` rows the order cannot tell apart: when the fifth row is as
+strong as the fourth, every neighbour of that strength is left out, so seven files that
+each call one definition of the edited file name none. `static_call` rows of one strength
+are cut by path: each links a test to a touched definition, so a change a call chain
+links to tests always names one. `tests_unnamed` is a lower bound: the index reads at
+most 200 neighbour files, and counts no neighbour beside four or more `static_call` rows.
+A row of any other kind keeps the whole list, and `tests_unnamed` is then 0.
+
+The touched definitions land in two lists with different meanings:
+
+- `untested` holds the definitions an imported coverage run measured unexecuted, with the
+  run's `commit`. It is empty unless such a run exists at a revision the index verified.
+  The run is read against a definition's body: the lines after the first of every extent
+  a tier holds of it at the run's commit. The first line is the declaration, which runs
+  when the module is imported, under whichever test imports it first; whether it ran says
+  nothing about the body, so a definition the index holds only a one-line extent for is
+  never measured. The statements of a class body also run at import: a class reads
+  executed when a test is the first to import its module. Definitions that share a name in
+  one file, such as a property's getter and setter, are touched and measured apart.
+- `unlinked` holds the definitions no coverage run measured and no call chain links a test
+  to. It does not say that no test runs them: tests reach code through fixtures,
+  string-dispatched entry points and public APIs the call graph holds no edge for. A
+  `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
+
+`obligations` is true while `tests` or `untested` is non-empty, so a change whose only
+leads are neighbours of one strength, all counted in `tests_unnamed`, obliges none. A
+green test says as much
+as its row's `why`: a `coverage` test was measured executing a touched definition; a
+`static_call` test is linked to one by a call chain and usually, not always, runs it; a
+`stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the
+changed code. `epistemic` is `measured` when a verified coverage run settled every touched
+definition, every changed line sat in one and every changed source file touched one, and
+`lower_bound` otherwise; the op never answers `exact`. `causes` lists what limits the
+answer under either value: the call graph's own causes limit `tests`, and `truncated` also
+says that the read of the coverage rows was cut. A change of test files only touches no
+source definition: it is `lower_bound` with no cause, because the gate lists the changed
+tests and does not look for the tests that use a changed test helper.
 
 ## History, PRs and releases
 
@@ -471,22 +669,29 @@ no GitHub call; a title alone never reads as a duplicate.
 
 ## Status and administration
 
-| Op                      | Role   | Returns                                                                                                                                                |
-| ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a GitHub fork resolves to its parent's index) |
-| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                  |
-| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                         |
-| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                            |
-| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                              |
-| `code.context_packs`    | viewer | stored PR packs                                                                                                                                        |
-| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                      |
-| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                 |
-| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                  |
-| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                           |
-| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                    |
-| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                  |
-| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                  |
-| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                |
+| Op                      | Role   | Returns                                                                                                                                                                       |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index) |
+| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                                         |
+| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                                                |
+| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                   |
+| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                     |
+| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                               |
+| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                             |
+| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                        |
+| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                         |
+| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
+| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                           |
+| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
+| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                                         |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
+
+`code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.
+It asks only about a candidate the request names on GitHub (a `github.com` URL or
+`github.com/<owner>/<name>`). A bare `<owner>/<name>` states no host and could be a
+repository on another one, so its name is sent to no outside service, and
+`LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` stops the lookup for every candidate. The
+parent's index is answered only to a caller who can read it.
 
 Adding, branching, restricting and removing repositories (`code.repo.add`,
 `code.repo.remote_branches`, `code.repo.add_branch`, `code.repo.set_access`,

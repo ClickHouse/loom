@@ -10,8 +10,10 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
+# The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
+PUBLIC_HOST = "github.com"
 _KNOWN_HOSTS = {
-    "github.com": "github",
+    PUBLIC_HOST: "github",
     "gitlab.com": "gitlab",
     "bitbucket.org": "bitbucket",
 }
@@ -155,6 +157,18 @@ def repo_key(repo: str, git_remote: str) -> str:
     while path.endswith(".git"):
         path = path[:-4].rstrip("/")
     return f"{host}/{path}" if host else path
+
+
+def stated_repo_key(value: str) -> str:
+    """`repo_key` of a value that names its host: a URL, a `user@host:path` remote or
+    `host/owner/name` (a dotted first segment). '' for a bare `owner/name`: `repo_key`
+    reads that as GitHub's, which the caller did not say."""
+    raw = (value or "").strip()
+    if _remote_parts(raw) is None:
+        first, _, rest = raw.partition("/")
+        if "." not in first or not rest:
+            return ""
+    return repo_key(raw, "")
 
 
 def provider_for(remote: str) -> str:

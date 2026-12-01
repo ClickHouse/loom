@@ -28,14 +28,9 @@ def _calibrate(
     against `abstain_threshold` and `code_search_abstain_confidence_below`.
     `retrieval_confidence` and the low, medium or high band are the vector leg's best
     cosine on the embedder's calibrated scale (`search_confidence`): they say whether
-    the index holds an answer, and nothing abstains on them.
-
-    `fused` and the lexical rows read here are the leg's own first rows
-    (`st.lexical_head`), not the pool it cut on the path penalties: the
-    penalties are priors, and no prior decides abstention. They order the
-    leg's rows of one score, which have no order of their own."""
+    the index holds an answer, and nothing abstains on them."""
     result, constrained, fuzzy_hit = st.result, st.constrained, st.fuzzy_hit
-    lexical_rows, vector_rows = st.lexical_head, st.vector_rows
+    lexical_rows, vector_rows = st.lexical_rows, st.vector_rows
     card_gate, card_stats, concept_stats = st.card_gate, st.card_stats, st.concept_stats
     # similarity signal for calibration: cosine of the top vector hit when the
     # vector leg ran; else the lexical top presence stands in at the floor.
@@ -86,7 +81,7 @@ def _calibrate(
         # the request skipped the vector leg, no embedder is configured, the leg failed
         # or it ran and returned no row (a scope or path filter that admits no embedded
         # chunk, an embedding backlog)
-        confidence = search_confidence.NO_COSINE_CONFIDENCE
+        confidence = search_confidence.UNREAD_CONFIDENCE
         explanation = "no vector row, best cosine unknown"
     result.retrieval_confidence = round(confidence, 3)
     result.calibration_explanation = explanation + (", constrained=true" if constrained else "")
@@ -107,6 +102,8 @@ def _calibrate(
         no_match_reason=(
             "no strong match in the code index — use grep on the working tree instead"
         ),
+        # not `retrieval_confidence`, which reads the best cosine alone and can be 1.0 here
+        low_confidence_reason="the abstain score is too low",
     )
     _apply_voting_leg_outcomes(result, card_stats, concept_stats, card_gate=card_gate)
     if result.abstain and result.abstain_reason and result.abstain_code != "off_domain":

@@ -176,10 +176,11 @@ def test_toolchains_on_path_are_mounted_but_nothing_under_the_server_home(
     assert Path(sys.prefix).absolute() in paths or Path(sys.prefix).is_relative_to("/usr")
 
 
-def test_network_jobs_reach_the_relay_only(monkeypatch) -> None:
-    env: dict[str, str] = {}
+def test_network_jobs_reach_the_relay_only() -> None:
+    env = {"YARN_HTTP_PROXY": "", "YARN_HTTPS_PROXY": ""}
     sandbox._network_env(env)
     assert env["HTTPS_PROXY"] == env["https_proxy"] == sandbox.RELAY_URL
+    assert env["YARN_HTTP_PROXY"] == env["YARN_HTTPS_PROXY"] == sandbox.RELAY_URL
     assert git_config(env)["http.proxy"] == sandbox.RELAY_URL
     assert "ProxyCommand=" in env["GIT_SSH_COMMAND"]
     assert "connect %h %p" in env["GIT_SSH_COMMAND"]

@@ -76,6 +76,14 @@ chunks carry a vector; until then `code.search` answers lexically
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
+`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch` and
+`code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
+a repository clones it, stores and embeds its files and can run its build code, and its
+access setting decides who reads it. The four stay on HTTP with the roles above, for the
+dashboard, `loom call` and the SDKs; a session whose agent has a shell and a token can
+still call them there. `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` (below) leaves
+adding to platform admins on every transport.
+
 Rules:
 
 - An org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) active self-service
@@ -147,9 +155,8 @@ Rules:
   scoped token (`ns_roles`) and a trusted caller acting for another subject
   (`X-Loom-On-Behalf-Of`) are refused too. A call that carries no principal passes only
   with auth off, when no transport asks for a token. With auth on it is refused like any
-  caller that is not a platform admin: an MCP endpoint with `LOOM_MCP_AUTH_MODE=open`
-  takes such a call. The other `code.repo.*` ops keep their namespace admin gate, and the
-  platform admin who added a repository is its first maintainer.
+  caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
+  admin gate, and the platform admin who added a repository is its first maintainer.
 - `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
   with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the
   switch off purges the index and this replica's mirror; the other replicas sweep their
@@ -205,14 +212,18 @@ until `loom code backfill` runs. Every setting is in the
 Code namespaces follow the usual grant rules
 ([identities and namespaces](../../concepts/identities-and-namespaces.md),
 [tokens and grants](../../guides/tokens-and-grants.md)): a token must name the code
-namespace (or `*`), or the call fails with `AUTH_INSUFFICIENT`. Three switches change
-that:
+namespace (or `*`), or the call fails with `AUTH_INSUFFICIENT`. An unscoped,
+undelegated, non-impersonating platform administrator may use its own platform role
+for viewer reads of registered repositories without namespace claims or grants,
+including restricted repositories. Writes retain their existing grant checks.
+`LOOM_RESTRICTED_SERVE=false` refuses every restricted read, including administrator
+reads. Three switches change ordinary namespace access:
 
 | Switch                                                            | Effect                                                                                                                                       |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_CODE_ORG_READABLE=true`, or the entry's `org_readable`      | every authenticated principal of the org reads without a grant (default off); writes stay grant-driven                                       |
 | `LOOM_CODE_REPO_PUBLIC=true`, or the entry's `public`             | the namespace registers `join_policy=open` and discoverable, so any org member joins as a reader at once; otherwise the policy is `approval` |
-| `classification: "restricted"` (entry, or `code.repo.set_access`) | never org-readable or public; a maintainer approves each reader, and every read needs a token naming the namespace plus a live direct grant  |
+| `classification: "restricted"` (entry, or `code.repo.set_access`) | never org-readable or public; ordinary readers need maintainer approval, a token naming the namespace and a live direct grant                |
 
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.

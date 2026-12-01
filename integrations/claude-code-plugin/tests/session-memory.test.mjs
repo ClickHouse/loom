@@ -1,8 +1,23 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sessionMemoryBody, sessionToolEchoes, structuredPieces, transcriptTurns } from "../lib/session-memory.mjs";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  changeCommit,
+  changedDefinitions,
+  changedFiles,
+  sessionMemoryBody,
+  sessionToolEchoes,
+  structuredPieces,
+  transcriptTurns,
+} from "../lib/session-memory.mjs";
 import { journalTurns, parseJournal } from "../lib/turn-journal.mjs";
+import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
@@ -32,6 +47,46 @@ test("transcriptTurns keeps real prompts and replies only", () => {
   assert.equal(t[0].content, "Fix the flaky test in ingest.");
   assert.equal(t[1].content, "The test raced the queue;\npinned the order.");
   assert.equal(t[1].timestamp, "2026-09-12T10:05:00Z");
+});
+
+test("transcriptTurns leaves out a hook's feedback and keeps a slash command's body", () => {
+  // A hook's feedback is stored as a user row marked isMeta: the user did not say it.
+  const turns = transcriptTurns([
+    ...objs,
+    {
+      type: "user",
+      isMeta: true,
+      timestamp: "2026-09-12T10:05:01Z",
+      message: { content: "Stop hook feedback:\nrun: pytest tests/test_ingest.py" },
+    },
+    { type: "assistant", message: { content: [{ type: "text", text: "Ran it: 4 passed." }] } },
+  ]);
+  assert.deepEqual(
+    turns.map((x) => x.role),
+    ["user", "assistant", "assistant"],
+  );
+  assert.ok(!turns.some((x) => x.content.includes("Stop hook feedback")));
+  // A session driven by a slash command alone: the row that names the command starts
+  // with "<" and is no turn, and its body, also marked isMeta, is the only prompt.
+  const command = transcriptTurns([
+    {
+      type: "user",
+      message: { content: "<command-message>fix-header</command-message>\n<command-name>/fix-header</command-name>" },
+    },
+    {
+      type: "user",
+      isMeta: true,
+      message: { content: [{ type: "text", text: "Fix the empty-header crash. Never mock the database." }] },
+    },
+    { type: "assistant", message: { content: [{ type: "text", text: "Fixed in parse_header." }] } },
+  ]);
+  assert.deepEqual(
+    command.map((x) => [x.role, x.content]),
+    [
+      ["user", "Fix the empty-header crash. Never mock the database."],
+      ["assistant", "Fixed in parse_header."],
+    ],
+  );
 });
 
 test("sessionMemoryBody is a deferred set_from_messages for the session", () => {
@@ -404,4 +459,397 @@ test("SessionEnd body from the journal carries no captured secret, even at the c
   const wire = JSON.stringify(body);
   assert.ok(!wire.includes(GH_TAIL), wire);
   assert.equal(body.messages.length, 2);
+});
+
+// --- the checkout's changed files, for the session's fix record ---------------
+
+function checkout() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-changed-")));
+  const g = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], {
+      cwd: dir,
+      env: { ...process.env, GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z" },
+    });
+  g("init", "-q");
+  for (const f of ["src/a.py", "src/b.py", "tests/test_a.py", "notes.txt"]) {
+    fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), "one\n");
+  }
+  fs.writeFileSync(path.join(dir, ".gitignore"), "build/\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "base");
+  // Every file was last written an hour before the session began.
+  const before = new Date(Date.now() - 3600_000);
+  for (const f of ["src/a.py", "src/b.py", "tests/test_a.py", "notes.txt"])
+    fs.utimesSync(path.join(dir, f), before, before);
+  return { dir, g };
+}
+
+test("changedFiles: what differs from the checkout's state when the session began, whatever wrote it", () => {
+  const { dir } = checkout();
+  const since = Date.now() - 60_000;
+  // Nothing changed yet: an empty list, which is not "unknown".
+  assert.deepEqual(changedFiles(dir, since), []);
+  // A file left dirty before the session is not the session's.
+  fs.writeFileSync(path.join(dir, "notes.txt"), "parked\n");
+  const old = new Date(since - 600_000);
+  fs.utimesSync(path.join(dir, "notes.txt"), old, old);
+  // The session: a tracked file through the shell, a new file, one it committed,
+  // a build output git ignores, and a test file it changed and put back.
+  fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+  fs.writeFileSync(path.join(dir, "src/new.py"), "new\n");
+  fs.mkdirSync(path.join(dir, "build"));
+  fs.writeFileSync(path.join(dir, "build/out.o"), "x");
+  fs.writeFileSync(path.join(dir, "src/b.py"), "two\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "fix b", "src/b.py"], {
+    cwd: dir,
+  });
+  fs.writeFileSync(path.join(dir, "tests/test_a.py"), "temporary\n");
+  fs.writeFileSync(path.join(dir, "tests/test_a.py"), "one\n");
+  const changed = changedFiles(dir, since, [path.join(dir, "src/a.py"), "tests/test_a.py"]);
+  assert.deepEqual(changed.map((c) => c.path).sort(), ["src/a.py", "src/b.py", "src/new.py"]);
+  for (const c of changed) {
+    assert.equal(c.modified_at, new Date(fs.statSync(path.join(dir, c.path)).mtimeMs).toISOString());
+    assert.deepEqual(Object.keys(c), ["path", "modified_at"]);
+  }
+  // From a folder of the checkout, the paths are still the checkout's.
+  assert.deepEqual(
+    changedFiles(path.join(dir, "src"), since)
+      .map((c) => c.path)
+      .sort(),
+    ["src/a.py", "src/b.py", "src/new.py"],
+  );
+});
+
+test("changedDefinitions: the definition above each hunk and the ones a hunk adds", () => {
+  const diff = [
+    "diff --git a/http/parse.py b/http/parse.py",
+    "--- a/http/parse.py",
+    "+++ b/http/parse.py",
+    "@@ -1 +1 @@",
+    "-import re",
+    "+import re, os",
+    "@@ -12 +12,2 @@ class Parser(Base):",
+    "-        return None",
+    "+        return ()",
+    "+        # ++ b/not/a/header.py",
+    "@@ -40,0 +42,3 @@ def parse_header(line):",
+    "+async def parse_all(lines):",
+    "+    return [parse_header(x) for x in lines]",
+    "+",
+    "@@ -60 +64 @@ __all__ = [",
+    '-    "parse_header",',
+    '+    "parse_header", "parse_all",',
+    "@@ -70,2 +73,0 @@ def parse_all(lines):",
+    "-def gone():",
+    "-    pass",
+    "@@ -80 +81 @@ def kept():",
+    "-def old_name(line):",
+    "+def new_name(line):",
+    "diff --git a/srv/handler.go b/srv/handler.go",
+    "--- a/srv/handler.go",
+    "+++ b/srv/handler.go",
+    "@@ -8 +8 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {",
+    "-\treturn nil",
+    "+\treturn err",
+    "diff --git a/old.py b/old.py",
+    "--- a/old.py",
+    "+++ /dev/null",
+    "@@ -1,2 +0,0 @@",
+    "-def gone():",
+    "-    pass",
+    "diff --git a/README.md b/README.md",
+    "--- a/README.md",
+    "+++ b/README.md",
+    "@@ -3 +3,2 @@ type error: the value is null",
+    "-function call(",
+    "+function call(args,",
+    "+class Parser:",
+    "",
+  ].join("\n");
+  assert.deepEqual(Object.fromEntries(changedDefinitions(diff)), {
+    // The hunk that adds `parse_all` is not inside `parse_header`, the one above it.
+    // A definition the change removed is not named, and neither is the one above it.
+    // A line of a document that reads like a definition names nothing.
+    "http/parse.py": ["Parser", "parse_all", "new_name"],
+    "srv/handler.go": ["Handle"],
+  });
+  for (const [line, name] of [
+    ["export default class Session extends Base {", "Session"],
+    ["pub(crate) async fn load_rows(conn: &Conn) -> Rows {", "load_rows"],
+    ["  def self.build(attrs)", "build"],
+    ["    public static function fromArray(array $a): self", "fromArray"],
+    ["type Row struct {", "Row"],
+    ["class Session", "Session"],
+    ["from .models import (", undefined],
+    ["static int parse(const char *s)", undefined],
+    // Prose that starts with a keyword is no definition.
+    ["class of 2020 students", undefined],
+    ["type checking is slow here", undefined],
+  ]) {
+    assert.deepEqual(changedDefinitions(`+++ b/f.py\n@@ -1 +1 @@ ${line}\n-a\n+b\n`).get("f.py")[0], name, line);
+  }
+  // Not a file of code: a document, configuration, a file without an extension.
+  for (const file of ["README.md", "ci/build.yaml", "CHANGELOG", "constructor"]) {
+    assert.equal(changedDefinitions(`+++ b/${file}\n@@ -1 +1 @@ def parse(line):\n-a\n+b\n`).size, 0, file);
+  }
+  assert.equal(changedDefinitions("").size, 0);
+});
+
+test("changedFiles: a tracked file names the definitions its changed lines are in", () => {
+  const { dir, g } = checkout();
+  const body = (ret) => `import os\n\n\nclass Parser:\n    def parse(self, line):\n        return ${ret}\n`;
+  fs.writeFileSync(path.join(dir, "src/a.py"), body("None"));
+  fs.writeFileSync(path.join(dir, "constructor"), "one\n");
+  g("add", "constructor");
+  g("commit", "-q", "-am", "a parser");
+  const since = Date.now() - 60_000;
+  const old = new Date(since - 600_000);
+  fs.utimesSync(path.join(dir, "src/a.py"), old, old);
+  fs.writeFileSync(path.join(dir, "src/a.py"), body("()"));
+  fs.writeFileSync(path.join(dir, "src/new.py"), "def fresh():\n    pass\n");
+  // A file named as a property every object has is listed like any other.
+  fs.writeFileSync(path.join(dir, "constructor"), "two\n");
+  fs.writeFileSync(path.join(dir, "toString"), "one\n");
+  const changed = () => changedFiles(dir, since).map((c) => [c.path, c.definitions]);
+  // git names the line above the change that starts in the first column: the class.
+  // An untracked file has no diff, so it names none.
+  const named = [
+    ["constructor", undefined],
+    ["src/a.py", ["Parser"]],
+    ["src/new.py", undefined],
+    ["toString", undefined],
+  ];
+  assert.deepEqual(changed(), named);
+  // The user's diff prefixes do not change what is read.
+  g("config", "diff.noprefix", "true");
+  assert.deepEqual(changed(), named);
+  g("config", "diff.noprefix", "false");
+  g("config", "diff.mnemonicPrefix", "true");
+  assert.deepEqual(changed(), named);
+});
+
+test("changedFiles: the user's diff settings do not change the definitions named", () => {
+  const { dir, g } = checkout();
+  const body = (a, b) => `def alpha():\n    return ${a}\n\n\ndef beta():\n    return ${b}\n`;
+  fs.writeFileSync(path.join(dir, "src/a.py"), body(1, 2));
+  g("commit", "-q", "-am", "two functions");
+  const since = Date.now() - 60_000;
+  const old = new Date(since - 600_000);
+  fs.utimesSync(path.join(dir, "src/a.py"), old, old);
+  fs.writeFileSync(path.join(dir, "src/a.py"), body(10, 20));
+  const named = () => changedFiles(dir, since).map((c) => [c.path, c.definitions]);
+  assert.deepEqual(named(), [["src/a.py", ["alpha", "beta"]]]);
+  // Hunks that the setting would join are read apart: the second names its own function.
+  g("config", "diff.interHunkContext", "10");
+  assert.deepEqual(named(), [["src/a.py", ["alpha", "beta"]]]);
+  // A textconv program is not run: what it prints is not the file.
+  g("config", "diff.interHunkContext", "0");
+  fs.writeFileSync(path.join(dir, ".gitattributes"), "*.py diff=shown\n");
+  g("config", "diff.shown.textconv", "echo def shown:;:");
+  assert.deepEqual(
+    named().filter(([file]) => file !== ".gitattributes"),
+    [["src/a.py", ["alpha", "beta"]]],
+  );
+});
+
+test("changedFiles: null when the session's change is not known from the checkout", () => {
+  const { dir, g } = checkout();
+  const since = Date.now() - 60_000;
+  fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+  // No start time, and a folder that is no checkout.
+  assert.equal(changedFiles(dir, 0), null);
+  assert.equal(changedFiles(fs.realpathSync(os.tmpdir()), since), null);
+  // The session's edit tool wrote outside the checkout: the list would leave that out.
+  assert.equal(changedFiles(dir, since, [path.join(os.tmpdir(), "elsewhere.py")]), null);
+  // The session began before the checkout's first commit: no starting state.
+  assert.equal(changedFiles(dir, Date.parse("2025-06-01T00:00:00Z")), null);
+  // A file the session deleted has no time.
+  fs.rmSync(path.join(dir, "src/b.py"));
+  assert.equal(changedFiles(dir, since), null);
+  g("checkout", "-q", "--", "src/b.py");
+  fs.utimesSync(path.join(dir, "src/b.py"), new Date(since - 1000), new Date(since - 1000));
+  assert.deepEqual(
+    changedFiles(dir, since).map((c) => c.path),
+    ["src/a.py"],
+  );
+  // The session's edit tool wrote a file git ignores, which no list names.
+  fs.mkdirSync(path.join(dir, "build"));
+  fs.writeFileSync(path.join(dir, "build/gen.py"), "x");
+  assert.equal(changedFiles(dir, since, ["src/a.py", "build/gen.py"]), null);
+  // A scratch file it wrote and removed left nothing to name.
+  assert.deepEqual(
+    changedFiles(dir, since, ["src/a.py", "repro.py"]).map((c) => c.path),
+    ["src/a.py"],
+  );
+  // Another repository inside the checkout: git names its folder, not its files.
+  const nested = path.join(dir, "vendor/lib");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "x.py"), "x");
+  for (const args of [
+    ["init", "-q"],
+    ["add", "-A"],
+    ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x"],
+  ])
+    execFileSync("git", args, { cwd: nested });
+  // Left as it was before the session, its folder is passed over; a file in it the edit tool wrote is not.
+  fs.utimesSync(nested, new Date(since - 1000), new Date(since - 1000));
+  assert.deepEqual(
+    changedFiles(dir, since, ["src/a.py"]).map((c) => c.path),
+    ["src/a.py"],
+  );
+  assert.equal(changedFiles(dir, since, ["src/a.py", "vendor/lib/x.py"]), null);
+  // Written during the session, the folder is a change whose files are not known.
+  fs.utimesSync(nested, new Date(), new Date());
+  assert.equal(changedFiles(dir, since), null);
+  fs.rmSync(path.join(dir, "vendor"), { recursive: true });
+  // More files than the bound.
+  for (let i = 0; i < 51; i++) fs.writeFileSync(path.join(dir, `gen${i}.py`), "x");
+  assert.equal(changedFiles(dir, since), null);
+});
+
+test("the SessionEnd hook posts the changed files with the capture, and none when they are not known", async () => {
+  const { dir } = checkout();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-session-memory-hook-"));
+  const posts = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      posts.push({ url: req.url, body: JSON.parse(body) });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const env = hostEnv({
+    ...process.env,
+    TMPDIR: tmp,
+    HOME: tmp,
+    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    LOOM_NAMESPACE: "coding",
+    LOOM_PROJECT_NAME: "x",
+  });
+  // The session began a minute ago; its edit tool wrote `edited`.
+  const began = new Date(Date.now() - 60_000).toISOString();
+  const sent = async (session_id, edited, later = []) => {
+    const transcript = path.join(tmp, `${session_id}.jsonl`);
+    const reply = [
+      { type: "text", text: "Fixed: parse_header returns an empty tuple." },
+      { type: "tool_use", id: "t1", name: "Edit", input: { file_path: edited } },
+    ];
+    const rows = [
+      { type: "user", timestamp: began, message: { role: "user", content: "Fix the crash on an empty header." } },
+      { type: "assistant", timestamp: began, message: { role: "assistant", content: reply } },
+      ...later,
+    ];
+    fs.writeFileSync(transcript, rows.map((o) => JSON.stringify(o)).join("\n") + "\n");
+    const hook = fileURLToPath(new URL("../hooks/loom-session-memory.mjs", import.meta.url));
+    const child = spawn(process.execPath, [hook, "SessionEnd"], { env, stdio: ["pipe", "ignore", "ignore"] });
+    child.stdin.end(JSON.stringify({ session_id, transcript_path: transcript, cwd: dir }));
+    const post = () => posts.find((p) => p.url === "/v1/memory.set_from_messages" && p.body.session_id === session_id);
+    for (const deadline = Date.now() + 20_000; !post() && Date.now() < deadline; )
+      await new Promise((r) => setTimeout(r, 20));
+    assert.ok(post(), `no capture posted for ${session_id}`);
+    return post().body;
+  };
+  try {
+    fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+    const written = new Date(fs.statSync(path.join(dir, "src/a.py")).mtimeMs).toISOString();
+    const inside = await sent("s-inside", path.join(dir, "src/a.py"));
+    assert.equal(inside.messages.length, 2);
+    assert.deepEqual(inside.changed_files, [{ path: "src/a.py", modified_at: written }]);
+    // The change is in no commit yet, so the capture names none.
+    const wrote = [path.join(dir, "src/a.py")];
+    assert.equal(await changeCommit(dir, Date.now() - 60_000, wrote), "");
+    assert.deepEqual(
+      inside.extra_tags.filter((t) => t.startsWith("change:")),
+      [],
+    );
+    // An edit outside the checkout: the capture goes without the field.
+    const outside = await sent("s-outside", path.join(tmp, "elsewhere.py"));
+    assert.equal(outside.messages.length, 2);
+    assert.equal("changed_files" in outside, false);
+    // A transcript longer than the hook reads: its tail shows neither when the
+    // session began nor the edit above, so the capture goes without the field.
+    const at = new Date(Date.now() + 1000).toISOString();
+    const output = [{ type: "tool_result", tool_use_id: "t2", content: "x".repeat(8 * 1024 * 1024) }];
+    const long = await sent("s-long", path.join(dir, "src/a.py"), [
+      { type: "user", timestamp: at, message: { role: "user", content: output } },
+      { type: "user", timestamp: at, message: { role: "user", content: "Run the tests once more." } },
+      {
+        type: "assistant",
+        timestamp: at,
+        message: { role: "assistant", content: [{ type: "text", text: "5 passed in 0.2s." }] },
+      },
+    ]);
+    assert.equal(long.messages.length, 2);
+    assert.equal("changed_files" in long, false);
+    // The session committed its change: the capture names the commit that holds it.
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "fix a", "src/a.py"], {
+      cwd: dir,
+    });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    const committed = await sent("s-committed", path.join(dir, "src/a.py"));
+    assert.deepEqual(
+      committed.changed_files.map((c) => c.path),
+      ["src/a.py"],
+    );
+    assert.ok(committed.extra_tags.includes(`change:${head}`), committed.extra_tags.join(" "));
+    const began = Date.now() - 60_000;
+    assert.equal(await changeCommit(dir, began, wrote), head);
+    assert.equal(await changeCommit(dir, began, ["src/a.py"]), head, "a path relative to the session's folder");
+    // No commit made since the session began touches the file: the session's change is in none.
+    assert.equal(await changeCommit(dir, Date.now() + 60_000, wrote), "");
+    assert.equal(await changeCommit(dir, 0, wrote), "", "no start time, nothing known");
+    assert.equal(await changeCommit(dir, began), "", "no edit-tool call says which commit is the session's");
+    assert.equal(await changeCommit(dir, began, [...wrote, path.join(tmp, "elsewhere.py")]), "");
+    // A second file the tool wrote, which the commit does not touch.
+    assert.equal(await changeCommit(dir, began, [...wrote, path.join(dir, "src/b.py")]), "");
+  } finally {
+    server.close();
+    // The flusher removes its job once the post is answered.
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+      if (!fs.readdirSync(tmp).some((name) => name.startsWith("loom-flush-"))) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a session that ends on a branch without its commit names no commit", async () => {
+  const { dir } = checkout();
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: dir, encoding: "utf8" }).trim();
+  try {
+    const began = Date.now() - 60_000;
+    const wrote = [path.join(dir, "src/a.py")];
+    const trunk = git("rev-parse", "--abbrev-ref", "HEAD");
+    // The session commits its fix on a branch of its own.
+    git("checkout", "-q", "-b", "fix");
+    fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+    git("commit", "-q", "-m", "fix a", "src/a.py");
+    const fix = git("rev-parse", "HEAD");
+    assert.equal(await changeCommit(dir, began, wrote), fix);
+    // It then checks out the trunk, which another change has moved on since the
+    // session began: a clean checkout on a new commit that lacks the fix.
+    git("checkout", "-q", trunk);
+    fs.writeFileSync(path.join(dir, "README.md"), "newer\n");
+    git("add", "README.md");
+    git("commit", "-q", "-m", "newer work");
+    assert.throws(() => git("merge-base", "--is-ancestor", fix, "HEAD"), "the trunk's history lacks the fix");
+    assert.equal(await changeCommit(dir, began, wrote), "");
+    // Once the trunk has the fix in its history, its tip holds it.
+    git("merge", "-q", "--no-edit", "fix");
+    assert.equal(await changeCommit(dir, began, wrote), git("rev-parse", "HEAD"));
+    // An untracked file is a change no commit holds, also where status hides it.
+    git("config", "status.showUntrackedFiles", "no");
+    fs.writeFileSync(path.join(dir, "src/new.py"), "x\n");
+    assert.equal(await changeCommit(dir, began, wrote), "");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

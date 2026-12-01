@@ -1,6 +1,10 @@
 """code.search definition leg: the names a query spells out as code are read from the
-symbol table, and the chunks that define the first one are served directly after the
-first unit of the ranking, never above it. A plain word is never looked up, an owner is
+symbol table, and the chunks that define each name spelled with its owner, then the
+first other one, are served directly after the first unit of the ranking, never above
+it. The innermost frames of a pasted Python traceback are read by file and name and
+served there first, each as the chunk that holds its source line, and the names are
+then read outside the traceback. A caller that searches with the opening of a report
+sends the report for the leg to read. A plain word is never looked up, an owner is
 kept as written, an ambiguous name is dropped, and the fusion, every stage that orders
 the ranking and the confidence of the other units are those of the same search without
 the leg."""
@@ -12,20 +16,28 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import search as cs
 from server.code.app.search.definitions import (
+    _CONTINUED,
+    _MAX_FRAMES,
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
     _held_definitions,
     _place_definitions,
+    _traces,
+    frame_definitions,
     named_definitions,
 )
+from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
+from server.llm.client import LLMResult
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
 
@@ -160,6 +172,58 @@ def test_a_name_keeps_its_definitions_outside_tests_or_its_test_ones() -> None:
     assert named_definitions([_name("test_combine")], _SYMBOLS, asks_tests=True) == [
         [("tests/q.py", "tests.q::T::test_combine")]
     ]
+
+
+class _Named:
+    """The two keyed reads of the definition leg, over `_SYMBOLS`."""
+
+    async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        return [row for row in _SYMBOLS if row["name"] in names]
+
+    async def definition_chunks(self, org, ns, model, definitions, *, scope):
+        return [
+            {"chunk_id": f"{path}:{name}", "path": path, "scope": name}
+            for path, name in definitions
+        ]
+
+
+def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -> None:
+    """A test word past the opening of an issue-length question asks for no tests: the
+    name defined only on a test path is passed over for the next one. The same names in
+    a short question, read whole, give the test's definition. A text sent as `report`
+    is read for its names: what is asked for is read from the query, as the ranking
+    reads it."""
+    from server.code.app.search.definitions import _definition_leg
+
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+
+    def leg(query: str, report: str = "") -> list[str]:
+        rows = asyncio.run(
+            _definition_leg(
+                _Named(),  # type: ignore[arg-type]
+                "o",
+                "n",
+                "m",
+                query=query,
+                report=report,
+                run=True,
+                work={},
+                path_prefix="",
+                scope=None,
+            )
+        )
+        return [row["path"] for row in rows]
+
+    names = "test_combine() fails and combine() drops the alias"
+    assert leg(names) == ["tests/q.py"]
+    report = " ".join(f"word{i}" for i in range(50))  # an issue body with no test word
+    assert leg(f"{report} {names}") == ["pkg/query.py", "pkg/tree.py"]
+    # a test word only the report holds asks for no tests
+    query = "the alias is dropped"
+    assert leg(query, f"{query}\n{names}") == ["pkg/query.py", "pkg/tree.py"]
+    # one the short query holds asks for them, past the opening of the report it is cut from
+    query = f"{' '.join(f'word{i}' for i in range(17))} in the test"
+    assert leg(query, f"{query} {report}\n{names}") == ["tests/q.py"]
 
 
 def test_a_definition_on_a_demoted_path_is_no_candidate_unless_the_query_asks_for_tests() -> None:
@@ -384,6 +448,536 @@ def _row(cid: str, **extra: Any) -> dict[str, Any]:
     return {"chunk_id": cid, "path": f"src/{cid}.cpp", **extra}
 
 
+# ---- the frames of a pasted traceback ------------------------------------------------
+
+_REPORT = """\
+combine() drops the alias
+
+Traceback (most recent call last):
+  File "/home/me/app.py", line 3, in <module>
+    run()
+  File "/venv/lib/python3.11/site-packages/pkg/api.py", line 12, in send
+    return query.combine(other)
+  File "/venv/lib/python3.11/site-packages/pkg/query.py", line 88, in combine
+    return self._merge(other)
+  File "/venv/lib/python3.11/site-packages/pkg/query.py", line 120, in _merge
+    raise ValueError("cannot merge")
+  File "/usr/lib/python3.11/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value)
+ValueError: cannot merge
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/venv/lib/python3.11/site-packages/pkg/tree.py", line 7, in add
+    raise
+"""
+
+
+def _fn(path: str, scope: str, start: int, end: int, content: str = "") -> dict[str, Any]:
+    return {
+        "chunk_id": f"{path}:{scope}:{start}",
+        "path": path,
+        "scope": scope,
+        "start_line": start,
+        "end_line": end,
+        "content": content,
+    }
+
+
+_CHUNKS = [
+    _fn("src/pkg/api.py", "pkg.api::send", 10, 14),
+    _fn("src/pkg/query.py", "pkg.query::Query::combine", 60, 70, "return self._merge(other)"),
+    _fn("src/pkg/query.py", "pkg.query::RawQuery::combine", 80, 95, "return rhs"),
+    _fn("src/pkg/query.py", "pkg.query::Query::_merge", 100, 110),
+    # a long function's second chunk
+    _fn("src/pkg/query.py", "pkg.query::Query::_merge", 111, 130, "# … continued from def _merge"),
+    _fn("src/pkg/tree.py", "pkg.tree::Node::add", 1, 9),
+    _fn("src/pkg/tree.py", "pkg.tree::Q::combine", 20, 29),
+]
+
+
+def _framed(report: str, chunks: list[dict[str, Any]], **kw: Any) -> list[str]:
+    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=kw.get("asks_tests", False))
+    return [row["chunk_id"] for row in rows]
+
+
+def test_a_frame_path_is_tried_as_each_tail_under_each_source_root() -> None:
+    assert python_frame_paths("/venv/site-packages/pkg/query.py") == [
+        "venv/site-packages/pkg/query.py",
+        "src/venv/site-packages/pkg/query.py",
+        "lib/venv/site-packages/pkg/query.py",
+        "site-packages/pkg/query.py",
+        "src/site-packages/pkg/query.py",
+        "lib/site-packages/pkg/query.py",
+        "pkg/query.py",
+        "src/pkg/query.py",
+        "lib/pkg/query.py",
+    ]
+    # a Windows path, and a bare file name, which says nothing about where it is
+    assert python_frame_paths("C:\\env\\pkg\\query.py")[-3:] == [
+        "pkg/query.py",
+        "src/pkg/query.py",
+        "lib/pkg/query.py",
+    ]
+    assert python_frame_paths("query.py") == []
+    # a path of any depth is read by its last parts: the candidates of a frame are bounded
+    deep = python_frame_paths("/" + "d/" * 5000 + "pkg/query.py")
+    assert len(deep) == 3 * (_MAX_PATH_PARTS - 1)
+    assert deep[0] == "d/" * (_MAX_PATH_PARTS - 2) + "pkg/query.py"
+    assert deep[-3:] == ["pkg/query.py", "src/pkg/query.py", "lib/pkg/query.py"]
+
+
+def test_the_innermost_two_frames_inside_the_repository_of_the_first_traceback_are_served() -> None:
+    traces, prose = _traces(_REPORT)
+    # innermost first, the module-level frame left out
+    assert [[f["function"] for f in trace] for trace in traces] == [
+        ["raw_decode", "_merge", "combine", "send"],
+        ["add"],
+    ]
+    # the frame outside the repository is passed over; the first chunk of a function
+    # stands for it; the frame's source line picks one of the file's two `combine`
+    assert _framed(_REPORT, _CHUNKS) == [
+        "src/pkg/query.py:pkg.query::Query::_merge:100",
+        "src/pkg/query.py:pkg.query::Query::combine:60",
+    ]
+    # the name lookup reads the report without its tracebacks
+    assert "site-packages" not in prose and "ValueError" not in prose
+    assert prose.startswith("combine() drops the alias")
+    # a later traceback is read only when the first names nothing in the repository
+    assert _framed(_REPORT, [_CHUNKS[-2]]) == ["src/pkg/tree.py:pkg.tree::Node::add:1"]
+    assert _framed(_REPORT, []) == []
+
+
+def test_a_name_the_file_defines_twice_needs_the_class_the_source_line_or_the_line_number() -> None:
+    two = [
+        _fn("pkg/query.py", "pkg.query::Query::combine", 60, 70, "return lhs"),
+        _fn("pkg/query.py", "pkg.query::RawQuery::combine", 80, 95, "return rhs"),
+    ]
+    frame = 'File "/venv/site-packages/pkg/query.py", line {line}, in {name}\n    {code}\n'
+
+    def served(line: int, name: str, code: str) -> list[str]:
+        report = frame.format(line=line, name=name, code=code)
+        return [
+            row["scope"] for row in frame_definitions(_traces(report)[0], two, asks_tests=False)
+        ]
+
+    # the class a notebook prints with the function
+    assert served(1, "RawQuery.combine", "x") == ["pkg.query::RawQuery::combine"]
+    # the source line printed under the frame, whatever the line number says
+    assert served(65, "combine", "return rhs") == ["pkg.query::RawQuery::combine"]
+    # the line number, when one of the definitions holds it
+    assert served(65, "combine", "x") == ["pkg.query::Query::combine"]
+    # a number in neither is the reporter's version: the frame names nothing
+    assert served(300, "combine", "x") == []
+    # the module is one part of a qualified name: `query.combine` is no class's method
+    assert served(65, "query.combine", "x") == []
+
+
+def test_a_nested_function_frame_names_the_function_it_is_defined_in() -> None:
+    from server.code.domain.extract.chunker import chunk_file
+    from server.code.domain.extract.lang_python import parse_python
+
+    source = (
+        "def cached(fn):\n    def wrapper(*args):\n        return fn(*args)\n\n    return wrapper\n"
+    )
+    chunks = [
+        _fn(c.path, c.scope, c.start_line, c.end_line, c.content)
+        for c in chunk_file(parse_python("pkg/query.py", source.encode()))
+        if c.kind == "function"
+    ]
+    # the chunker gives the nested function no chunk of its own
+    assert [c["scope"] for c in chunks] == ["pkg.query::cached"]
+
+    def served(name: str) -> list[str]:
+        report = (
+            f'File "/venv/site-packages/pkg/query.py", line 3, in {name}\n    return fn(*args)\n'
+        )
+        return [
+            row["scope"] for row in frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+        ]
+
+    assert served("cached.<locals>.wrapper") == ["pkg.query::cached"]
+    assert served("cached.<locals>.<lambda>") == ["pkg.query::cached"]
+    # printed by its bare name, a nested function names nothing; neither does a lambda
+    assert served("wrapper") == [] and served("<lambda>") == []
+    assert _traces('File "/v/pkg/query.py", line 3, in <lambda>\n    x\n')[0] == []
+    assert _traces('File "/v/pkg/query.py", line 3, in Query.<lambda>\n    x\n')[0] == []
+
+
+def test_a_property_and_its_setter_are_two_definitions_of_one_name() -> None:
+    chunks = [
+        _fn("pkg/query.py", "pkg.query::Query::alias", 10, 12),
+        # the setter starts on the next line, and is long enough for a second chunk
+        _fn("pkg/query.py", "pkg.query::Query::alias", 13, 30),
+        _fn("pkg/query.py", "pkg.query::Query::alias", 31, 40, "# … continued from def alias"),
+    ]
+    report = 'File "/venv/site-packages/pkg/query.py", line 35, in alias\n    self._alias = value\n'
+    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+    assert [row["start_line"] for row in rows] == [13]
+
+
+def test_a_frame_is_served_as_the_chunk_that_holds_its_source_line() -> None:
+    interp = "xarray.core.dataarray::DataArray::interp"
+    # a function over the chunk size: its signature and docstring, then its body
+    chunks = [
+        _fn("xarray/core/dataarray.py", interp, 2262, 2336, "def interp(self, coords=None):"),
+        _fn("xarray/core/dataarray.py", interp, 2337, 2392, f"{_CONTINUED}def interp\nExamples"),
+        _fn(
+            "xarray/core/dataarray.py",
+            interp,
+            2393,
+            2421,
+            f"{_CONTINUED}def interp\nraise TypeError(",
+        ),
+        _fn(
+            "xarray/core/dataarray.py",
+            interp,
+            2422,
+            2440,
+            f"{_CONTINUED}def interp\nraise TypeError(",
+        ),
+    ]
+    path = "/env/lib/python3.12/site-packages/xarray/core/dataarray.py"
+
+    def served(line: int, source: str) -> list[int]:
+        report = f'File "{path}", line {line}, in interp\n    {source}\n'
+        rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+        return [row["start_line"] for row in rows]
+
+    # the printed source line says which chunk, and the line number which of two that hold it
+    assert served(2390, "Examples") == [2337]
+    assert served(2411, "raise TypeError(") == [2393]
+    assert served(2430, "raise TypeError(") == [2422]
+    # a line number of another version picks none: the first that holds the source line
+    assert served(9000, "raise TypeError(") == [2393]
+    # no chunk holds the line, or the frame prints none: the first chunk stands for the function
+    assert served(2411, "return ds.interp(coords)") == [2262]
+    report = f'File "{path}", line 2411, in interp\n'
+    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=False)
+    assert [row["start_line"] for row in rows] == [2262]
+
+
+def test_a_long_python_function_is_chunked_with_the_marker_the_leg_reads() -> None:
+    from server.code.domain.extract.chunker import chunk_file
+    from server.code.domain.extract.lang_python import parse_python
+
+    body = "".join(f"    total_{i} = compute(value_{i}, other_{i})\n" for i in range(60))
+    parsed = parse_python("pkg/long.py", f"def long_one():\n{body}".encode())
+    pieces = [c for c in chunk_file(parsed, max_chars=900) if c.kind == "function"]
+    assert len(pieces) > 1 and not pieces[0].content.startswith(_CONTINUED)
+    assert all(c.content.startswith(_CONTINUED) for c in pieces[1:])
+
+
+def test_a_read_that_stops_at_its_bound_drops_the_definition_it_cut() -> None:
+    from server.code.app.search.definitions import _frame_leg
+
+    class _Full:
+        async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+            head = [_fn("pkg/a.py", "pkg.a::f", n, n) for n in range(1, limit)]
+            return [*head, _fn("pkg/query.py", "pkg.query::Query::combine", 60, 70)]
+
+    report = 'File "/v/pkg/query.py", line 65, in combine\n    return rhs\n'
+    rows = asyncio.run(
+        _frame_leg(
+            _Full(),  # type: ignore[arg-type]
+            "o",
+            "n",
+            "m",
+            _traces(report)[0],
+            asks_tests=False,
+            path_prefix="",
+            scope=None,
+        )
+    )
+    assert rows == []
+
+
+class _OneField:
+    """A client that refuses a parameter longer than one HTTP form field, as the server
+    does, and answers the frame read from `rows`."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.paths: list[list[str]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        for name, value in params.items():
+            assert len(format_bind_value(value).encode()) <= 128 * 1024, name
+        self.paths.append(params["paths"])
+        found = [
+            row
+            for row in self.rows
+            if row["path"] in params["paths"]
+            and row["scope"].rsplit("::", 1)[-1] in params["names"]
+        ]
+        return sorted(found, key=lambda row: row["path"])[: params["limit"]]
+
+
+def test_a_long_traceback_reads_its_frame_files_in_statements_one_parameter_carries() -> None:
+    from server.code.app.search.definitions import _frame_leg
+
+    deep = "/home/reporter/.virtualenvs/project-env/lib/python3.11/site-packages"
+    deep += "/package_name/subpackage/internal/handlers"
+    last = _MAX_FRAMES - 1
+    report = "Traceback (most recent call last):\n" + "".join(
+        f'  File "{deep}/module_{i:03d}.py", line {i + 1}, in handle_{i}\n    go()\n'
+        for i in range(_MAX_FRAMES)
+    )
+    traces, _ = _traces(report)
+    wanted = sorted({path for f in traces[0] for path in python_frame_paths(f["path"])})
+    assert len(format_bind_value(wanted).encode()) > 128 * 1024
+    # the outermost frame's file sorts into the first statement, the innermost's into the last
+    rows = [
+        _fn("handlers/module_000.py", "handlers.module_000::handle_0", 1, 9),
+        _fn(
+            f"src/handlers/module_{last:03d}.py", f"handlers.module_{last:03d}::handle_{last}", 1, 9
+        ),
+    ]
+    ch = _OneField(rows)
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    served = asyncio.run(
+        _frame_leg(repo, "o", "n", "m", traces, asks_tests=False, path_prefix="", scope=None)
+    )
+    assert [row["path"] for row in served] == [rows[1]["path"], rows[0]["path"]]
+    # every candidate is read once, each statement's list within one field
+    assert len(ch.paths) > 1 and sorted(path for batch in ch.paths for path in batch) == wanted
+    assert all(len(format_bind_value(batch).encode()) <= FIELD_BYTES for batch in ch.paths)
+    assert not any(rows[0]["path"] in batch and rows[1]["path"] in batch for batch in ch.paths)
+    # the bound is on the read, not on a statement: the first rows in path order
+    names = [f"handle_{i}" for i in range(_MAX_FRAMES)]
+    first = asyncio.run(repo.function_chunks_in_files("o", "n", "m", wanted, names, limit=1))
+    assert [row["path"] for row in first] == [rows[0]["path"]]
+    # a list that fits one parameter is one statement
+    ch.paths.clear()
+    asyncio.run(repo.function_chunks_in_files("o", "n", "m", wanted[:40], names, limit=9))
+    assert ch.paths == [wanted[:40]]
+
+
+def test_the_frames_looked_up_are_bounded_from_the_innermost_of_the_first_traceback() -> None:
+    def frames(n: int) -> str:
+        return "Traceback (most recent call last):\n" + "".join(
+            f'  File "/v/pkg/m.py", line {i}, in f{i}\n    go()\n' for i in range(n)
+        )
+
+    traces, _ = _traces(frames(_MAX_FRAMES + 6) + frames(3))
+    # the first traceback's innermost frames fill the bound; the second is not read
+    assert [len(trace) for trace in traces] == [_MAX_FRAMES]
+    assert traces[0][0]["function"] == f"f{_MAX_FRAMES + 5}"
+    traces, _ = _traces(frames(_MAX_FRAMES - 2) + frames(3))
+    assert [len(trace) for trace in traces] == [_MAX_FRAMES - 2, 2]
+
+
+def test_every_frame_of_a_traceback_is_read_however_deep_the_repository_frame_is() -> None:
+    library = "".join(
+        f'  File "/usr/lib/python3.11/http/client.py", line {n}, in step{n}\n    go()\n'
+        for n in range(1, 13)
+    )
+    report = (
+        "Traceback (most recent call last):\n"
+        '  File "/venv/site-packages/pkg/api.py", line 12, in send\n    return call()\n' + library
+    )
+    assert _framed(report, _CHUNKS) == ["src/pkg/api.py:pkg.api::send:10"]
+
+
+def test_a_frame_on_a_test_path_is_served_only_when_the_query_asks_for_tests() -> None:
+    report = 'File "/repo/tests/test_query.py", line 4, in test_combine\n    q.combine()\n'
+    chunks = [_fn("tests/test_query.py", "tests.test_query::test_combine", 1, 9)]
+    assert _framed(report, chunks) == []
+    assert _framed(report, chunks, asks_tests=True) == [
+        "tests/test_query.py:tests.test_query::test_combine:1"
+    ]
+
+
+class _Framed:
+    """The leg's reads for `_REPORT`, over `_CHUNKS`."""
+
+    def __init__(self, *, fail: str = "") -> None:
+        self.fail = fail
+        self.paths: list[str] = []
+        self.names: list[str] = []
+        self.spelled: list[str] = []
+
+    async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+        if self.fail == "frame":
+            raise RuntimeError("read failed")
+        self.paths, self.names = paths, names
+        return _CHUNKS
+
+    async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        if self.fail == "name":
+            raise RuntimeError("read failed")
+        self.spelled = names
+        return [
+            {
+                "name": c["scope"].rsplit("::", 1)[-1],
+                "qualified_name": c["scope"],
+                "path": c["path"],
+            }
+            for c in _CHUNKS
+            if c["scope"].rsplit("::", 1)[-1] in names and not c["content"].startswith("# …")
+        ]
+
+    async def definition_chunks(self, org, ns, model, definitions, *, scope):
+        return [c for c in _CHUNKS if (c["path"], c["scope"]) in definitions]
+
+
+def _framed_leg(repo: _Framed, query: str = _REPORT) -> tuple[list[str], dict[str, int]]:
+    from server.code.app.search.definitions import _definition_leg
+
+    work: dict[str, int] = {}
+    rows = asyncio.run(
+        _definition_leg(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            "m",
+            query=query,
+            run=True,
+            work=work,
+            path_prefix="",
+            scope=None,
+        )
+    )
+    return [row["scope"] for row in rows], work
+
+
+def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> None:
+    repo = _Framed()
+    served, work = _framed_leg(repo)
+    # two frames, then the definitions of the name the prose spells that no frame
+    # served, up to three places: `combine` has three, one of them a frame's
+    assert served == [
+        "pkg.query::Query::_merge",
+        "pkg.query::Query::combine",
+        "pkg.query::RawQuery::combine",
+    ]
+    assert work == {"frame_definitions": 2, "named_definitions": 1}
+    # the frames are read by the tails of their paths and their bare names
+    assert "src/pkg/query.py" in repo.paths and "pkg/api.py" in repo.paths
+    assert set(repo.names) == {"raw_decode", "_merge", "combine", "send", "add"}
+    # the name is read from the prose: no frame function, no exception class
+    assert repo.spelled == ["combine"]
+
+
+def test_one_lookup_failing_leaves_the_other_served() -> None:
+    assert _framed_leg(_Framed(fail="name")) == (
+        ["pkg.query::Query::_merge", "pkg.query::Query::combine"],
+        {"frame_definitions": 2},
+    )
+    served, work = _framed_leg(_Framed(fail="frame"))
+    assert work == {"named_definitions": 3}
+    assert sorted(served) == [
+        "pkg.query::Query::combine",
+        "pkg.query::RawQuery::combine",
+        "pkg.tree::Q::combine",
+    ]
+
+
+def test_a_traceback_whose_frames_resolve_to_nothing_adds_no_name_of_its_own() -> None:
+    class _Unresolved(_Framed):
+        async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+            return []
+
+    repo = _Unresolved()
+    served, work = _framed_leg(repo)
+    # the name the prose spells is served as without a traceback; `_merge` and `send`,
+    # which the traceback spells and the index defines, are not looked up
+    assert sorted(served) == [
+        "pkg.query::Query::combine",
+        "pkg.query::RawQuery::combine",
+        "pkg.tree::Q::combine",
+    ]
+    assert work == {"named_definitions": 3}
+    assert repo.spelled == ["combine"]
+    # a report that is only its traceback names nothing: no name is read
+    repo = _Unresolved()
+    assert _framed_leg(repo, _REPORT.partition("\n\n")[2]) == ([], {})
+    assert repo.spelled == []
+
+
+class _Defined:
+    """The leg's reads over definitions given as `(path, qualified name)`."""
+
+    def __init__(self, *definitions: tuple[str, str]) -> None:
+        self.rows = [
+            {
+                "chunk_id": f"{path}:{name}",
+                "path": path,
+                "scope": name,
+                "name": name.rsplit("::", 1)[-1],
+                "qualified_name": name,
+                "content": "",
+            }
+            for path, name in definitions
+        ]
+
+    async def function_chunks_in_files(self, org, ns, model, paths, names, *, limit, scope):
+        return []
+
+    async def symbols_named(self, org, ns, names, *, qualified, per_name):
+        return [row for row in self.rows if row["name"] in names]
+
+    async def definition_chunks(self, org, ns, model, definitions, *, scope):
+        return [row for row in self.rows if (row["path"], row["scope"]) in definitions]
+
+
+def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -> None:
+    def served(repo: _Defined, report: str) -> list[str]:
+        return [scope.split("::", 1)[1] for scope in _framed_leg(repo, report)[0]]  # type: ignore[arg-type]
+
+    # the reproduction calls `union()` first; the report says where the fault is, with its owner
+    django = _Defined(
+        ("django/db/models/query.py", "django.db.models.query::QuerySet::union"),
+        ("django/db/models/sql/query.py", "django.db.models.sql.query::Query::clone"),
+        ("django/db/models/sql/query.py", "django.db.models.sql.query::Query::add_select_col"),
+    )
+    report = (
+        "On a combined query (e.g. `union()`) evaluating one queryset breaks its clones. "
+        "The cause appears to be that `Query.clone()` doesn't copy the dict, while "
+        "`Query.add_select_col()` mutates it in place."
+    )
+    assert served(django, report) == ["Query::clone", "Query::add_select_col", "QuerySet::union"]
+    pytest_repo = _Defined(
+        ("src/_pytest/nodeid.py", "src._pytest.nodeid::NodeId::child"),
+        ("src/_pytest/fixtures.py", "src._pytest.fixtures::FixtureDef::execute"),
+    )
+    report = "def child(parent): ...\nThe new registration guard in `FixtureDef.execute` checks the scope."
+    assert served(pytest_repo, report) == ["FixtureDef::execute", "NodeId::child"]
+    # one bare name, the first that has a definition: the second is not served
+    variants = "JumpStartInstanceTypeVariants::from_describe_hub_content_response"
+    sagemaker = _Defined(
+        (
+            "sagemaker-core/src/sagemaker/core/jumpstart/types.py",
+            f"sagemaker.core.jumpstart.types::{variants}",
+        ),
+        (
+            "sagemaker-core/src/sagemaker/core/common_utils.py",
+            "sagemaker.core.common_utils::walk_and_apply_json",
+        ),
+        (
+            "sagemaker-core/src/sagemaker/core/jumpstart/hub/parser_utils.py",
+            "sagemaker.core.jumpstart.hub.parser_utils::walk_and_apply_json",
+        ),
+        (
+            "sagemaker-core/src/sagemaker/core/common_utils.py",
+            "sagemaker.core.common_utils::camel_to_snake",
+        ),
+    )
+    report = (
+        "The defect is in `JumpStartInstanceTypeVariants.from_describe_hub_content_response`, "
+        "which applies `walk_and_apply_json(response, camel_to_snake)` to the whole document."
+    )
+    assert served(sagemaker, report) == [variants, "walk_and_apply_json", "walk_and_apply_json"]
+    # a definition spelled both ways, with its owner and as the first bare name, takes one place
+    astropy = _Defined(
+        ("astropy/io/fits/card.py", "astropy.io.fits.card::Card::_format_image"),
+        ("astropy/io/fits/card.py", "astropy.io.fits.card::_format_float"),
+    )
+    report = "`_format_float` is called by `_format_image`: see astropy.io.fits.card._format_float(value)."
+    assert served(astropy, report) == ["_format_float"]
+
+
 def _unit(cid: str, score: float) -> CodeUnit:
     return CodeUnit(unit_id=cid, path=f"src/{cid}.cpp", score=score, via="lexical")
 
@@ -506,6 +1100,21 @@ def test_a_query_of_plain_words_adds_no_reads() -> None:
     assert [u.unit_id for u in res.units] == ["a", "c", "b"]
 
 
+def test_the_leg_reads_the_report_a_caller_sends_with_its_query() -> None:
+    query = "how does quota enforcement work"
+    plain = _search(_Repo(), query)
+    repo = _Repo()
+    res = _search(repo, query, report=f"{query}\n\nparse_quota() returns nothing")
+    # the name is read from the report; every other leg reads the query
+    assert repo.kw["names"] == ["parse_quota"]
+    assert [u.unit_id for u in res.units] == ["a", "d", "c", "b"]
+    scores = {u.unit_id: u.score for u in res.units}
+    assert {u.unit_id: u.score for u in plain.units} == {k: scores[k] for k in "acb"}
+    assert res.retrieval_confidence == plain.retrieval_confidence
+    # no report: the query is the text the leg reads
+    assert [u.unit_id for u in _search(_Repo(), query, report="").units] == ["a", "c", "b"]
+
+
 def test_the_first_named_definition_is_served_after_the_first_unit() -> None:
     plain = _search(_Repo(), "how does quota enforcement work")
     repo = _Repo()
@@ -604,16 +1213,102 @@ def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first(
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
         return list(reversed(units)), True
 
-    # saturation off: it sorts the page by score again
-    with (
-        patch("server.code.app.search.rerank._rerank_units", reversed_head),
-        patch.object(settings, "code_search_file_saturation", 0.0),
-    ):
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
         plain = _search(_Repo(), "how does quota enforcement work", rerank_endpoint="builtin:x")
         res = _search(_Repo(), "why does parse_quota() fail", rerank_endpoint="builtin:x")
+    # the reranker leaves the scores as they were, and its order is the one served
     assert [u.unit_id for u in plain.units] == ["b", "c", "a"]
+    assert plain.units[0].score < plain.units[2].score
     assert [u.unit_id for u in res.units] == ["b", "d", "c", "a"]
     assert res.units[1].score == res.units[0].score
+
+
+def test_a_definition_the_reranker_read_is_still_served_after_its_first_unit() -> None:
+    async def model_order(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
+        by_id = {u.unit_id: u for u in units}
+        return [by_id[cid] for cid in "cab"], True
+
+    # b defines load_quota and a content leg found it: the reranker read it and put it
+    # last, and it is served after the reranker's first unit, level with it
+    with patch("server.code.app.search.rerank._rerank_units", model_order):
+        res = _search(_Repo(), "why does load_quota() fail", rerank_endpoint="builtin:x")
+    assert [u.unit_id for u in res.units] == ["c", "b", "a"]
+    assert res.units[1].score == res.units[0].score < res.units[2].score
+
+
+def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them() -> None:
+    class _Picks:
+        provider, model = "stub", "pick-model"
+
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            self.user = user
+            return LLMResult(
+                text='{"picks": [3, 1], "confidence": "high"}',
+                tokens_in=1,
+                tokens_out=1,
+                provider="stub",
+                model="pick-model",
+            )
+
+    model = _Picks()
+    with (
+        patch.object(settings, "code_search_pick_model", "pick-model"),
+        patch("server.llm.client.get_llm_client_without_fallback", lambda name, **k: model),
+    ):
+        res = _search(_Repo(), "why does parse_quota() fail", rerank_endpoint="builtin:pick")
+    # d, which only the definition leg found, is a candidate where it is served without
+    # the pick, second; the model's two picks are served first and nothing is placed
+    # after them a second time
+    candidates = model.user.split("Candidates:\n")[1].split("\n\n")[0].split("\n")
+    assert [line.split()[1] for line in candidates] == [
+        "src/a.cpp:1-5",
+        "src/d.cpp:1-5",
+        "src/c.cpp:1-5",
+        "src/b.cpp:1-5",
+    ]
+    assert [u.unit_id for u in res.units] == ["b", "d", "a", "c"]
+    assert res.pick_confidence == "high"
+
+
+def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:
+    class _Lib(_Repo):
+        async def vector_search_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            return [
+                {"chunk_id": "c", "distance": 0.1, "path": "lib/c.cpp", "scope": "h", **_UNIT},
+                {"chunk_id": "a", "distance": 0.2, "path": "src/a.cpp", "scope": "f", **_UNIT},
+            ]
+
+    async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
+        return list(reversed(units)), True
+
+    # c is in the asker's directory and within a near-tie of b: the tie-break runs on
+    # the fused order, where c is already ahead of b, and not on the reranker's
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
+        res = _search(
+            _Lib(),
+            "how does quota enforcement work",
+            rerank_endpoint="builtin:x",
+            user_recent_dirs=["lib"],
+        )
+    assert [u.unit_id for u in res.units] == ["b", "c", "a"]
+    assert abs(res.units[0].score - res.units[1].score) < 0.05 * res.units[0].score
+    assert "user_tiebreak" not in res.score_explanation
+    # the asker works in src: the tie-break lifts b over c on the fused order, the
+    # reranker reverses that, and the explanation says the swap was before it
+    # (saturation off for the page without a reranker: it sorts that page by score)
+    with patch.object(settings, "code_search_file_saturation", 0.0):
+        plain = _search(_Lib(), "how does quota enforcement work", user_recent_dirs=["src"])
+    assert [u.unit_id for u in plain.units] == ["a", "b", "c"]
+    assert "user_tiebreak=applied" in plain.score_explanation
+    with patch("server.code.app.search.rerank._rerank_units", reversed_head):
+        res = _search(
+            _Lib(),
+            "how does quota enforcement work",
+            rerank_endpoint="builtin:x",
+            user_recent_dirs=["src"],
+        )
+    assert [u.unit_id for u in res.units] == ["c", "b", "a"]
+    assert "user_tiebreak=before_rerank" in res.score_explanation
 
 
 def test_the_priors_score_the_other_units_as_they_do_without_the_leg() -> None:

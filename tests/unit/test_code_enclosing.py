@@ -331,6 +331,7 @@ def _edge(frm, to, frm_name, to_name, tier="scip", conf=1.0, line=1):
         "path": "src/X.cpp",
         "line": line,
         "confidence": conf,
+        "own": 1,  # a callee read marks its rows: this namespace indexes its libraries too
     }
 
 
@@ -400,6 +401,7 @@ class _GraphRepo(_FakeRepo):
         limit=200,
         min_confidence=0.0,
         per_match=None,
+        own_first=False,
     ):
         self.edge_calls.append(
             {

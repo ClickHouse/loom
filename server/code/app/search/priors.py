@@ -2,18 +2,21 @@
 (path noise, stem affinity, embedded identifiers, file coherence, the fan-in
 prior, the settings-catalogue penalty), the chunk-kind prior, the outcome boost
 and the personal tie-break. Each multiplies a relevance score by a bounded
-factor; none decides abstention."""
+factor, except the `functions_first` kind prior's order of a long question; none
+decides abstention."""
 
 from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
+from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
-from server.code.domain.index.path_class import is_noise_path, is_prose_path
 from server.code.domain.units import CodeUnit
 from server.core.datetimes import naive_utc_now
 from server.settings import settings
@@ -68,11 +71,20 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 
 # ---- fusion rank priors: post-fusion path / definition signals that lift
 # recall@10 over plain RRF, all deterministic and LLM-free. Path-noise prior:
-# test/example/fuzzer code (`path_class.is_noise_path`) is indexed on purpose (agents
-# ask "how is X tested"), but for a conceptual question the implementation should
-# outrank its tests: demote, never drop. The lexical leg cuts its pool on the same
-# factor (`pool_penalties`): it keeps the rows whose vote times the factor is largest,
-# so a test row leaves the pool only when that many rows count for more.
+# test/example/fuzzer code is indexed on purpose (agents ask "how is X tested"), but for
+# a conceptual question the implementation should outrank its tests — demote, never
+# drop.
+_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
+
+
+_NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
+
+
+def _noise_path(path: str) -> bool:
+    """A test, example, fuzzer or benchmark path: what the noise penalty demotes."""
+    return bool(_NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path))
+
+
 # 0.35 with tests/ and ci/ in the corpus: a grid on the C++ conceptual fixture (penalty
 # {0.5, 0.35, 0.25}) read r@5 0.741/0.769/0.769, r@10 0.801/0.810/0.810 — knee at 0.35,
 # recovering most of the dilution the larger corpus caused (0.778 without tests/ and
@@ -90,8 +102,19 @@ _CATALOGUE_FILE_RE = re.compile(
 )
 
 
-# Query tokens that mean the asker wants documentation (`path_class.is_prose_path`);
-# the prose penalty skips them.
+# Prose files — documentation, release notes, changelogs — by extension or by a
+# changelog-style name, never by a directory word (`src/Coordination/Changelog.cpp`
+# is code). A bug report's words are the ones the release notes repeat, so prose
+# outranks the source it describes: asked with public bug reports, a prose file
+# ranked first on a quarter of them although every fix changed only source.
+_PROSE_EXT_RE = re.compile(r"\.(?:md|mdx|markdown|rst|adoc|txt)$", re.I)
+_PROSE_NAME_RE = re.compile(
+    r"(?:^|/)(?:CHANGELOG|CHANGES|HISTORY|NEWS|RELEASE[-_]?NOTES)(?:\.[a-z]+)?$", re.I
+)
+_CODE_EXT_RE = re.compile(r"\.(?:py|pyi|h|hpp|c|cc|cpp|cxx|go|rs|ts|tsx|js|jsx|java|kt|sql|sh)$")
+
+# Query tokens that mean the asker wants documentation; the prose penalty skips them
+# (see asks_for_docs).
 _DOC_INTENT_TOKENS = frozenset(
     {
         "doc",
@@ -107,6 +130,15 @@ _DOC_INTENT_TOKENS = frozenset(
         "manual",
     }
 )
+
+
+def is_prose_path(path: str) -> bool:
+    """True for a documentation or release-notes file (`CMakeLists.txt` is build code)."""
+    if path.rsplit("/", 1)[-1].lower() == "cmakelists.txt":
+        return False
+    if _PROSE_EXT_RE.search(path):
+        return True
+    return bool(_PROSE_NAME_RE.search(path)) and not _CODE_EXT_RE.search(path)
 
 
 def _prose_penalty(*, eligible: bool) -> float:
@@ -172,41 +204,67 @@ _TEST_INTENT_TOKENS = frozenset(
 )
 
 
-def pool_penalties(query: str, *, prose_eligible: bool) -> tuple[float, float]:
-    """The factors the ranking multiplies a test path and a prose file by on this query
-    (1.0 = not applied): a test word turns the first off, a doc word the second, and
-    both are off with the fusion signals. `prose_eligible` is False for a search
-    constrained to paths and for a symbol lookup. The lexical leg cuts its pool on the
-    pair and `_apply_fusion_signals` multiplies by it."""
-    if not settings.code_fusion_signals:
-        return 1.0, 1.0
-    q_tokens = frozenset(code_tokens(query))
-    return (
-        1.0 if q_tokens & _TEST_INTENT_TOKENS else _NOISE_PENALTY,
-        1.0 if q_tokens & _DOC_INTENT_TOKENS else _prose_penalty(eligible=prose_eligible),
-    )
+# A question with more lexemes than `code_search_query_max_tokens` is an issue body. A
+# pasted report holds a test or a documentation word for where the fault showed (an
+# application called `test1`, a traceback path, `pytest: 7.1` in a version listing, a
+# `docs.` host, "the following test fails"), so only its opening can ask for tests or
+# documentation: the title of a report, or the request a long prompt starts with. A
+# title fits in 16 lexemes. The opening is of the question as sent: a template heading
+# before the title (`Describe what's wrong`) spends lexemes of it, where the long
+# question trim reads the text without its headings, so a templated body is more often
+# ranked as a report.
+_INTENT_HEAD_LEXEMES = 16
+
+
+def _is_long(tokens: list[str]) -> bool:
+    """True when a question's lexemes (`tokens`) outnumber `code_search_query_max_tokens`:
+    it is long enough to be an issue body. The length is all that is read: a design
+    question or a task prompt of that length is long too."""
+    cap = int(settings.code_search_query_max_tokens)
+    return 0 < cap < len(tokens)
+
+
+def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
+    """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
+    them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
+    issue body. The length is the question's own: a request's `extra_terms`, which the
+    long question trim counts with it, say nothing of what is asked."""
+    if _is_long(tokens):
+        tokens = tokens[:_INTENT_HEAD_LEXEMES]
+    return frozenset(tokens)
+
+
+def asks_for_tests(query: str) -> bool:
+    """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
+    return bool(_intent_lexemes(code_tokens(query)) & _TEST_INTENT_TOKENS)
+
+
+def asks_for_docs(query: str) -> bool:
+    """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
+    return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
 def _apply_fusion_signals(
     ranked: list[CodeUnit],
     query: str,
     *,
-    path_penalties: tuple[float, float],
     prior_cap: float = 0.0,
     catalogue_penalty: float = 1.0,
+    prose_penalty: float = 1.0,
 ) -> list[CodeUnit]:
     """Path-noise penalty, stem affinity, embedded-identifier boost, file coherence —
     and, when `prior_cap` > 0, the fan-in prior: x(1 + cap * log1p(fan_in) / log1p(max
     fan_in in the pool)), read from CodeUnit.fan_in, skipped under test intent and on
     noise paths (the same two exemptions as the penalty), never applied to a unit
-    without callers. `path_penalties` is the query's `pool_penalties` pair, the one the
-    lexical leg cut its pool on. Calibration ran before this on the raw fusion, so
-    abstention is unaffected. Default cap 0 = the prior is not computed."""
+    without callers. Calibration ran before this on the raw fusion, so abstention is
+    unaffected. Default cap 0 = the prior is not computed."""
     if not ranked:
         return ranked
-    q_tokens = frozenset(code_tokens(query))
-    noise_penalty, prose_penalty = path_penalties
-    test_intent = bool(q_tokens & _TEST_INTENT_TOKENS)
+    tokens = code_tokens(query)  # read once, for the keywords and for both intents
+    q_tokens, intent = frozenset(tokens), _intent_lexemes(tokens)
+    test_intent = bool(intent & _TEST_INTENT_TOKENS)
+    if intent & _DOC_INTENT_TOKENS:
+        prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
     max_fan_in = max((u.fan_in for u in ranked), default=0) if prior_cap > 0 else 0
@@ -214,9 +272,9 @@ def _apply_fusion_signals(
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = is_noise_path(u.path)
-        if noisy:
-            s *= noise_penalty
+        noisy = _noise_path(u.path)
+        if not test_intent and noisy:
+            s *= _NOISE_PENALTY
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
@@ -275,7 +333,7 @@ def _apply_fusion_signals(
 #   - the query names a file or a path ("src/IO/WriteBufferFromS3.cpp",
 #     "parseQuery.cpp:120"): the asker wants that file's chunks whatever
 #     their kind — no prior;
-#   - test intent (see _TEST_INTENT_TOKENS): test bodies are mostly `other`
+#   - test intent (see asks_for_tests): test bodies are mostly `other`
 #     chunks (SQL, shell, pytest functions the C++ chunker never sees as
 #     functions) — no prior, as with the path-noise penalty;
 #   - structural phrasing ("the class that ...", "struct holding ...",
@@ -283,9 +341,16 @@ def _apply_fusion_signals(
 #     gets x(1 + _STRUCTURAL_KIND_BOOST) and the table is not applied — the
 #     two would otherwise stack on functions and cancel on classes.
 # Tables: "default" is the design's table; "flat" halves every distance from 1.0; "structural" is
-# the identity table with only the phrasing rule. The deployment setting chooses
-# the table; CodeSearchInput.kind_prior overrides it per request. The kind Enum8 is
-# already selected by both legs: no SQL change, zero extra bytes.
+# the identity table with only the phrasing rule; "functions_first" has flat's factors
+# and ranks a long question (see _is_long) functions first, without the bound (see
+# _functions_first). Two things turn that rule off:
+#   - the question's opening asks for tests (the gate above) or for documentation: the
+#     bounded table stays;
+#   - the search has a reranker to call, which orders the first units itself: the
+#     question takes the path of a shorter one, and keeps it when that call is then
+#     skipped under a budget, cut or fails open.
+# The deployment setting chooses the table; CodeSearchInput.kind_prior overrides it per
+# request. The kind Enum8 is already selected by both legs: no SQL change, zero extra bytes.
 _KIND_PRIOR_TABLES: dict[str, dict[str, float]] = {
     "default": {
         "function": 1.0,
@@ -303,6 +368,8 @@ _KIND_PRIOR_TABLES: dict[str, dict[str, float]] = {
     },
     "structural": {},
 }
+# a table of its own: `_apply_kind_prior` tells the tables apart by identity
+_KIND_PRIOR_TABLES["functions_first"] = dict(_KIND_PRIOR_TABLES["flat"])
 
 
 _STRUCTURAL_KIND_BOOST = 0.15  # x1.15 on the kind the query names
@@ -325,8 +392,8 @@ _STRUCTURAL_KIND_TOKENS: dict[str, str] = {
 
 
 _FILE_MENTION_RE = re.compile(
-    r"(?:^|[\s\"'`(])(?:[\w./-]*/)?[\w.-]+\."
-    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml)"
+    r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
+    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml))"
     r"(?::\d+)?(?=$|[\s\"'`),;:?!])",
     re.I,
 )
@@ -350,47 +417,109 @@ def query_names_file(query: str) -> bool:
     return bool(_FILE_MENTION_RE.search(query))
 
 
-def structural_kind(query: str) -> str:
-    """The chunk kind a query's phrasing names ("the class that ..." ->
+# The language tags of a path whose units keep the table's score under functions first.
+# No file of these holds a function chunk for its other units to follow, except a CMake
+# file, which carries the config tag. "" is a language with no parser or a file with no
+# extension.
+_KEEPS_TABLE_SCORE_LANGS = frozenset(
+    {"", "sql", "config", "doc", "css", "prisma", "flatbuffers", "angular_template"}
+)
+
+
+def _keeps_table_score(path: str) -> bool:
+    """True when a unit of `path` is not moved behind the functions: its language is one
+    of `_KEEPS_TABLE_SCORE_LANGS`, or it is a file of Terraform values (`.tfvars`), which
+    holds none of the blocks the HCL lane cuts. The extension is all that is read."""
+    lang = lang_for_path(path) or detect_by_extension(path)
+    return lang in _KEEPS_TABLE_SCORE_LANGS or path.lower().endswith(".tfvars")
+
+
+def structural_kind(tokens: Iterable[str]) -> str:
+    """The chunk kind a question's lexemes (`tokens`) name ("the class that ..." ->
     class_skeleton; "function that ..." -> function), or "" when none. When
     the query names both a class and a function, the class wins: "the
     method of the class that ..." is a question about the class."""
-    tokens = code_tokens(query)
     kinds = {_STRUCTURAL_KIND_TOKENS[t] for t in tokens if t in _STRUCTURAL_KIND_TOKENS}
     if not kinds:
         return ""
     return "class_skeleton" if "class_skeleton" in kinds else "function"
 
 
-def _apply_kind_prior(
-    ranked: list[CodeUnit], query: str, table: dict[str, float]
-) -> tuple[list[CodeUnit], str]:
-    """Multiply each unit's score by the table's factor for its kind (or by
-    1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort.
-    Returns the reordered list and the score_explanation fragment."""
-    label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
-    if not ranked:
-        return ranked, f"kind_prior={label}"
-    if query_names_file(query):
-        return ranked, f"kind_prior={label}:skip_file"
-    q_tokens = frozenset(code_tokens(query))
-    if q_tokens & _TEST_INTENT_TOKENS:
-        return ranked, f"kind_prior={label}:skip_test_intent"
-    named = structural_kind(query)
+def _by_table(ranked: list[CodeUnit], table: dict[str, float]) -> list[CodeUnit]:
+    """Each unit's score times the table's factor for its kind, stable-sorted."""
     out: list[CodeUnit] = []
-    if named:
-        for u in ranked:
-            f = 1.0 + _STRUCTURAL_KIND_BOOST if u.kind == named else 1.0
-            out.append(u.model_copy(update={"score": round(u.score * f, 6)}) if f != 1.0 else u)
-        out.sort(key=lambda u: -u.score)
-        return out, f"kind_prior={label}:structural={named}"
-    if not table:  # "structural": identity table, phrasing rule only
-        return ranked, f"kind_prior={label}"
     for u in ranked:
         f = table.get(u.kind, 1.0)
         out.append(u.model_copy(update={"score": round(u.score * f, 6)}) if f != 1.0 else u)
     out.sort(key=lambda u: -u.score)
-    return out, f"kind_prior={label}"
+    return out
+
+
+# How many units of the table's order hold the functions put first: the largest page a
+# request can ask for.
+_FUNCTIONS_FIRST_DEPTH = 25
+
+
+def _functions_first(
+    ranked: list[CodeUnit], table: dict[str, float]
+) -> tuple[list[CodeUnit], bool]:
+    """The table's order with the other kinds of a parsed file moved behind the
+    functions among its first `_FUNCTIONS_FIRST_DEPTH` units, and whether there was one
+    to move. None is moved when those units hold no function, which says the answer is
+    not one, or when the ranking holds nothing but functions and units that keep the
+    table's score (see `_keeps_table_score`). The moved units share one factor that puts
+    the best of them at the score of the lowest of those functions, and none is rounded
+    above it: they follow those functions and are served among the ones that score
+    below. A unit that keeps the table's score and sat between the best moved unit and
+    that function is then served ahead of the moved units it scored below. A later
+    stage that sorts by score keeps each of those functions it does not scale down
+    ahead of the moved units: per-file saturation leaves a file's best function there
+    and can put its later ones, which it multiplies by the decay, behind them."""
+    by_table = _by_table(ranked, table)
+    head = [u.score for u in by_table[:_FUNCTIONS_FIRST_DEPTH] if u.kind == "function"]
+    stays = [u.kind == "function" or _keeps_table_score(u.path) for u in by_table]
+    if not head or all(stays):
+        return by_table, False
+    low = head[-1]
+    behind = [u for u, stay in zip(by_table, stays, strict=True) if not stay]
+    scale = min(1.0, low / behind[0].score) if behind[0].score > 0 else 1.0
+    out = [u for u, stay in zip(by_table, stays, strict=True) if stay]
+    out += [u.model_copy(update={"score": min(low, round(u.score * scale, 6))}) for u in behind]
+    out.sort(key=lambda u: -u.score)  # stable: a function stays ahead of its level
+    return out, True
+
+
+def _apply_kind_prior(
+    ranked: list[CodeUnit], query: str, table: dict[str, float], *, reranked: bool = False
+) -> tuple[list[CodeUnit], str]:
+    """Multiply each unit's score by the table's factor for its kind (or by
+    1 + _STRUCTURAL_KIND_BOOST on the kind the query names), stable-sort; a long
+    question under the `functions_first` table is ranked functions first instead, unless
+    a reranker is to read the ranking (`reranked`) or its opening asks for
+    documentation. Returns the reordered list and the score_explanation fragment, which
+    ends `:moved` when the ranking held a unit to move behind a function."""
+    label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
+    if not ranked:
+        return ranked, f"kind_prior={label}"
+    tokens = code_tokens(query)  # read once: the length, both intents and the kind word
+    intent = _intent_lexemes(tokens)
+    report = table is _KIND_PRIOR_TABLES["functions_first"] and not reranked and _is_long(tokens)
+    functions_first = report and not intent & _DOC_INTENT_TOKENS
+    if not functions_first and query_names_file(query):
+        return ranked, f"kind_prior={label}:skip_file"
+    if intent & _TEST_INTENT_TOKENS:
+        return ranked, f"kind_prior={label}:skip_test_intent"
+    if functions_first:
+        out, moved = _functions_first(ranked, table)
+        return out, f"kind_prior={label}:moved" if moved else f"kind_prior={label}"
+    # a report's kind word past its opening is where the fault showed
+    named = structural_kind(intent if report else tokens)
+    if named:
+        out = _by_table(ranked, {named: 1.0 + _STRUCTURAL_KIND_BOOST})
+        return out, f"kind_prior={label}:structural={named}"
+    if not table:  # "structural": identity table, phrasing rule only
+        return ranked, f"kind_prior={label}"
+    return _by_table(ranked, table), f"kind_prior={label}"
 
 
 _BOOST_CAP = 0.35  # max ±35% score adjustment — relevance always dominates

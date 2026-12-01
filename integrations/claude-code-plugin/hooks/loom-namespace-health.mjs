@@ -22,6 +22,7 @@
 
 import {
   envSwitch,
+  planeEnabled,
   postBounded,
   readStdinJson,
   requestTimeoutMs,
@@ -34,7 +35,7 @@ import {
 import { auditBody, decideAsk, decideAudit, healthPayload, renderHealth } from "../lib/namespace-health.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
-const ENABLED = envSwitch("LOOM_NAMESPACE_HEALTH", true);
+const ENABLED = planeEnabled("memory") && envSwitch("LOOM_NAMESPACE_HEALTH", true);
 
 /** The line for the session's namespace: "" when there is nothing to say. */
 async function verdict(payload, token) {
@@ -80,9 +81,8 @@ async function main() {
   const decision = decideAudit(state, 2 * requestTimeoutMs());
   if (decision.cache !== state) writeJsonFile(cp, decision.cache);
   const line = decision.audit ? await verdict(payload, token) : decision.line;
-  const out = healthPayload(line);
-  if (out) process.stdout.write(JSON.stringify(out) + "\n");
   scheduleExit(0);
+  return healthPayload(line);
 }
 
 runHookMain(main);

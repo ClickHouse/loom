@@ -41,6 +41,16 @@
           "type": "boolean",
           "description": "Self-hosted adoption reports, including public aggregate activity for contact domains. Set false to stop adoption reporting."
         },
+        "adoption_telemetry_postgres_hosting": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "cloud",
+            "oss"
+          ],
+          "type": "string",
+          "description": "Postgres hosting label in adoption reports. auto detects known managed endpoints. Set cloud or oss to classify a custom endpoint."
+        },
         "allow_insecure": {
           "default": false,
           "type": "boolean",
@@ -1143,6 +1153,11 @@
           "type": "number",
           "description": "Seconds a repository's known fork upstreams are cached."
         },
+        "code_fork_upstream_lookup_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "code.repos asks GitHub whether a remote the request names on github.com is a fork, to answer with its parent's index. False: it asks about no remote."
+        },
         "code_fork_upstream_miss_ttl_s": {
           "default": 600.0,
           "exclusiveMinimum": 0,
@@ -1152,7 +1167,7 @@
         "code_fusion_signals": {
           "default": true,
           "type": "boolean",
-          "description": "Rank priors in code.search (the test-path and prose penalties, query↔path stem affinity, file coherence), applied after RRF and before the outcome boost. The lexical leg also picks its candidates on the two path penalties, before RRF. Kill switch for both."
+          "description": "Post-fusion rank priors in code.search (path-noise penalty, query↔path stem affinity, file coherence), applied after RRF and before the outcome boost. Kill switch."
         },
         "code_gh_items_backfill_days": {
           "default": 730,
@@ -1392,7 +1407,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Buffered rows at which an ingest round writes a table early. A round writes one INSERT per table, flushed when a read could see the rows, at this row count, or at round end."
+          "description": "Buffered rows at which an ingest round writes a table early. A round writes one INSERT per table, flushed when a read could see the rows, at this row count, or at round end. Also the most vectors a backfill round reads at once from the namespace it copies them from; a round with more reads them per file."
         },
         "code_ingest_seconds_per_file": {
           "default": 2.5,
@@ -1442,6 +1457,12 @@
           "type": "string",
           "description": "The code-link `revise` judge: does a memory's claim still hold for its code's new text."
         },
+        "code_map_render_attempts": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
+        },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
           "exclusiveMinimum": 0,
@@ -1480,6 +1501,11 @@
           "default": 5.0,
           "type": "number",
           "description": "Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without it the gc waits another interval."
+        },
+        "code_mirror_gc_pack_limit": {
+          "default": 500,
+          "type": "integer",
+          "description": "Packs a mirror or compiler-tier checkout may hold between gcs before a geometric repack merges the small ones, under the same room check. Every mirror fetch writes a pack and a shared checkout's sandboxed job mounts each one it links (a few thousand overflow its argv); each repack makes every shared checkout run a full gc, so it stays far above git's own limit of 50."
         },
         "code_mirror_gc_timeout_s": {
           "default": 14400.0,
@@ -2118,10 +2144,11 @@
             "off",
             "default",
             "flat",
-            "structural"
+            "structural",
+            "functions_first"
           ],
           "type": "string",
-          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; off disables it."
+          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; functions_first applies flat's and ranks an issue body functions first; off disables it."
         },
         "code_search_llm_leg_grace_ms": {
           "default": 0,
@@ -2168,6 +2195,29 @@
           "type": "integer",
           "description": "A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files)."
         },
+        "code_search_pick_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. The provider's smallest model is the one measured. \"\" = off: such a request keeps the plain ranking."
+        },
+        "code_search_places_query_max_words": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum distinct query words used to select matching lines in search places."
+        },
+        "code_search_places_source_max_lines": {
+          "default": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Maximum lines in the full body of the leading search place. 0 = omit the full body."
+        },
+        "code_search_places_token_budget": {
+          "default": 600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Token target for MCP search places when the request omits token_budget. A lone place or cursor page can exceed it. 0 = unlimited."
+        },
         "code_search_pr_leg": {
           "default": "issue",
           "enum": [
@@ -2211,12 +2261,12 @@
         "code_search_prose_penalty": {
           "default": 0.25,
           "type": "number",
-          "description": "Multiplier for prose files (documentation, release notes, changelogs) unless the query asks for documentation or the search is constrained to paths. The ranking multiplies the fused score by it, and the lexical leg picks its candidates on each row's vote times it, before RRF. A smaller value makes the lexical leg read deeper. 1.0 = off."
+          "description": "Fusion multiplier for prose files (documentation, release notes, changelogs) unless the query asks for documentation or the search is constrained to paths; 1.0 = off."
         },
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
         },
         "code_search_rerank_default": {
           "default": "",
@@ -2411,6 +2461,13 @@
           "default": "",
           "type": "string",
           "description": "code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {\"pattern\": <regex over the repo-relative test path>, \"run\": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed."
+        },
+        "code_test_neighbor_rows": {
+          "default": 200,
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
         },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
@@ -3617,6 +3674,11 @@
           "type": "integer",
           "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
         },
+        "knowledge_source_self_service_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth is separate: it stays on for each provider whose connect_*_client_id is set."
+        },
         "knowledge_source_sync_cap_share": {
           "default": 0.25,
           "exclusiveMinimum": 0.0,
@@ -3953,6 +4015,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
+        },
+        "mcp_skills_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on the Claude Code plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods."
         },
         "mcp_toolset": {
           "default": "core",
@@ -4507,7 +4574,7 @@
           "maximum": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Files under the entry's prefixes a lost link's commit range may change for the mirror to be searched (at most 20,000: each is an argument to git); past it, the code index alone decides."
+          "description": "Files under the entry's prefixes a lost link's commit range may change for the mirror to be searched, for its name and, in a range of more than 32 files, for its lines (at most 20,000: each is an argument to git); past it, the code index alone decides."
         },
         "memory_code_links_mirror_naming_files": {
           "default": 200,
@@ -4808,6 +4875,11 @@
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
         },
+        "memory_extract_session_captures": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost)."
+        },
         "memory_extract_size_segment_chars": {
           "default": 60000,
           "type": "integer",
@@ -5087,7 +5159,7 @@
             "all_mine"
           ],
           "type": "string",
-          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces."
+          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it for a request that names its repository: under \"all_mine\" it also serves the rows the caller wrote in their other namespaces."
         },
         "memory_search_digest_descent_k": {
           "default": 5,
@@ -6431,7 +6503,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True: served to a principal whose token names the namespace AND who holds a live direct grant. False: every read is refused while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,

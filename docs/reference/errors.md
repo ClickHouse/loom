@@ -106,11 +106,9 @@ JSON-RPC error frame but show a tool result to the model:
   or a batch outside 1 to 64 answers 200), method
   not found `-32601`, invalid params `-32602` (a `tools/call` without a string
   `name` or with non-object `arguments`, an unknown resource), unsupported protocol version `-32022`, and a server fault
-  `-32000 "tool execution failed"`. A fault Loom names (`OVERLOADED`,
-  `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) puts its code and message in
-  that error with the HTTP `detail` plus `status` in `error.data`; any other fault says
-  only `internal error` and the request id, with `code` `INTERNAL_ERROR`. Either way
-  `error.data` carries `category` and `retryable`.
+  `-32000`. A handler fault names the operation and request ID in its message.
+  `error.data` carries `category` and `retryable`. See the
+  [MCP error fields and recovery guidance](./mcp.md#errors).
 
 Codes an op call answers only over MCP: `NAMESPACE_NOT_ACCESSIBLE` (a namespace the token
 neither names nor holds a grant on), `ORG_MISMATCH` (an `org` argument the token
@@ -852,7 +850,7 @@ Raised in `server/memory/app/profile.py`.
 
 #### `SELF_SERVICE_OFF`
 
-Raised in `server/code/app/repo_admin.py`, `server/tracker/app/sources.py`.
+Raised in `server/code/app/repo_admin.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SELF_SIGNUP_DISABLED`
 
