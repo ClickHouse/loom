@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { blockKeyFor, noteBranch } from "./working-memory.mjs";
 
@@ -159,13 +160,46 @@ export function matchNoteLine(entry, remotes = []) {
   return `# Loom code index: matched ${remote} ${checkout} → ${entry.namespace}`;
 }
 
-/** The primer line when no candidate (nor a fork's upstream)
- *  is an indexed repository the caller reads. */
-export function notIndexedLine(remotes = []) {
+/** The primer line when no candidate (nor a fork's upstream) is in an index
+ *  the caller reads, as the server answered it: the index that holds a
+ *  candidate and why this caller may not read it (`entry.unreadable`, the
+ *  lookup's `refusedRow`), else that this server holds none. It states what
+ *  is, and asks the reader for nothing. */
+export function notIndexedLine(remotes = [], entry = null) {
+  const refused = entry?.unreadable;
+  if (refused?.repo && refused.namespace) {
+    const held = `# Loom code index: ${refused.repo} is indexed here as ${refused.namespace}, `;
+    if (refused.reason === "token_scope") {
+      return `${held}and this session's token does not name that namespace, so the index is not read.\n\n`;
+    }
+    if (refused.reason !== "not_member") return `${held}which this session's principal may not read.\n\n`;
+    const how =
+      refused.standing === "pending"
+        ? "a request to join is pending"
+        : refused.joinPolicy === "open"
+          ? "the namespace is open to join"
+          : "a maintainer approves readers";
+    return `${held}and this session's principal is not a reader of it (${how}).\n\n`;
+  }
   const names = (remotes || []).map((r) => r.name || r.slug).filter(Boolean);
   const first = names[0] || "this repository";
   const rest = names.length > 1 ? ` (nor ${names.slice(1).join(", ")})` : "";
-  return `# Loom code index: ${first}${rest} is not an indexed repository.\n\n`;
+  return `# Loom code index: ${first}${rest} is not in this Loom's code index.\n\n`;
+}
+
+/** The primer line for an index the caller reads that is not ready
+ *  (`indexStanding`): still being built, or stopped on an error. "" for a
+ *  ready one. */
+export function buildingLine(entry) {
+  const standing = entry?.indexed ? indexStanding(entry) : "ready";
+  if (standing === "ready") return "";
+  const repo = entry.repo || entry.namespace;
+  if (standing === "error") {
+    return `# Loom code index: the first index of ${repo} stopped on an error, so searches of it are incomplete.`;
+  }
+  const embedded = entry.coverage < 1 ? `${Math.floor(entry.coverage * 100)}% of its chunks embedded` : "";
+  const where = [entry.stage && `stage ${entry.stage}`, embedded].filter(Boolean).join(", ");
+  return `# Loom code index: ${repo} is still being indexed${where ? ` (${where})` : ""}, so searches of it are incomplete.`;
 }
 
 /** Whether the session's MCP entry is the Claude Code plugin's own, which

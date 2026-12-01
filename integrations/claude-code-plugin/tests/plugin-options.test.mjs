@@ -10,6 +10,8 @@ import path from "node:path";
 import {
   applyPluginOptions,
   helperEnvHidden,
+  hooksServerUrl,
+  installContext,
   installPointers,
   installRecall,
   installServerUrl,
@@ -325,6 +327,56 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
     saveInstall({ LOOM_PROMPT_PACK: "on" }, state);
     assert.equal(installPointers(state), undefined);
   } finally {
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  }
+});
+
+test("the hook saves whether a prompt gets anything added, for the status script's pointers check", () => {
+  const state = { tmp: tmp() };
+  try {
+    assert.equal(installContext(state), undefined, "no session saved an install");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    assert.equal(installContext(state), true, "on by default");
+    for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
+      saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", ...silenced }, state);
+      assert.equal(installContext(state), false);
+    }
+    // the variable outranks the option, as for the hooks
+    saveInstall(
+      { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_CONTEXT: "on" },
+      state,
+    );
+    assert.equal(installContext(state), true);
+    // a hand-wired hook saves nothing: the script reads the environment itself
+    saveInstall({ LOOM_PROMPT_CONTEXT: "off" }, state);
+    assert.equal(installContext(state), undefined);
+  } finally {
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  }
+});
+
+test("a script in the agent's shell names the hooks' server: the variable, else the saved install URL, else theirs", () => {
+  const state = { tmp: tmp() };
+  const saved = { base: process.env.LOOM_BASE_URL, option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL };
+  try {
+    delete process.env.LOOM_BASE_URL;
+    delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
+    // Nothing saved or set: the hooks' own default.
+    assert.equal(hooksServerUrl(state), "http://localhost:7777");
+    // The option reaches hooks alone; the URL the SessionStart hook saved stands in for it.
+    saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://install.example/" }, state);
+    assert.equal(hooksServerUrl(state), "https://install.example");
+    // LOOM_BASE_URL outranks the option for the hooks, so it does here.
+    process.env.LOOM_BASE_URL = "https://env.example/";
+    assert.equal(hooksServerUrl(state), "https://env.example");
+  } finally {
+    for (const [name, value] of [
+      ["LOOM_BASE_URL", saved.base],
+      ["CLAUDE_PLUGIN_OPTION_SERVER_URL", saved.option],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     fs.rmSync(state.tmp, { recursive: true, force: true });
   }
 });

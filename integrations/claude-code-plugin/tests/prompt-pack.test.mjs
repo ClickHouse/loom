@@ -19,6 +19,7 @@ import {
   issueShaped,
   lookupBody,
   memoryRequested,
+  pickAsked,
   pickHolds,
   places,
   renderPack,
@@ -735,13 +736,17 @@ test("the pick is asked for a bug report with the option on, and its answer is h
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
   const plain = searchBody(repo, report, { token: "" });
-  // off, the request is the one sent without the option
-  assert.equal("rerank" in plain, false);
+  // off, the request names no reranker and no model-backed leg, whatever the deployment's defaults
+  assert.equal(plain.rerank, "none");
+  assert.equal(plain.llm_legs, "none");
   assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
   const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
+  // the pick is the one model call the option asks for: still no model-backed leg
   assert.deepEqual(asked, { ...plain, rerank: PICK });
+  assert.equal(pickAsked(asked), true);
+  assert.equal(pickAsked(plain), false);
   // a question is not a bug report: the server would not pick for it
-  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  assert.equal(searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }).rerank, "none");
   // a typed lookup has no pick
   const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
   assert.equal("rerank" in typed, false);

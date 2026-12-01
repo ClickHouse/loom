@@ -395,11 +395,15 @@ test("setupMode: the option, else the one the last session saved, else LOOM_MODE
   assert.equal(setupMode({ CLAUDE_PLUGIN_OPTION_MODE: "code", LOOM_MODE: "memory" }, "both"), "code");
 });
 
-/** A checkout a session's lookup found unindexed (`indexed` false) or indexed. */
+/** The server and token a setup or status script started with no variable asks about. */
+const ASKED = { serverUrl: "http://localhost:7777", token: "" };
+
+/** A checkout a session's lookup found in no index (`indexed` false), or
+ *  found its own repository indexed. */
 function lookedUp(indexed, tmp = scratch()) {
   const root = fs.realpathSync(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
-  writeCache(root, { ts: Date.now(), indexed }, tmp);
+  writeCache(root, { ts: Date.now(), indexed, own: indexed }, tmp, ASKED);
   return { root, tmp };
 }
 
@@ -493,7 +497,7 @@ test("loom-setup writes nothing where no code index answers, and still removes t
 
   // A checkout a session looked up and found in no index.
   const bare = lookedUp(false);
-  assert.equal(noBlockReason(bare.root, "both"), "", "another tmp: no lookup known");
+  assert.equal(noBlockReason(bare.root, "both", ASKED), "", "another tmp: no lookup known");
   const unindexed = setup(bare.root, [], {}, bare.tmp);
   assert.equal(unindexed.stdout, "loom: no Loom code index holds this checkout: nothing written\n");
   assert.deepEqual(fs.readdirSync(bare.root), [".git"]);
@@ -501,15 +505,29 @@ test("loom-setup writes nothing where no code index answers, and still removes t
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
 });
 
-test("loom-setup under auto writes the pointers block where the last lookup found the checkout indexed", () => {
+test("loom-setup under auto writes the pointers block where the last lookup found the checkout's own repository indexed", () => {
   const text = ({ root }) => fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
   // Indexed at setup time: prompts get the pointers here, and the block says so.
   const held = lookedUp(true);
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
   assert.equal(text(held), `${POINTED}\n`);
   // The entry's age does not matter: the prompt hook reads it the same way.
-  writeCache(held.root, { ts: Date.now() - 60 * 60 * 1000, indexed: true }, held.tmp);
+  writeCache(held.root, { ts: Date.now() - 60 * 60 * 1000, indexed: true, own: true }, held.tmp, ASKED);
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /already current/);
+  // Another server's answer, or another token's, is not this session's.
+  for (const other of [{ LOOM_BASE_URL: "http://other.example" }, { LOOM_API_KEY: "another" }]) {
+    assert.match(setup(held.root, [], other, held.tmp).stdout, /updated the Loom block in/);
+    assert.equal(text(held), `${BLOCK}\n`);
+    assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+    assert.equal(text(held), `${POINTED}\n`);
+  }
+  // An index matched through another remote, a fork's parent or the configured
+  // repository is not searched under auto: the search block.
+  writeCache(held.root, { ts: Date.now(), indexed: true, own: false, matchedVia: "upstream" }, held.tmp, ASKED);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+  assert.equal(text(held), `${BLOCK}\n`);
+  writeCache(held.root, { ts: Date.now(), indexed: true, own: true }, held.tmp, ASKED);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
   // The same checkout with the pointers off, then on, whatever the index says.
   assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /updated the Loom block in/);
   assert.equal(text(held), `${BLOCK}\n`);
@@ -519,13 +537,13 @@ test("loom-setup under auto writes the pointers block where the last lookup foun
   // Not known to be indexed (no lookup, or one the server did not answer): the
   // search block. One a lookup found in no index gets none (the test above).
   const unknown = lookedUp(false);
-  fs.rmSync(cachePathFor(unknown.root, unknown.tmp));
+  fs.rmSync(cachePathFor(unknown.root, unknown.tmp, ASKED));
   assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /wrote the Loom block to/);
   assert.equal(text(unknown), `${BLOCK}\n`);
-  writeCache(unknown.root, { ts: Date.now(), indexed: false, unresolved: true }, unknown.tmp);
+  writeCache(unknown.root, { ts: Date.now(), indexed: false, unresolved: true }, unknown.tmp, ASKED);
   assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /already current/);
   // Once a lookup finds it, the next run replaces the block.
-  writeCache(unknown.root, { ts: Date.now(), indexed: true }, unknown.tmp);
+  writeCache(unknown.root, { ts: Date.now(), indexed: true, own: true }, unknown.tmp, ASKED);
   assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /updated the Loom block in/);
   assert.equal(text(unknown), `${POINTED}\n`);
   // The session that saved the option decides, as for the mode.

@@ -47,6 +47,7 @@ import { sessionRunId } from "../lib/run-hook.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
   bookmarkBranch,
+  buildingLine,
   checkoutDir,
   codeArbitration,
   codeScopeLine,
@@ -61,7 +62,14 @@ import {
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, scopeKey, writeCache } from "../lib/repo-scope.mjs";
+import {
+  awaitHeaderCarries,
+  checkoutRemotes,
+  lookupIndexedRepo,
+  ownIndexed,
+  scopeKey,
+  writeCache,
+} from "../lib/repo-scope.mjs";
 import { blockPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
@@ -155,13 +163,14 @@ async function main() {
   // stays out where setup writes no block and where the session cannot tell:
   // memory mode and LOOM_CODE_MAP=false (no lookup), a checkout with no
   // remote or in no index, a lookup the server did not answer. The block it
-  // is held to is the one for what this session's prompts get in an indexed
-  // checkout: the pointers unless the setting is `off`.
+  // is held to is the one for what this session's prompts get here: the
+  // pointers under `on`, and under `auto` where the index is the checkout's
+  // own repository's.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(gitToplevel(checkoutDir(payload)), {
           client,
-          pointers: blockPointers(promptPointersSetting(), true),
+          pointers: blockPointers(promptPointersSetting(), codeIndex.own),
         })
       : "";
   process.stdout.write(
@@ -266,9 +275,10 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The primer's code block as {text, indexed, bound}: `indexed` is true when
- *  this hook's lookup found the checkout in an index, `bound` when the MCP
- *  connection carries that repository (`may`: `headerMay`). */
+/** The primer's code block as {text, indexed, own, bound}: `indexed` is true
+ *  when this hook's lookup found the checkout in an index, `own` when that
+ *  index is the checkout's own repository's (`ownIndexed`), `bound` when the
+ *  MCP connection carries that repository (`may`: `headerMay`). */
 async function buildCodeBlock(scope, token, cwd, may) {
   const serverUrl = resolveServerUrl();
   // `cwd` is the payload's checkout (checkoutDir), never this process's own
@@ -309,8 +319,11 @@ async function buildCodeBlock(scope, token, cwd, may) {
       "loom_code_* tools still work — pass namespace explicitly.\n\n";
     return { text, indexed: false };
   }
-  if (!entry.indexed) return { text: notIndexedLine(remotes), indexed: false };
-  return { text: await indexedBlock(scope, token, { entry, status, remotes, bound }), indexed: true, bound };
+  if (!entry.indexed) return { text: notIndexedLine(remotes, entry), indexed: false };
+  // An index that is not ready says so, also on a connection that carries it.
+  const block = await indexedBlock(scope, token, { entry, status, remotes, bound });
+  const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
+  return { text, indexed: true, own: ownIndexed(entry), bound };
 }
 
 /** The code block of a checkout the lookup found in an index. */

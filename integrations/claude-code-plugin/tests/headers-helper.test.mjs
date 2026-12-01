@@ -115,8 +115,10 @@ test("headersFor: the scope header rides beside the bearer, only for an indexed 
 test("the helper reads the shunt's cache for the checkout it runs in", () => {
   const repo = gitRepo();
   const box = { ...sandbox(), cwd: repo };
+  // The entry is the one the helper's server gave its token.
+  const cached = (serverUrl = "http://localhost:7777") => cachePathFor(repo, box.tmp, { serverUrl, token: "env.tok" });
   fs.writeFileSync(
-    cachePathFor(repo, box.tmp),
+    cached(),
     JSON.stringify({
       ts: Date.now(),
       indexed: true,
@@ -134,7 +136,7 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), true);
   // a stale entry is not trusted; the helper's own lookup has no server here → bearer only
   fs.writeFileSync(
-    cachePathFor(repo, box.tmp),
+    cached("http://127.0.0.1:9"),
     JSON.stringify({
       ts: Date.now() - 11 * 60 * 1000,
       indexed: true,
@@ -148,10 +150,7 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   // A connection given no scope is noted as one, over the note of the one before.
   assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), false);
   // off switch, and outside a repository: bearer only
-  fs.writeFileSync(
-    cachePathFor(repo, box.tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "n" }),
-  );
+  fs.writeFileSync(cached(), JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "n" }));
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });
@@ -168,8 +167,9 @@ test("the helper names the project directory in its URL's fragment, not the chec
   const pluginCheckout = gitRepo();
   const box = { ...sandbox(), cwd: pluginCheckout };
   const entry = (namespace) => JSON.stringify({ ts: Date.now(), indexed: true, org: "clickhouse", namespace });
-  fs.writeFileSync(cachePathFor(project, box.tmp), entry("code-project"));
-  fs.writeFileSync(cachePathFor(pluginCheckout, box.tmp), entry("code-plugin"));
+  const asked = { serverUrl: "http://localhost:7777", token: "env.tok" };
+  fs.writeFileSync(cachePathFor(project, box.tmp, asked), entry("code-project"));
+  fs.writeFileSync(cachePathFor(pluginCheckout, box.tmp, asked), entry("code-plugin"));
   const url = (dir) => ({ LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${dir}` });
   assert.deepEqual(run(url(project), box).parsed, {
     Authorization: "Bearer env.tok",
@@ -263,7 +263,8 @@ test("checkoutScope: cache miss → one bounded lookup that also fills the cache
   assert.equal(calls[0][0], "code.repos");
   assert.deepEqual(calls[0][1].repos, ["clickhouse/example-private"]);
   assert.equal(calls[0][1].consumer, "claude-code-mcp-headers");
-  assert.equal(JSON.parse(fs.readFileSync(cachePathFor(repo, tmp), "utf8")).namespace, "code-example-private");
+  const cache = cachePathFor(repo, tmp, { token: "t" });
+  assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).namespace, "code-example-private");
   // a lookup that does not answer: unresolved, no header, retried later
   const silent = gitRepo();
   const none = await withTmpdir(tmp, () => checkoutScope(silent, { token: "t", post: async () => null }));

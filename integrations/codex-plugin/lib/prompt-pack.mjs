@@ -201,23 +201,28 @@ function cardRequest(p) {
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. With the install's pick option (`pick`)
- *  a query that reads as a bug report asks for the listwise pick. */
+ *  keeps it in loom.code_search_trace. The request names no reranker and no
+ *  model-backed leg, so a prompt starts no model call but the query's
+ *  embedding, whatever the deployment's defaults name
+ *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model). With
+ *  the install's pick option (`pick`) a query that reads as a bug report asks
+ *  for the listwise pick, the one model call that option turns on. */
 export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
-  const body = {
+  const query = redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+  return {
     org: repo.org,
     namespace: repo.namespace,
-    query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
+    query,
     top_k: topK,
     token_budget: 600,
     bodies: "none",
     annotate: false,
     // the pointers are all this hook renders; the pre-edit hook serves the files' memories
     include_lessons: false,
+    rerank: pick && issueShaped(query) ? PICK : "none",
+    llm_legs: "none",
     consumer: "claude-code-prompt-pack",
   };
-  if (pick && issueShaped(body.query)) body.rerank = PICK;
-  return body;
 }
 
 // The listwise pick: the server's pick model chooses the pointers among its ranked
@@ -272,8 +277,11 @@ export function issueShaped(query) {
  *  and a `medium` or `low` answer send none. An answer the pick was not asked
  *  for is not held to it. */
 export function pickHolds(body, res) {
-  return body?.rerank !== PICK || res?.pick_confidence === "high";
+  return !pickAsked(body) || res?.pick_confidence === "high";
 }
+
+/** Whether a search body asks for the listwise pick. */
+export const pickAsked = (body) => body?.rerank === PICK;
 
 /** Gate on the index's own verdict, not on the caller's optimism: the answer
  *  it labels low-risk (`retrieval_risk`, banded by the deployment's own

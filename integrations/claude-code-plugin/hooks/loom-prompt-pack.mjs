@@ -2,14 +2,16 @@
 // loom-prompt-pack — UserPromptSubmit. LOOM_PROMPT_PACK, else the install
 // option `prompt_pack`, says `auto`, `on` or `off`, and LOOM_PROMPT_CONTEXT=off
 // (the option `prompt_context`) keeps it off. `auto`, when nothing is set:
-// the hook runs where the plugin's last lookup of the checkout found it in an
-// index (lib/repo-scope.mjs: the entry SessionStart writes, and the hooks
-// around a read, a search or an edit renew once it has lapsed), and renews
-// that entry itself when it has lapsed. Where the entry says anything else,
-// or there is none, it sends no request: not the repository lookup, and
-// nothing that carries the prompt. `on`: it also looks up a checkout with no
-// current entry (`code.repos`, which names the checkout's remotes and no
-// prompt text) and searches where that finds an index. `off`: no request.
+// the prompt is searched only in the index of the checkout's own repository,
+// the one at its `origin` remote, on the server and with the token this
+// session uses (lib/repo-scope.mjs: the entry SessionStart writes, and the
+// hooks around a read, a search or an edit renew once it has lapsed). An
+// index matched through `upstream`, another remote, a fork's parent or the
+// configured `code_repo`, and one whose name matches on another host, is
+// another repository's: the prompt is not sent to it. Where no lookup has
+// answered yet the hook asks once itself (`code.repos`, which names the
+// checkout's remotes and no prompt text). `on`: the prompt is searched in
+// whatever index the lookup matched to the checkout. `off`: no request.
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
@@ -69,7 +71,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { lastFoundIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import {
   PICK_CAP,
   accept,
@@ -77,6 +79,7 @@ import {
   codeLookup,
   lookupBody,
   packPayload,
+  pickAsked,
   pickHolds,
   places,
   renderPack,
@@ -99,14 +102,32 @@ const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS",
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
 
-/** The checkout's indexed repository: the resolver every hook shares
- *  (lib/repo-scope.mjs — its cache, its candidates). Under `auto` a checkout
- *  whose last lookup did not find an index is not looked up from here: the
- *  hooks that keep the entry renew it, and the next prompt reads what they
- *  found. */
+const CONSUMER = "claude-code-prompt-pack";
+
+/** The index the prompt is searched in: the resolver every hook shares
+ *  (lib/repo-scope.mjs — its cache, its candidates), which names the
+ *  checkout's remotes to the server and nothing of the prompt.
+ *
+ *  `on`: whatever index that resolver matched to the checkout.
+ *
+ *  `auto`: only the index of the checkout's own repository (`ownIndexed`).
+ *  Where the last lookup answered that the server holds none this caller
+ *  reads, nothing is asked, at any age of that answer: the hooks that keep
+ *  the entry renew it. Where no lookup has answered (none ran, or
+ *  SessionStart's ran out of time) the hook asks once itself, so the one
+ *  prompt of a headless run is not left without pointers; its own unanswered
+ *  lookup is not repeated until that entry lapses. A lookup that fails
+ *  leaves the prompt unsent. */
 async function indexedRepo(root) {
-  if (POINTERS === "auto" && !lastFoundIndexed(root)) return { indexed: false };
-  return resolveIndexedRepo(root, { consumer: "claude-code-prompt-pack", timeoutMs: TIMEOUT_MS });
+  const lookup = { consumer: CONSUMER, timeoutMs: TIMEOUT_MS };
+  if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
+  const last = lastLookup(root);
+  if (last && !last.unresolved && !ownIndexed(last)) return { indexed: false };
+  const entry =
+    last?.unresolved && last.by !== CONSUMER
+      ? (await lookupIndexedRepo(root, lookup)).entry
+      : await resolveIndexedRepo(root, lookup);
+  return ownIndexed(entry) ? entry : { indexed: false };
 }
 
 function requestLookup(op, body, options) {
@@ -117,14 +138,14 @@ function requestLookup(op, body, options) {
 }
 
 /** The most pointers a search answer sends: fewer for a picked one. */
-const searchCap = (body) => (body.rerank ? Math.min(TOP_K, PICK_CAP) : TOP_K);
+const searchCap = (body) => (pickAsked(body) ? Math.min(TOP_K, PICK_CAP) : TOP_K);
 
 /** The pointers a search answer sends for the prompt: none unless the answer
  *  passes the gates, then its places to edit. A file or a definition is named
  *  by the whole prompt, not only by the request the search was asked with. */
 const sentPointers = (body, response, prompt) =>
   accept(response, MIN_CONF) && pickHolds(body, response)
-    ? places(response, { query: body.query, text: prompt, cap: searchCap(body), picked: Boolean(body.rerank) })
+    ? places(response, { query: body.query, text: prompt, cap: searchCap(body), picked: pickAsked(body) })
     : [];
 
 function renderLookup(lookup, body, response, repo) {
@@ -166,7 +187,7 @@ function renderLookup(lookup, body, response, repo) {
  *  such a file, and the test is noted so the gate does not name it again. */
 async function testLine(pointers, body, prompt, root, payload, started) {
   const rel = checkPointer(pointers, prompt);
-  const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   if (!rel || left <= 0) return "";
   const { promptCheck, remember } = await import("../lib/test-gate.mjs");
   const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
@@ -208,7 +229,7 @@ async function main() {
   }
 
   const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
-  const left = started + (body?.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  const left = started + (pickAsked(body) ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
     scheduleExit(0);

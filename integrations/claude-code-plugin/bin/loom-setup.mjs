@@ -13,8 +13,9 @@
 // LOOM_MODE) or in a checkout a session found unindexed. Its text follows the
 // prompt's code pointers (the `prompt_pack` option as the last session saved
 // it, else LOOM_PROMPT_PACK): the pointers text under `on`, and under `auto`
-// where the plugin's last lookup of the checkout found it in an index; the
-// search text otherwise. A run after either changed replaces the block. The
+// where the hooks' last lookup found the checkout's own repository in an
+// index of their server; the search text otherwise. A run after either
+// changed replaces the block. The
 // `prompt_context` option does not change the text. No server is called.
 import {
   applyInstructions,
@@ -24,8 +25,8 @@ import {
   setupPointers,
 } from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
-import { entryIsFixed, installMode, installPointers } from "../lib/plugin-options.mjs";
-import { lastFoundIndexed } from "../lib/repo-scope.mjs";
+import { entryIsFixed, hooksServerUrl, installMode, installPointers } from "../lib/plugin-options.mjs";
+import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
 
 const SAID = {
   written: "wrote the Loom block to",
@@ -38,7 +39,9 @@ const SAID = {
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");
 const root = gitToplevel(process.cwd()) || process.cwd();
-const reason = remove ? "" : noBlockReason(root, setupMode(process.env, installMode()));
+// The lookup the hooks cached: the one their server answered.
+const asked = { serverUrl: hooksServerUrl() };
+const reason = remove ? "" : noBlockReason(root, setupMode(process.env, installMode()), asked);
 if (args.some((a) => a !== "--remove")) {
   process.stderr.write("usage: loom-setup.mjs [--remove]\n");
   process.exitCode = 2;
@@ -49,7 +52,10 @@ if (args.some((a) => a !== "--remove")) {
     const { file, action } = applyInstructions(root, {
       client: entryIsFixed() ? "codex" : "claude-code",
       remove,
-      pointers: blockPointers(setupPointers(process.env, installPointers()), lastFoundIndexed(root)),
+      pointers: blockPointers(
+        setupPointers(process.env, installPointers()),
+        ownIndexed(lastLookup(root, undefined, asked)),
+      ),
     });
     process.stdout.write(`loom: ${SAID[action]} ${file}\n`);
   } catch (e) {

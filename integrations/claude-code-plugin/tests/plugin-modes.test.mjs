@@ -18,7 +18,7 @@ import {
   promptRecallMode,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
-import { runSession } from "./mode-session.mjs";
+import { LISTED, runSession } from "./mode-session.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hookScripts = fs
@@ -202,9 +202,14 @@ test("in an indexed checkout the prompt's text goes to the code index unless the
   assert.deepEqual(codeOff.ops, [...CODE, ...LEDGER].sort());
 });
 
+/** The session's code-plane requests in the order sent, each with its body. */
+const codeRequests = (s) => s.requests.filter((r) => r.op.startsWith("code."));
+/** The ops the prompt hook sends a prompt, or a name out of it, with. */
+const PROMPT_OPS = ["code.search", "code.symbol", "code.callers", "code.impact"];
+/** The requests to the code index that hold any of the scripted prompt's text. */
+const withPromptText = (s) => codeRequests(s).filter((r) => /returns its index|public behaviour|Fix f1/.test(r.raw));
+
 test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off", async () => {
-  /** The session's code-plane requests in the order sent, each with its body. */
-  const codeRequests = (s) => s.requests.filter((r) => r.op.startsWith("code."));
   const [auto, off, on, memory] = await Promise.all([
     runSession({ indexed: false }),
     runSession({ indexed: false, pointers: "off" }),
@@ -226,6 +231,14 @@ test("in a checkout no index holds, a session at the default sends the code requ
     assert.deepEqual(rest, {});
   }
   for (const s of [auto, off, on]) assert.equal(s.promptContext, "");
+  // Zero requests to the code index carry the prompt's text, at any setting.
+  for (const s of [auto, off, on]) {
+    assert.deepEqual(withPromptText(s), []);
+    assert.deepEqual(
+      codeRequests(s).filter((r) => PROMPT_OPS.includes(r.op)),
+      [],
+    );
+  }
   // `on` sends no search there either: its hook reads the same answer.
   assert.deepEqual(
     codeRequests(on).map((r) => r.op),
@@ -233,6 +246,48 @@ test("in a checkout no index holds, a session at the default sends the code requ
   );
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
+});
+
+test("at the default a session sends no prompt text to an index that is not its checkout's own repository", async () => {
+  // The server lists example/app for a checkout whose origin is another
+  // repository: one of the same owner and name on another host, and a fork.
+  const otherHost = { origin: "https://git.example.com/example/app.git", own: false };
+  const fork = {
+    origin: "https://github.com/me/app.git",
+    listed: { ...LISTED, matched_via: "fork_of", checkout_slug: "me/app" },
+    own: false,
+  };
+  const [hostAuto, forkAuto, hostOn, forkOn, own] = await Promise.all([
+    runSession(otherHost),
+    runSession(fork),
+    runSession({ ...otherHost, pointers: "on" }),
+    runSession({ ...fork, pointers: "on" }),
+    runSession(),
+  ]);
+  for (const s of [hostAuto, forkAuto]) {
+    // The index still answers the session's reads, edits and test runs, as before;
+    // the prompt, and nothing out of it, goes to it.
+    assert.deepEqual(s.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
+    assert.deepEqual(withPromptText(s), []);
+    assert.equal(s.promptContext, "");
+  }
+  // `on` searches whatever index the lookup matched to the checkout, as before.
+  for (const s of [hostOn, forkOn]) {
+    assert.deepEqual(s.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
+    assert.deepEqual(
+      withPromptText(s).map((r) => r.op),
+      ["code.search"],
+    );
+  }
+  // The checkout's own repository: the one request with the prompt is the search,
+  // and it names no reranker and no model-backed leg.
+  const searches = withPromptText(own);
+  assert.deepEqual(
+    searches.map((r) => r.op),
+    ["code.search"],
+  );
+  const body = JSON.parse(searches[0].raw);
+  assert.deepEqual([body.namespace, body.rerank, body.llm_legs], ["code-app", "none", "none"]);
 });
 
 test("the other wirings name their mode in LOOM_MODE", async () => {

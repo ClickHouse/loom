@@ -151,21 +151,23 @@ export function setupPointers(env = process.env, saved = undefined) {
 }
 
 /** Whether a checkout's block is the pointers text: under `on`, and under
- *  `auto` where the checkout is in an index (`indexed`), which is where its
- *  prompts get pointers. `prompt_context` is not asked: it silences a
- *  session, and the block is a committed file. */
-export function blockPointers(setting, indexed) {
-  return setting === "on" || (setting === "auto" && Boolean(indexed));
+ *  `auto` where the server holds the checkout's own repository in an index
+ *  the session reads (`own`: `ownIndexed`), which is where its prompts get
+ *  pointers. `prompt_context` is not asked: it silences a session, and the
+ *  block is a committed file. */
+export function blockPointers(setting, own) {
+  return setting === "on" || (setting === "auto" && Boolean(own));
 }
 
 /** Why a checkout gets no block, "" when it gets one. The block names a code
  *  tool: a `memory` install leaves the code plane out, and in a checkout a
  *  lookup found unindexed the search answers nothing. `dir` is any folder of
- *  the checkout. */
-export function noBlockReason(dir, mode) {
+ *  the checkout; `asked` names the server and token whose lookup is read
+ *  (unset, this process's own). */
+export function noBlockReason(dir, mode, asked = {}) {
   if (!planeEnabled("code", { LOOM_MODE: mode }))
     return "this install runs in memory mode, which leaves Loom's code index out";
-  return cachedUnindexed(dir) ? "no Loom code index holds this checkout" : "";
+  return cachedUnindexed(dir, { asked }) ? "no Loom code index holds this checkout" : "";
 }
 
 /** Where the repository's block stands for `client` and for prompts that

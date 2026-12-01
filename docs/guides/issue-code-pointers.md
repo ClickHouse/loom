@@ -122,8 +122,8 @@ into a wrong change.
 
 The [Claude Code](../features/integrations/claude-code.md) and
 [Codex](../features/integrations/codex.md) plugins can answer a prompt themselves: a
-memory recall on the first prompt of a session and, in a checkout Loom indexes, the
-code index's pointers on every prompt
+memory recall on the first prompt of a session and, where the Loom the session talks to
+indexes the checkout's own repository, the code index's pointers on every prompt
 ([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)). A
 task prompt that already carries the block above, or records the pipeline read through
 the SDK, would get the same content searched for and added a second time, and the
@@ -145,7 +145,7 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   primer of pinned and recent memory, which is not an answer to the prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
 - **The repository's instruction block stays as it is.** Its text follows the install's
-  `prompt_pack` option and whether the checkout is indexed
+  `prompt_pack` option and whether the checkout's own repository is indexed
   ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
   so turning the prompt context off changes neither the block nor what the plugin says
   about it. Where the committed block is the text for what `prompt_pack` gives the
@@ -156,7 +156,7 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   `prompt_pack` at its default for the pipeline, which adds no lookup while the prompt
   context is off. The search block names `loom_code_search` for code the agent's own
   search misses and for a task that names no file or symbol; the pointers block, which
-  an indexed checkout gets unless `prompt_pack` is `off`, names it for a task whose
+  a checkout whose own repository is indexed gets unless `prompt_pack` is `off`, names it for a task whose
   pointers are missing or do not fit. Neither asks for a call before the agent's own
   lookup or tells the agent to edit the listed code.
 - **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
@@ -224,6 +224,11 @@ example against the `code.search` op on a deployment with a hypothetical-answer 
 a concept-expansion model and a model reranker configured, and asserts no generation
 call and one embedding call. The same request without `llm_legs` or `rerank` reaches the
 model there.
+
+The coding-agent plugins' prompt hook sends the same two fields with its search, so a
+prompt it searches starts no text-generation call either. The one exception is its
+[pick option](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report),
+which is off by default and asks for `rerank: "builtin:pick"`.
 
 ## What it costs
 

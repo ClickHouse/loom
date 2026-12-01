@@ -1,10 +1,10 @@
 // loom-prompt-pack as the host runs it: off, it sends no request at all; on,
 // in an indexed checkout, against a server that answers code.search, it
-// injects the index's pointers; with nothing set (`auto`) it does that where
-// the plugin's last lookup found the checkout indexed and sends no request
-// anywhere else — and it never fails silently on its own code (a missing
-// import once made every prompt throw inside runHookMain, which swallows the
-// error).
+// injects the index's pointers; with nothing set (`auto`) it does that only
+// where the server it talks to holds the checkout's own repository, and no
+// request it sends anywhere else carries the prompt — and it never fails
+// silently on its own code (a missing import once made every prompt throw
+// inside runHookMain, which swallows the error).
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,8 @@ import { hostEnv } from "./host-env.mjs";
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks", "loom-prompt-pack.mjs");
 
-function checkout() {
+/** A checkout with the remotes given, name to URL. */
+function checkout(remotes = { origin: "git@github.com:x/y.git" }) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-pack-")));
   fs.writeFileSync(path.join(dir, "a.cpp"), "int f() { return 1; }\n");
   const g = (...a) =>
@@ -29,7 +30,7 @@ function checkout() {
       stdio: ["ignore", "pipe", "ignore"],
     });
   g("init", "-q");
-  g("remote", "add", "origin", "git@github.com:x/y.git");
+  for (const [name, url] of Object.entries(remotes)) g("remote", "add", name, url);
   g("add", ".");
   g("commit", "-qm", "c");
   return dir;
@@ -50,10 +51,6 @@ function run(stdin, env, hook = HOOK, event = "UserPromptSubmit") {
 test("on, in an indexed checkout: one code.search, the pointers injected, no hook error", async () => {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-pack-tmp-")));
-  fs.writeFileSync(
-    cachePathFor(dir, tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
-  );
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -80,6 +77,11 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const serverUrl = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(
+    cachePathFor(dir, tmp, { serverUrl, token: "t" }),
+    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
+  );
   try {
     const r = await run(
       { session_id: "s", cwd: dir, hook_event_name: "UserPromptSubmit", prompt: "where are merges scheduled" },
@@ -87,7 +89,7 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
         PATH: process.env.PATH,
         HOME: tmp,
         TMPDIR: tmp,
-        LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+        LOOM_BASE_URL: serverUrl,
         LOOM_API_KEY: "t",
         LOOM_PROMPT_PACK: "on",
         LOOM_HOOK_DEBUG: "1",
@@ -99,6 +101,9 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
       seen.map((s) => s.url),
       ["/v1/code.search"],
     );
+    // No reranker and no model-backed leg, whatever the deployment's defaults name.
+    assert.equal(seen[0].body.rerank, "none");
+    assert.equal(seen[0].body.llm_legs, "none");
     const ctx = JSON.parse(r.out).hookSpecificOutput.additionalContext;
     assert.match(ctx, /src\/Merge\/Executor\.h:10-40 DB::Executor/);
   } finally {
@@ -107,25 +112,32 @@ test("on, in an indexed checkout: one code.search, the pointers injected, no hoo
   }
 });
 
-/** The entry SessionStart's lookup leaves for an indexed repository. */
-const INDEXED = { indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] };
+/** The entry a lookup leaves for the index of the checkout's own repository. */
+const INDEXED = {
+  indexed: true,
+  own: true,
+  matchedVia: "origin",
+  org: "o",
+  namespace: "code-x",
+  repo: "x/y",
+  prefixes: [],
+};
 const PROMPT = "How are nested record prefixes combined before validation?";
 /** The repository as code.repos lists it once it is indexed. */
 const LISTED = { repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true };
+/** Whether a request's body holds any of the prompt. */
+const carriesPrompt = (body) => /nested|record prefixes|validation/.test(body);
 
 /** A checkout, a temp directory and a server that records every request it
  *  gets and answers code.search with one definition. `cached` writes the
- *  checkout's lookup as SessionStart leaves it: an indexed repository when
- *  true, else the entry given, `age` milliseconds old. `repos` is what the
- *  server's code.repos lists, nothing by default; `stall` holds every answer
- *  back that long. */
-async function listening(t, { cached, age = 0, repos = [], stall = 0 }) {
-  const dir = checkout();
+ *  checkout's lookup as a hook leaves it for this server and token: the
+ *  checkout's own repository in an index when true, else the entry given,
+ *  `age` milliseconds old. `repos` is what the server's code.repos lists,
+ *  nothing by default; `stall` holds every answer back that long; `remotes`
+ *  are the checkout's. */
+async function listening(t, { cached, age = 0, repos = [], stall = 0, remotes } = {}) {
+  const dir = checkout(remotes);
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-pack-off-")));
-  if (cached) {
-    const entry = cached === true ? INDEXED : cached;
-    fs.writeFileSync(cachePathFor(dir, tmp), JSON.stringify({ ts: Date.now() - age, ...entry }));
-  }
   const seen = [];
   const bodies = [];
   const server = http.createServer((req, res) => {
@@ -147,6 +159,12 @@ async function listening(t, { cached, age = 0, repos = [], stall = 0 }) {
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const serverUrl = `http://127.0.0.1:${server.address().port}`;
+  const file = cachePathFor(dir, tmp, { serverUrl, token: "t" });
+  if (cached) {
+    const entry = cached === true ? INDEXED : cached;
+    fs.writeFileSync(file, JSON.stringify({ ts: Date.now() - age, ...entry }));
+  }
   t.after(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -165,16 +183,19 @@ async function listening(t, { cached, age = 0, repos = [], stall = 0 }) {
         PATH: process.env.PATH,
         HOME: tmp,
         TMPDIR: tmp,
-        LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+        LOOM_BASE_URL: serverUrl,
         LOOM_API_KEY: "t",
         LOOM_HOOK_DEBUG: "on",
         ...switches,
       }),
     );
-  return { seen, bodies, ask, dir, tmp, entry: () => JSON.parse(fs.readFileSync(cachePathFor(dir, tmp), "utf8")) };
+  /** The requests that carry any of the prompt. */
+  const withPrompt = () => seen.filter((_, i) => carriesPrompt(bodies[i]));
+  return { seen, bodies, ask, withPrompt, dir, tmp, serverUrl, entry: () => JSON.parse(fs.readFileSync(file, "utf8")) };
 }
 
 const SILENT = { code: 0, out: "", err: "" };
+const sent = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
 /** Every setting that leaves the prompt's code pointers off. */
 const POINTERS_OFF = [
   ["the option off", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
@@ -187,6 +208,7 @@ const POINTERS_OFF = [
     { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
   ],
   ["LOOM_PROMPT_CONTEXT off over the variable", { LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }],
+  ["LOOM_PROMPT_CONTEXT off over the default", { LOOM_PROMPT_CONTEXT: "off" }],
   [
     "LOOM_PROMPT_CONTEXT off over both options",
     {
@@ -201,7 +223,7 @@ for (const [name, switches] of POINTERS_OFF) {
   test(`off, the hook sends no request, in an indexed checkout or one nothing looked up: ${name}`, async (t) => {
     // An indexed checkout: no search. One with no cached lookup: no repository lookup either.
     for (const cached of [true, false]) {
-      const { seen, ask } = await listening(t, { cached });
+      const { seen, ask } = await listening(t, { cached, repos: [LISTED] });
       assert.deepEqual(await ask(switches), SILENT);
       assert.deepEqual(seen, [], `cached=${cached}`);
     }
@@ -224,9 +246,7 @@ const POINTERS_ON = [
 for (const [name, switches] of POINTERS_ON) {
   test(`on, the hook searches and sends the pointers, and looks an unknown checkout up: ${name}`, async (t) => {
     const known = await listening(t, { cached: true });
-    const sent = await known.ask(switches);
-    assert.equal(sent.err, "");
-    assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+    assert.match(sent(await known.ask(switches)), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(known.seen, ["/v1/code.search"]);
     const unknown = await listening(t, { cached: false });
     assert.deepEqual(await unknown.ask(switches), SILENT);
@@ -242,31 +262,37 @@ const POINTERS_AUTO = [
   ["a blank variable", { LOOM_PROMPT_PACK: " " }],
   ["only the pick asked for", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }],
 ];
-/** What the plugin's last lookup can have left for a checkout no index holds. */
-const NOT_INDEXED = [
+/** An index the lookup matched to the checkout that is not its own repository's. */
+const OTHERS_INDEX = { ...INDEXED, own: false };
+/** A definite answer that the server holds no index of the checkout's own
+ *  repository this caller reads: what a lookup can have left. */
+const NOT_OWN = [
   ["found in no index", { cached: { indexed: false } }],
   ["found in no index, the entry lapsed", { cached: { indexed: false }, age: CACHE_TTL_MS + 1000 }],
-  ["a lookup the server did not answer", { cached: { indexed: false, unresolved: true } }],
   [
-    "a lookup the server did not answer, the entry lapsed",
-    { cached: { indexed: false, unresolved: true }, age: UNRESOLVED_TTL_MS + 1000 },
+    "indexed, and the caller is not a reader",
+    { cached: { indexed: false, unreadable: { repo: "x/y", namespace: "code-x", reason: "not_member" } } },
   ],
-  ["nothing looked the checkout up", { cached: false }],
+  ["the configured code_repo's index", { cached: { ...OTHERS_INDEX, matchedVia: "configured" } }],
+  ["the upstream remote's index", { cached: { ...OTHERS_INDEX, matchedVia: "upstream" } }],
+  ["another remote's index", { cached: { ...OTHERS_INDEX, matchedVia: "remote:mirror" } }],
+  ["the index of the repository the origin is a fork of", { cached: { ...OTHERS_INDEX, matchedVia: "fork_of" } }],
+  ["an index of the same name on another host", { cached: OTHERS_INDEX }],
+  ["another repository's index, the entry lapsed", { cached: OTHERS_INDEX, age: CACHE_TTL_MS + 1000 }],
+  ["an entry that does not say whose index it is", { cached: { ...INDEXED, own: undefined } }],
 ];
 
 for (const [name, switches] of POINTERS_AUTO) {
-  test(`auto, the hook searches an indexed checkout as on does: ${name}`, async (t) => {
+  test(`auto, the hook searches the index of the checkout's own repository as on does: ${name}`, async (t) => {
     const known = await listening(t, { cached: true });
-    const sent = await known.ask(switches);
-    assert.equal(sent.err, "");
-    assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+    assert.match(sent(await known.ask(switches)), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(known.seen, ["/v1/code.search"]);
   });
 
-  test(`auto, the hook sends no request where the last lookup found no index: ${name}`, async (t) => {
+  test(`auto, the hook sends no request where the last lookup found no index of the checkout's own repository: ${name}`, async (t) => {
     // The server lists the repository by now: the hook still asks nothing, and
     // the next lookup of a hook that keeps the entry is what finds it.
-    for (const [state, fixture] of NOT_INDEXED) {
+    for (const [state, fixture] of NOT_OWN) {
       const { seen, ask } = await listening(t, { ...fixture, repos: [LISTED] });
       assert.deepEqual(await ask(switches), SILENT, state);
       assert.deepEqual(seen, [], state);
@@ -274,10 +300,107 @@ for (const [name, switches] of POINTERS_AUTO) {
   });
 }
 
+test("on searches an index the lookup matched through another remote, a fork's parent or the configured repository", async (t) => {
+  for (const matchedVia of ["configured", "upstream", "remote:mirror", "fork_of", "origin"]) {
+    const other = await listening(t, { cached: { ...OTHERS_INDEX, matchedVia } });
+    assert.match(sent(await other.ask({ LOOM_PROMPT_PACK: "on" })), /src\/parser\.py:10-14 combine/, matchedVia);
+    assert.deepEqual(other.seen, ["/v1/code.search"], matchedVia);
+  }
+});
+
+/** What the server lists for a checkout, by how the lookup matches it, each
+ *  an index of another repository than the one at the checkout's origin. */
+const OTHER_REPOSITORIES = [
+  [
+    "the configured code_repo, the checkout's own remote in no index",
+    { remotes: { origin: "git@github.com:me/tool.git" }, repos: [LISTED] },
+    { LOOM_CODE_REPO: "x/y" },
+    "configured",
+  ],
+  [
+    "the upstream remote",
+    { remotes: { origin: "git@github.com:me/y.git", upstream: "git@github.com:x/y.git" }, repos: [LISTED] },
+    {},
+    "upstream",
+  ],
+  [
+    "another remote",
+    { remotes: { origin: "git@github.com:me/y.git", mirror: "https://github.com/x/y.git" }, repos: [LISTED] },
+    {},
+    "remote:mirror",
+  ],
+  [
+    "the repository the origin is a fork of",
+    {
+      remotes: { origin: "git@github.com:me/y.git" },
+      repos: [{ ...LISTED, matched_via: "fork_of", checkout_slug: "me/y" }],
+    },
+    {},
+    "fork_of",
+  ],
+  [
+    "a repository of the same owner and name on another host",
+    { remotes: { origin: "git@git.example.com:x/y.git" }, repos: [LISTED] },
+    {},
+    "origin",
+  ],
+];
+
+for (const [name, fixture, env, via] of OTHER_REPOSITORIES) {
+  test(`auto sends no prompt text to an index that is not the checkout's own repository: ${name}`, async (t) => {
+    // Nothing is cached: the hook's own lookup finds the index, and it holds none of the prompt.
+    const auto = await listening(t, fixture);
+    assert.deepEqual(await auto.ask(env), SILENT);
+    assert.deepEqual(auto.seen, ["/v1/code.repos", "/v1/code.index_status"]);
+    assert.deepEqual(auto.withPrompt(), []);
+    assert.equal(auto.entry().matchedVia, via);
+    assert.equal(auto.entry().own, false);
+    // The next prompt reads that answer and asks nothing.
+    assert.deepEqual(await auto.ask(env), SILENT);
+    assert.equal(auto.seen.length, 2);
+    // `on` searches whatever index the lookup matched, as it did before `auto`.
+    const on = await listening(t, fixture);
+    assert.match(sent(await on.ask({ ...env, LOOM_PROMPT_PACK: "on" })), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(on.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  });
+}
+
+test("an index that names another host than the checkout's remote is another repository's, under auto and on", async (t) => {
+  // The server matches on owner and name alone, so it lists the internal host's repository.
+  const repos = [{ ...LISTED, repo: "git.example.com/x/y" }];
+  for (const switches of [{}, { LOOM_PROMPT_PACK: "on" }]) {
+    const { seen, ask, withPrompt, entry } = await listening(t, { repos });
+    assert.deepEqual(await ask(switches), SILENT);
+    assert.deepEqual(seen, ["/v1/code.repos"]);
+    assert.deepEqual(withPrompt(), []);
+    assert.equal(entry().indexed, false);
+  }
+});
+
+/** One repository on a host other than GitHub, as its remote is written. */
+const INTERNAL_REMOTES = [
+  "git@git.example.com:team/app.git",
+  "https://git.example.com/team/app.git",
+  "https://git.example.com/team/app",
+  "ssh://git@git.example.com:7999/team/app.git",
+];
+
+for (const origin of INTERNAL_REMOTES) {
+  test(`auto finds the host-qualified index of an internal host's repository: ${origin}`, async (t) => {
+    // The index names the repository `host/owner/name`, as an add of a non-GitHub remote stores it.
+    const repos = [{ ...LISTED, repo: "git.example.com/team/app", namespace: "code-app" }];
+    const { seen, bodies, ask, entry } = await listening(t, { remotes: { origin }, repos });
+    assert.match(sent(await ask({})), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+    assert.deepEqual(JSON.parse(bodies[0]).repos, ["team/app"]);
+    assert.equal(JSON.parse(bodies[2]).namespace, "code-app");
+    assert.equal(entry().own, true);
+  });
+}
+
 test("auto renews a lapsed entry that said indexed, and searches when the repository is still listed", async (t) => {
   const still = await listening(t, { cached: true, age: CACHE_TTL_MS + 1000, repos: [LISTED] });
-  const sent = await still.ask({});
-  assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+  assert.match(sent(await still.ask({})), /src\/parser\.py:10-14 combine/);
   assert.deepEqual(still.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   // The lookup names the checkout's remote and the hook, and carries none of the prompt.
   assert.deepEqual(JSON.parse(still.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["x/y"] });
@@ -286,7 +409,7 @@ test("auto renews a lapsed entry that said indexed, and searches when the reposi
     namespace: "code-x",
     consumer: "claude-code-prompt-pack",
   });
-  for (const body of still.bodies.slice(0, 2)) assert.ok(!body.includes("nested"), body);
+  assert.deepEqual(still.withPrompt(), ["/v1/code.search"]);
 
   // The repository left the index: the renewal finds that, nothing carries the
   // prompt, and the next prompt asks nothing.
@@ -296,24 +419,62 @@ test("auto renews a lapsed entry that said indexed, and searches when the reposi
   assert.equal(gone.entry().indexed, false);
   assert.deepEqual(await gone.ask({}), SILENT);
   assert.deepEqual(gone.seen, ["/v1/code.repos"]);
+  assert.deepEqual(gone.withPrompt(), []);
 });
 
-test("auto: a renewal the server does not answer in time sends nothing, and the prompt goes on", async (t) => {
+/** No lookup has answered for the checkout: none ran, or another hook's ran out of time. */
+const UNANSWERED = [
+  ["nothing looked the checkout up", { cached: false }],
+  [
+    "SessionStart's lookup went unanswered a moment ago",
+    { cached: { indexed: false, unresolved: true, by: "claude-code-session-start" } },
+  ],
+  [
+    "a lookup went unanswered and that entry lapsed",
+    { cached: { indexed: false, unresolved: true, by: "claude-code-prompt-pack" }, age: UNRESOLVED_TTL_MS + 1000 },
+  ],
+];
+
+for (const [name, fixture] of UNANSWERED) {
+  test(`auto: where no lookup has answered the hook asks once itself, so a one-prompt run gets its pointers: ${name}`, async (t) => {
+    const indexed = await listening(t, { ...fixture, repos: [LISTED] });
+    assert.match(sent(await indexed.ask({})), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(indexed.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+    // The lookup names the checkout's remote and the hook: only the search holds the prompt.
+    assert.deepEqual(JSON.parse(indexed.bodies[0]), { consumer: "claude-code-prompt-pack", repos: ["x/y"] });
+    assert.deepEqual(indexed.withPrompt(), ["/v1/code.search"]);
+
+    // A server that holds no index of the repository: the one lookup, and nothing with the prompt.
+    const none = await listening(t, fixture);
+    assert.deepEqual(await none.ask({}), SILENT);
+    assert.deepEqual(none.seen, ["/v1/code.repos"]);
+    assert.deepEqual(none.withPrompt(), []);
+    assert.equal(none.entry().indexed, false);
+    // The answer is kept: the next prompt asks nothing.
+    assert.deepEqual(await none.ask({}), SILENT);
+    assert.deepEqual(none.seen, ["/v1/code.repos"]);
+  });
+}
+
+test("auto: a lookup the server does not answer in time sends nothing, and is not repeated for the next prompt", async (t) => {
   // The answer, which lists the repository, comes long after the hook's bound.
-  const slow = await listening(t, { cached: true, age: CACHE_TTL_MS + 1000, repos: [LISTED], stall: 8000 });
-  assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
-  // Only the repository lookup was asked, and it holds none of the prompt: a
-  // hook that had waited for the answer would have searched.
-  assert.deepEqual(slow.seen, ["/v1/code.repos"]);
-  assert.ok(!slow.bodies.join("").includes("nested"));
-  // The entry says the lookup did not answer: the next prompt asks nothing.
-  assert.equal(slow.entry().unresolved, true);
-  assert.deepEqual(await slow.ask({}), SILENT);
-  assert.deepEqual(slow.seen, ["/v1/code.repos"]);
+  for (const fixture of [{ cached: false }, { cached: true, age: CACHE_TTL_MS + 1000 }]) {
+    const slow = await listening(t, { ...fixture, repos: [LISTED], stall: 8000 });
+    assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
+    // Only the repository lookup was asked, and it holds none of the prompt: a
+    // hook that had waited for the answer would have searched.
+    assert.deepEqual(slow.seen, ["/v1/code.repos"]);
+    assert.deepEqual(slow.withPrompt(), []);
+    // The entry says this hook's lookup did not answer: the next prompt asks nothing.
+    assert.equal(slow.entry().unresolved, true);
+    assert.equal(slow.entry().by, "claude-code-prompt-pack");
+    assert.deepEqual(await slow.ask({}), SILENT);
+    assert.deepEqual(slow.seen, ["/v1/code.repos"]);
+  }
 });
 
 test("auto: a checkout that becomes indexed gets pointers from the first prompt after its entry is renewed", async (t) => {
-  const { seen, ask, entry, dir, tmp } = await listening(t, { cached: { indexed: false }, repos: [LISTED] });
+  const { seen, ask, entry, dir, tmp, serverUrl } = await listening(t, { cached: { indexed: false }, repos: [LISTED] });
   assert.deepEqual(await ask({}), SILENT);
   assert.deepEqual(seen, []);
   // A hook that keeps the entry renews it: SessionStart, or one around a read,
@@ -321,11 +482,51 @@ test("auto: a checkout that becomes indexed gets pointers from the first prompt 
   assert.equal(entry().indexed, false);
   const { lookupIndexedRepo } = await import("../lib/repo-scope.mjs");
   const post = async (op) => (op === "code.repos" ? { repos: [LISTED] } : { repo: "x/y", git_head: "abc" });
-  await lookupIndexedRepo(dir, { tmp, token: "t", post, env: {} });
-  assert.equal(entry().indexed, true);
-  const sent = await ask({});
-  assert.match(JSON.parse(sent.out).hookSpecificOutput.additionalContext, /src\/parser\.py:10-14 combine/);
+  await lookupIndexedRepo(dir, { tmp, token: "t", serverUrl, post, env: {} });
+  assert.equal(entry().own, true);
+  assert.match(sent(await ask({})), /src\/parser\.py:10-14 combine/);
   assert.deepEqual(seen, ["/v1/code.search"]);
+});
+
+test("two sessions in one checkout that talk to different servers, or with different tokens, share no lookup", async (t) => {
+  // Server A holds the checkout's repository; the session that talks to it searches there.
+  const a = await listening(t, { repos: [LISTED] });
+  assert.match(sent(await a.ask({})), /src\/parser\.py:10-14 combine/);
+  assert.deepEqual(a.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  assert.equal(a.entry().own, true);
+
+  // Server B holds none. A session in the same checkout and the same temp
+  // directory that talks to B does not read A's answer: it asks B, which says
+  // no, and nothing that holds the prompt reaches B.
+  const b = await listening(t, {});
+  const onB = { LOOM_BASE_URL: b.serverUrl };
+  const askB = (env) => a.ask({ ...onB, ...env });
+  assert.deepEqual(await askB({}), SILENT);
+  assert.deepEqual(b.seen, ["/v1/code.repos"]);
+  assert.deepEqual(b.withPrompt(), []);
+  assert.deepEqual(await askB({}), SILENT);
+  assert.deepEqual(b.seen, ["/v1/code.repos"], "B's own answer is kept");
+  // A's entry is as it was, and A's session still searches A without asking again.
+  assert.equal(a.entry().own, true);
+  assert.match(sent(await a.ask({})), /src\/parser\.py:10-14 combine/);
+  assert.equal(a.seen.length, 4);
+  assert.notEqual(
+    cachePathFor(a.dir, a.tmp, { serverUrl: a.serverUrl, token: "t" }),
+    cachePathFor(a.dir, a.tmp, { serverUrl: b.serverUrl, token: "t" }),
+  );
+
+  // Another token on server A is another principal, whose lookup A answers anew.
+  assert.match(sent(await a.ask({ LOOM_API_KEY: "other" })), /src\/parser\.py:10-14 combine/);
+  assert.deepEqual(a.seen.slice(4), ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  assert.notEqual(
+    cachePathFor(a.dir, a.tmp, { serverUrl: a.serverUrl, token: "t" }),
+    cachePathFor(a.dir, a.tmp, { serverUrl: a.serverUrl, token: "other" }),
+  );
+  // One server and one token under two spellings of the URL are one file.
+  assert.equal(
+    cachePathFor(a.dir, a.tmp, { serverUrl: `${a.serverUrl}/`, token: "t" }),
+    cachePathFor(a.dir, a.tmp, { serverUrl: a.serverUrl, token: "t" }),
+  );
 });
 
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/code-query-wire.json", import.meta.url), "utf8"));
@@ -334,18 +535,6 @@ const REPLIES = WIRE.responses;
 async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-query-tmp-")));
-  fs.writeFileSync(
-    cachePathFor(dir, tmp),
-    JSON.stringify({
-      ts: Date.now(),
-      indexed: true,
-      org: "o",
-      namespace: "code-x",
-      repo: "x/y",
-      prefixes: [],
-      asOf: "base",
-    }),
-  );
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -358,6 +547,19 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const serverUrl = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(
+    cachePathFor(dir, tmp, { serverUrl, token: "test-token" }),
+    JSON.stringify({
+      ts: Date.now(),
+      indexed: true,
+      org: "o",
+      namespace: "code-x",
+      repo: "x/y",
+      prefixes: [],
+      asOf: "base",
+    }),
+  );
   t.after(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -368,7 +570,7 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
     PATH: process.env.PATH,
     HOME: tmp,
     TMPDIR: tmp,
-    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_BASE_URL: serverUrl,
     LOOM_API_KEY: "test-token",
     LOOM_PROMPT_PACK: "on",
     LOOM_HOOK_DEBUG: "on",
@@ -453,7 +655,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   // off: the request and the answer are the ones without the option
   const off = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
   assert.match(context(await off.ask(report)), /src\/parser4\.py:10-14 combine4/);
-  assert.equal("rerank" in off.seen[0].body, false);
+  assert.equal(off.seen[0].body.rerank, "none");
 
   for (const option of [{ LOOM_PROMPT_PACK_PICK: "on" }, { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }]) {
     const sure = await contractFixture(t, answer("high"), { ...option, LOOM_PROMPT_PACK_TOP_K: "4" });
@@ -464,7 +666,9 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
     assert.doesNotMatch(sent, /parser4/);
     // a question is not a bug report: no pick is asked and the answer is sent as before
     assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
-    assert.equal("rerank" in sure.seen[1].body, false);
+    assert.equal(sure.seen[1].body.rerank, "none");
+    // The pick is the one model call asked for: no model-backed leg beside it.
+    assert.equal(sure.seen[0].body.llm_legs, "none");
   }
   // not sure, or a server that made no pick: nothing is sent for the report
   for (const pick of ["medium", "low", ""]) {
@@ -483,7 +687,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
   const stays = await contractFixture(t, answer(""), env);
   assert.match(context(await stays.ask(report)), /src\/parser1\.py:10-14 combine1/);
-  assert.equal("rerank" in stays.seen[0].body, false);
+  assert.equal(stays.seen[0].body.rerank, "none");
 });
 
 test("a search answer injects only its places to edit, one pointer per place", async (t) => {

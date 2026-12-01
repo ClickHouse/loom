@@ -599,10 +599,22 @@ export function checkoutStatePath(kind, root, tmp = tmpdir()) {
   return tmpStatePath(kind, key, { tmp });
 }
 
-/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
- *  reads and writes it). */
-export function shuntCachePath(root, tmp = tmpdir()) {
-  return checkoutStatePath("shunt", root, tmp);
+/** The state file of `kind` for what one server answered one token about the
+ *  checkout at `root`: the checkout's key (`checkoutStatePath`) with a digest
+ *  of the server's URL and the token. Which repositories a lookup lists
+ *  depends on both, so two sessions in one checkout that talk to different
+ *  servers, or as different principals, never read each other's answer.
+ *  `asked` is {serverUrl, token}; unset, this process's own. */
+export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
+  const key = isAbsolute(String(root)) ? realPath(root) : String(root);
+  const who = `${normalizeUrl(asked.serverUrl ?? resolveServerUrl())}\n${asked.token ?? resolveToken()}`;
+  return tmpStatePath(kind, `${key}\n${createHash("sha256").update(who).digest("hex")}`, { tmp });
+}
+
+/** The repository cache the hooks of one checkout share for one server and
+ *  one token (lib/repo-scope.mjs reads and writes it). */
+export function shuntCachePath(root, tmp = tmpdir(), asked = {}) {
+  return askedStatePath("shunt", root, tmp, asked);
 }
 
 /** The remote URL of the repository the checkout's index

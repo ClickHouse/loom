@@ -1,8 +1,9 @@
 // One scripted session through the hooks a plugin directory wires in
 // hooks/hooks.json, the way Claude Code starts them (one `node <script>
 // <Event>` per wired hook, the payload on stdin), against a stub Loom server
-// that reports the checkout as indexed, or as in no index, and answers every
-// other op with an empty result. No client, no model and no Loom server.
+// that reports the checkout as indexed, as in no index, or as matching the
+// index of another repository, and answers every other op with an empty
+// result. No client, no model and no Loom server.
 //
 // The session: the MCP entry's headers helper, start, one prompt, a whole-file read, a one-file grep, an
 // edit, a test run, a stop and the session's end. `runSession` returns the
@@ -30,8 +31,11 @@ const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
-/** The stub server. `indexed` false: its code.repos lists no repository. */
-async function stub(indexed) {
+/** The row the stub's code.repos lists for the repository example/app. */
+export const LISTED = { repo: "example/app", org: "acme", namespace: "code-app", branch: "main", readable: true };
+
+/** The stub server. Its code.repos lists `listed`, a row or null for none. */
+async function stub(listed) {
   const ops = [];
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -49,8 +53,7 @@ async function stub(indexed) {
       }
       let answer = {};
       if (op === "code.repos") {
-        const listed = { repo: "example/app", org: "acme", namespace: "code-app", branch: "main", readable: true };
-        answer = { repos: indexed ? [listed] : [] };
+        answer = { repos: listed ? [listed] : [] };
       } else if (op === "code.index_status") {
         answer = { repo: "example/app", git_head: "abc", branch: "main", path_prefixes: [], indexed_files: 2 };
       } else if (op === "run.begin") answer = { run_id: body.run_id };
@@ -70,9 +73,9 @@ async function stub(indexed) {
   };
 }
 
-/** A checkout set up for Loom: its instruction files hold the pointers block
- *  (`pointers`) or the search one. */
-function sandbox(pointers) {
+/** A checkout of `origin` set up for Loom: its instruction files hold the
+ *  pointers block (`pointers`) or the search one. */
+function sandbox(pointers, origin) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
   const tmp = path.join(dir, "tmp");
@@ -89,7 +92,7 @@ function sandbox(pointers) {
     fs.writeFileSync(path.join(cwd, name), `${instructionBlock(pointers)}\n`);
   const git = (...a) => execFileSync("git", a, { cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");
-  git("remote", "add", "origin", "https://github.com/example/app.git");
+  git("remote", "add", "origin", origin);
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
   return { dir, home, tmp, cwd, transcript: path.join(dir, "session.jsonl") };
@@ -139,19 +142,30 @@ async function settled(box, server, timeoutMs = 45000) {
  * Run the scripted session. `mode` is the plugin's `mode` option (unset when
  * undefined); `pointers` is the `prompt_pack` option, `auto`, `on` or `off`
  * (unset when undefined, which reads as `auto`); `indexed` false runs it in a
- * checkout no index holds; `plugin` is the plugin directory, this checkout's
- * by default.
+ * checkout no index holds; `origin` is the checkout's origin remote and
+ * `listed` the row the server's code.repos lists, which together make the
+ * index the checkout's own repository's (`own`, the default) or another's;
+ * `plugin` is the plugin directory, this checkout's by default.
  * Resolves to {ops, requests, startText, promptContext, outputs}: the
  * distinct ops the stub received, sorted, without the health probe; every
  * request as {op, raw}, its body as sent; the SessionStart text; the prompt's
  * additional context; and the scripts that printed, per event.
  */
-export async function runSession({ mode, pointers, indexed = true, plugin = PLUGIN, env: extra = {} } = {}) {
+export async function runSession({
+  mode,
+  pointers,
+  indexed = true,
+  origin = "https://github.com/example/app.git",
+  listed = LISTED,
+  own = true,
+  plugin = PLUGIN,
+  env: extra = {},
+} = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
-  const server = await stub(indexed);
+  const server = await stub(indexed ? listed : null);
   // The block setup writes for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
-  const box = sandbox(blockPointers(setting, indexed));
+  const box = sandbox(blockPointers(setting, indexed && own), origin);
   const sid = `mode-${process.pid}-${Date.now()}`;
   const env = hostEnv({
     PATH: process.env.PATH,

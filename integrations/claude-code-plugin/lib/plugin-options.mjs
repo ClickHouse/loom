@@ -23,8 +23,10 @@ import {
   loomTokenPath,
   normalizeUrl,
   pluginDefaults,
+  promptContextOn,
   promptPointersSetting,
   readConfigFile,
+  resolveServerUrl,
   writeConfigMerged,
 } from "./loom-client.mjs";
 import { readJsonFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -81,16 +83,17 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 /** The SessionStart hook saves, for the status and setup scripts, what the
  *  agent's shell does not carry: the install options' URL and mode, the
  *  setting of the prompt's code pointers (`prompt_pack` alone: a session
- *  that turns the prompt's context off leaves the answer as it is), the
- *  `prompt_recall` option as written, and whether Claude Code ran the
- *  hook as its plugin's. A session with neither a URL nor the plugin removes
- *  a stale file. */
+ *  that turns the prompt's context off leaves the answer as it is), whether
+ *  the prompt's context is on, the `prompt_recall` option as written, and
+ *  whether Claude Code ran the hook as its plugin's. A session with neither a
+ *  URL nor the plugin removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   const state = {
     url: normalizeUrl(env.CLAUDE_PLUGIN_OPTION_SERVER_URL),
     plugin: Boolean(env.CLAUDE_PLUGIN_ROOT),
     mode: String(env.CLAUDE_PLUGIN_OPTION_MODE || ""),
     pointers: promptPointersSetting(env),
+    context: promptContextOn(env),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
   };
   if (state.url || state.plugin) writeJsonFile(installStatePath(tmp), state);
@@ -114,6 +117,13 @@ export function installPointers({ tmp } = {}) {
   return ["auto", "on", "off"].includes(saved) ? saved : undefined;
 }
 
+/** Whether the last session's prompts got anything added (`prompt_context`,
+ *  LOOM_PROMPT_CONTEXT); undefined when no session saved it. */
+export function installContext({ tmp } = {}) {
+  const saved = readJsonFile(installStatePath(tmp), {}).context;
+  return typeof saved === "boolean" ? saved : undefined;
+}
+
 /** The saved `prompt_recall` option, "" when no session saved one. */
 export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
@@ -122,6 +132,18 @@ export function installRecall({ tmp } = {}) {
 /** The saved install URL, "" when no session saved one. */
 export function installServerUrl({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).url || "");
+}
+
+/** The hooks' server (`resolveServerUrl`) as a script in the agent's shell
+ *  knows it: the saved install URL stands in for the option that reaches
+ *  hooks alone, below LOOM_BASE_URL as for the hooks. The repository lookup
+ *  the hooks cached is the one this server answered. */
+export function hooksServerUrl({ tmp } = {}) {
+  return (
+    normalizeUrl(process.env.LOOM_BASE_URL || process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL) ||
+    installServerUrl({ tmp }) ||
+    resolveServerUrl()
+  );
 }
 
 /** The server the status script checks under Claude Code: the one the MCP

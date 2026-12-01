@@ -19,6 +19,8 @@ import {
   loomConfigPath,
   loomTokenPath,
   normalizeUrl,
+  planeEnabled,
+  promptContextOn,
   requestJson,
   resolveScope,
   resolveServerUrl,
@@ -29,6 +31,8 @@ import {
   entryIsFixed,
   helperEnvHidden,
   helperToken,
+  hooksServerUrl,
+  installContext,
   installMode,
   installPointers,
   installRecall,
@@ -36,7 +40,8 @@ import {
   sameServer,
   statusServerUrl,
 } from "../lib/plugin-options.mjs";
-import { lastFoundIndexed } from "../lib/repo-scope.mjs";
+import { pointersStatus } from "../lib/pointers-status.mjs";
+import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -80,6 +85,9 @@ export async function clientStatus({
   // Where the checkout's instruction block stands (`instructionStatus`);
   // unset outside a checkout and where setup writes no block.
   instructions,
+  // What the `pointers` check reads (`pointersStatus`): the setting, the
+  // checkout and the hooks' server. Unset, the check is left out.
+  pointers,
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
@@ -176,6 +184,12 @@ export async function clientStatus({
     if (state === "current") add("instructions", "PASS", `${file} holds the Loom instruction block`);
     else add("instructions", "WARN", missingBlockMessage(file, state, client));
   }
+  // Why a prompt here gets code pointers or does not, with the facts by name
+  // in the result's `pointers`. A token that failed its check asks nothing:
+  // its lookup would read as one the server did not answer.
+  const usable = checks.find((c) => c.name === "token")?.grade === "PASS" ? token : "";
+  const arriving = pointers ? await pointersStatus({ ...pointers, token: usable }) : null;
+  if (arriving) add("pointers", arriving.grade, arriving.detail);
   if (unknownRecall) {
     add(
       "prompt recall",
@@ -188,6 +202,7 @@ export async function clientStatus({
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
     checks,
+    ...(arriving ? { pointers: arriving.section } : {}),
   };
 }
 
@@ -202,6 +217,9 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
   const config = loomConfig();
   const root = gitToplevel(process.cwd());
   const mode = setupMode(process.env, installMode());
+  const setting = setupPointers(process.env, installPointers());
+  // The lookup the hooks cached, and the server their prompts are searched on.
+  const asked = { serverUrl: hooksServerUrl() };
   const result = await clientStatus({
     serverUrl: fixed ? resolveServerUrl() : statusServerUrl(),
     token,
@@ -211,13 +229,21 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     configUrl: envHidden && String(config.token || "").trim() ? config.url : "",
     exchangeUrl: resolveServerUrl(),
     instructions:
-      root && !noBlockReason(root, mode)
+      root && !noBlockReason(root, mode, asked)
         ? instructionStatus(
             root,
             fixed ? "codex" : "claude-code",
-            blockPointers(setupPointers(process.env, installPointers()), lastFoundIndexed(root)),
+            blockPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
           )
         : undefined,
+    pointers: {
+      setting,
+      // The option reaches hooks alone: what the last SessionStart saved stands in.
+      contextOn: installContext() ?? promptContextOn(),
+      codePlane: planeEnabled("code", { LOOM_MODE: mode }),
+      root,
+      serverUrl: asked.serverUrl,
+    },
     // The option reaches hooks alone: the one the last SessionStart saved
     // stands in for it, below the variable as for the hooks. Code mode has
     // no recall for the setting to turn off.

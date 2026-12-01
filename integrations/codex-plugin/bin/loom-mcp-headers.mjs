@@ -109,7 +109,10 @@ export async function checkoutScope(dir = process.cwd(), { env = process.env, to
   if (!key) return null;
   const opts = { env, token, timeoutMs: HELPER_LOOKUP_MS, consumer: "claude-code-mcp-headers" };
   if (post) opts.post = post;
-  const entry = token ? readCache(key) || (await resolveIndexedRepo(root, opts)) : null;
+  // The cached answer is the one this server gave this token.
+  const entry = token
+    ? readCache(key, undefined, undefined, { token }) || (await resolveIndexedRepo(root, opts))
+    : null;
   noteHeaderScope(key, entry);
   return entry;
 }
