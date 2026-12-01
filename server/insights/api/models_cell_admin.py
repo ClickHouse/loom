@@ -15,7 +15,7 @@ from server.core.cell_identity import IDENTITY_BYTES, NAME
 
 # The largest request body a cell action takes (server/transport/body_limit.py), as
 # cell.capabilities reports it.
-MAX_BODY_BYTES = 65536
+MAX_BODY_BYTES = 65536  # not a setting: cell.capabilities reports it
 
 
 def _text(value: str, maximum: int, *, empty: bool = False, controls: bool = False) -> str:

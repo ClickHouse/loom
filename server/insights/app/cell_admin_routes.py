@@ -76,12 +76,12 @@ _REFUSALS = frozenset(
 )
 
 
-# Not settings: the fixed envelope every cell reports through cell.capabilities.
-ACTION_TIMEOUT_S = 30.0
-MAX_RESPONSE_BYTES = 2 * 1024**2
+# The fixed envelope every cell reports through cell.capabilities.
+ACTION_TIMEOUT_S = 30.0  # not a setting: cell.capabilities reports it
+MAX_RESPONSE_BYTES = 2 * 1024**2  # not a setting: cell.capabilities reports it
 # Each ClickHouse statement an action issues, in whatever owner, stops at this time
 # and these ceilings: a read past one fails the action instead of running long.
-STATEMENT_TIMEOUT_S = 2.0
+STATEMENT_TIMEOUT_S = 2.0  # not a setting: every cell runs the same bound
 STATEMENT_CEILINGS = {
     "max_memory_usage": 256 * 1024**2,
     "max_rows_to_read": 10_000_000,
