@@ -1,7 +1,7 @@
 ---
 description: Connect GitHub Copilot in VS Code to Loom's MCP memory server. Save project decisions and recall them across chats and editors with access to the same namespace.
 seo:
-  title: Shared agent memory for VS Code Copilot with MCP
+  title: Shared MCP memory for GitHub Copilot in VS Code
 ---
 
 # Connect GitHub Copilot in VS Code to Loom's MCP memory server
@@ -16,10 +16,11 @@ with no session capture or code shunt; the [Claude Code](claude-code.md) and
 
 The Copilot steps below follow the linked VS Code documentation. No Copilot session has
 been run against Loom, so whether the harness offers the tools to the model is untested;
-[verify the connection](#verify-the-connection) before relying on it. If your editor
-profile already has a `loom` entry, for example from the install links or `loom install`,
-give the Copilot entry another name such as `loom-copilot`: VS Code forwards eligible
-editor entries to the Copilot harness, and two entries with one name clash.
+[verify the connection](#verify-the-connection) before relying on it. Before adding an
+entry, open **MCP Servers** in the Copilot session: VS Code forwards eligible editor
+entries, such as the one the install links, the dashboard or `loom install` write, and the
+[Copilot CLI plugin](mcp-clients.md#other-editors-and-agents) registers its own `loom`
+entry, so Loom may already be listed. Add a Copilot entry only when it is not.
 
 ## Local single-user server
 
@@ -30,10 +31,9 @@ server the harness can reach.
 
 In a chat with the **Copilot** harness selected, run **Chat: Open Customizations**, open
 **MCP Servers**, and select **Add Server** in the **User** group. Choose HTTP, enter
-`http://localhost:7777/mcp`, name the server `loom` (or `loom-copilot` if your editor
-profile already has a `loom` entry), and select **Global → Copilot Global**. Add
-`?toolset=coding` to the URL if the session uses the code index
-([choosing a toolset](mcp-clients.md#choosing-a-toolset)). If **Copilot Global** is
+`http://localhost:7777/mcp`, name the server `loom`, and select
+**Global → Copilot Global**. Add `?toolset=coding` to the URL if the session uses the code
+index ([choosing a toolset](mcp-clients.md#choosing-a-toolset)). If **Copilot Global** is
 missing, check the
 [Copilot harness requirements](https://code.visualstudio.com/docs/agents/run/agent-harnesses#_requirements-and-setup).
 You can also use the [Copilot configuration file](#remote-or-authenticated-server) with
@@ -74,8 +74,9 @@ the harness runs. Replace `https://loom.example.com` with your server URL. Set
 `LOOM_API_KEY` to your
 [Loom token](../../getting-started/connect-a-coding-agent.md#what-you-need) in the
 environment of the host that runs the harness (for a remote session, the remote host or
-container) so the token stays out of the file. If you change that environment, restart
-VS Code, or the remote session, so the harness sees the variable.
+container) so the token stays out of the file. If you change that environment, quit and
+reopen VS Code (closing the window leaves the Agent Host running), or restart the remote
+session, so the harness sees the variable.
 
 ```json
 {
@@ -90,7 +91,6 @@ VS Code, or the remote session, so the harness sees the variable.
 }
 ```
 
-If your editor profile already has a `loom` entry, use another key such as `loom-copilot`.
 This is the file and entry [GitHub Copilot CLI](mcp-clients.md#other-editors-and-agents)
 uses. The Copilot CLI plugin registers its own `loom` entry at `localhost:7777`, which a
 user entry named `loom` does not replace, so for another server skip the plugin as that
@@ -139,17 +139,17 @@ input prompts cannot be forwarded to the Copilot harness.
 ## Verify the connection
 
 In the chat you configured, open **Chat: Open Customizations → MCP Servers** and select
-the entry you added (`loom`, or the name you gave it). Check that the URL points to your
+the `loom` entry. Check that the URL points to your
 Loom server, and use **Other Properties** to open the entry's source JSON file and confirm
-it is the file you edited. Ask the agent to call `loom_activate` from the server you
-configured. Expand the tool call and confirm which server answered and that it returned
-the Loom session primer. If the tool is missing, check the session target and where you
-saved the entry. If Copilot returns `401`, check that `LOOM_API_KEY` is set on the host
-where the harness runs, then see
-[checking the connection](mcp-clients.md#checking-the-connection). For an authenticated
-connection, ask the same chat to save a test fact with `loom_memory_set` under a key you
-choose, then read it back with `loom_memory_get` and check the value. To verify save and
-recall separately from Copilot, run the
+it is the file you edited or the Copilot Global configuration. Ask the agent to call
+`loom_activate` from the server you configured. Expand the tool call and confirm which
+server answered and that it returned the Loom session primer. If the tool is missing,
+check the session target and where you saved the entry. If Copilot returns `401`, check
+that `LOOM_API_KEY` is set on the host where the harness runs, then see
+[checking the connection](mcp-clients.md#checking-the-connection). Ask the same chat to
+save a test fact with `loom_memory_set` under a key you choose, then read it back with
+`loom_memory_get`, check the value, and delete it with `loom_memory_delete`. To verify
+save and recall separately from Copilot, run the
 [two-session memory check](mcp-clients.md#verify-shared-memory-through-mcp).
 
 ## Agent instructions
