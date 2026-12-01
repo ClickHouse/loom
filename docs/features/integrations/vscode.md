@@ -4,7 +4,7 @@ seo:
   title: Shared agent memory for VS Code and Copilot
 ---
 
-# VS Code
+# VS Code and GitHub Copilot
 
 GitHub Copilot in VS Code can save and retrieve project decisions through Loom's
 MCP server over streamable HTTP. Connect clients to the same Loom server and
@@ -14,11 +14,16 @@ There is no VS Code extension: the `loom_*` tools are the integration,
 with no session capture or code shunt; the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins have those.
 
+The Copilot steps below follow the linked VS Code documentation. No Copilot session has
+been run against Loom, so whether the harness offers the tools to the model is untested;
+[verify the connection](#verify-the-connection) before relying on it.
+
 ## Local single-user server
 
-Use the tokenless setup when the Copilot harness can reach your single-user Loom server
-at `localhost:7777` from the machine or container where the harness runs. Otherwise, use
-an [authenticated Loom server](#any-other-server) the harness can reach.
+Use the tokenless setup when the Copilot harness can reach your single-user Loom server at
+`localhost:7777` from the machine or container where the harness runs. Otherwise, use the
+[Copilot configuration file](#any-other-server) with an authenticated Loom server the
+harness can reach.
 
 In a chat with the **Copilot** harness selected, run **Chat: Open Customizations**, open
 **MCP Servers**, and select **Add Server** in the **User** group. Choose HTTP, enter
@@ -28,7 +33,7 @@ profile already has a `loom` entry), and select **Global → Copilot Global**. A
 ([choosing a toolset](mcp-clients.md#choosing-a-toolset)). If **Copilot Global** is
 missing, check the
 [Copilot harness requirements](https://code.visualstudio.com/docs/agents/run/agent-harnesses#_requirements-and-setup).
-You can also use the [personal configuration file](#any-other-server) with the local URL
+You can also use the [Copilot configuration file](#any-other-server) with the local URL
 and omit `headers` for a tokenless server.
 
 ### Install links for the editor profile
@@ -59,11 +64,13 @@ from a connected editor.
 
 On the host running the Copilot harness, add the entry below to `mcpServers` in
 `$COPILOT_HOME/mcp-config.json`, or `~/.copilot/mcp-config.json` if `COPILOT_HOME` is
-unset. For a remote session, edit the file on the remote host or in the container
-where the harness runs. Replace `https://loom.example.com` with your server URL. Set
-`LOOM_API_KEY` to your [Loom token](../../getting-started/connect-a-coding-agent.md#what-you-need)
-in the Agent Host's launch environment so the token stays out of the file. If you
-change that environment, restart the client or Agent Host so it inherits the variable.
+unset. For a remote session, edit the file on the remote host or in the container where
+the harness runs. Replace `https://loom.example.com` with your server URL. Set
+`LOOM_API_KEY` to your
+[Loom token](../../getting-started/connect-a-coding-agent.md#what-you-need) in the
+environment of the host that runs the harness (for a remote session, the remote host or
+container) so the token stays out of the file. If you change that environment, restart
+VS Code, or the remote session, so the harness sees the variable.
 
 ```json
 {
@@ -88,23 +95,20 @@ provider, use that provider's MCP configuration.
 
 ### Editor profile for the Local harness
 
-If you still use the deprecated Local harness, `loom install` writes the
-literal bearer token into the editor's `mcp.json`:
+If you still use the deprecated Local harness, `loom install` writes the literal bearer
+token into the editor's `mcp.json`:
 
 ```bash
 loom install --client vscode --server-url https://loom.example.com --token "$LOOM_API_KEY" --toolset coding
 ```
 
-This merges a `servers.loom` entry into `mcp.json` for the default profile in
-VS Code Stable at the standard user data location. To use a named profile,
-VS Code Insiders, or a different user data location, open the intended profile,
-run **MCP: Open User Configuration**, and choose
-**VS Code User Configuration** if prompted. If the picker only offers Copilot
-configuration, run **MCP: Add Server**, choose **HTTP**, enter your Loom MCP URL,
-name the server `loom`, and choose **Global → User Configuration (deprecated)**
-to create the editor file. To keep the token out of `mcp.json`, add or update the
-`loom` entry and add the `loom-token` input to have VS Code prompt for and store
-the token. Keep the other entries in the file:
+This merges a `servers.loom` entry into `mcp.json` for the default profile in VS Code
+Stable at the standard user data location. To use a named profile, VS Code Insiders, or a
+different user data location, open the intended profile and run
+**MCP: Open User Configuration**, which opens that profile's editor-managed `mcp.json`
+(not the Copilot file). To keep the token out of `mcp.json`, add or update the `loom`
+entry and add the `loom-token` input to have VS Code prompt for and store the token. Keep
+the other entries in the file:
 
 ```json
 {
@@ -132,8 +136,8 @@ points to your Loom server. If you also have a forwarded `loom` entry, test the 
 entry by its own name. Ask the agent to call `loom_activate` from the server you
 configured. Expand the tool call and confirm which server answered and that it returned
 the Loom session primer. If the tool is missing, check the session target and where you
-saved the entry. If Copilot returns `401`, check that the Agent Host inherited
-`LOOM_API_KEY`, then see
+saved the entry. If Copilot returns `401`, check that `LOOM_API_KEY` is set on the host
+where the harness runs, then see
 [checking the connection](mcp-clients.md#checking-the-connection). For an authenticated
 connection, ask the same chat to call `loom_memory_get` from the configured server. Give
 it the key and namespace of a memory you saved under the same Loom user identity, then
