@@ -657,7 +657,13 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
         if json.dumps((held["current_fp"], held["next_fp"]), sort_keys=True) != json.dumps(
             (reg.current_fp, reg.next_fp), sort_keys=True
         ):
-            return "the later cell's registered fingerprint pair differs; use cell update"
+            return (
+                f"cell {cell!r} is registered with another fingerprint pair: run its processes "
+                "on the registered configuration, or, once prepare has written its rows, use "
+                f"`loom cell update`; a cell with no placements may instead run `loom cell "
+                f"remove --cell {cell}` (after the fenced state cleanup if it has local rows) "
+                "and prepare again"
+            )
         if held["keys_fp"] != reg.keys_fp:
             return (
                 f"cell {cell!r} runs with another root secret than it was prepared with: "

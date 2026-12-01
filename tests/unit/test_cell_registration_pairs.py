@@ -265,6 +265,9 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
     else:
         why = directory._rerun_refusal(held, reg)
         assert why
+        if fault in ("changed-current", "changed-next"):
+            assert "registered with another fingerprint pair" in why
+            assert "loom cell remove --cell eu-2" in why
         if fault == "changed-keys":
             assert "another root secret than it was prepared with" in why
             assert "loom cell remove --cell eu-2" in why

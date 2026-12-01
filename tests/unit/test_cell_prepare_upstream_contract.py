@@ -291,7 +291,7 @@ async def test_later_prepare_refuses_a_live_process_on_another_keys_fp(monkeypat
     ]:
         monkeypatch.setattr(cell_prepare, name, fake)
     args = _args(cell="eu-2", host="eu-2.loom.example", probe_url=PROBE, upstream_url=ORIGIN)
-    with pytest.raises(cell_prepare.Refused, match=r"process\(es\) workers report another"):
+    with pytest.raises(cell_prepare.Refused, match=r"workers report another.*rollout first"):
         await cell_prepare._prepare_locked(
             None, args, httpx.URL("http://router.internal"), None, owner
         )
@@ -339,7 +339,7 @@ async def test_a_keys_fp_change_after_registration_stops_before_local_writes(mon
     monkeypatch.setattr(cell_control, "claim", claim)
     monkeypatch.setattr(cell_prepare, "_write_rows", write)
     args = _args(cell="eu-2", host="eu-2.loom.example", probe_url=PROBE, upstream_url=ORIGIN)
-    with pytest.raises(cell_prepare.Refused, match=r"process\(es\) workers report another"):
+    with pytest.raises(cell_prepare.Refused, match=r"workers report another.*registered with"):
         await cell_prepare._prepare_locked(
             None, args, httpx.URL("http://router.internal"), None, owner
         )

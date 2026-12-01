@@ -206,15 +206,20 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
     return out
 
 
-def _keys_fp(beats: list[_Beat]) -> str:
+def _keys_fp(beats: list[_Beat], *, registered: bool = False) -> str:
     """This command's root-secret fingerprint, or Refused naming a live process that
     reports another: the directory records one for the cell, as attach requires."""
     mine = deployment_config.fingerprints(settings)["keys_fp"]
     other = [b.instance_id for b in beats if b.keys_fp != mine]
     if other:
+        remedy = (
+            "run every process on the root secret the cell was registered with"
+            if registered
+            else "finish the root-secret rollout first"
+        )
         raise Refused(
             f"live process(es) {', '.join(other[:5])} report another root-secret fingerprint "
-            "(keys_fp) than this command's configuration: finish the root-secret rollout first"
+            f"(keys_fp) than this command's configuration: {remedy}"
         )
     return mine
 
@@ -540,15 +545,12 @@ def _add_registration_pair(
     one configuration; refused when the router would refuse it."""
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
-    if any(value["fields"].get("configured_orgs") for value in (current, nxt) if value):
-        # Prepare cannot tell the first cell from a later one; the flags make it a later one.
-        raise Refused(
-            "for the first cell, drop --probe-url and --upstream-url; a later cell registers "
-            "no configured_orgs: remove them from its configuration before `loom cell prepare`"
-        )
     if reason := directory.registration_pair_refusal(
         {**body, "cell": cell_name, "is_first": False}
     ):
+        if "registers no configured_orgs" in reason:
+            # Prepare cannot tell the first cell from a later one; the flags make it a later one.
+            reason = f"for the first cell, drop --probe-url and --upstream-url; {reason}"
         raise Refused(reason)
 
 
@@ -604,7 +606,7 @@ async def _prepare_locked(
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)
     if args.upstream_url is not None:
-        _keys_fp(beats)
+        _keys_fp(beats, registered=True)
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)
     current, nxt = _own_rows(rows, answer, every)
