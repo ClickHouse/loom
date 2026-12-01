@@ -808,8 +808,10 @@ class Router:
             return JSONResponse(
                 {
                     **_attach_answer(found),
-                    "router_upstream_url": _cell_address(settings.router_upstream_url) or "",
-                    "router_upstream_probe_url": _cell_address(settings.router_upstream_probe_url)
+                    "router_upstream_url": routing.cell_address(settings.router_upstream_url) or "",
+                    "router_upstream_probe_url": routing.cell_address(
+                        settings.router_upstream_probe_url
+                    )
                     or "",
                 }
             )
@@ -827,8 +829,8 @@ class Router:
             )
         probe_text = _text(body, "probe_url", needed=True)
         upstream_text = _text(body, "upstream_url")
-        probe_url = _cell_address(probe_text) if probe_text is not None else None
-        upstream_url = _cell_address(upstream_text) if upstream_text else ""
+        probe_url = routing.cell_address(probe_text) if probe_text is not None else None
+        upstream_url = routing.cell_address(upstream_text) if upstream_text else ""
         if not probe_url or upstream_text is None or upstream_url is None:
             return _refused(400, "address refresh requires normalized HTTP(S) host-only addresses")
         found = await _read_attaching(request.path_params["cell"])
@@ -840,8 +842,8 @@ class Router:
 
         def configured() -> bool:
             return not found.row.is_first or (probe_url, upstream_url) == (
-                _cell_address(settings.router_upstream_probe_url),
-                _cell_address(settings.router_upstream_url),
+                routing.cell_address(settings.router_upstream_probe_url),
+                routing.cell_address(settings.router_upstream_url),
             )
 
         if not configured():
