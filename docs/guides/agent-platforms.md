@@ -120,8 +120,10 @@ Follow [compare coding agents with and without memory](../getting-started/evalua
 and [keep the comparison fair](../getting-started/evaluate.md#keep-the-comparison-fair)
 for frozen inputs, fresh sessions, paired arms and uncertainty. For a platform, also:
 
-1. Include triage, design and implementation tasks, unanswerable questions,
-   permission-denied cases and tasks that need no shared context.
+1. Grade whole tasks with the
+   [task sheet](../getting-started/evaluate.md#label-your-own-repository-before-querying),
+   and include triage, design and implementation tasks and tasks that need no shared
+   context.
 2. Apply the same cutoff to indexed source, Git, pull-request and tracker history, and
    cached answers. If either arm may have seen a reference fix or held-out test, report
    that pair separately as contaminated and rerun both arms with isolated evidence.

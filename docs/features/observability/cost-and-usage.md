@@ -124,8 +124,8 @@ older builds cannot enforce user caps or protect stored private warnings. Save t
 policies and reapply them after upgrading the whole fleet again.
 
 The guard (`namespace_over_cap` / `namespaces_over_cap` in
-`server/observability/budget.py`) gates selected model work. Over the cap, these guarded
-callers skip their paid step:
+`server/observability/budget.py`) gates selected model work. Over the cap, guarded
+callers skip their paid step. Examples include:
 
 | Where        | Gated                                                                                                                      |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------- |

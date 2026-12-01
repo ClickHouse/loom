@@ -63,8 +63,8 @@ or an **OpenAI-compatible embedding endpoint**. OpenAI embeddings use an embeddi
 such as `text-embedding-3-large`, not a GPT chat model. Claude can handle Loom's LLM
 jobs with a separately configured embedder. Hosted embedders use their supported
 API-key, workload-token or AWS authentication. Anthropic does not provide its own
-embedding model; Voyage is not a built-in Loom provider. [Anthropic's embedding
-guidance](https://platform.claude.com/docs/en/build-with-claude/embeddings)
+embedding model; Voyage is not a built-in Loom provider. See [Anthropic's embedding
+guidance](https://platform.claude.com/docs/en/build-with-claude/embeddings).
 
 Loom's internal model jobs can authenticate with provider API keys, gateway workload
 tokens, deployment AWS credentials, or Google Application Default Credentials. Local
@@ -226,7 +226,7 @@ for IAM resources, regional availability, supported dimensions and request limit
 [per-job settings](#keep-every-llm-job-on-your-chosen-provider) for model overrides.
 
 Bedrock model and inference-profile IDs are not in Loom's price table
-([unpriced models](../features/observability/cost-and-usage.md#where-the-numbers-come-from)),
+([unpriced models](../features/observability/cost-and-usage.md#limits-and-failure-modes)),
 so check their spend in AWS billing.
 
 ### Vertex AI
@@ -474,7 +474,7 @@ For an Anthropic-format gateway, select `LOOM_LLM_PROVIDER=anthropic`, its model
 and `ANTHROPIC_API_KEY` instead. Configure embeddings separately using a supported
 provider and its model; a chat endpoint does not imply embedding support. A gateway
 model ID the price table does not list is
-[unpriced](../features/observability/cost-and-usage.md#where-the-numbers-come-from). Check
+[unpriced](../features/observability/cost-and-usage.md#limits-and-failure-modes). Check
 [per-job overrides](#keep-every-llm-job-on-your-chosen-provider) too. Both API roots
 above must use an allowed host when the gateway is required, even for an unused provider.
 
