@@ -522,9 +522,6 @@ def _add_registration_pair(
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
     if reason := fingerprints.later_pair_refusal({**body, "cell": cell_name, "is_first": False}):
-        if reason == fingerprints.CONFIGURED_ORGS_REFUSAL:
-            # Prepare cannot tell the first cell from a later one; the flags make it a later one.
-            reason = f"for the first cell, drop --probe-url and --upstream-url; {reason}"
         raise Refused(reason)
 
 

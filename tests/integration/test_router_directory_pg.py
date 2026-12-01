@@ -1121,5 +1121,27 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
             )
             == []
         )
+        # A later cell's own configured org stays a reservation until attach places it.
+        coded = f"cd-{uuid.uuid4().hex[:8]}"
+        with_org = _fp(coded, configured_orgs=[f"org-{coded}"])
+        _, written = await directory.register(_later(coded, current_fp=with_org))
+        assert written
+        updated = _fp(
+            coded,
+            configured_orgs=[f"org-{coded}"],
+            bearer_issuers=[f"https://{coded}.example.test", "https://other.test"],
+        )
+        found = await directory.update_configuration(
+            coded,
+            updated,
+            "config",
+            keys_fp=f"keys-{coded}",
+            refusal=_never,
+            expected=await _observed(coded),
+        )
+        assert (found.row.current_fp, found.row.next_fp) == (with_org, updated)
+        assert not await conn.fetchval(
+            "SELECT count(*) FROM loom_router.placements WHERE org = $1", f"org-{coded}"
+        )
     finally:
         await conn.close()

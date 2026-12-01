@@ -95,15 +95,8 @@ def registration_pair_refusal(
     return ""
 
 
-CONFIGURED_ORGS_REFUSAL = (
-    "a later cell registers no configured_orgs: remove configured_orgs from the "
-    "cell's configuration before `loom cell prepare`"
-)
-
-
 def later_pair_refusal(reg: Mapping[str, Any]) -> str:
-    """A later registration reserves one bounded, readable, store-matching pair that names
-    no configured org."""
+    """A later registration reserves one bounded, readable, store-matching pair."""
     current, pending = reg.get("current_fp"), reg.get("next_fp")
     if reg["is_first"]:  # the router's parser refuses a first cell's pair fields
         return ""
@@ -114,10 +107,6 @@ def later_pair_refusal(reg: Mapping[str, Any]) -> str:
         return "the registration fingerprint pair is unreadable"
     if current is None or not readable(current) or (pending is not None and not readable(pending)):
         return "the registration fingerprint pair is unreadable"
-    # `update_configuration` refuses a later cell's configured org that no placement holds,
-    # and no attach places a later cell's orgs: a pair naming one could never update.
-    if any(value["fields"].get("configured_orgs") for value in (current, pending) if value):
-        return CONFIGURED_ORGS_REFUSAL
     return registration_pair_refusal(reg, current, pending)
 
 

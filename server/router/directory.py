@@ -1361,12 +1361,12 @@ async def update_configuration(
             if desired_orgs != prior_orgs:
                 raise OperatorRefused("a later cell must be serving before configured orgs change")
         if set(new) & prior_orgs:
-            if not (found.row.is_first and found.row.state == "attaching"):
+            if found.row.state != "attaching":
                 raise OperatorRefused(
                     "configured org placement is missing; "
                     "restore the directory metadata before updating"
                 )
-            # Original first-cell orgs retain attach's placement and quota protocol.
+            # An attaching cell's original orgs are attach's to place, with its quota.
             new = sorted(set(new) - prior_orgs)
         if new:
             if reason := refusal(found.row):

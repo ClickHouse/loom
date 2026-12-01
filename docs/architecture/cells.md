@@ -505,9 +505,6 @@ registration recorded: the cell runs with another root secret, and prepare and
 `loom cell update` refuse it until it runs with the original one again. A cell with no
 placements can instead be cleared, removed and prepared again, as below.
 
-A later registration refuses a pair that names configured orgs: no attach places a later
-cell's orgs, so `loom cell update` could never update that pair.
-
 A later cell whose directory row holds a blank origin and `keys_fp` and no pair cannot go
 forward: a rerun and attach refuse it, `loom cell update` changes only its local pair, and
 `loom cell remove` deletes only the directory row, so a fresh prepare is then refused by the
@@ -657,13 +654,12 @@ pending. Under the directory lock, overlap checks count both values of every oth
 cell. Configured placements, their counts, issuer routing and the directory pair
 commit together before local tenancy repair and acceptance of the pair.
 
-`--finish` selects next; `--revert` selects current. Each repairs local tenancy from
-actual same-cell immutable placement winners for both reserved values, using an
-operator read fenced by the generation, exact registration and pair, locked
-root-secret fingerprint, audit and synchronous WAL acknowledgement. First-cell
-lookup fallback is not evidence of a placement. The attaching first cell may still
-lack placements for its preexisting configured orgs; other missing placements
-require directory metadata recovery.
+`--finish` selects next; `--revert` selects current. Each repairs local tenancy from actual
+same-cell immutable placement winners for both reserved values, using an operator read
+fenced by the generation, exact registration and pair, locked root-secret fingerprint, audit
+and synchronous WAL acknowledgement. First-cell lookup fallback is not evidence of a
+placement. An attaching cell may still lack placements for its preexisting configured orgs,
+which attach places; other missing placements require directory metadata recovery.
 
 Finalization durably narrows local acceptance while the directory keeps both
 reservations. It then takes a complete post-cutoff participant census and requires
