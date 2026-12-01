@@ -390,8 +390,21 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_merge_facts(
         ORG, NS, pr_number=1 if tests_flag else 0, merge_sha="" if tests_flag else "a" * 40
     )
-    # The linked fixes' merge commits, one statement
+    # The ingest's read of the change it is indexing, which the head does not hold yet
+    await repo.pr_merge_facts(ORG, NS, pr_number=1, within_head=False)
+    # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
+    await repo.merge_commit_of(ORG, NS, 1)
+    # The bisect scan's window over the ledger
+    await repo.prs_touching_in_window(
+        ORG,
+        NS,
+        paths=["src/a.py"],
+        dirs=["src/Storages/"],
+        before=datetime(2026, 2, 1),
+        after=datetime(2026, 1, 1),
+        limit=50,
+    )
     # An open PR's head on the items ledger — the PRs the mirror
     # fetches heads for, the rows the worker fills, the carry-forward read, and
     # the one row an open brief takes its title from

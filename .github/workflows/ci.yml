@@ -27,7 +27,7 @@ permissions:
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
-  RUST_CODEGEN_VERSION: "1.84.1"
+  RUST_CODEGEN_VERSION: "1.85.1"
   # The Python jobs install the exact versions in uv.lock with this uv.
   UV_VERSION: "0.12.19"
 
@@ -1397,7 +1397,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rust: ["1.84.1", stable]
+        rust: ["1.85.1", stable]
         mode: [async, blocking]
     defaults:
       run:

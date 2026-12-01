@@ -17,6 +17,7 @@ class CodeIndexStatusInput(_CodeIdentity):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
     # watermark have reached it. A reviewer polls this before analysing a merged PR.
+    # Until the fast tier reaches the commit it answers as one the mirror does not hold.
     commit: str = Field(
         "",
         description="Optional merge commit SHA: report whether every index tier covers it "
@@ -47,7 +48,9 @@ class CodeCommitTierCoverage(BaseModel):
     label: str = ""
     watermark_key: str = ""
     watermark: str = ""
-    covered: bool | None = None  # None: the mirror does not hold the commit or watermark
+    # None: the mirror does not hold the commit or the watermark, or the fast tier has
+    # not reached the commit.
+    covered: bool | None = None
     # First-parent commits this tier's watermark is past the asked commit (-1 until it covers it).
     commits_since: int = -1
 
@@ -55,7 +58,8 @@ class CodeCommitTierCoverage(BaseModel):
 class CodeCommitCoverage(BaseModel):
     """Whether every index tier has reached one commit. `ready` is true only when the
     fast tier and every compiler tier with a watermark have reached it; `waiting_on`
-    names the ones that have not."""
+    names the ones that have not. A commit the fast tier has not reached answers as a
+    commit the mirror does not hold (`in_mirror` false, every `covered` null)."""
 
     commit: str = ""
     in_mirror: bool = False

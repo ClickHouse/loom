@@ -14,6 +14,10 @@ Verdicts: `built`, `not_yet_built` (every base in the window was checked and non
 `unknown` with causes `tracker_unbound | tracker_unavailable | sha_unknown |
 candidates_exhausted`. `note` states what the view does not show: the numbered master builds
 (`pull_request_number = 0`) and docker tags (empty upstream) are not in it.
+
+The subject is known only inside what the namespace's index holds (`blame.IndexedView`): the
+ledger read carries the head bound, and a commit the mirror holds outside the view is left
+as a sha the mirror lacks.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.code.api.models_history import CodeFirstBuildOutput
-from server.code.app.blame import history_git_dir, repo_siblings
+from server.code.app.blame import IndexedView, history_git_dir, repo_siblings
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -94,10 +98,10 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
     sub.merged_at = _naive(row.get("merged_at"))
 
 
-async def _mirror(git_dir: str, sub: Subject) -> None:
+async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     """The mirror's word on the sha: its full form, commit time and the
-    branches containing it. A sha the mirror does not hold leaves the
-    subject to the ledger and the tracker record."""
+    branches containing it. A sha the mirror does not hold, or holds outside
+    `view`, leaves the subject to the ledger and the tracker record."""
     if not sub.sha or not git_dir:
         return
     try:
@@ -105,7 +109,7 @@ async def _mirror(git_dir: str, sub: Subject) -> None:
     except gitrepo.GitError:
         return
     parts = out.split()
-    if len(parts) < 2:
+    if len(parts) < 2 or not await view.holds(parts[0]):
         return
     sub.sha, sub.mirror_known = parts[0], True
     sub.commit_time = datetime.fromtimestamp(int(parts[1]), tz=UTC).replace(tzinfo=None)
@@ -115,19 +119,21 @@ async def _mirror(git_dir: str, sub: Subject) -> None:
         logger.debug("first_build: branch --contains failed: %s", e)
 
 
-async def _resolve(repo: CodeRepo, org: str, ns: str, git_dir: str, sub: Subject) -> None:
+async def _resolve(
+    repo: CodeRepo, org: str, ns: str, git_dir: str, sub: Subject, view: IndexedView
+) -> None:
     """Ledger first when the subject is a PR (the sha comes from it); mirror
     first when the sha is abbreviated (the ledger is keyed by the full
     sha); both witnesses together for a full sha."""
     if sub.pr_number and not sub.sha:
         await _ledger(repo, org, ns, sub)
-        await _mirror(git_dir, sub)
+        await _mirror(git_dir, sub, view)
         return
     if len(sub.sha) < 40:
-        await _mirror(git_dir, sub)
+        await _mirror(git_dir, sub, view)
         await _ledger(repo, org, ns, sub)
         return
-    await asyncio.gather(_ledger(repo, org, ns, sub), _mirror(git_dir, sub))
+    await asyncio.gather(_ledger(repo, org, ns, sub), _mirror(git_dir, sub, view))
 
 
 async def _first_carrier(
@@ -189,7 +195,7 @@ async def handle_code_first_build(input: Any) -> Any:
     if not sub.sha and not sub.pr_number:
         raise ValidationError("sha or pr_number is required")
     with code_span("first_build.resolve"):
-        await _resolve(repo, org, ns, git_dir, sub)
+        await _resolve(repo, org, ns, git_dir, sub, IndexedView(repo, org, ns, git_dir, siblings))
     # The tracker holds this op's builds: a refused tracker is the answer refused.
     tracker_ns = await authorized_tracker_namespace(org, ns)
     source = tracker_source(org, tracker_ns) if tracker_ns else None
