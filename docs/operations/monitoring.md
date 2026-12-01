@@ -441,8 +441,9 @@ cannot declare `worker`; the server sets it on its own worker passes, which
 are not received calls. Use opaque IDs, never credentials or prompt text:
 accepted IDs are exported as supplied. Over HTTP they are recorded before the
 token is checked, so a refused HTTP call without a valid token carries them
-too: count a benchmark's calls by its IDs together with `loom.org`. A call an
-org-wide token makes reads `loom.org` `-` until it is admitted.
+too: count a benchmark's calls by its IDs together with `loom.org`. A call
+made with a token whose org is `*` or empty has `loom.org` `-` until it is
+admitted; the request span of an MCP batch keeps `-`.
 
 HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
 `X-Loom-Caller-Type`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,

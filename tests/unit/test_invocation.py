@@ -1419,7 +1419,7 @@ async def test_a_level_the_handler_narrows_holds_after_the_call_telemetry(
 
 
 @pytest.mark.parametrize("org", ["*", ""])
-def test_an_org_wide_token_names_no_org_on_its_spans(spans, org):
+def test_a_wildcard_or_empty_org_token_names_no_org_on_its_spans(spans, org):
     from server.observability import otel
 
     auth = SimpleNamespace(org=org, subject="alice")
