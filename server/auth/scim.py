@@ -93,6 +93,8 @@ _BY = "scim"
 _ID_NAMESPACE = uuid.UUID("6f1c3e0a-5b7d-4c2e-9a41-2d8f0b6e7c13")
 _LEASE_TTL_S = 60.0
 _LEASE_WAIT_S = 10.0
+# not a setting: a statement's ids stay well inside the HTTP request bounds.
+_IDS_PER_READ = 1000
 
 
 class Exists(Exception):
@@ -183,12 +185,8 @@ async def page(
 
 
 async def deactivated(email: str) -> bool:
-    """`any_deactivated([email])`."""
+    """One address's `any_deactivated`: the sign-in check."""
     return await any_deactivated([email])
-
-
-# not a setting: a statement's ids stay well inside the HTTP request bounds.
-_IDS_PER_READ = 1000
 
 
 async def any_deactivated(emails: list[str]) -> bool:

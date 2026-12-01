@@ -296,7 +296,8 @@ class Authority:
 
     async def _standing(self, *people: Person) -> None:
         """Local standing, on every use: listed this turn and not deactivated in SCIM.
-        Batched, so a turn-wide checkout costs one read, not one per person."""
+        Batched: a turn-wide checkout costs one read per `scim._IDS_PER_READ` addresses,
+        not one per person."""
         self._listed(people)
         if await scim.any_deactivated([a for p in people for a in p.addresses]):
             raise CredentialRefused("crawl person unavailable")

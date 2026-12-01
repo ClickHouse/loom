@@ -3214,3 +3214,25 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
     emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
     assert await scim.any_deactivated(emails) is False
     assert sent == [scim._IDS_PER_READ, scim._IDS_PER_READ, 1]
+
+
+@pytest.mark.parametrize(("hit", "reads"), [(0, 1), (2, 3)])
+async def test_a_deactivated_id_in_any_statement_answers_at_once(
+    monkeypatch: pytest.MonkeyPatch, hit: int, reads: int
+) -> None:
+    sent: list[int] = []
+
+    class _Reads:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+            sent.append(len(params["ids"]))
+            return {"x": 1} if len(sent) - 1 == hit else None
+
+    monkeypatch.setattr(scim, "get_client", lambda: _Reads())
+    emails = [f"person{n}@example.com" for n in range(2 * scim._IDS_PER_READ + 1)]
+    assert await scim.any_deactivated(emails) is True
+    assert len(sent) == reads
+
+
+async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
+    assert await scim.any_deactivated([]) is False
