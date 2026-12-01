@@ -83,9 +83,13 @@ def test_real_provisioning_short_tokens_and_each_write_readback(cells):
                 cell=node["cell"],
                 deployment_id=node["deployment_id"],
                 origin=node["origin"],
-                automation=bot_key(node["automation"]),
-                recovery=bot_key(node["recovery"]),
-                ca_file=cells["certificate"][0],
+                inputs=cell_bot_proof.read_inputs(
+                    node["cell"],
+                    node["deployment_id"],
+                    bot_key(node["automation"]),
+                    bot_key(node["recovery"]),
+                    cells["certificate"][0],
+                ),
             )
         )
         assert pair == [

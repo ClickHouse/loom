@@ -500,6 +500,19 @@ def test_a_malformed_registration_answers_400_and_probes_nothing(router, body) -
     assert _post(client, body).status_code == 400 and listener.asked == [] and calls == []
 
 
+@pytest.mark.parametrize("deployment_id", [None, "d" * (IDENTITY_BYTES + 1), "d" * 2048])
+def test_a_bad_deployment_id_is_refused_with_its_own_byte_bound(router, deployment_id) -> None:
+    client, listener, calls = router
+    body = _body()
+    if deployment_id is None:
+        del body["deployment_id"]
+    else:
+        body["deployment_id"] = deployment_id
+    r = _post(client, body)
+    assert r.status_code == 400 and listener.asked == [] and calls == []
+    assert f"at most {IDENTITY_BYTES} UTF-8 bytes" in r.json()["error"]
+
+
 def test_a_cell_never_registers_with_the_operator_credentials_hash(router) -> None:
     """A cell holding it could make every operator change."""
     client, listener, calls = router

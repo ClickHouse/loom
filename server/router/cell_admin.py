@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell import normalise_host
-from server.core.cell_identity import IDENTITY_BYTES, NAME, is_text
+from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.strict_json import decode_json
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
@@ -57,7 +57,7 @@ def public_pair(raw: str) -> dict[str, dict[str, str]]:
 
 def identity(row: Any) -> dict[str, Any]:
     cell = row["cell"]
-    if type(cell) is not str or NAME.fullmatch(cell) is None:
+    if not is_cell_name(cell):
         raise InvalidAdministration("Invalid cell")
     return {
         "version": 1,

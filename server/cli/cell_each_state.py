@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from server.core.cell_identity import IDENTITY_BYTES, NAME, is_text
+from server.core.cell_identity import is_cell_name, is_identity, is_text
 from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
@@ -88,15 +88,6 @@ def _json(value: Any) -> bytes:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     except (TypeError, ValueError, UnicodeError, RecursionError):
         raise _bad() from None
-
-
-def is_cell_name(value: Any) -> bool:
-    return type(value) is str and NAME.fullmatch(value) is not None
-
-
-def is_identity(value: Any) -> bool:
-    """A cell's deployment id or a bot's name, bounded as the cell bounds it."""
-    return is_text(value, IDENTITY_BYTES)
 
 
 def _uuid(value: Any) -> bool:

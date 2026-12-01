@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from server.cli import cell_each_state as history
+from server.core.cell_identity import is_cell_name, is_identity
 from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
@@ -169,7 +170,7 @@ def _manifest(path: Path) -> dict[str, Any]:
     for row in value["keys"]:
         if type(row) is not dict or row.keys() != {"cell", "deployment_id", "key_file"}:
             raise _refuse()
-        if not history.is_cell_name(row["cell"]) or not history.is_identity(row["deployment_id"]):
+        if not is_cell_name(row["cell"]) or not is_identity(row["deployment_id"]):
             raise _refuse()
         identity = (row["cell"], row["deployment_id"])
         if identity in keys:
@@ -321,23 +322,14 @@ def _assertion(pem: bytes, target: dict[str, Any], endpoint: str) -> str:
     )
 
 
-def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> str:
-    """Sign for one explicitly selected bot after checking its public key identity."""
-    import jwt
+def bot_signing_key(pem: bytes, thumbprint: str) -> tuple[Any, str]:
+    """Load a bot's private key and its JWT algorithm; refuse a key whose public
+    thumbprint is not `thumbprint`."""
     from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
     from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 
-    if (
-        not history.is_identity(name)
-        or type(thumbprint) is not str
-        or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
-        or type(endpoint) is not str
-        or not endpoint.endswith("/oauth/token")
-    ):
-        raise _refuse()
-    checked_origin(endpoint[: -len("/oauth/token")])
     try:
         key = load_pem_private_key(pem, password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm):
@@ -356,6 +348,23 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
     )
     if actual_thumbprint != thumbprint:
         raise _refuse()
+    return key, algorithm
+
+
+def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> str:
+    """Sign for one explicitly selected bot after checking its public key identity."""
+    import jwt
+
+    if (
+        not is_identity(name)
+        or type(thumbprint) is not str
+        or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
+        or type(endpoint) is not str
+        or not endpoint.endswith("/oauth/token")
+    ):
+        raise _refuse()
+    checked_origin(endpoint[: -len("/oauth/token")])
+    key, algorithm = bot_signing_key(pem, thumbprint)
     now = int(time.time())
     claims = {
         "iss": name,
@@ -372,10 +381,7 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
     """Bound the normal token response for an explicitly selected bot."""
     import jwt
 
-    if (
-        not history.is_identity(name)
-        or not {"access_token", "token_type", "expires_in"} <= answer.keys()
-    ):
+    if not is_identity(name) or not {"access_token", "token_type", "expires_in"} <= answer.keys():
         raise _refuse()
     token, lifetime = answer["access_token"], answer["expires_in"]
     if (

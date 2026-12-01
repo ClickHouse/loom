@@ -30,17 +30,17 @@ async def provision(
         args.automation_bot, args.automation_thumbprint, args.automation_key
     )
     recovery = cell_bot_proof.BotKey(args.recovery_bot, args.recovery_thumbprint, args.recovery_key)
-    # Refuse bad arguments before the claim, which rotates the cell's control generation.
-    cell_bot_proof.check_inputs(row["cell"], row["deployment_id"], automation, recovery)
+    # Every local check runs before the claim, which rotates the cell's control generation.
+    inputs = cell_bot_proof.read_inputs(
+        row["cell"], row["deployment_id"], automation, recovery, args.ca_file
+    )
     row = await cell_control.claim(owner.conn, call, row)
     bots = await owner.call(
         lambda: cell_bot_proof.prove_pair(
             cell=row["cell"],
             deployment_id=row["deployment_id"],
             origin="https://" + row["host"],
-            automation=automation,
-            recovery=recovery,
-            ca_file=args.ca_file,
+            inputs=inputs,
         ),
         total_s=35.0,
     )

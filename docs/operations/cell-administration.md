@@ -20,9 +20,12 @@ bot to the one approved key without inventing an assertion key claim in the toke
 Register both purposes only after each bot has its own approved key and platform-admin
 grant. On the configured cell operator profile, run
 `loom cell automation --cell CELL --automation-bot NAME --automation-thumbprint THUMBPRINT --automation-key PRIVATE_FILE --recovery-bot NAME --recovery-thumbprint THUMBPRINT --recovery-key PRIVATE_FILE`.
-The command holds the cell's control lock, claims its current directory registration, and
-proves both keys through the cell's public authentication and bot-registration endpoints
-before writing the public pair. Neither private key is sent to the router.
+The command holds the cell's control lock and checks everything local first: it reads both
+private key files, refuses a key that does not derive its given thumbprint and loads any
+`--ca-file` bundle. Only then does it claim the cell's current directory registration, which
+rotates the control generation, and prove both keys through the cell's public authentication
+and bot-registration endpoints before writing the public pair. Neither private key is sent
+to the router.
 
 Create a private credential manifest with these fields:
 

@@ -1346,27 +1346,23 @@ def _registration(
             "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
             "nonces, with a later cell's probe_url",
         )
+    # Cell administration reads the deployment id back under the same bound.
+    deployment_id = body.get("deployment_id")
+    if not is_text(deployment_id, IDENTITY_BYTES):
+        return _refused(
+            400,
+            f"deployment_id is required: text of at most {IDENTITY_BYTES} UTF-8 bytes, "
+            "with no control character",
+        )
     host_text = _text(body, "host", needed=True)
-    deployment_id = _text(body, "deployment_id", needed=True)
     sha = _text(body, "credential_sha256", needed=True)
     bucket, prefix = _text(body, "bucket"), _text(body, "bucket_prefix")
     probe = _text(body, "probe_url")
-    if (
-        host_text is None
-        or deployment_id is None
-        or bucket is None
-        or prefix is None
-        or probe is None
-    ):
+    if host_text is None or bucket is None or prefix is None or probe is None:
         return _refused(
             400,
-            f"host and deployment_id are required; each field is text of at most {_TEXT_MAX} "
+            f"host is required; each other field is text of at most {_TEXT_MAX} "
             "characters, with no NUL and no lone surrogate",
-        )
-    # Cell administration reads the deployment id back under the same bound.
-    if not is_text(deployment_id, IDENTITY_BYTES):
-        return _refused(
-            400, f"deployment_id is at most {IDENTITY_BYTES} UTF-8 bytes, with no control character"
         )
     host = cell_state.normalise_host(host_text)
     # A host is written once and never moved: the address rule, one spelling.

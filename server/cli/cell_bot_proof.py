@@ -14,6 +14,8 @@ from server.cli import cell_each_state as history
 from server.core import cell_identity
 
 if TYPE_CHECKING:
+    import ssl
+
     import httpx
 
 
@@ -28,18 +30,43 @@ def _refuse() -> ValueError:
     return ValueError("Bot provisioning proof refused")
 
 
-def check_inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey) -> None:
-    if not history.is_cell_name(cell) or not history.is_identity(deployment_id):
+@dataclass(frozen=True)
+class Inputs:
+    """Both bots, their private keys and the TLS trust, read and checked locally."""
+
+    automation: BotKey
+    recovery: BotKey
+    pems: tuple[bytes, bytes]
+    tls: ssl.SSLContext
+
+
+def read_inputs(
+    cell: str,
+    deployment_id: str,
+    automation: BotKey,
+    recovery: BotKey,
+    ca_file: Path | None = None,
+) -> Inputs:
+    """Check the arguments, read both key files and the CA bundle, and refuse a key that
+    does not derive its given thumbprint; no network access."""
+    if not cell_identity.is_cell_name(cell) or not cell_identity.is_identity(deployment_id):
         raise _refuse()
     for bot in (automation, recovery):
         if (
-            not history.is_identity(bot.name)
+            not cell_identity.is_identity(bot.name)
             or type(bot.thumbprint) is not str
             or re.fullmatch(r"[A-Za-z0-9_-]{43}", bot.thumbprint) is None
         ):
             raise _refuse()
     if automation.name == recovery.name or automation.thumbprint == recovery.thumbprint:
         raise _refuse()
+    pems = []
+    for bot in (automation, recovery):
+        pem = history.read_private(bot.key_file, 65536)
+        transport.bot_signing_key(pem, bot.thumbprint)
+        pems.append(pem)
+    tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
+    return Inputs(automation, recovery, (pems[0], pems[1]), tls)
 
 
 # A newer server may add whoami fields; only these are proved.
@@ -106,10 +133,10 @@ async def _one(
     cell: str,
     deployment_id: str,
     bot: BotKey,
+    pem: bytes,
     deadline: float,
 ) -> None:
     endpoint = origin + "/oauth/token"
-    pem = history.read_private(bot.key_file, 65536)
     assertion = transport.bot_assertion(
         pem, name=bot.name, thumbprint=bot.thumbprint, endpoint=endpoint
     )
@@ -152,24 +179,16 @@ async def _one(
 
 
 async def prove_pair(
-    *,
-    cell: str,
-    deployment_id: str,
-    origin: str,
-    automation: BotKey,
-    recovery: BotKey,
-    ca_file: Path | None = None,
+    *, cell: str, deployment_id: str, origin: str, inputs: Inputs
 ) -> list[dict[str, str]]:
     """Return public records after two live proofs; perform no metadata write or action."""
     import httpx
 
-    check_inputs(cell, deployment_id, automation, recovery)
     origin = transport.checked_origin(origin)
-    tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
     deadline = time.monotonic() + 30.0
     async with asyncio.timeout_at(deadline):
         async with httpx.AsyncClient(
-            verify=tls, follow_redirects=False, trust_env=False, timeout=15.0
+            verify=inputs.tls, follow_redirects=False, trust_env=False, timeout=15.0
         ) as client:
             status, metadata = await transport.request_json(
                 client,
@@ -185,9 +204,12 @@ async def prove_pair(
             ):
                 raise _refuse()
             # Both purposes require their own key proof, never a fallback for an action.
-            await _one(client, origin, cell, deployment_id, automation, deadline)
-            await _one(client, origin, cell, deployment_id, recovery, deadline)
+            automation_pem, recovery_pem = inputs.pems
+            await _one(
+                client, origin, cell, deployment_id, inputs.automation, automation_pem, deadline
+            )
+            await _one(client, origin, cell, deployment_id, inputs.recovery, recovery_pem, deadline)
     return [
         {"purpose": purpose, "name": bot.name, "thumbprint": bot.thumbprint}
-        for purpose, bot in (("automation", automation), ("recovery", recovery))
+        for purpose, bot in (("automation", inputs.automation), ("recovery", inputs.recovery))
     ]
