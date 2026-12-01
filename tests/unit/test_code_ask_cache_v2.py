@@ -1003,7 +1003,7 @@ def branch(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     import server.identity.app.namespace_classification as nc
     import server.identity.app.namespace_visibility as nv
 
-    cfg = SimpleNamespace(embed_reuse_from=NS)
+    cfg = SimpleNamespace(embed_reuse_from=NS, source="config")  # an operator release branch
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg if ns == BRANCH else None)
     env["restricted"] = set()
     env["vis"] = {NS: "private", BRANCH: "private"}
@@ -1146,6 +1146,23 @@ def test_reuse_needs_the_same_visibility_and_a_readable_trunk(branch: dict[str, 
     assert not _ask(branch["repo"], "how are TTL parts dropped?", ns=BRANCH).cache.startswith(
         "reused"
     )
+
+
+def test_a_branch_added_from_the_page_never_serves_its_source_answers(
+    branch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.code.domain.index.repos as repos
+
+    page = SimpleNamespace(embed_reuse_from=NS, source="registry")
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: page if ns == BRANCH else None)
+    repo = branch["repo"]
+    # A viewer who may read the source asks first: the branch synthesizes its own answer.
+    assert _ask(repo, "how does TTL drop old parts?", ns=BRANCH).source == "synthesized"
+    # A second viewer without the source grant (or the first, once revoked) reads the
+    # branch's own entry, never a copy of the source's.
+    branch["readable"] = False
+    assert _ask(repo, "how does TTL drop old parts?", ns=BRANCH).cache == "hit"
+    assert not [r for r in repo.inserts if r.get("reused_from")]
 
 
 # ---- 6. feedback invalidation ----------------------------------------------------

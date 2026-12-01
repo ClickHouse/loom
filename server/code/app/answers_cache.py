@@ -209,13 +209,17 @@ async def _negative(ctx: _AskCtx) -> AskResult | None:
 
 
 def _trunk_of(org: str, ns: str) -> str:
+    """The namespace whose answers this one borrows: an operator entry's
+    `embed_reuse_from`. A branch added from the page takes only vectors from its
+    source: a borrowed answer is copied into the branch, and that copy's later hits
+    check the branch alone, not the source grant."""
     try:
         from server.code.domain.index.repos import repo_for_namespace
 
         cfg = repo_for_namespace(org, ns)
     except Exception:  # noqa: BLE001 — no repo config: no trunk to reuse
         return ""
-    src = cfg.embed_reuse_from.strip() if cfg else ""
+    src = cfg.embed_reuse_from.strip() if cfg and cfg.source == "config" else ""
     return src if src and src != ns and cache_namespace_ok(src) else ""
 
 
