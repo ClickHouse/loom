@@ -268,7 +268,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
   `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample.
+  indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
+  `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
+  does not have, once its index phase has ended and before the edge pass and the
+  watermark, and keeps a file outside the entry's `path_prefixes` that the commit has.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
   on one thread. The command's own process embeds only when the run starts no worker,
   and then runs as many inferences side by side as the CPUs it may use (its affinity,

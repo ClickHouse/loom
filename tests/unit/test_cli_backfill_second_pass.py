@@ -63,6 +63,7 @@ class _Store:
 
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
+        self.live: list[str] = []  # the paths of the namespace's live files
 
     def __call__(self) -> _Store:
         return self  # `CodeRepo()` in `_backfill`
@@ -72,6 +73,9 @@ class _Store:
 
     async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         self.state[key] = value
+
+    async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
+        return [(path, "", "") for path in self.live]
 
 
 def _harness(
@@ -100,8 +104,10 @@ def _harness(
     async def _head(*_a: object) -> str:
         return "f" * 40
 
-    async def _paths(*_a: object) -> list[str]:
-        return list(paths)
+    async def _paths(
+        _cfg: object, _args: object, _head: str, paths_file: str
+    ) -> tuple[list[str], list[str] | None]:
+        return list(paths), None if paths_file else list(paths)
 
     async def _batch(_repo: Any, _org: str, _ns: str, chunk: list[str], **k: Any) -> str:
         if chunk[0] == plan["fail_batch"]:
