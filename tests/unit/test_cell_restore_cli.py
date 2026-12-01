@@ -669,3 +669,11 @@ async def test_a_wait_past_postgres_timeout_range_sets_its_largest_value(monkeyp
     monkeypatch.setattr(cell_restore.local, "transaction", AsyncMock())
     await cell_restore._migrate(Connection(), 3_000_000.0)
     assert calls[0] == f"SET statement_timeout = {2**31 - 1}"
+
+
+def test_a_directory_outage_on_restore_read_is_not_called_a_refusal():
+    answer = {"error": "the directory could not be read: OSError", "code": "BACKEND_UNAVAILABLE"}
+    error = cell_restore._refusal(503, answer)
+    assert isinstance(error, cell_restore.NotRestored)
+    assert str(error).startswith("the directory is unavailable for restore-read (503")
+    assert "refused" not in str(error)

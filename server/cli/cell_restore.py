@@ -106,6 +106,10 @@ def _refusal(status: int, answer: Any) -> ValueError:
         and (status != 503 or isinstance(answer.get("code"), str))
     ):
         code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
+        if status == 503:
+            return NotRestored(
+                f"the directory is unavailable for restore-read ({status}{code}): {answer['error']}"
+            )
         return NotRestored(f"the router refused restore-read ({status}{code}): {answer['error']}")
     return ValueError(f"the router did not answer restore-read ({status})")
 
