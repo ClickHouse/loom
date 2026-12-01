@@ -216,6 +216,25 @@ def test_a_retry_files_the_same_report_once(store: _Store, monkeypatch: pytest.M
     assert _submit().report_id != first.report_id
 
 
+def test_the_same_key_in_two_rows_is_two_reports(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    bob = _submit(user_id="bob")
+    assert _submit(user_id="bob").report_id == bob.report_id
+    others = {
+        _submit(user_id="carl").report_id,
+        _submit(user_id="bob", agent="other-agent").report_id,
+        _submit(user_id="bob", session_id="s2").report_id,
+    }
+    assert bob.report_id not in others and len(others) == 3
+    assert {r["user_id"] for r in store.rows.values()} == {"bob", "carl"}
+    # A document is read by its URI alone, so the tuple does not split its reports.
+    doc = {"target_kind": "document", "target_key": "gdrive://doc"}
+    assert _submit(**doc, user_id="bob").report_id == _submit(**doc, user_id="carl").report_id
+
+
 @pytest.mark.parametrize(
     ("body", "message"),
     [

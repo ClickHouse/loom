@@ -180,7 +180,8 @@ def _summary(row: dict[str, Any], *, changed: bool = False) -> KnowledgeReport:
 
 def _report_id(org: str, namespace: str, reporter: str, input: KnowledgeReportsSubmitInput) -> str:
     """The same reporter filing the same problem about the same target gets the same id, so
-    a retry without an Idempotency-Key still files one report."""
+    a retry without an Idempotency-Key still files one report. A memory key is read under
+    the identity tuple, so the same key in two users' rows is two targets."""
     basis = [
         org,
         namespace,
@@ -190,6 +191,8 @@ def _report_id(org: str, namespace: str, reporter: str, input: KnowledgeReportsS
         input.target_key,
         " ".join(input.problem.split()),
     ]
+    if input.target_kind == "memory":
+        basis += [input.agent, input.user_id, input.session_id]
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
