@@ -27,8 +27,8 @@ words, an optional suggested correction and, except for missing knowledge, a tar
 | `document` | the source URI | the revision       | SHA-256 of its content  |
 
 A target the reporter did not say they read is stamped with what is there at submit.
-Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20,
-never copied text. Related reports name other report ids of the namespace, which must
+Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
+distinct ones, never copied text. Related reports name other report ids of the namespace, which must
 exist. The rules are in `server/knowledge/domain/reports.py`; a broken report is a 422.
 
 The reporter is the person the token stands for, as knowledge gaps count askers

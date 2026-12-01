@@ -51,19 +51,20 @@ def check_problem(problem: str) -> str:
 
 def check_evidence(refs: list[str]) -> list[str]:
     """Each reference is `gap:<id>`, `reflection:<id>` or `run:<id>`. Returns them in
-    order with duplicates dropped."""
-    if len(refs) > MAX_EVIDENCE:
-        raise ReportRefused(f"at most {MAX_EVIDENCE} evidence references")
-    seen: list[str] = []
+    order with duplicates dropped; a repeat does not count toward `MAX_EVIDENCE`."""
+    seen: dict[str, None] = {}
     for ref in refs:
+        if ref in seen:
+            continue
         prefix, _, ident = ref.partition(":")
         if prefix not in EVIDENCE_PREFIXES or not _EVIDENCE_ID.match(ident):
             raise ReportRefused(
                 f"evidence reference {ref[:40]!r} is not gap:<id>, reflection:<id> or run:<id>"
             )
-        if ref not in seen:
-            seen.append(ref)
-    return seen
+        seen[ref] = None
+        if len(seen) > MAX_EVIDENCE:
+            raise ReportRefused(f"at most {MAX_EVIDENCE} evidence references")
+    return list(seen)
 
 
 def next_state(state: ReportState, action: str) -> ReportState:

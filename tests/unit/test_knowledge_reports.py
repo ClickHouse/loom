@@ -29,6 +29,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
 )
 from server.knowledge.app import reports as reports_app
+from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
 from server.operations.base import Role
 
@@ -523,3 +524,18 @@ def test_a_whitespace_only_problem_is_refused(
     with pytest.raises(ValidationError, match="what is wrong or missing"):
         _submit(problem=" \n\t ")
     assert store.inserts == []
+
+
+def test_evidence_repeated_from_the_report_does_not_count_toward_the_cap(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    cited = [f"run:r{i}" for i in range(rules.MAX_EVIDENCE)]
+    rid = _submit(evidence=cited).report_id
+    out = asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=cited[:3])
+        )
+    )
+    assert out.version == 2 and store.rows[rid]["evidence"] == cited

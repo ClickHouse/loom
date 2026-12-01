@@ -48,6 +48,9 @@ def test_evidence_refuses_an_unknown_or_malformed_reference(ref: str) -> None:
 def test_evidence_is_bounded() -> None:
     with pytest.raises(ReportRefused, match=f"at most {MAX_EVIDENCE}"):
         check_evidence([f"run:r{i}" for i in range(MAX_EVIDENCE + 1)])
+    # Repeats do not count toward the bound.
+    refs = [f"run:r{i}" for i in range(MAX_EVIDENCE)]
+    assert check_evidence(refs + refs[:5]) == refs
 
 
 @pytest.mark.parametrize(
