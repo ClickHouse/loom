@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing
+from server.code.app.index import erasing, history_bound
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -295,8 +295,9 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
     """Seconds per entry, after every cursor of the pass is written so a cut
     pass never loses them: the change-driven table counts for an entry whose
-    commits moved rows this pass, and the `embedding` → `ready` flip for a
-    self-service entry whose first index exists."""
+    commits moved rows this pass, where the head now sits in the merged-PR ledger
+    (`history_bound`), and the `embedding` → `ready` flip for a self-service entry
+    whose first index exists."""
     if plan.commits:
         # The pass that moved the rows publishes their counts,
         # so the Repositories page reads a point instead of seven FINAL scans.
@@ -311,6 +312,7 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
             await plan.repo.refresh_coverage(plan.cfg.org, plan.cfg.namespace)
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
+    await history_bound.publish(plan.cfg, plan.repo)
     if not (plan.self_service and plan.walk):
         return
     from server.code.app.index.bootstrap import maybe_finish_embedding

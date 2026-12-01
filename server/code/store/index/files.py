@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _gather_batched, _hex
 
@@ -361,6 +362,26 @@ class FilesMixin(CodeRepoBase):
             """,
             {"org": org, "ns": ns, "path": path},
         )
+
+    async def live_files_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        """`live_files_for_path` for a round of paths in one statement per 100, routed
+        back per path; every requested path present (an empty list for one with no
+        live file row)."""
+        out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
+        for batch in _batched(sorted(out), 100):
+            rows = await self._ch.query_all(
+                """
+                SELECT * FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": batch},
+            )
+            for r in rows:
+                out.setdefault(str(r["path"]), []).append(r)
+        return out
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         """(path, indexed_commit, blob_sha) for every live indexed path — the
@@ -835,6 +856,51 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "stems": wanted, "limit": limit},
         )
 
+    async def test_paths_named(
+        self, org: str, ns: str, stems: list[str], *, limit: int = 2000
+    ) -> list[str]:
+        """Live Python test paths whose file name or a directory carries one of `stems`
+        (lowercase module names, at most 50): the candidates `mirror_test_paths` ranks,
+        which decides. A file's name is read as it is, without its `test_` prefix and
+        without its `_test` / `_tests` suffix, each without leading underscores; a
+        directory matches as `<stem>`, `<stem>_tests` or `test_<stem>`. Files that carry
+        a stem in their name come first, so a stem many directories hold cannot cut them
+        out of `limit`. One key-range read over loom.code_files (one row per file), no
+        chunk bodies."""
+        wanted = sorted({str(s) for s in stems if s})[:50]
+        if not wanted:
+            return []
+        rows = await self._ch.query_all(
+            """
+            SELECT path,
+                   lower(replaceRegexpOne(splitByChar('/', path)[-1], '\\.py$', '')) AS stem,
+                   hasAny(
+                       arrayMap(
+                           n -> trim(LEADING '_' FROM n),
+                           [stem,
+                            replaceRegexpOne(stem, '^test_', ''),
+                            replaceRegexpOne(stem, '_tests?$', '')]),
+                       {stems:Array(String)}) AS named
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL
+              AND endsWith(path, '.py') AND match(path, {test_path_pattern:String})
+              AND (named
+                   OR hasAny(arrayPopBack(splitByChar('/', lower(path))), {dirs:Array(String)}))
+            ORDER BY named DESC, path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "stems": wanted,
+                "dirs": [d for s in wanted for d in (s, f"{s}_tests", f"test_{s}")],
+                "test_path_pattern": TEST_PATH_PATTERN,
+                "limit": int(limit),
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
     async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Which of `paths` the index holds live — a membership check on the
         file table's sort key (the `.reference` sibling next
@@ -966,6 +1032,42 @@ class FilesMixin(CodeRepoBase):
                 "hashes": sorted(set(content_hashes)),
             },
         )
+        return rows
+
+    async def embeddings_for_paths(
+        self, org: str, ns: str, *, embedding_model: str, paths: list[str], limit: int
+    ) -> list[dict[str, Any]]:
+        """`embeddings_for_texts` for a round of paths, without its content-hash
+        filter: every live, embedded chunk of `paths`, each row with its `path` and
+        its `content_hash` as hex text, so the caller applies a file's filter in
+        memory. At most `limit` rows are read: a caller that gets `limit` back has
+        not read them all."""
+        rows: list[dict[str, Any]] = []
+        for batch in _batched(sorted(set(paths)), 100):
+            rows.extend(
+                await self._ch.query_all(
+                    """
+                    SELECT path, content_hash, context_text, embedding
+                    FROM loom.code_chunks FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND embedding_model = {model:String}
+                      AND path IN {paths:Array(String)}
+                      AND embedding_dim > 0 AND tombstoned_at IS NULL
+                    LIMIT {limit:UInt32}
+                    """,
+                    {
+                        "org": org,
+                        "ns": ns,
+                        "model": embedding_model,
+                        "paths": batch,
+                        "limit": max(1, limit - len(rows)),
+                    },
+                )
+            )
+            if len(rows) >= limit:
+                break
+        for r in rows:
+            r["content_hash"] = _hex(r["content_hash"])
         return rows
 
     async def chunk_page_for_copy(

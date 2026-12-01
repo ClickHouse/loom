@@ -257,6 +257,15 @@ What an agent framework holds between turns:
   the configured namespace and user scope, resolves the key across writing agents
   and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
   do not include `loom_update`.
+- `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
+  pointer block to put above a coding agent's task prompt, or `""`: the block the
+  coding-agent plugins add to the same prompt. `top_k` (1 to 5, default 3) caps the
+  pointers and `checkout_prefix` is written before each path. It sends one
+  `code.search` with no reranker and no model-backed leg, and of the prompt at most
+  2,000 characters of the request inside it, with credentials replaced;
+  `loom.pointers.search_request(prompt)` returns that body. `python -m loom pointers`
+  prints the block for a prompt on standard input. See
+  [code pointers for a task prompt](../guides/issue-code-pointers.md).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels the reads with it (the
   `X-Loom-Run-Id` header, not a filter), and on exit credits the keys a

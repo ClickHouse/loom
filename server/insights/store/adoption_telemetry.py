@@ -11,6 +11,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server import __version__
 from server.core.ch import CHClient, sequential_reads
 from server.core.ch_errors import error_code
+from server.core.errors import BackendTimeoutError
 from server.core.naming import not_mirror_sql
 
 _REQUEST_SCOPE = f"""
@@ -25,6 +26,10 @@ _IDENTIFIED_ACCOUNT = "org NOT IN ('', '-', '*') AND subject NOT IN ('', '-', '*
 # The ledger stamps each process as hostname:pid and uses unknown when no host is available.
 _KNOWN_PROCESS = "instance NOT IN ('', '-') AND NOT startsWith(instance, 'unknown:')"
 _DAILY_COUNTS = ("daily_successful_requests", "active_accounts", "serving_processes")
+_CLICKHOUSE_METADATA = """
+    version() AS clickhouse_version,
+    if(getSettingOrDefault('cloud_mode', false), 'cloud', 'oss') AS clickhouse_hosting
+"""
 
 ADOPTION_SQL = f"""
 WITH
@@ -34,7 +39,7 @@ WITH
 SELECT
     {{installation_id:String}} AS installation_id,
     {{loom_version:String}} AS loom_version,
-    version() AS clickhouse_version,
+    {_CLICKHOUSE_METADATA},
     (SELECT count() FROM loom.namespaces FINAL
      WHERE active = 1 AND {not_mirror_sql()}) AS total_namespaces,
     countIf(in_window) AS requests,
@@ -148,6 +153,56 @@ ORDER BY successful_requests DESC, domain
 LIMIT {_MAX_SNAPSHOT_DOMAINS}
 """
 
+_SNAPSHOT_TOTALS_SQL = f"""
+SELECT
+    {_CLICKHOUSE_METADATA},
+    count() AS successful_requests,
+    uniqExactIf(tuple(org, subject), {_IDENTIFIED_ACCOUNT}) AS active_accounts
+FROM loom.agent_events
+WHERE {_REQUEST_SCOPE} AND status_class = 'ok'
+"""
+
+
+_PERIOD_ACCOUNTS_SQL = f"""
+SELECT
+    countIf(last_success >= {{end:DateTime('UTC')}} - INTERVAL 30 DAY) AS active_accounts_30d,
+    countIf(last_success >= {{end:DateTime('UTC')}} - INTERVAL 90 DAY) AS active_accounts_90d,
+    count() AS active_accounts_365d
+FROM (
+    SELECT max(ts) AS last_success
+    FROM loom.agent_events
+    WHERE {_REQUEST_SCOPE} AND status_class = 'ok' AND {_IDENTIFIED_ACCOUNT}
+    GROUP BY org, subject
+)
+"""
+_PERIOD_ACCOUNTS_READ_LIMITS = {
+    "max_execution_time": 20,
+    "max_memory_usage": 256 * 1024**2,
+    "timeout_overflow_mode": "throw",
+    "read_overflow_mode": "throw",
+}
+_PERIOD_ACCOUNTS_LIMIT_CODES = (
+    *_READ_LIMIT_CODES,
+    159,
+    241,
+)  # TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED
+
+
+async def _period_accounts(end: datetime, ch: CHClient) -> dict[str, Any]:
+    try:
+        rows = await ch.query_all(
+            _PERIOD_ACCOUNTS_SQL,
+            {"start": end - timedelta(days=365), "end": end},
+            settings=_PERIOD_ACCOUNTS_READ_LIMITS,
+        )
+    except BackendTimeoutError:
+        return {}
+    except DatabaseError as exc:
+        if error_code(exc) in _PERIOD_ACCOUNTS_LIMIT_CODES:
+            return {}
+        raise
+    return rows[0] if rows else {}
+
 
 async def domain_snapshot(
     end: datetime,
@@ -157,24 +212,30 @@ async def domain_snapshot(
     ch: CHClient,
 ) -> dict[str, Any] | None:
     start = end.replace(hour=0, minute=0, second=0, microsecond=0)
-    params = {"start": start, "end": end, "restricted": sorted(restricted)}
+    params = {"start": start, "end": end}
     with sequential_reads():
         try:
-            rows = await ch.query_all(_LIVE_DOMAINS_SQL, params, settings=_SNAPSHOT_READ_LIMITS)
+            rows = await ch.query_all(
+                _LIVE_DOMAINS_SQL,
+                {**params, "restricted": sorted(restricted)},
+                settings=_SNAPSHOT_READ_LIMITS,
+            )
+            totals = await ch.query_all(
+                _SNAPSHOT_TOTALS_SQL, params, settings=_SNAPSHOT_READ_LIMITS
+            )
         except DatabaseError as exc:
             if error_code(exc) in _READ_LIMIT_CODES:
                 return None
             raise
-        version = await ch.query_one("SELECT version() AS clickhouse_version")
-    if version is None:
-        raise RuntimeError("adoption ClickHouse version is unavailable")
+    if not totals:
+        raise RuntimeError("adoption snapshot totals are unavailable")
     return {
         "schema_version": 4,
         "installation_id": str(installation_id),
         "day": start.date().isoformat(),
         "observed_at": end.isoformat(),
         "loom_version": __version__,
-        "clickhouse_version": version["clickhouse_version"],
+        **totals[0],
         "domain_activity": [{name: row[name] for name in _DOMAIN_ACTIVITY_FIELDS} for row in rows],
     }
 
@@ -212,6 +273,8 @@ async def window_report(
             domains = await ch.query_all(DOMAINS_SQL, domain_params)
         # Read totals last so late ledger rows can only increase the total.
         report = await ch.query_one(ADOPTION_SQL, params)
+        if complete_day and report is not None:
+            report.update(await _period_accounts(end, ch))
     if report is None:
         raise RuntimeError("adoption aggregation returned no row")
     if complete_day:

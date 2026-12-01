@@ -5,9 +5,10 @@ a fact and use the code index instead of grepping or reading files. This page gi
 block once and the file each client reads it from; paste it, fill in its two namespaces
 from `code.repos` (below), and commit it with the repository.
 
-The Claude Code and Codex plugins already do this through their hooks and skills
-([Claude Code](claude-code.md#skills), [Codex](codex.md#skills)); the block is for every
-other client, and for Claude Code or Codex connected without the plugin. It names the
+The Claude Code and Codex plugins load memory through their hooks and write their own
+shorter block, for the code index, with the `loom-setup` skill
+([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
+for every other client, and for Claude Code or Codex connected without the plugin. It names the
 tools the `coding` toolset lists, so connect the client on `?toolset=coding`:
 `loom install --client <name> --toolset coding` for the clients it covers, else
 `?toolset=coding` on the URL ([MCP clients](mcp-clients.md)).
@@ -98,18 +99,40 @@ two files with the block sees it twice, which costs context but changes nothing.
 | -------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Codex without the plugin, and any agent that reads `AGENTS.md` | `AGENTS.md` at the repository root                                     | none                                                                         |
 | Zed                                                            | the first instruction file it finds (below)                            | none                                                                         |
-| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root (below)                             | none                                                                         |
+| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root, or `AGENTS.md` (below)             | none                                                                         |
 | Cursor                                                         | `.cursor/rules/loom.mdc`                                               | `---`, `description: Loom memory and code index`, `alwaysApply: true`, `---` |
 | Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build) | `---`, `trigger: always_on`, `---`                                           |
 | Cline                                                          | `.clinerules/loom.md`                                                  | none                                                                         |
 | VS Code (GitHub Copilot)                                       | `.github/copilot-instructions.md`                                      | none                                                                         |
+| Kiro (IDE and CLI)                                             | `.kiro/steering/loom.md`, or `AGENTS.md` at the repository root        | none                                                                         |
 
 Zed reads only the first instruction file it finds (`.rules`, `.cursorrules` and others
 before `AGENTS.md`), so the block goes in that one, or in `AGENTS.md` when the repository
 has none.
 
-Claude Code does not read `AGENTS.md`: with one in the repository, put the block in
-`AGENTS.md` and have `CLAUDE.md` import it with the line `@AGENTS.md`.
+Claude Code reads `AGENTS.md` only where it finds no `CLAUDE.md` with text, in the
+repository or in a folder above it (checked on Claude Code 2.1.333; `/context` lists the
+files a session loaded). In a repository with `AGENTS.md` and no `CLAUDE.md`, put the
+block in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would replace the
+repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`,
+or in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a
+`CLAUDE.md` of your own in a folder above the repository (not `~/.claude/CLAUDE.md`, which
+Claude Code reads beside `AGENTS.md`) or a `CLAUDE.local.md` keeps `AGENTS.md` unread, add
+a `CLAUDE.md` that imports it.
+
+Kiro includes a steering file with no front matter in every interaction, and a custom
+agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`
+([Kiro CLI](../../guides/headless-bots.md#kiro-cli)).
+
+A session that reads no instruction file takes the block in its system prompt instead:
+a bare `claude -p` run, or an Agent SDK session with its setting sources off
+([bare mode](../../guides/headless-bots.md#bare-mode)). From a clone of the repository,
+this writes the block to a file for a flag or a script to read:
+
+````bash
+awk '/^## Loom: memory and code index$/{f=1} f&&/^```$/{exit} f' \
+  docs/features/integrations/agent-instructions.md > loom-instructions.md
+````
 
 Each header line goes on its own line. The Cursor file, for example, starts:
 
@@ -149,13 +172,15 @@ The block's last memory line stands for the end-of-task review; to spell it out,
 its questions from the [agent-integration
 guide](../../guides/agent-integration.md#7-follow-the-memory-skills-review) under the
 block. The skills carry the detail the block leaves out: the receipt fields, documents
-versus memories, the stop rules. The `loom` and `loom-code` skills can be installed
-beside the block for that detail ([coding agents](index.md#coding-agents)); `loom`
-covers the memory loop, the write shapes, the receipts and the end-of-task review. They
+versus memories, the stop rules. The `loom-memory` and `loom-code` skills can be installed
+beside the block for that detail ([skills without the plugin](standalone-skills.md)):
+`loom-memory` covers the write shapes, the receipts and the end-of-task review. They
 have no hooks, so they do not replace the block's two calls.
 
 ## Related
 
 - [MCP clients](mcp-clients.md): connecting each client.
+- [Headless bots](../../guides/headless-bots.md#3-connect-the-runtime): an agent driven
+  through its SDK or its headless command line.
 - [Choosing a toolset](mcp-clients.md#choosing-a-toolset).
 - [Integrations](index.md).

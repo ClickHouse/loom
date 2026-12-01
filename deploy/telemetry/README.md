@@ -97,8 +97,7 @@ that send live snapshots. Publishing the site does not run the warehouse changes
 When a version 2 sender has already delivered the final window of a UTC day,
 version 3 measurements start with the next completed day.
 
-The Self-hosted summary includes today's completed reporting windows.
-Period comparisons use separate totals from complete UTC days.
+The Self-hosted overview and period comparisons use complete UTC days.
 Growth counts each installation once, at the first successful request in its
 retained reports through the latest complete UTC day. Activity groups request,
 feature, transport, model, and installation measures by day, week, and month
@@ -106,35 +105,38 @@ using the same complete-day cutoff.
 
 The first report date comes from the earliest eligible retained window.
 The software versions table counts installations with successful requests and
-uses the version pair from each installation's latest active day in the past
-30 complete UTC days.
+uses the version pair from each installation's latest active day in the
+selected window.
 Public metrics exclude internal installations and reports with the smoke test
 version in either software field.
 
-The domain directory returns every reported contact domain with attributed successful
-requests in today's snapshots or completed reporting windows and the previous 30 or 90 UTC days.
-Version 3 reports include active domains across the complete UTC day. The directory
-ranks domains by attributed successful requests and counts overlapping snapshots and
-completed reports once. The one-year site view uses the 90-day directory. Older
-installations appear when they report qualifying activity in the window.
+The directory groups installations with successful requests by their sole
+reported email domain, including personal providers. When several domains are
+reported, it uses the sole company domain if present. Installations with
+authentication off or without an unambiguous domain contribute to `—`. The
+overview adds the directory's request, installation, and user counts and counts
+only named domains. The overview and directory share the selected window of
+complete UTC days. An installation stays unassigned while its window contains
+activity reported without installation-wide attribution.
 
-Version 3 adds daily counts for authenticated users and serving processes that
-handled eligible successful requests. Counts sum across installations, which can
-count the same authenticated identity in more than one installation. A serving process is an
-observed host and process pair. Workers and processes created by restarts count
-separately. Weekly and monthly activity report the peak measured daily count.
+The warehouse counts each installation once per period. It prefers completed
+daily request totals over overlapping snapshots. Earlier snapshots report only
+the requests attributed to namespaces and can supply a partial count while a day
+is in progress. Full snapshots supply installation-wide requests and active
+users. Snapshots stay eligible for two hours from observation. Each active
+installation contributes the larger of the distinct active user count for the
+window from one of its last two complete days and its highest daily user count
+on a day with successful requests, the lowest the window count can be. A row
+adds these counts and reports how many installations contributed. Software versions and database hosting labels use the row's
+latest active day in the window. The warehouse retains the installation
+identifier and date of an unassigned snapshot for 410 days so a later snapshot
+cannot relabel that day's activity. Account identifiers and serving process
+names stay on the installation.
 
-The directory shows successful requests and distinct active installations by
-domain in its selected window, including today's snapshots. Active users and
-serving processes use the latest measured day. Completed daily counts replace the
-snapshot counts for the same installation and domain. When a completed report
-lists a domain without details and its snapshot is still recent, the directory
-uses the completed request total and version with users and processes from the
-snapshot. Snapshots stay eligible for two hours from observation. An activity row
-requires an eligible snapshot or completed domain activity counts. The first
-activity date can precede the selected window.
-The public response contains counts and version labels. Account identifiers and
-serving process names stay on the installation.
+Deploy the site reader, apply the warehouse SQL, then update the saved Query API
+query to return versions for every window. Deploy the collector before upgrading
+reporting workers. Before rolling the collector back, downgrade reporting workers
+so they stop sending window user counts.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.

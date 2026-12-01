@@ -1,7 +1,7 @@
 """memory.for_file — memories anchored to a file, rendered for a pre-edit hook.
 
-Both stored shapes (bare filename, repo-relative path) match either request
-shape; constraints sort first; the rendered block respects the token budget
+A stored reference names the requested path as that path, a tail of it or an
+absolute path ending in it; constraints sort first; the rendered block respects the token budget
 and says how many it left out; every caller value is a bound parameter.
 """
 
@@ -52,7 +52,7 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_path_and_basename_are_bound_and_both_shapes_are_matched(
+async def test_the_path_is_bound_and_a_stored_reference_is_compared_with_the_whole_of_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _CH([])
@@ -64,12 +64,14 @@ async def test_path_and_basename_are_bound_and_both_shapes_are_matched(
     )
     assert out.total == 0 and out.rendered == "" and out.hits == []
     assert ch.params["p"] == "src/Storages/MergeTreeData.cpp"
-    assert ch.params["b"] == "MergeTreeData.cpp"
     assert ch.params["tags"] == ["project:ch"] and ch.params["lim"] == 8
     assert ch.params["statuses"] == ["active", "conflicted"]
-    # bare stored name vs repo-relative request, and the reverse
-    assert "endsWith({p:String}, concat('/', f))" in ch.sql
-    assert "endsWith(f, concat('/', {b:String}))" in ch.sql
+    # the stored reference is the path, a tail of it (a bare name, `dir/name`), or an
+    # absolute path ending in it; the file's name alone is never compared
+    assert "f = {p:String} OR endsWith({p:String}, concat('/', f))" in ch.sql
+    assert "startsWith(f, '/') AND position({p:String}, '/') > 0" in ch.sql
+    assert "endsWith(f, concat('/', {p:String}))" in ch.sql
+    assert "b" not in ch.params and "{b:String}" not in ch.sql
     # the files[] facet is the one route to a file
     assert "arrayExists(f ->" in ch.sql
     # constraints first
@@ -194,7 +196,7 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
         return linked
 
     task = asyncio.ensure_future(links())
-    rows = await mff._rows_for(request, "ns", "src/a.cpp", "a.cpp", [], task)
+    rows = await mff._rows_for(request, "ns", "src/a.cpp", [], task)
     assert file_scans == 1  # the files match runs once, not once per slice
     assert len(bound) > 1 and sorted(m for part in bound for m in part) == sorted(linked)
     assert [r["memory_key"] for r in rows] == ["named", f"k{len(bound)}", f"k{len(bound) - 1}"]
@@ -219,6 +221,44 @@ async def test_a_link_read_that_fails_leaves_the_file_match_standing(
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", extra_namespaces=["x"])
     # a failed read is told apart from no links: the caller learns a row may be missing
     assert await mff._linked(request, "src/a.cpp", ["ns"]) is None
+
+
+@pytest.mark.asyncio
+async def test_links_are_read_from_the_repository_the_first_repo_tag_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.code.app import memory_links
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.store import code_links as store_links
+
+    # A fork and its upstream, both configured in the org, the fork first.
+    remotes = {"fork": "https://github.com/someone/app", "upstream": "https://github.com/acme/app"}
+    repos = [
+        SimpleNamespace(org="o", namespace=f"code-{name}", git_remote=remote, repo="")
+        for name, remote in remotes.items()
+    ]
+    read: list[list[str]] = []
+
+    async def no_links(org: str, trunks: list[str], *a: Any, **k: Any) -> list[dict[str, Any]]:
+        read.append(trunks)
+        return []
+
+    monkeypatch.setattr(memory_links, "configured_repos", lambda: repos)
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr(store_links, "for_paths", no_links)
+    fork, upstream = (repo_tag(r) for r in remotes.values())
+    # The plugins send the checkout's own repository first, then its other remotes.
+    for tags in ([upstream, fork], [fork, upstream], ["project:app", upstream, fork]):
+        request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", tags=tags)
+        assert await mff._linked(request, "src/a.cpp", ["ns"]) == {}
+    assert read == [["code-upstream"], ["code-fork"], ["code-upstream"]]
+    # A first repository that is not configured has no links, whatever the next one is.
+    unknown = MemoryForFileInput(
+        org="o", namespace="ns", path="src/a.cpp", tags=["repo:0000000000", upstream]
+    )
+    assert await mff._linked(unknown, "src/a.cpp", ["ns"]) == {} and len(read) == 3
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,19 @@
 // helper runs in. The resolved repository (the cache the shunt and the
 // primer share, else one bounded lookup) becomes `X-Loom-Code-Scope:
 // org/namespace`, which the server applies to every loom_code_* call that
-// names no namespace. LOOM_MCP_CODE_SCOPE=off disables.
+// names no namespace. LOOM_MCP_CODE_SCOPE=off disables. An entry in memory
+// mode (`?mode=memory` on its URL, which is where the helper can read the
+// plugin's `mode` option) names no repository and looks none up.
+//
+// For Claude Code's plugin entry (its URL names `schema_profile=plugin`) it
+// also asks the server to mark no tool schema to load up front:
+// `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
+// (the instruction block names the search for code the agent's own search
+// misses and for a task that names no file or symbol, or for one the prompt's
+// pointers miss where they are on), and a schema loaded up front is read on
+// every request of a session that may never call it; the tools stay listed
+// for the client's tool search. An entry in memory mode sends none: its
+// listing holds no code tool and loads none up front.
 //
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
@@ -36,11 +48,12 @@ import {
   gitToplevel,
   hookClient,
   loomConfigPath,
+  pluginMode,
   readConfigFile,
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
-import { readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
+import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
  *  waits on this process for the headers, so it is shorter than the shunt's.
@@ -62,23 +75,43 @@ export function projectDir(env = process.env) {
   return at >= 0 ? url.slice(at + 1) : process.cwd();
 }
 
+/** The entry's mode: the `mode` of its URL as Claude Code substituted it,
+ *  else the hooks' own setting (a URL without one: the Codex entry). */
+export function entryMode(env = process.env) {
+  const named = String(env.CLAUDE_CODE_MCP_SERVER_URL || "")
+    .split("#")[0]
+    .match(/[?&]mode=([^&]*)/);
+  return pluginMode(named ? { CLAUDE_PLUGIN_OPTION_MODE: named[1] } : env);
+}
+
+/** `X-Loom-Tool-Loading: on-demand` for Claude Code's plugin entry, {} for
+ *  an entry on another profile (Codex's, a hand-wired one) or in memory mode. */
+export function loadingHeader(env = process.env) {
+  const url = String(env.CLAUDE_CODE_MCP_SERVER_URL || "").split("#")[0];
+  const plugin = /[?&]schema_profile=plugin(?:&|$)/.test(url) && entryMode(env) !== "memory";
+  return plugin ? { "X-Loom-Tool-Loading": "on-demand" } : {};
+}
+
 /** The session's indexed repository for the project directory `dir`: the
- *  shared cache, else one bounded lookup (which also fills the cache).
+ *  shared cache, else one bounded lookup (which also fills the cache, and
+ *  which the session's first hook shares when it asks in the same instant).
+ *  What it answers is noted for the SessionStart hook, which tells its
+ *  session the namespace unless the note says the connection carries it.
  *  Outside a checkout the repository named by LOOM_CODE_REPO / `code_repo`
- *  stands in; null when there is neither, without a token, or when
- *  disabled. */
+ *  stands in; null when there is neither, without a token, in memory mode,
+ *  or when disabled. */
 export async function checkoutScope(dir = process.cwd(), { env = process.env, token = "", post } = {}) {
-  if (!envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return null;
+  if (entryMode(env) === "memory" || !envSwitch("LOOM_MCP_CODE_SCOPE", true, env)) return null;
   // Only an absolute directory: git would read "" or a relative one (an
   // unsubstituted `${CLAUDE_PROJECT_DIR}`) against the helper's own directory.
   const root = isAbsolute(dir) ? gitToplevel(dir) : "";
   const key = scopeKey(root, env);
-  if (!key || !token) return null;
-  const cached = readCache(key);
-  if (cached) return cached;
+  if (!key) return null;
   const opts = { env, token, timeoutMs: HELPER_LOOKUP_MS, consumer: "claude-code-mcp-headers" };
   if (post) opts.post = post;
-  return resolveIndexedRepo(root, opts);
+  const entry = token ? readCache(key) || (await resolveIndexedRepo(root, opts)) : null;
+  noteHeaderScope(key, entry);
+  return entry;
 }
 
 /** The token of a first-session sign-up, "" when none happened. */
@@ -130,7 +163,7 @@ async function main() {
   } catch {
     out = headersFor(token);
   }
-  process.stdout.write(JSON.stringify(out) + "\n");
+  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader() }) + "\n");
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") main();

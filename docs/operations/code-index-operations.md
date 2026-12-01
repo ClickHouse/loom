@@ -54,12 +54,17 @@ when the deployment indexes more than one repository.
   `--allow-fake-embedder` (development only).
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
   under `var/code_repos` (bind-mounted into the containers). The host operator shares
-  that directory with them through a group, gid 999 here. Prepare it once:
+  that directory with them through a group, gid 999 here. Prepare it once.
 
   ```bash
+  mkdir -p var/code_repos
   sudo chgrp -R 999 var/code_repos && sudo chmod -R g+rwX,o-rwx var/code_repos
   sudo find var/code_repos -type d -exec chmod g+s {} +
   ```
+
+  For a blue-green deploy from another checkout, point its `var/code_repos` symlink
+  at the existing mirror directory. Compose requires the bind source to exist.
+  Before switching the proxy, `redeploy.sh` checks access as both container users.
 
   The setgid bit keeps new entries in the group. Then add the host operator to the
   group and set `LOOM_CODE_REPOS_SHARED_GID=999` in `.env`, which the containers and
@@ -117,7 +122,7 @@ LOOM_CODE_REPOS_JSON='[
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | `namespace`, `org`                   | where the index lives                                                                                                         |
 | `repo`                               | `owner/name` on GitHub                                                                                                        |
-| `git_dir`, `git_remote`              | the bare clone and its remote; branches of one repository share one clone                                                     |
+| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
 | `git_branch`                         | the branch this namespace tracks                                                                                              |
 | `path_prefixes`                      | comma-separated prefixes to index; an entry without it indexes the whole tree minus the built-in denylist                     |
 | `exclude`                            | globs never indexed (list or comma-separated)                                                                                 |
@@ -219,8 +224,17 @@ and a `.loomignore` file at the indexed commit are honoured as excludes. A depen
 vendored as a git submodule is not in the bare mirror; give it its own entry and name it
 in `depends_on`. The gauge `loom.code.repos_config_errors` reports entries the server
 could not use (invalid JSON, a nameless entry, a namespace with `.` or `/`, a duplicate
-namespace); 0 means the value parsed clean. Validate the JSON before a restart
-with `docker compose --env-file .env -f dev/docker-compose.cloud.yml config`.
+namespace, a clone an earlier entry holds with another remote); 0 means the value parsed
+clean. While it is not 0 the mirror sweep removes nothing on any host, so the mirrors,
+checkouts and lock files of removed repositories stay until the error is fixed. Entries
+that share a `git_dir` share its clone only when their `git_remote` values, after the
+defaults, are the same string: branches of one repository use one spelling of the
+remote, and a fork beside its upstream sets its own `git_dir`. Name one clone with one
+spelling of its `git_dir` in every entry that shares it. On a case-insensitive volume,
+two `git_dir` values that differ only in case are one directory; the check sees that
+once the directory exists, and before the first clone both spellings pass. Use clone
+paths that differ by more than capitalization. Validate the JSON before a restart with
+`docker compose --env-file .env -f dev/docker-compose.cloud.yml config`.
 
 Who can read an index is governed by the namespace's join policy and grants
 ([tokens and grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true`
@@ -250,7 +264,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   on a persistent volume so a rollout does not re-clone every mirror on every pod.
 - `backfill` parses, chunks, extracts symbols and edges, and embeds each file. It is
   resumable: re-run it after an interruption. `--phase index` then `--phase embed` splits
-  the work, since the unembedded rows are the embed phase's queue. `--commit <sha>` pins
+  the work, since the unembedded rows are the embed phase's queue. The embed phase copies
+  vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
+  `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -283,6 +299,22 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass is done, so a resumed run, or a rerun after an interrupted pass, still
   runs it. `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect
   their directory agrees on.
+- A failed insert of rows the index phase buffered, for example one that ran past
+  `LOOM_CH_TIMEOUT_WRITE_S`, stops the run. The round of files that write belongs to
+  finishes, no later round or batch starts (under `--workers`, the batches already
+  running beside it finish), no watermark is written, and the command exits 1. Its last
+  lines on stderr name the pass, the tables and how many rows the failed writes left
+  out, then the command to run again. The count is an upper bound, because a write the
+  client gave up on can still have landed. The cursor stays before that batch and an
+  edge pass stopped this way stays owed, so the re-run resumes there, keeps the rows
+  already in the index and writes the rest. One failed write can drop rows of several
+  files, so it is not a file error: with no row left out, a run of 100 files or more
+  exits 0 with up to 1% of its files failing, a smaller run with none. The record of a
+  file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is written on its own, and a failure there
+  is that file's error. Any other failed write ends the command with the error itself
+  and no such lines: the closing write of a round that a held model call or a signal
+  had already stopped, a cursor or watermark write, and the insert of
+  `--dialect-folder-pass`.
 - `backfill-prs` loads merged-PR history from GitHub, resumable by cursor and bounded by
   GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12). `backfill-reviews`
   adds inline review comments, `backfill-assignees` requested reviewers, and
@@ -304,7 +336,22 @@ Then:
   searches then read `medium` or `high`, and the coding-agent plugins send no search
   pointers for them.
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks.
+  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  stops before a call that would take the run's spend past D dollars: it counts each
+  call in flight, and the next one, at the cost of the dearest description so far, and
+  runs one description at a time until one has reported a cost. A call that costs more
+  than every description before it can take the run past D, by that difference for each
+  such call in flight. It refuses a description model the server's price table does not
+  list, and an unlisted embedding model whose provider reports usage (OpenAI, Bedrock).
+  An embedding provider that reports no usage (Gemini, an OpenAI-compatible endpoint)
+  counts as 0 embedding tokens: the dollars are then a lower bound, and `--max-usd`
+  caps the description calls only. The last line counts the
+  chunks described, already described and remaining in the selected files, the tokens
+  the provider calls reported and their price from the price table (tokens only for a
+  model the table does not list):
+  `describe complete: 40 described, 310 current, 1150 remaining (stopped at --limit 40); 52114 input + 1876 output tokens, 9120 embedding tokens, $0.0127`.
+  A run that was bounded or interrupted is resumed by running the command again, which
+  skips the chunks already described.
 - `loom code stats` prints the watermarks (`git_head`, `scip_commit`, …) and live row
   counts; `POST /v1/code.index_status` answers the same from the API.
 
@@ -383,7 +430,8 @@ each commit into it from the entry's mirror, so a new leader starts from nothing
 With `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` on (off by default; turn it on once no
 older build serves, [upgrades](upgrades.md) step 8), the checkout's packs are hard links
 of the mirror's (each marked by a `.keep` file; an operator's own `.keep` stays),
-so a tier costs its working tree rather than a second copy of the repository; a
+so a tier costs its working tree rather than a second copy of the repository; the
+mirror's clone and fetches always write packs, never loose objects. A
 checkout that already holds its own copy, from an earlier version or an operator,
 drops it in the checkout gc of the tier's next pass with a new commit (for C/C++, the
 full-index worker's), which keeps the shared packs. That gc runs only with room for
@@ -1013,7 +1061,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. The
+every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
+or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
+rewrite gets
+`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
+leaves the large one, under the same room check as the gc (without room it logs a
+warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
@@ -1103,7 +1156,8 @@ line evidence. The import retains historical evidence until a complete run repla
 A namespace follows one branch, and a branch is indexed only when an entry names it. Add
 an entry with the same `repo` and a different `namespace` and `git_branch`; it shares the
 bare clone. Set `embed_reuse_from` to the main branch's namespace so identical chunks
-reuse embeddings. Then run `loom code init` and `loom code backfill` for the new
+reuse embeddings, whether they are embedded during the index or later by `--phase embed`
+and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
 
 ## Repairs

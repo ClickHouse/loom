@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // Offline measurement of the plugin's hook wall time: no client, no model, no
 // Loom server. Drives the hooks a plugin directory wires in hooks/hooks.json
-// the way Claude Code does (one `node <script> <Event>` per wired hook, the
-// event's hooks in parallel, the payload on stdin, the event over when the
-// last process exits) through a scripted session, against a stub server that
-// answers every op after a fixed delay and reports the checkout as indexed.
+// the way Claude Code does (one `node <script> <Event>` per wired hook whose
+// `if` takes the call, the event's hooks in parallel, the payload on stdin,
+// the event over when the last process exits; the MCP entry's headers helper
+// beside the SessionStart hook) through a scripted session, against a stub
+// server that answers every op after a fixed delay and reports the checkout
+// as indexed. Half the session's shell commands only read; the rest run tests.
 // A preload (proclog.cjs) logs every node process at its start and exit,
 // detached ones included, which gives the process counts.
 //
 //   node tests/bench/hook-wall-time.mjs --plugin <plugin dir> [--latency 300]
 //        [--tools 55] [--stops 3] [--runs 5] [--settle <ms>] [--json out.json]
+//        [--mode both|memory|code]
 //
 // To compare two revisions, run it on each one's plugin directory (for
 // `main`: `git archive origin/main integrations/claude-code-plugin | tar -x
@@ -21,10 +24,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { hostStarts } from "../hook-if.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 function args(argv) {
-  const o = { plugin: "", latency: 300, tools: 55, stops: 3, runs: 5, json: "", settle: "" };
+  const o = { plugin: "", latency: 300, tools: 55, stops: 3, runs: 5, json: "", settle: "", mode: "" };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i].replace(/^--/, "");
     if (!(k in o)) throw new Error(`unknown argument ${argv[i]}`);
@@ -88,13 +93,14 @@ function sandbox() {
   return { dir, home, tmp, cwd, transcript: path.join(dir, "session.jsonl"), proclog: path.join(dir, "proc.jsonl") };
 }
 
-/** The hooks hooks.json wires for `event` whose matcher takes `tool`. */
-function wired(manifest, event, tool) {
+/** The hooks hooks.json wires for `event` whose matcher takes `tool`, and
+ *  whose `if`, where one has it, takes the call's `input`. */
+function wired(manifest, event, tool, input) {
   const out = [];
   for (const g of manifest.hooks[event] || []) {
     const m = g.matcher;
     if (m && m !== "*" && !(tool && new RegExp(`^(?:${m})$`).test(tool))) continue;
-    for (const h of g.hooks) out.push(h);
+    for (const h of g.hooks) if (hostStarts(h, tool, input)) out.push(h);
   }
   return out;
 }
@@ -125,11 +131,15 @@ async function session(o, manifest, server) {
     TMPDIR: box.tmp,
     BENCH_CWD: box.cwd,
     CLAUDE_PLUGIN_ROOT: o.plugin,
+    // The folder the client was started in, which its MCP headers helper reads too.
+    CLAUDE_PROJECT_DIR: box.cwd,
     CLAUDE_PLUGIN_OPTION_SERVER_URL: server.url,
     LOOM_AUTO_SIGNUP: "off",
     NODE_OPTIONS: `--require ${path.join(here, "proclog.cjs")}`,
     LOOM_BENCH_PROCLOG: box.proclog,
     ...(o.settle === "" ? {} : { LOOM_CONV_SETTLE_MS: o.settle }),
+    // The install's `mode` option, as Claude Code hands it to a hook.
+    ...(o.mode ? { CLAUDE_PLUGIN_OPTION_MODE: o.mode } : {}),
   };
   const events = []; // {event, tool, ms, hooks: [{script, ms}]}
   let n = 0;
@@ -138,9 +148,15 @@ async function session(o, manifest, server) {
       box.transcript,
       JSON.stringify({ uuid: `u${n++}`, timestamp: new Date().toISOString(), sessionId: sid, ...obj }) + "\n",
     );
-  const fire = async (event, extra = {}, tool = "") => {
-    const hooks = wired(manifest, event, tool);
-    if (!hooks.length) return;
+  // `kind` names the call in the report where one tool's calls differ (a shell
+  // command that only reads, one that runs tests). A firing no hook is wired
+  // for is reported with no process and no time.
+  const fire = async (event, extra = {}, tool = "", kind = tool) => {
+    const hooks = wired(manifest, event, tool, extra.tool_input);
+    if (!hooks.length) {
+      if (tool) events.push({ event, tool: kind, ms: 0, hooks: [], out: [] });
+      return;
+    }
     const stdin = JSON.stringify({
       hook_event_name: event,
       session_id: sid,
@@ -156,20 +172,36 @@ async function session(o, manifest, server) {
     }
     events.push({
       event,
-      tool,
+      tool: kind,
       ms,
       hooks: done.map((d) => ({ script: d.script, ms: d.ms })),
       out: done.filter((d) => d.stdout.trim()).map((d) => d.script),
     });
   };
 
-  // 43 Bash, 8 Edit and 4 Read per 55 calls, spread evenly.
+  // 43 Bash, 8 Edit and 4 Read per 55 calls, spread evenly. Every other shell
+  // command only reads (a grep of one file); the rest run tests.
   const kinds = [];
   for (let i = 0; i < o.tools; i++) kinds.push(i % 7 === 3 ? "Edit" : i % 14 === 6 ? "Read" : "Bash");
+  let shells = 0;
   const stopAfter = new Set();
   for (let s = 1; s <= o.stops; s++) stopAfter.add(Math.ceil((o.tools * s) / o.stops) - 1);
 
+  // The client connects the plugin's MCP entry while the SessionStart hook
+  // runs: the entry's headers helper starts beside the hook.
+  const helper = new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(o.plugin, "bin", "loom-mcp-headers.mjs")], {
+      env: {
+        ...env,
+        CLAUDE_CODE_MCP_SERVER_URL: `${server.url}/mcp?toolset=coding&schema_profile=plugin&mode=${o.mode || "both"}#${box.cwd}`,
+      },
+      cwd: o.plugin,
+      stdio: "ignore",
+    });
+    child.on("close", resolve);
+  });
   await fire("SessionStart", { source: "startup" });
+  await helper;
   let prompt = true;
   for (let i = 0; i < kinds.length; i++) {
     if (prompt) {
@@ -180,9 +212,13 @@ async function session(o, manifest, server) {
     }
     const tool = kinds[i];
     const file = path.join(box.cwd, "src", `m${i % 8}.py`);
+    const reads = tool === "Bash" && shells++ % 2 === 0;
+    const kind = tool === "Bash" ? (reads ? "Bash (reads)" : "Bash (runs tests)") : tool;
     const input =
       tool === "Bash"
-        ? { command: `python3 -m pytest tests/test_m${i % 8}.py -q`, description: "run tests" }
+        ? reads
+          ? { command: `grep -n "return" src/m${i % 8}.py`, description: "find a line" }
+          : { command: `python3 -m pytest tests/test_m${i % 8}.py -q`, description: "run tests" }
         : tool === "Read"
           ? { file_path: file, offset: 1, limit: 40 }
           : { file_path: file, old_string: "return", new_string: "return 1 +" };
@@ -196,11 +232,11 @@ async function session(o, manifest, server) {
         usage: { input_tokens: 900, output_tokens: 120, cache_read_input_tokens: 17000 },
       },
     });
-    await fire("PreToolUse", { tool_name: tool, tool_input: input }, tool);
+    await fire("PreToolUse", { tool_name: tool, tool_input: input }, tool, kind);
     if (tool === "Edit") fs.appendFileSync(file, `# edit ${i}\nx${i} = ${i}\n`);
     const response =
       tool === "Bash"
-        ? { stdout: "60 passed in 0.41s\n".repeat(3), stderr: "", interrupted: false }
+        ? { stdout: reads ? "2:    return 1\n" : "60 passed in 0.41s\n".repeat(3), stderr: "", interrupted: false }
         : tool === "Read"
           ? { type: "text", file: { filePath: file, content: fs.readFileSync(file, "utf8") } }
           : { filePath: file, structuredPatch: [] };
@@ -208,7 +244,7 @@ async function session(o, manifest, server) {
       type: "user",
       message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_${i}`, content: "ok" }] },
     });
-    await fire("PostToolUse", { tool_name: tool, tool_input: input, tool_response: response }, tool);
+    await fire("PostToolUse", { tool_name: tool, tool_input: input, tool_response: response }, tool, kind);
     if (stopAfter.has(i)) {
       const reply = `Done with part ${i}: the registration now resolves nested names and the tests pass.`;
       line({
@@ -327,6 +363,7 @@ async function main() {
   }
   const out = {
     plugin: o.plugin,
+    mode: o.mode || "both",
     latencyMs: o.latency,
     tools: o.tools,
     stops: o.stops,
@@ -348,11 +385,13 @@ async function main() {
   };
   if (o.json) fs.writeFileSync(o.json, JSON.stringify(out, null, 2));
   const f = (x) => x.toFixed(0).padStart(6);
-  console.log(`plugin ${o.plugin}\nlatency ${o.latency} ms, ${o.tools} tool calls, ${o.stops} stops, ${o.runs} runs`);
-  console.log(`\nevent                      firings  procs  median ms  session ms`);
+  console.log(
+    `plugin ${o.plugin}\nmode ${o.mode || "both"}, latency ${o.latency} ms, ${o.tools} tool calls, ${o.stops} stops, ${o.runs} runs`,
+  );
+  console.log(`\nevent                            firings  procs  median ms  session ms`);
   for (const e of perEvent)
     console.log(
-      `${e.kind.padEnd(26)} ${String(e.firings).padStart(7)} ${String(e.processes).padStart(6)} ${f(e.medianMs)}     ${f(e.sessionMs)}`,
+      `${e.kind.padEnd(32)} ${String(e.firings).padStart(7)} ${String(e.processes).padStart(6)} ${f(e.medianMs)}     ${f(e.sessionMs)}`,
     );
   console.log(`session hook wall time: ${out.sessionHookWallMs.toFixed(0)} ms`);
   console.log(`\nhook process                              n   median ms`);

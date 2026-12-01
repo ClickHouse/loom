@@ -461,6 +461,10 @@ class MemorySearchInput(BaseModel):
     # Internal: the read makes no LLM call whatever its recipe (context.pack's
     # search), as the fast posture does, but keeps the recipe's recall width.
     _llm_free: bool = False
+    # Internal: the session the caller reads for when `session_id` is unset, so that the
+    # read spans sessions (context.pack under a read scope wider than own_session). The
+    # exposure ledger and the query node name it; no leg filters on it.
+    _reader_session_id: str | None = None
 
 
 # The hit fields that ride only under `include_usage`.

@@ -117,6 +117,8 @@ async function withCapturingServer(fn) {
 
 // The Stop test gate that takes only a run of the named tests as an answer.
 const BLOCKING = { LOOM_TEST_GATE: "block" };
+// The Stop test gate an install opts in to: it holds a session that ran no test.
+const HOLDING = { LOOM_TEST_GATE: "stop" };
 
 const HOOK_NAMES = [
   "loom-code-shunt.mjs",
@@ -129,8 +131,14 @@ const HOOK_NAMES = [
 test("malformed, empty and non-object stdin: every code hook exits 0 and prints nothing", async () => {
   const tmp = freshTmp();
   for (const hook of HOOK_NAMES) {
-    // The test gate reads its input at a Stop in either mode, and after a shell command.
-    const starts = hook === "loom-test-gate.mjs" ? [{}, { env: BLOCKING }, { event: "PostToolUse" }] : [{}];
+    // The test gate reads its input at a Stop in either holding mode, and after a shell
+    // command; the file context before an edit, after a read and at a compaction.
+    const starts =
+      hook === "loom-test-gate.mjs"
+        ? [{}, { env: HOLDING }, { env: BLOCKING }, { event: "PostToolUse" }]
+        : hook === "loom-file-context.mjs"
+          ? [{}, { event: "PostToolUse" }, { event: "PreCompact" }]
+          : [{}];
     for (const stdin of ["{not json", "", "[]", "null", '"text"', "42"]) {
       for (const how of starts) {
         const as = `${hook} ${JSON.stringify(how)} on ${JSON.stringify(stdin)}`;
@@ -174,6 +182,9 @@ test("no token: nothing is asked of the server and nothing is printed", async ()
     fs.appendFileSync(path.join(dir, "src/a.cpp"), "int g() { return 1; }\n");
     const r = await run("loom-test-gate.mjs", shell, { tmp, url, token: "", event: "PostToolUse" });
     assert.equal(r.code + r.out, "0");
+    // After a read the file context would look the file up.
+    const afterRead = await run("loom-file-context.mjs", read, { tmp, url, token: "", event: "PostToolUse" });
+    assert.equal(afterRead.code + afterRead.out, "0");
     assert.deepEqual(seen, []);
   });
 });
@@ -309,7 +320,7 @@ test("Stop gates: 401 and a hanging server both let the stop through", async () 
           r = await run(
             hook,
             { cwd: dir, session_id: "s", transcript_path: transcript },
-            { tmp, url, env: { LOOM_HOOK_TIMEOUT_MS: "500", LOOM_HOOK_EXIT_MS: "500" } },
+            { tmp, url, env: { ...HOLDING, LOOM_HOOK_TIMEOUT_MS: "500", LOOM_HOOK_EXIT_MS: "500" } },
           );
           assert.equal(r.code, 0, `${hook} ${status}`);
           assert.equal(r.out, "", `${hook} ${status}`);
@@ -335,10 +346,7 @@ test("Stop gates: a Stop the gate itself caused never blocks again", async () =>
       const r = await run(
         hook,
         { cwd: dir, session_id: "s", transcript_path: transcript, stop_hook_active: true },
-        {
-          tmp,
-          url,
-        },
+        { tmp, url, env: HOLDING },
       );
       assert.equal(r.out, "", hook);
     }
@@ -485,11 +493,16 @@ test("blast radius and test gate: only the diff's paths and hunk headers reach t
       cwd: dir,
       session_id: "s",
     };
-    // The edit's own requests: the radius and the tests line.
+    // The edit's own requests: the radius and the test line.
     await run("loom-blast-radius.mjs", edit, { tmp, url });
-    await run("loom-test-gate.mjs", { cwd: dir, session_id: "s", transcript_path: transcript }, { tmp, url });
+    await run(
+      "loom-test-gate.mjs",
+      { cwd: dir, session_id: "s", transcript_path: transcript },
+      { tmp, url, env: HOLDING },
+    );
   });
-  // code.test_gate twice: for the tests line at the edit, and at the Stop of a session that ran no test.
+  // code.test_gate twice: for the test line at the edit, and at the Stop, where the install
+  // holds stops, of a session that ran no test.
   for (const [op, times] of [
     ["/v1/code.impact", 1],
     ["/v1/code.test_gate", 2],

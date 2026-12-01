@@ -123,7 +123,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
       predicate, different object): `refines`, which retires the peer, or `conflict`
-      when the peer's `valid_at` is later than the new row's;
+      when the peer's `valid_at` is later than the new row's or its standing is above
+      the new row's ([standing](#standing-of-a-retiring-row));
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`): `duplicate`;
     - any other close peer: `conflict`.
@@ -310,7 +311,9 @@ first `loom.memory_versions` version (wall-clock ns) holding its current content
 since the last version that held another, so the order is finer than the second, a
 metadata write (touch, pin, tags) does not move it, and a value that came back is
 ordered from its return; an explicit `valid_at` earlier than that moves it back. Equal keys, or a peer
-asserted later, flag the pair for review instead. A row is always judged as itself:
+asserted later, flag the pair for review instead, and so does a judged row whose standing
+is below the peer's ([standing](#standing-of-a-retiring-row)): the audit row's pair then
+carries `reason: lower_standing_successor`. A row is always judged as itself:
 a newer peer comes to its own turn from its own mark. A retirement goes through `apply_refines`: the older row is superseded behind the
 newer (its `superseded_by`), one `memory.auto_supersede` record names it
 (reason `conflict_resolver`, so `memory.restore` undoes it), and the triple plane follows
@@ -348,6 +351,8 @@ actions, verdicts and confidences, never the text.
   overtook records nothing.
 - Only `auto_reinforce` and `newest_wins` retire; `manual_review` only flags, and
   `append_only` is never judged, nor is a `definition`, whose key is its identity.
+- A row is retired only behind a row of equal or higher standing; a sure update from a
+  lower-standing source is flagged.
 - A pinned row is never retired, flagged or cleared, and is no peer (no call is paid for a
   pair no verdict may change); a lock that refuses retirement holds.
 - The resolver dates an undone row from its first assertion: the version an Undo
@@ -529,6 +534,54 @@ empty) is never marked so: its sessions are separate tasks, where a verdict coul
 clear a flag. Under `append_only` nothing is marked, and the resolver never judges a
 definition: its key is its identity ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
+
+### Standing of a retiring row
+
+Every automatic retirement asks one more question before it writes: does the row that
+would retire another stand at least as high as that row? The paths are same-key
+supersession and a templated substitution under `newest_wins`, a templated pair inside
+one bulk batch, the memory behind a repaired single-valued triple, the value-update pass
+and the conflict resolver. Each but the last retires through a `RetirementTracker`
+(`memory/app/auto_resolution.py`), whose `skip` leaves a row above its successor live as
+it leaves a locked or pinned one; the resolver asks before it retires, and the batch
+path before it stamps the earlier row. A write that names its row (`memory.update`,
+`memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
+`memory.restore`) never asks.
+
+- **The order** is the trust rank term's (`memory/domain/standing.py`, from
+  `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
+  then `imported`, then `external`, plus one unit for an attestation that binds the row's
+  current content. A class the server does not stamp is below `external`. No column
+  stores it.
+- **A `derived` successor** counts no higher than the lowest class among the rows it was
+  derived from (`memory/app/standing.py`): its `derived_from` links in
+  `loom.memory_belief_sources` and the classes its own versions held in
+  `loom.memory_versions`, since a consolidation writes its summary over the head of one
+  merged row. A derived source is followed the same way, for at most eight derived rows and 64
+  sources each. One with no recorded source counts as `derived`.
+- **Fails closed.** A successor, a recorded source or a history that cannot be read
+  counts lowest, so it retires nothing of a known class. The successor is the row the
+  write holds, or a read-your-writes read by id, and its lineage is read the same way. A
+  `derived` successor whose own version the history does not show yet (a commit not yet
+  published) stands on the class it holds and the sources that are recorded.
+- **What a refusal leaves** (`auto_resolution.refuse_outranked`). Nothing is retired. The
+  pair is flagged through `mark_peers_conflicted`, so it is a conflict like any other:
+  both rows are served, the pair is listed by `conflicts.list` inside the caller's read
+  scope, and `conflicts.resolve` settles it. One `memory.auto_supersede_refused` audit
+  row per 200 rows names the rows left live, the row each would have retired behind, the
+  reason (`lower_standing_successor`) and the path. A row already flagged beside that
+  row is not recorded again, and a refusal owes the projection repair nothing: no row
+  changed but the flag.
+- **A write's answer.** A `refines` verdict whose peer was left live answers `conflict`
+  (`domain.conflicts.refused_refines`), from `memory.set`, `memory.update` and each
+  `memory.bulk_set` entry; its `peers` are the rows left live, without the ones that
+  retired. Every other refusal is settled after the verdict and leaves the answer as it
+  was: a same-key refusal and a refusal of a pair inside one batch flag the new row
+  once it is in, so the write still answers its own verdict and the status the row was
+  written with. The flag shows on a read of either row, in `conflicts.list` and in the
+  audit row.
+
+Standing is computed at the retirement: no column, table or setting holds it.
 
 **Which row is older.** Only the older statement of a pair ever retires, so two rows
 judged from either side never retire both (`conflict_resolver._assertion_order`, read
@@ -1202,8 +1255,8 @@ through a key the user wrote there. A `definition` never joins a cluster.
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
-renamed or moved with its code unchanged, the pass swaps the old name or path for the
-new one in the memory's text, where the plan of
+renamed or moved, with its code unchanged or edited, the pass swaps the old name or path
+for the new one in the memory's text and in its `files`, where the plan of
 `server/memory/domain/code_rename.py` offers the edit, the row is `active`, no person
 pinned, locked or verified the memory, no principal attested its text, the row is held
 in the repository's own code namespace, and the repository is indexed on one branch. A
@@ -1214,7 +1267,9 @@ The revision goes through `memory.update_by_id`'s
 write (`update.revise_as_pipeline`) on the hash of the text it was planned for. A pin,
 an attestation and a status change leave that hash as it was, so the write checks them
 again on the head it reads under the key's lock and refuses a row someone stands behind
-or that is no longer `active`. It runs with that
+or that is no longer `active`. A write that changes `files` and keeps the text leaves
+the hash as it was too, so the revision is also refused over a head whose `files` are
+not those it was planned for. It runs with that
 write's blacklist check, conflict check, embedding, audit row and `memory.revised`
 event, and it closes the facts the old value stated, as any revision does. Nobody asked
 for it, so it changes that row alone: it is written only when the conflict check is
@@ -1224,6 +1279,29 @@ queue a peer, is refused and the text stays. A revision that fails, or whose mod
 is held for the memory's writer, leaves the memory due and stamps its links as checked,
 so the pass reads the other due memories first. `memory.history` keeps the text it
 replaced ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+The pass makes the memory's links from the revised text before it writes, over the files
+the pass has already parsed, and stores them once the text is committed. A file the
+memory names that does not parse, like a failure of the index or the mirror, leaves the
+memory due with its text as it was, and the pass lists the error until the file parses.
+The write runs more steps once the version row is committed: the search document on
+ClickHouse, the late index rows, the follow-ups of the conflict check, the edges and the
+stated relations. When one of them fails, the pass reads the head back from its
+authority and, where it holds the revised text and `files`, stores the links and counts
+the memory as `renamed`; the failure is logged and noted on the worker's pass. Two steps
+past the commit can leave the links to the queue, which makes them again so that they
+read `fresh`: that read of the head, and the insert of the link rows, when either fails
+or the process stops before it. The linker also reads the index's head again as it makes
+the links. A `changed` definition renamed once more between the head the pass rechecked
+and that one is no longer where its link says, so that link is dropped and the one made
+at the new place reads `fresh`. A link
+to a definition whose text changed is not made again, which would read `fresh` against
+the code as it is now: it is written under the revised text with the baseline, the
+`changed` state and the `changed_since` it had, so the name in the text and the state of
+the code are kept apart. A `suggestion` judged for the old text is dropped and its link
+left due for the revised claim. Under the Postgres authority a revision whose
+publication is pending is linked all the same. The policy step drops the links of a due
+memory that were made from another text than the head ClickHouse holds, and leaves those
+made from the head the authority holds until ClickHouse holds it.
 
 A worker leg that catches its own failure calls `pass_context.note_failure`, so the
 supervisor counts it. A worker that declares `owned_tables` runs its first pass at boot
@@ -1695,6 +1773,9 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   `derived`, since the text is no longer what the writer stated, and every other class
   is kept, so an unattested `external` row stays out of `memory.ask` synthesis. Its
   audit row names `process:code_rename`.
+- No automatic path retires a row behind one of lower standing: the pair is flagged for
+  review ([standing](#standing-of-a-retiring-row)). A write that names its row is not
+  held to it.
 - A `high`-sensitivity row and a non-searchable type have no embedding row.
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM

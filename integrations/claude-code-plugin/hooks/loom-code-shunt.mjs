@@ -4,6 +4,12 @@
 // inside a loom-indexed repository to the code ops, and answer a GitHub
 // issue search from the tracker record. Policy: lib/code-shunt.mjs.
 //
+// Claude Code starts it before a Read or a Grep, and before a shell command
+// only when the command runs `gh` (hooks.json): any other shell command is a
+// read or a search the agent chose, waits for no process and is never
+// refused. The shell rules below are for Codex, which reads files through
+// its shell and starts the script before every shell command.
+//
 // Input: the host's PreToolUse JSON on stdin (tool_name, tool_input, cwd,
 // session_id). Output: nothing (the call proceeds) or one `deny` whose
 // reason carries the index's answer: the declarations of the lines a read
@@ -34,6 +40,7 @@ import {
   git,
   gitToplevel,
   pathUnder,
+  planeEnabled,
   postBounded,
   postFireAndForget,
   readStdinJson,
@@ -77,7 +84,7 @@ import {
   formatShuntLine,
   shouldFlushShunt,
 } from "../lib/shunt-ledger.mjs";
-import { repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
+import { lookupDue, repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
 import {
   readPrivateFile,
   readSessionState,
@@ -88,7 +95,7 @@ import {
   writeSessionState,
 } from "../lib/tmp-state.mjs";
 
-const ENABLED = envSwitch("LOOM_CODE_SHUNT", true);
+const ENABLED = planeEnabled("code") && envSwitch("LOOM_CODE_SHUNT", true);
 const MAX_LINES = Number(process.env.LOOM_SHUNT_MAX_LINES || DEFAULT_MAX_LINES);
 const READ_CAP = Math.max(0, Number(process.env.LOOM_SHUNT_READ_CAP || DEFAULT_READ_CAP) || 0);
 // The deny text stops naming its own bypass unless asked to.
@@ -96,7 +103,9 @@ const SHUNT_GREP = envSwitch("LOOM_SHUNT_GREP", true);
 const SHUNT_BASH = envSwitch("LOOM_SHUNT_BASH", true);
 // `gh issue list --search` / `gh search issues` inside an
 // indexed checkout is answered by the tracker record first. `LOOM_TRACKER_SHUNT=off`.
-const SHUNT_TRACKER = envSwitch("LOOM_TRACKER_SHUNT", true);
+// It asks tracker.duplicate_check, which is no code op, and names a tool the
+// listing of code tools alone leaves out: a session with both planes only.
+const SHUNT_TRACKER = planeEnabled("memory") && envSwitch("LOOM_TRACKER_SHUNT", true);
 const TRACKER_SEARCH_TIMEOUT_MS = Math.max(500, Number(process.env.LOOM_TRACKER_SHUNT_TIMEOUT_MS || 3000) || 3000);
 // One symbol or outline answer, asked only for a call the local rules would
 // refuse. A call it does not answer runs having waited for it: once per symbol
@@ -508,6 +517,15 @@ async function main() {
   // (LOOM_CODE_LOCAL_FIRST=on / the `local_first` option, off by default)
   // stands the guard down entirely, whatever the commits.
   if (localFirstOn()) return;
+  // A shell command with no read, search or issue search in it has nothing to
+  // judge: it costs no git call while the checkout's shared entry is fresh.
+  // One that has lapsed is renewed here, as by any other call: where this
+  // hook runs before every shell command, the file context then finds it
+  // fresh and waits for no lookup of its own.
+  const command = tool === "Bash" ? commandText(input) : "";
+  const search = tool === "Bash" && SHUNT_TRACKER ? ghIssueSearchInCommand(command) : null;
+  const bulks = tool === "Bash" && SHUNT_BASH ? parseBashBulkSegments(command) : [];
+  if (tool === "Bash" && !search && !bulks.length && !lookupDue(cwd)) return;
 
   const root = gitToplevel(cwd);
   if (!root) return;
@@ -568,22 +586,16 @@ async function main() {
     return;
   }
 
-  if (tool === "Bash" && SHUNT_TRACKER && repo.namespace) {
-    const search = ghIssueSearchInCommand(commandText(input));
-    if (search) {
-      await settleTrackerSearch(repo, { search, sessionId, ctxBase });
-      return;
-    }
+  if (search && repo.namespace) {
+    await settleTrackerSearch(repo, { search, sessionId, ctxBase });
+    return;
   }
 
-  if (tool === "Bash" && SHUNT_BASH) {
-    // Each bulk segment of a `;` / `&&` / `|` chain is counted in order; only
-    // a command that is one read or one grep can be denied.
-    const command = commandText(input);
-    const compound = isCompoundCommand(command);
-    for (const bulk of parseBashBulkSegments(command)) {
-      await settleBashBulk(repo, { bulk, cwd: path.resolve(cwd, bulk.cwd || "."), sessionId, ctxBase, compound });
-    }
+  // Each bulk segment of a `;` / `&&` / `|` chain is counted in order; only
+  // a command that is one read or one grep can be denied.
+  const compound = isCompoundCommand(command);
+  for (const bulk of bulks) {
+    await settleBashBulk(repo, { bulk, cwd: path.resolve(cwd, bulk.cwd || "."), sessionId, ctxBase, compound });
   }
 }
 

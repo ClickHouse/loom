@@ -577,6 +577,12 @@ class _GraphRepo:
     async def test_map_for(self, org, ns, paths):
         return [{"test_path": "tests/t.cpp", "src_path": "src/A.cpp", "confidence": 0.9}]
 
+    async def test_files_calling(self, org, ns, definitions, *, limit):
+        return []
+
+    async def coverage_files_for(self, org, ns, paths):
+        return {}
+
     async def pr_history_for(self, org, ns, *, paths, limit):
         return []
 
@@ -788,7 +794,7 @@ def test_context_pack_traces_precomputed_and_orientation(
             return None
 
     async def _map(repo, org, ns, prefix, budget):
-        return "# Repo map\n- **src/** (included by 3)"
+        return hc._MapArtifact("# Repo map\n- **src/** (included by 3)", "abc")
 
     monkeypatch.setattr(hc, "_render_map", _map)
     with patch.object(hc, "CodeRepo", return_value=_Repo()):
