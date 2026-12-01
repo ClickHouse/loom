@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +36,7 @@ class Inputs:
 
     automation: BotKey
     recovery: BotKey
-    pems: tuple[bytes, bytes]
+    pems: tuple[bytes, bytes] = field(repr=False)  # private keys stay out of any repr
     tls: ssl.SSLContext
 
 
@@ -45,7 +45,7 @@ def read_inputs(
     deployment_id: str,
     automation: BotKey,
     recovery: BotKey,
-    ca_file: Path | None = None,
+    ca_file: Path | None,
 ) -> Inputs:
     """Check the arguments, read both key files and the CA bundle, and refuse a key that
     does not derive its given thumbprint; no network access."""

@@ -66,8 +66,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from server.core import cell as cell_state
-from server.core.cell_identity import IDENTITY_BYTES, is_text
-from server.core.cell_identity import NAME as CELL_NAME
+from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.cell_probe import PATH as PROBE_PATH
 from server.router import cell_admin, directory, fingerprints, routing
 from server.router.limits import (
@@ -269,7 +268,7 @@ class Router:
         caches it, else the refusal: 401, or 503 while the directory cannot be read. A
         wrong credential reads nothing; each route checks the hash against its row too."""
         token = _bearer(request)
-        if not token or not CELL_NAME.fullmatch(name):
+        if not token or not is_cell_name(name):
             return _refused(401, "the credential names no cell of this directory")
         try:
             expected = await self._credential(name)
@@ -287,7 +286,7 @@ class Router:
         if not isinstance(body, dict):
             return _refused(400, "a placement is a JSON object: org, cell, fingerprint")
         org, name = cell_state.named_org(body.get("org")), body.get("cell")
-        if org is None or not isinstance(name, str) or not CELL_NAME.fullmatch(name):
+        if org is None or not is_cell_name(name):
             return _refused(400, "a placement names an org and a cell")
         presented = await self._authenticated(request, name)
         if isinstance(presented, JSONResponse):
@@ -1159,7 +1158,7 @@ def proxy_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.Asy
 
 def _malformed_cell_refusal(request: Request) -> JSONResponse | None:
     """The refusal of a cell name no cell can have, before the directory is asked."""
-    if not CELL_NAME.fullmatch(request.path_params["cell"]):
+    if not is_cell_name(request.path_params["cell"]):
         return _refused(404, "no cell has that name", code="NO_SUCH_CELL")
     return None
 
@@ -1361,8 +1360,8 @@ def _registration(
     if host_text is None or bucket is None or prefix is None or probe is None:
         return _refused(
             400,
-            f"host is required; each other field is text of at most {_TEXT_MAX} "
-            "characters, with no NUL and no lone surrogate",
+            f"host is required, and host, bucket, bucket_prefix and probe_url are text of at "
+            f"most {_TEXT_MAX} characters, with no NUL and no lone surrogate",
         )
     host = cell_state.normalise_host(host_text)
     # A host is written once and never moved: the address rule, one spelling.
