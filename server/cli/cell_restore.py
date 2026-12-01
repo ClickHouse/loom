@@ -28,6 +28,11 @@ class NotRestored(ValueError):
     """A refusal before the control claim, or the router's own: definite, never unknown."""
 
 
+class RefusedAfterClaim(ValueError):
+    """The router's own refusal after its claim answered: definite, but the metadata may be
+    partly restored, so the same command reruns once the cause is fixed."""
+
+
 class Budget:
     """One session owner reserves time for public close before cancelling work.
 
@@ -282,8 +287,12 @@ class Restore:
             await self.budget.call(cell_control.check_lock(self.conn))
             await self.budget.call(stores.nonces(ch, self.conn))
             return await self.finish(first)
+        except NotRestored as error:
+            if self.claimed is None:
+                raise
+            raise RefusedAfterClaim(str(error)) from error
         except Exception as error:
-            if self.claim_sent or isinstance(error, NotRestored):
+            if self.claim_sent:
                 raise
             # Nothing before the claim request writes to the directory or to Postgres.
             raise NotRestored(str(error)) from error
@@ -404,6 +413,13 @@ def cmd_restore(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         raise
+    except RefusedAfterClaim as error:
+        print(
+            f"loom cell restore: {error}; metadata may be partly restored; "
+            "rerun the same command after fixing the cause",
+            file=sys.stderr,
+        )
+        return 1
     except NotRestored as error:
         print(
             f"loom cell restore: {error}; the cell is not restored and must not start",

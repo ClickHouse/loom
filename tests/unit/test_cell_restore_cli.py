@@ -316,6 +316,30 @@ def test_failure_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
     assert "not restored" not in err
 
 
+def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
+    calls = []
+
+    def operator(request, row):
+        calls.append(request.method)
+        if len(calls) > 2:  # the control read after the GET and the claim
+            return httpx.Response(409, json={"error": "operator refused", "code": "CHANGED"})
+        return httpx.Response(200, json=row)
+
+    async def finish(self, first):
+        await self.budget.call(self.control(first["descriptor"]))
+
+    monkeypatch.setattr(stores, "nonces", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "finish", finish)
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert calls == ["GET", "POST", "GET"]
+    assert (
+        "router refused the read (409 CHANGED): operator refused; "
+        "metadata may be partly restored; rerun the same command after fixing the cause"
+    ) in err
+    assert "not restored" not in err and "outcome may be unknown" not in err
+
+
 def test_unavailable_directory_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
     operator = _refuse(503, "BACKEND_UNAVAILABLE", claim=True)
     assert _restore_through_control(monkeypatch, operator) == 1
