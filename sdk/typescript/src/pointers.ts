@@ -322,7 +322,31 @@ export const DOC_WORDS: ReadonlySet<string> = new Set([
 // tests or documentation.
 export const LONG_QUERY_LEXEMES = 48;
 export const INTENT_HEAD_LEXEMES = 16;
-const CAMEL_RE = /[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+/g;
+const isUpper = (ch: string) => ch >= "A" && ch <= "Z";
+const isLower = (ch: string) => ch >= "a" && ch <= "z";
+const isLowerOrDigit = (ch: string) => isLower(ch) || (ch >= "0" && ch <= "9");
+
+/** The camelCase parts of a run of ASCII letters and digits, as the hook's pattern
+ *  `[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+` matches them, in one pass: an upper-case
+ *  run that a lower-case letter follows gives its last letter to the word that letter
+ *  starts (`HTTPServer` is `HTTP`, `Server`). */
+function camelParts(piece: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  while (start < piece.length) {
+    let end = start + 1;
+    if (isUpper(piece[start])) {
+      while (end < piece.length && isUpper(piece[end])) end++;
+      if (end < piece.length && isLower(piece[end])) {
+        if (end - start > 1) end--;
+        else while (end < piece.length && isLowerOrDigit(piece[end])) end++;
+      }
+    } else while (end < piece.length && isLowerOrDigit(piece[end])) end++;
+    parts.push(piece.slice(start, end));
+    start = end;
+  }
+  return parts;
+}
 
 /** The index's lexemes of a query that can say what it asks for: each identifier, then
  *  its snake_case, camelCase and letter-digit parts when it has several, lowercased, two
@@ -336,7 +360,7 @@ function intentLexemes(query: string): string[] {
     add(ident);
     const parts = ident
       .split("_")
-      .flatMap((piece) => piece.match(CAMEL_RE) ?? [])
+      .flatMap(camelParts)
       .flatMap((token) => token.match(/[A-Za-z]+|[0-9]+/g) ?? []);
     if (parts.length > 1) parts.forEach(add);
   }

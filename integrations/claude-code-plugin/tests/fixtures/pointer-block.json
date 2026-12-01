@@ -690,6 +690,74 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/client.py:4-30 tests.client::TestClient\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
+      "name": "an upper-case run gives its last letter to the word that follows it",
+      "prompt": "Why does HTTPTestServer2 drop the first request of a keep-alive connection?",
+      "query": "Why does HTTPTestServer2 drop the first request of a keep-alive connection?",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "tests/http_server.py",
+            "start_line": 4,
+            "end_line": 30,
+            "kind": "class_skeleton",
+            "symbol": "tests.http_server::HTTPTestServer2"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 18,
+            "end_line": 22,
+            "kind": "class_skeleton",
+            "symbol": "uploads.retry::BackoffPolicy"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/http_server.py:4-30 tests.http_server::HTTPTestServer2\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
+    },
+    {
+      "name": "a word that only starts like a test word asks for nothing",
+      "prompt": "Why does the TESTIFY2x handler and the CIrcuit breaker drop the first request?",
+      "query": "Why does the TESTIFY2x handler and the CIrcuit breaker drop the first request?",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "tests/http_server.py",
+            "start_line": 4,
+            "end_line": 30,
+            "kind": "class_skeleton",
+            "symbol": "tests.http_server::Handler"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 18,
+            "end_line": 22,
+            "kind": "class_skeleton",
+            "symbol": "uploads.retry::BackoffPolicy"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
+    },
+    {
       "name": "only the opening of a long text can ask for tests",
       "prompt": "The upload path drops objects when the bucket answers slowly and the caller cancels. Steps: create a bucket, start a multipart upload, pause the network, resume it, cancel the caller, inspect the object listing, compare checksums, read the server log, count the parts, list the pending uploads, abort them, retry the whole transfer, measure the elapsed time, note the memory use, restart the worker, watch the queue drain, and finally run the regression test for the retry.",
       "top_k": 5,
