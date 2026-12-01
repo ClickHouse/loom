@@ -41,7 +41,8 @@ The pipeline's token needs the `viewer` role on the code namespace
 
 Loom 1.3.0 does not include these SDK methods or the `loom pointers` command.
 To run the examples from a source checkout, build the
-[Python SDK](../reference/python-sdk.md#install) for Python and the shell, or the
+[Python SDK](../reference/python-sdk.md#install) for Python and
+`python -m loom pointers`, or the
 [TypeScript SDK](../reference/typescript-sdk.md#install) for TypeScript.
 
 In Python:
