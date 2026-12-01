@@ -179,12 +179,15 @@ impl Client {
         let mut paced = Duration::ZERO;
         let mut refreshed = false;
         let mut replacement = None;
+        let mut last_metadata = None;
         loop {
             let token = match replacement.take() {
                 Some(token) => token,
-                None => self.auth.token().await?,
+                None => self.auth.token().await.map_err(|error| CallFailure {
+                    error,
+                    metadata: last_metadata.take(),
+                })?,
             };
-            attempts += 1;
             let builder = self.http.request(method.clone(), url.clone());
             let builder = match &body {
                 Body::Empty => builder,
@@ -202,6 +205,7 @@ impl Client {
                 }
             };
             let request = self.identified(builder, &request_id, options.timeout, &token);
+            attempts += 1;
             let mut metadata = CallMetadata::new(&request_id, attempts);
             log::debug!(target: "clickhouse_loom", "{route} attempt={attempts} rid={request_id}");
             let transport = |error: reqwest::Error, metadata: CallMetadata| {
@@ -223,6 +227,7 @@ impl Client {
                 match self.auth.refresh(&token).await {
                     Ok(Some(token)) => {
                         replacement = Some(token);
+                        last_metadata = Some(Box::new(metadata));
                         continue;
                     }
                     Ok(None) => {}
@@ -256,6 +261,7 @@ impl Client {
                     log::warn!(target: "clickhouse_loom", "{route} status=429 wait_ms={} attempts={attempts} rid={request_id}", delay.as_millis());
                     tokio::time::sleep(delay).await;
                     paced += delay;
+                    last_metadata = Some(Box::new(metadata));
                     continue;
                 }
             }

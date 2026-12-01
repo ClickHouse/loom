@@ -219,9 +219,6 @@ impl Client {
         {
             return Ok(None);
         }
-        if !supports_namespace_hint(op) {
-            return Ok(None);
-        }
         Ok(caps.can_call(op, Some(namespace)))
     }
 
@@ -367,6 +364,7 @@ impl Client {
             .iter()
             .find(|(name, _, _, _, _)| *name == op);
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
+        let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
         let replayable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
         options.validate(replayable)?;
         let retry = options.retry.as_ref().unwrap_or(&self.retry);
@@ -459,12 +457,9 @@ impl Client {
         let mut slept = Duration::ZERO;
         let mut paced = Duration::ZERO;
         let mut refreshed = false;
-        let mut replacement = None;
+        let mut token = self.auth.token().await?;
+        let mut ambiguity = None;
         loop {
-            let token = match replacement.take() {
-                Some(token) => token,
-                None => self.auth.token().await?,
-            };
             attempt += 1;
             let mut request = self
                 .identified(
@@ -500,8 +495,17 @@ impl Client {
                     if status == StatusCode::UNAUTHORIZED && !refreshed {
                         refreshed = true;
                         match self.auth.refresh(&token).await {
-                            Ok(Some(token)) => {
-                                replacement = Some(token);
+                            Ok(Some(replacement)) => {
+                                // Server replay keys include the authenticated principal.
+                                if !crate::token::same_principal(&token, &replacement) {
+                                    if let Some(error) = ambiguity.take() {
+                                        return Err(CallFailure {
+                                            error,
+                                            metadata: Some(Box::new(metadata)),
+                                        });
+                                    }
+                                }
+                                token = replacement;
                                 continue;
                             }
                             Ok(None) => {}
@@ -581,6 +585,15 @@ impl Client {
                 });
             }
             log::warn!(target: "clickhouse_loom", "{op} retry status={status} attempt={attempt} wait_ms={} rid={request_id}", delay.as_millis());
+            if !read_only
+                && match &error {
+                    Error::Transport(transport) => !transport.is_connect(),
+                    Error::Api(api) => !api.handler_never_ran(),
+                    _ => false,
+                }
+            {
+                ambiguity = Some(error);
+            }
             tokio::time::sleep(delay).await;
             slept = slept.saturating_add(delay);
         }

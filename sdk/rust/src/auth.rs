@@ -5,7 +5,6 @@ use std::{
     pin::Pin,
     sync::{Arc, RwLock},
 };
-use tokio::sync::Mutex;
 
 /// An asynchronous credential result. Implementations must not print tokens in errors.
 pub type CredentialFuture<'a> = Pin<Box<dyn Future<Output = Result<String, Error>> + Send + 'a>>;
@@ -44,7 +43,6 @@ impl<T: CredentialProvider + ?Sized> CredentialProvider for Arc<T> {
 pub(crate) struct Auth {
     provider: Option<Arc<dyn CredentialProvider>>,
     state: RwLock<(u64, String)>,
-    flight: Mutex<()>,
 }
 
 impl Auth {
@@ -57,7 +55,6 @@ impl Auth {
         Ok(Arc::new(Self {
             provider,
             state: RwLock::new((0, token)),
-            flight: Mutex::new(()),
         }))
     }
 
@@ -93,7 +90,6 @@ impl Auth {
         let auth = self.clone();
         // Keep acquisition and persistence alive after the awaiting call is cancelled.
         tokio::spawn(async move {
-            let _flight = auth.flight.lock().await;
             let token = match rejected {
                 Some(rejected) => provider.refresh(&rejected).await?,
                 None => provider.token().await?,
@@ -121,5 +117,46 @@ impl Auth {
             .map_err(|_| Error::Configuration("invalid bearer token".into()))?;
         header.set_sensitive(true);
         Ok(Some(header))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Independent {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    impl CredentialProvider for Independent {
+        fn token(&self) -> CredentialFuture<'_> {
+            Box::pin(async {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                }
+                Ok("live".into())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_acquisition_does_not_queue_behind_slow_caller() {
+        let provider = Arc::new(Independent {
+            calls: AtomicUsize::new(0),
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let auth = Auth::new(String::new(), Some(provider.clone())).unwrap();
+        let first = auth.clone();
+        let first = tokio::spawn(async move { first.token().await });
+        provider.started.notified().await;
+        let second =
+            tokio::time::timeout(std::time::Duration::from_millis(100), auth.token()).await;
+        provider.release.notify_one();
+        first.await.unwrap().unwrap();
+        assert_eq!(second.expect("live token must not queue").unwrap(), "live");
     }
 }

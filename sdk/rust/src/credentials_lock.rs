@@ -91,10 +91,39 @@ pub(crate) struct CredentialLock {
     beat: Option<thread::JoinHandle<()>>,
 }
 
-pub(crate) struct WriteClaim(PathBuf);
+pub(crate) struct WriteClaim {
+    path: PathBuf,
+    owner: String,
+}
+impl WriteClaim {
+    fn acquire(path: PathBuf, kind: &str, deadline: Instant) -> Result<Self, Error> {
+        let held = json!({
+            "pid": std::process::id(),
+            "host": hostname::get().map_err(|_| failure())?.to_string_lossy(),
+            "nonce": uuid::Uuid::new_v4().to_string(),
+            "kind": kind,
+        })
+        .to_string();
+        loop {
+            match private_dir(&path) {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return Err(failure()),
+            }
+        }
+        // Claims, including an empty one paused before publication, are never
+        // reclaimed automatically. Failed publication stays blocking.
+        fs::write(path.join("owner"), &held).map_err(|_| failure())?;
+        Ok(Self { path, owner: held })
+    }
+}
 impl Drop for WriteClaim {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        if owner(&self.path) == self.owner {
+            let _ = remove(&self.path);
+        }
     }
 }
 
@@ -103,16 +132,7 @@ impl CredentialLock {
     pub(crate) fn claim_write(&self) -> Result<WriteClaim, Error> {
         let claim = self.path.with_file_name(".credentials.lock.d.breaking");
         let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match private_dir(&claim) {
-                Ok(()) => break,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(_) => return Err(failure()),
-            }
-        }
-        let claim = WriteClaim(claim);
+        let claim = WriteClaim::acquire(claim, "write", deadline)?;
         if owner(&self.path) != self.owner {
             return Err(Error::Configuration(
                 "credentials lock ownership was lost; run `loom login` again".into(),
@@ -141,7 +161,10 @@ impl CredentialLock {
         let mut busy_tries = 0;
         loop {
             if Instant::now() >= deadline {
-                return Err(Error::Configuration("credentials lock timed out".into()));
+                return Err(Error::Credentials {
+                    message: "credentials lock timed out".into(),
+                    retryable: true,
+                });
             }
             let tmp = parent.join(format!(".credentials.lock.d.{}.tmp", uuid::Uuid::new_v4()));
             private_dir(&tmp).map_err(|_| failure())?;
@@ -180,22 +203,9 @@ impl CredentialLock {
             let previous = owner(&path);
             if stale(&path, &previous, &host) {
                 let claim = parent.join(".credentials.lock.d.breaking");
-                if private_dir(&claim).is_ok() {
+                if let Ok(_claim) = WriteClaim::acquire(claim, "breaker", Instant::now()) {
                     if owner(&path) == previous && stale(&path, &previous, &host) {
-                        let result = remove(&path);
-                        let _ = fs::remove_dir(&claim);
-                        result.map_err(|_| failure())?;
-                    } else {
-                        let _ = fs::remove_dir(&claim);
-                    }
-                } else if age(&claim) > STALE {
-                    // Rename a dead breaker's claim before removing it.
-                    let tomb = parent.join(format!(
-                        ".credentials.lock.d.{}.stale",
-                        uuid::Uuid::new_v4()
-                    ));
-                    if fs::rename(&claim, &tomb).is_ok() {
-                        let _ = fs::remove_dir_all(tomb);
+                        remove(&path).map_err(|_| failure())?;
                     }
                 }
             }
@@ -235,19 +245,12 @@ impl Drop for CredentialLock {
         }
         let claim = self.path.with_file_name(".credentials.lock.d.breaking");
         let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match private_dir(&claim) {
-                Ok(()) => break,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(_) => return,
-            }
-        }
+        let Ok(_claim) = WriteClaim::acquire(claim, "release", deadline) else {
+            return;
+        };
         if owner(&self.path) == self.owner {
             let _ = remove(&self.path);
         }
-        let _ = fs::remove_dir(claim);
     }
 }
 fn failure() -> Error {
@@ -321,6 +324,133 @@ mod tests {
         assert_eq!(owner(&lock.path), held);
         drop(lock);
         assert!(!dir.path().join(".credentials.lock.d").exists());
+    }
+
+    #[test]
+    fn unknown_claims_are_not_reclaimed_by_age() {
+        for marker in [
+            None,
+            Some("malformed"),
+            Some(r#"{"host":"foreign","pid":1}"#),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(".credentials.lock.d.breaking");
+            private_dir(&path).unwrap();
+            if let Some(marker) = marker {
+                fs::write(path.join("owner"), marker).unwrap();
+            }
+            #[allow(deprecated)]
+            filetime::set_file_mtime(
+                &path,
+                filetime::FileTime::from_system_time(SystemTime::now() - Duration::from_secs(3600)),
+            )
+            .unwrap();
+            assert!(WriteClaim::acquire(path.clone(), "write", Instant::now()).is_err());
+            assert!(path.exists());
+            assert_eq!(owner(&path), marker.unwrap_or_default());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn paused_writer_claim_survives_stale_lock_takeover_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lock =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        let claim = lock.claim_write().unwrap();
+        lock.stop.take();
+        lock.beat.take().unwrap().join().unwrap();
+        let claim_path = dir.path().join(".credentials.lock.d.breaking");
+        let held = owner(&lock.path);
+        let claim_owner = owner(&claim_path);
+        let marker: serde_json::Value = serde_json::from_str(&claim_owner).unwrap();
+        assert_eq!(marker["kind"], "write");
+        assert_eq!(marker["pid"], std::process::id());
+        assert_eq!(
+            marker["host"],
+            hostname::get().unwrap().to_string_lossy().as_ref()
+        );
+        assert_ne!(
+            marker["nonce"],
+            serde_json::from_str::<serde_json::Value>(&held).unwrap()["nonce"]
+        );
+        for path in [&lock.path, &claim_path] {
+            #[allow(deprecated)]
+            filetime::set_file_mtime(
+                path,
+                filetime::FileTime::from_system_time(SystemTime::now() - Duration::from_secs(61)),
+            )
+            .unwrap();
+        }
+        let contender =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_millis(100));
+        assert!(contender.is_err(), "a paused writer must retain exclusion");
+        assert_eq!(owner(&lock.path), held);
+        assert_eq!(owner(&claim_path), claim_owner);
+        assert!(!claim_owner.is_empty(), "a claim must record its owner");
+        // The writer resumes while the claim still excludes replacement writers.
+        fs::write(dir.path().join("snapshot"), "resumed writer").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("snapshot")).unwrap(),
+            "resumed writer"
+        );
+        drop(claim);
+        assert!(!claim_path.exists());
+        drop(lock);
+        assert!(!dir.path().join(".credentials.lock.d").exists());
+    }
+
+    #[test]
+    fn old_claim_cleanup_leaves_a_successor_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        let claim = lock.claim_write().unwrap();
+        let path = dir.path().join(".credentials.lock.d.breaking");
+        fs::remove_dir_all(&path).unwrap();
+        private_dir(&path).unwrap();
+        fs::write(path.join("owner"), "successor").unwrap();
+        drop(claim);
+        assert_eq!(owner(&path), "successor");
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn old_claim_cleanup_leaves_an_empty_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        let claim = lock.claim_write().unwrap();
+        let path = dir.path().join(".credentials.lock.d.breaking");
+        fs::remove_dir_all(&path).unwrap();
+        private_dir(&path).unwrap();
+        drop(claim);
+        assert!(path.exists(), "cleanup must not delete a successor claim");
+        fs::remove_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn lock_timeout_is_a_retryable_credentials_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        let held = owner(&lock.path);
+        let error = match CredentialLock::acquire(dir.path(), Instant::now()) {
+            Ok(_) => panic!("a live holder must block acquisition"),
+            Err(error) => error,
+        };
+        assert!(error.retryable(), "{error:?}");
+        assert!(
+            matches!(
+                &error,
+                Error::Credentials {
+                    retryable: true,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(owner(&lock.path), held);
     }
 
     #[test]

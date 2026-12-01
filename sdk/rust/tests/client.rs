@@ -54,6 +54,9 @@ mod retry_scope;
 #[path = "auth_renewal/mod.rs"]
 mod auth_renewal;
 
+#[path = "auth_retry_review/mod.rs"]
+mod auth_retry_review;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;

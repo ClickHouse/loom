@@ -10,7 +10,7 @@ use std::{
 
 /// A login profile in the credentials file shared with the Python and TypeScript SDKs.
 ///
-/// The server binding is checked again under the shared lock before every use.
+/// The server binding is checked before every use and again under the renewal lock.
 /// Refreshing runs on a worker which finishes saving even if its caller is cancelled.
 #[derive(Clone)]
 pub struct StoredLogin {
@@ -30,13 +30,7 @@ impl StoredLogin {
         let profile = profile.into();
         let data = read(&path)?;
         let entry = entry(&data, &profile)?;
-        let server = entry["server"].as_str().ok_or_else(login_required)?;
-        let server = validate_server(server)?;
-        Ok(Self {
-            path,
-            profile,
-            server: server.as_str().trim_end_matches('/').to_owned(),
-        })
+        Self::from_snapshot(path, profile, entry)
     }
 
     pub fn profile(profile: impl Into<String>) -> Result<Self, Error> {
@@ -69,19 +63,22 @@ impl StoredLogin {
         {
             return Ok(None);
         }
-        Self::from_file(path, name.trim()).map(Some)
+        Self::from_snapshot(path, name.trim().to_owned(), entry).map(Some)
     }
 
-    fn obtain(&self, rejected: Option<&str>) -> Result<String, Error> {
-        let deadline = Instant::now() + Duration::from_secs(90);
-        let parent = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let lock = CredentialLock::acquire(parent, deadline)?;
-        let mut data = read(&self.path)?;
-        let mut stored = entry(&data, &self.profile)?.clone();
+    fn from_snapshot(path: PathBuf, profile: String, stored: &Value) -> Result<Self, Error> {
+        let server = stored["server"].as_str().ok_or_else(login_required)?;
+        let server = validate_server(server)?;
+        Ok(Self {
+            path,
+            profile,
+            server: server.as_str().trim_end_matches('/').to_owned(),
+        })
+    }
+
+    fn read_bound(&self) -> Result<Value, Error> {
+        let data = read(&self.path)?;
+        let stored = entry(&data, &self.profile)?;
         if !stored["server"]
             .as_str()
             .is_some_and(|stored| same_server(stored, &self.server))
@@ -90,13 +87,36 @@ impl StoredLogin {
                 "login profile belongs to another server".into(),
             ));
         }
-        let access = stored["access_token"].as_str().unwrap_or_default();
-        let expires = stored["expires_at"].as_f64().unwrap_or_default();
-        if !access.is_empty()
-            && expires.is_finite()
-            && expires > now() + 60.0
-            && rejected != Some(access)
-        {
+        Ok(data)
+    }
+
+    fn obtain(&self, rejected: Option<&str>) -> Result<String, Error> {
+        self.obtain_until(rejected, Instant::now() + Duration::from_secs(90))
+    }
+
+    fn obtain_until(&self, rejected: Option<&str>, deadline: Instant) -> Result<String, Error> {
+        let data = self.read_bound()?;
+        if let Some(access) = usable_access(entry(&data, &self.profile)?, rejected, 60.0) {
+            return Ok(access.to_owned());
+        }
+        let parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let lock = match CredentialLock::acquire(parent, deadline) {
+            Ok(lock) => lock,
+            Err(Error::Credentials {
+                retryable: true, ..
+            }) => {
+                let data = self.read_bound()?;
+                return unavailable(entry(&data, &self.profile)?, rejected);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut data = self.read_bound()?;
+        let mut stored = entry(&data, &self.profile)?.clone();
+        if let Some(access) = usable_access(&stored, rejected, 60.0) {
             return Ok(access.to_owned());
         }
         let refresh = stored["refresh_token"]
@@ -319,13 +339,22 @@ fn refresh_failed() -> Error {
     }
 }
 fn unavailable(stored: &Value, rejected: Option<&str>) -> Result<String, Error> {
+    // Check after the failure: a token live before the refresh may have expired.
+    usable_access(stored, rejected, 0.0)
+        .map(str::to_owned)
+        .ok_or_else(refresh_failed)
+}
+fn usable_access<'a>(stored: &'a Value, rejected: Option<&str>, margin: f64) -> Option<&'a str> {
     let access = stored["access_token"].as_str().unwrap_or_default();
     let expires = stored["expires_at"].as_f64().unwrap_or_default();
-    // Check after the failure: a token live before the refresh may have expired.
-    if !access.is_empty() && expires.is_finite() && expires > now() && rejected != Some(access) {
-        Ok(access.to_owned())
+    if !access.is_empty()
+        && expires.is_finite()
+        && expires > now() + margin
+        && rejected != Some(access)
+    {
+        Some(access)
     } else {
-        Err(refresh_failed())
+        None
     }
 }
 fn save_failed() -> Error {
@@ -335,6 +364,127 @@ fn save_failed() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(expires_in: f64) -> (tempfile::TempDir, StoredLogin) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials");
+        let data = serde_json::json!({"profiles": {"test": {
+            "server": "https://example.test",
+            "access_token": "live-access",
+            "refresh_token": "refresh",
+            "expires_at": now() + expires_in
+        }}});
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let login = StoredLogin::from_file(path, "test").unwrap();
+        (dir, login)
+    }
+
+    #[test]
+    fn discovery_binds_checked_snapshot_not_replaced_file() {
+        let (_dir, login) = fixture(3600.0);
+        let checked = read(&login.path).unwrap();
+        assert!(same_server(
+            checked["profiles"]["test"]["server"].as_str().unwrap(),
+            login.server()
+        ));
+        let mut replacement = checked.clone();
+        replacement["profiles"]["test"]["server"] = "https://other.test".into();
+        replacement["profiles"]["test"]["access_token"] = "other-server-secret".into();
+        fs::write(&login.path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+
+        let discovered = StoredLogin::from_snapshot(
+            login.path.clone(),
+            "test".into(),
+            &checked["profiles"]["test"],
+        )
+        .unwrap();
+        assert_eq!(discovered.server(), "https://example.test");
+        assert!(matches!(
+            discovered.obtain_until(None, Instant::now() + Duration::from_millis(100)),
+            Err(Error::Configuration(_))
+        ));
+    }
+
+    #[test]
+    fn live_access_does_not_wait_for_unrelated_refresh_lock() {
+        let (dir, login) = fixture(3600.0);
+        let _holder =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            login
+                .obtain_until(None, Instant::now() + Duration::from_millis(100))
+                .unwrap(),
+            "live-access"
+        );
+    }
+
+    #[test]
+    fn renewal_lock_timeout_falls_back_to_live_access() {
+        let (dir, login) = fixture(30.0);
+        let _holder =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            login
+                .obtain_until(None, Instant::now() + Duration::from_millis(100))
+                .unwrap(),
+            "live-access"
+        );
+    }
+
+    #[test]
+    fn renewal_lock_timeout_refuses_expired_or_rejected_access() {
+        for (expires_in, rejected) in [(-1.0, None), (30.0, Some("live-access"))] {
+            let (dir, login) = fixture(expires_in);
+            let _holder =
+                CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1))
+                    .unwrap();
+            let error = login
+                .obtain_until(rejected, Instant::now() + Duration::from_millis(100))
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                Error::Credentials {
+                    retryable: true,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn binding_error_precedes_refresh_lock_contention() {
+        let (dir, login) = fixture(30.0);
+        let mut data = read(&login.path).unwrap();
+        data["profiles"]["test"]["server"] = "https://other.test".into();
+        fs::write(&login.path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let _holder =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        let error = login
+            .obtain_until(None, Instant::now() + Duration::from_millis(100))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Configuration(message) if message == "login profile belongs to another server"
+        ));
+    }
+
+    #[test]
+    fn removed_profile_precedes_refresh_lock_contention() {
+        let (dir, login) = fixture(30.0);
+        fs::write(&login.path, br#"{"profiles":{}}"#).unwrap();
+        let _holder =
+            CredentialLock::acquire(dir.path(), Instant::now() + Duration::from_secs(1)).unwrap();
+        let error = login
+            .obtain_until(None, Instant::now() + Duration::from_millis(100))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Credentials {
+                retryable: false,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn server_identity_normalizes_origin_and_preserves_base_path() {
