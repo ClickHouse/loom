@@ -564,7 +564,7 @@ async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkey
             if failure == "claim_shape":
                 answer.pop("mutation_generation")
             if failure == "claim_ack":
-                raise cell_control._refused("claim acknowledgement lost: stop and rerun")
+                raise cell_control.refused("claim acknowledgement lost: stop and rerun")
         return answer
 
     async def no_migration(conn):
@@ -664,7 +664,7 @@ async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypat
     monkeypatch.setattr(settings, "cell", "first")
     monkeypatch.setattr(settings, "pg_dsn", stores["first"])
     monkeypatch.setattr(settings, "document_s3_bucket", "")
-    connect, migrate = pg._connect_dedicated, cell_restore._migrate
+    connect, migrate = pg.connect_dedicated, cell_restore._migrate
     opens = 0
 
     async def count_open(**kw):
@@ -680,7 +680,7 @@ async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypat
         finally:
             await observer.close(timeout=1)
 
-    monkeypatch.setattr(pg, "_connect_dedicated", count_open)
+    monkeypatch.setattr(pg, "connect_dedicated", count_open)
     monkeypatch.setattr(cell_restore, "_migrate", lose_backend)
     ch = OfflineClickHouse()
     with pytest.raises(cell_control.Refused, match="lock session lost|attach lock lost"):
@@ -701,7 +701,7 @@ async def test_normal_restore_requires_owned_public_close_success(stores, monkey
     monkeypatch.setattr(settings, "cell", "first")
     monkeypatch.setattr(settings, "pg_dsn", stores["first"])
     monkeypatch.setattr(settings, "document_s3_bucket", "")
-    connect, close = pg._connect_dedicated, pg.close_owned
+    connect, close = pg.connect_dedicated, pg.close_owned
     failure = RuntimeError("public close acknowledgement failed")
     owned = {}
 
@@ -716,7 +716,7 @@ async def test_normal_restore_requires_owned_public_close_success(stores, monkey
         if pid == owned.get("pid"):
             raise failure
 
-    monkeypatch.setattr(pg, "_connect_dedicated", remember)
+    monkeypatch.setattr(pg, "connect_dedicated", remember)
     monkeypatch.setattr(pg, "close_owned", bad_close)
     with pytest.raises(RuntimeError) as caught:
         await cell_restore.Restore(

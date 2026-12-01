@@ -325,7 +325,7 @@ def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
 
         def ended(task: asyncio.Task[Any]) -> None:
             gate.active -= 1
-            _retrieve_task(task)
+            retrieve_task(task)
 
         task = asyncio.create_task(close())
         task.add_done_callback(ended)
@@ -529,7 +529,7 @@ def _terminate(conn: Any) -> None:
         conn.terminate()
 
 
-def _retrieve_task(task: asyncio.Task[Any]) -> None:
+def retrieve_task(task: asyncio.Task[Any]) -> None:
     if not task.cancelled():
         task.exception()
 
@@ -555,7 +555,7 @@ async def _wait_owned(task: asyncio.Task[Any], *, end: float, abort: Callable[[]
             pass
         if not task.done():
             task.cancel()
-        task.add_done_callback(_retrieve_task)
+        task.add_done_callback(retrieve_task)
         if interrupted is not None:
             raise interrupted from None
         raise
@@ -632,7 +632,7 @@ def may_have_committed(e: BaseException) -> bool:
     return isinstance(e, PostgresUnavailableError) and bool(e.extra.get("outcome_unknown"))
 
 
-async def _connect_dedicated(
+async def connect_dedicated(
     *,
     statement_timeout_ms: int = 0,
     marked: bool = True,
@@ -773,7 +773,7 @@ async def dedicated(*, statement_timeout_ms: int = 0, marked: bool = True) -> As
     without it)."""
     import asyncpg
 
-    conn = await _connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
+    conn = await connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
     try:
         try:
             yield conn

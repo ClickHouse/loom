@@ -467,7 +467,7 @@ async def test_closed_restore_attempt_refuses_before_raw_acquisition(monkeypatch
     from server.core import pg
 
     connect = AsyncMock(return_value=DriverConnection())
-    monkeypatch.setattr(pg, "_connect_dedicated", connect)
+    monkeypatch.setattr(pg, "connect_dedicated", connect)
     budget = cell_restore.Budget(1)
     budget.closed = True
     runner = cell_restore.Restore(

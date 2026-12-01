@@ -130,7 +130,7 @@ async def supervise[T](conn: Any, work: Coroutine[Any, Any, T], *, end: float) -
             pass
         if not task.done():
             task.cancel()
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         try:
             await asyncio.wait({task}, timeout=max(0.0, end - time.monotonic()))
         except BaseException:  # noqa: BLE001 — repeated cancellation preserves the first failure.

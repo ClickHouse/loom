@@ -49,7 +49,7 @@ class Budget:
 
     async def call[T](self, work: Awaitable[T], *, cleanup: bool = False) -> T:
         task = asyncio.create_task(cell_control.captured(lambda: _admitted(work, cleanup)))
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         try:
             done, _ = await asyncio.wait({task}, timeout=self.left(cleanup=cleanup))
             if not done:
@@ -217,7 +217,7 @@ class Restore:
         if protocol.encode({k: row[k] for k in overlap}) != protocol.encode(
             {k: descriptor[k] for k in overlap}
         ):
-            raise cell_control._refused(
+            raise cell_control.refused(
                 "restore registration or fingerprints changed: stop and rerun"
             )
         await cell_control.paired(self.conn, row)
@@ -226,7 +226,7 @@ class Restore:
         elif self.claimed is None or protocol.encode(
             cell_control.preconditions(row)
         ) != protocol.encode(cell_control.preconditions(self.claimed)):
-            raise cell_control._refused(
+            raise cell_control.refused(
                 "restore control generation or registration changed: stop and rerun"
             )
         await cell_control.check_lock(self.conn)
@@ -238,9 +238,9 @@ class Restore:
 
     async def open(self) -> None:
         if self.conn is not None or self.budget.closed:
-            raise cell_control._refused("a restore attempt cannot open another session")
+            raise cell_control.refused("a restore attempt cannot open another session")
         try:
-            await pg._connect_dedicated(
+            await pg.connect_dedicated(
                 statement_timeout_ms=settings.pg_statement_timeout_ms, bind=self._bind
             )
         except BaseException:

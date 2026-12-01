@@ -148,7 +148,7 @@ async def _failed_migration(
         pass
     if not task.done():
         task.cancel()
-    task.add_done_callback(pg._retrieve_task)
+    task.add_done_callback(pg.retrieve_task)
     try:
         await asyncio.wait({task}, timeout=max(0, end - time.monotonic()))
     except BaseException:  # noqa: BLE001 — preserve the first failure on repeated cancellation.
@@ -172,7 +172,7 @@ async def _failed_migration(
     finally:
         if not release.done():
             release.cancel()
-        release.add_done_callback(pg._retrieve_task)
+        release.add_done_callback(pg.retrieve_task)
 
 
 def _validated(

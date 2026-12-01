@@ -31,18 +31,18 @@ class RouterRefused(Refused):
     `BACKEND_UNAVAILABLE` is not one: the change may have committed before the answer was lost."""
 
 
-def _refused(reason: str) -> Refused:
+def refused(reason: str) -> Refused:
     return Refused([Refusal("cell control", reason)])
 
 
 def preconditions(row: dict[str, Any], *, claim: bool = False) -> dict[str, Any]:
     """Carry the whole observed registration and exact fingerprint pair."""
     if any(name not in row for name in (*CONTROL_FIELDS, "mutation_generation")):
-        raise _refused("a router replica is not upgraded for cell control fencing")
+        raise refused("a router replica is not upgraded for cell control fencing")
     try:
         generation = str(UUID(row["mutation_generation"]))
     except (ValueError, TypeError, AttributeError):
-        raise _refused(
+        raise refused(
             "a router replica returned no readable cell control generation: upgrade it"
         ) from None
     values = {name: row[name] for name in CONTROL_FIELDS}
@@ -55,11 +55,11 @@ async def check_lock(conn: Any) -> None:
     try:
         held = await apg.lock_held(conn)
     except Exception as e:  # noqa: BLE001 — an unreadable lock ends this ownership
-        raise _refused(
+        raise refused(
             f"lock session lost ({type(e).__name__}): stop and rerun with a fresh claim"
         ) from None
     if not held:
-        raise _refused("attach lock lost: stop and rerun with a fresh claim")
+        raise refused("attach lock lost: stop and rerun with a fresh claim")
 
 
 async def paired(conn: Any, row: dict[str, Any]) -> None:
@@ -72,7 +72,7 @@ async def paired(conn: Any, row: dict[str, Any]) -> None:
         or settings.cell != row.get("cell")
         or (settings.document_s3_bucket, prefix) != (row.get("bucket"), row.get("bucket_prefix"))
     ):
-        raise _refused(
+        raise refused(
             "this cell configuration and connected Postgres do not match the directory registration"
         )
 
@@ -88,9 +88,7 @@ async def claim(conn: Any, call: Call, row: dict[str, Any]) -> dict[str, Any]:
     if json.dumps(expected, sort_keys=True) != json.dumps(
         {name: answer[name] for name in CONTROL_FIELDS}, sort_keys=True
     ):
-        raise _refused(
-            "claim returned a different registration or fingerprint pair: stop and rerun"
-        )
+        raise refused("claim returned a different registration or fingerprint pair: stop and rerun")
     return answer
 
 
@@ -145,7 +143,7 @@ class Owner:
         task = asyncio.create_task(admitted())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         return task
 
     def _bind(self, conn: Any) -> bool:
@@ -154,9 +152,9 @@ class Owner:
 
     async def connect(self, *, statement_timeout_ms: int) -> None:
         if self.conn is not None or self.closed:
-            raise _refused("a control attempt cannot open another session")
+            raise refused("a control attempt cannot open another session")
         try:
-            await pg._connect_dedicated(statement_timeout_ms=statement_timeout_ms, bind=self._bind)
+            await pg.connect_dedicated(statement_timeout_ms=statement_timeout_ms, bind=self._bind)
         except BaseException:
             with contextlib.suppress(BaseException):
                 await self.close()
@@ -164,10 +162,10 @@ class Owner:
 
     async def _open(self, what: str) -> None:
         await self.connect(statement_timeout_ms=60_000)
-        refused = await apg.direct_refusals(self.conn, what)
-        refused += await apg.encoding_refusals(self.conn)
-        if refused:
-            raise Refused(refused)
+        refusals = await apg.direct_refusals(self.conn, what)
+        refusals += await apg.encoding_refusals(self.conn)
+        if refusals:
+            raise Refused(refusals)
         await apg.take_lock(self.conn, what)
 
     async def close(self, end: float | None = None) -> None:
@@ -181,7 +179,7 @@ class Owner:
             self._close_task = asyncio.create_task(
                 captured(lambda: pg.close_owned(self.conn, end=cast(float, self.close_end)))
             )
-            self._close_task.add_done_callback(pg._retrieve_task)
+            self._close_task.add_done_callback(pg.retrieve_task)
         interrupted: asyncio.CancelledError | None = None
         try:
             while not self._close_task.done():
@@ -226,7 +224,7 @@ class Owner:
 
     async def call[T](self, work: Callable[[], Awaitable[T]], *, total_s: float) -> T:
         if self.closed or self.phase_end is not None:
-            raise _refused("a closed or active control phase cannot start another phase")
+            raise refused("a closed or active control phase cannot start another phase")
         self.phase_end = time.monotonic() + total_s
         task = self._start(work)
         try:
@@ -263,7 +261,7 @@ class Owner:
     ) -> T:
         """Own one command; fatal guard failures leave only after bounded cleanup."""
         if self.conn is not None or self.phase_end is not None or self._tasks or self.closed:
-            raise _refused("a command needs a fresh control owner")
+            raise refused("a command needs a fresh control owner")
         try:
             await self.call(opening, total_s=opening_s)
             result = await asyncio.shield(self._start(work))
@@ -339,15 +337,15 @@ async def request(
             else:
                 await manager.__aexit__(None, None, None)
     except (httpx.HTTPError, TimeoutError) as e:
-        raise _refused(f"router reply unknown ({type(e).__name__}): stop and rerun") from None
+        raise refused(f"router reply unknown ({type(e).__name__}): stop and rerun") from None
     answer = cli.router_answer(response, {"cell": name}, cli.OPERATOR_REFUSALS)
     if answer is None:
-        raise _refused(cli.not_the_router(response))
+        raise refused(cli.not_the_router(response))
     if response.status_code == 404 and answer.get("code") != "NO_SUCH_CELL":
         reason = "a router replica is not upgraded for cell control fencing"
         raise RouterRefused([Refusal("cell control", reason)])
     if response.status_code != 200 and answer.get("code") == "BACKEND_UNAVAILABLE":
-        raise _refused(f"router reply unknown ({path or 'the read'}, 503): stop and rerun")
+        raise refused(f"router reply unknown ({path or 'the read'}, 503): stop and rerun")
     if response.status_code != 200:
         code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
         reason = (
@@ -377,27 +375,27 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
     before = await owner.transaction(lambda: _acceptance(conn))
     first = before["first"]
     if first is not None and (first["cell"], first["is_first"]) != (row["cell"], row["is_first"]):
-        raise _refused("the local first row names another registration")
+        raise refused("the local first row names another registration")
     already_open = not any(before.values()) and not await conn.fetchval(
         "SELECT EXISTS(SELECT 1 FROM loom.tenancy)"
     )
     if row["is_first"] and before["mode"] != "recording" and not already_open:
-        raise _refused("first-cell backout requires local recording mode; enforced goes forward")
+        raise refused("first-cell backout requires local recording mode; enforced goes forward")
     row = await claim(conn, call, row)
     if row.get("state") != "attaching":
-        raise _refused("a serving cell goes forward; state cleanup refused")
+        raise refused("a serving cell goes forward; state cleanup refused")
     # Closing and reading placed under one directory row lock excludes an ordinary
     # placement queued before the claim. A later failure deliberately leaves it closed.
     limited = await mutate(conn, call, row, "/limit", {"closed": True})
     if type(limited.get("placed_orgs")) is not int or limited["placed_orgs"] != 0:
-        raise _refused("cell holds placements: cleanup refused; the cell remains closed")
+        raise refused("cell holds placements: cleanup refused; the cell remains closed")
 
     async def clear_state() -> None:
         await paired(conn, row)
         if json.dumps(await _acceptance(conn), sort_keys=True) != json.dumps(
             before, sort_keys=True
         ):
-            raise _refused("local acceptance changed: cleanup refused; the cell remains closed")
+            raise refused("local acceptance changed: cleanup refused; the cell remains closed")
         await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         await conn.execute("ALTER TABLE loom.cell_first DISABLE TRIGGER cell_first_immutable")
         for table in ("cell_first", "tenancy_mode", "cell_self", "tenancy"):
