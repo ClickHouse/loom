@@ -541,33 +541,23 @@ async def missing(conn: Any) -> list[Defect]:
 async def first_missing(conn: Any) -> list[Defect]:
     """Restore verifies the immutable first guards' definitions and function too;
     missing() reports an absent or disabled guard."""
-    found = []
     function = "loom.cell_first_immutable"
     fn = await conn.fetchrow(_FUNCTION, function + "()")
-    if fn is None or fn["volatile"] != "v" or fn["definer"] or list(fn["config"]):
-        found.append(
-            Defect(
-                "cell_first",
-                "loom.cell_first: immutable function is absent or has unsafe attributes",
-            )
-        )
-    if fn is not None and (fn["body"], []) not in expected_functions(function):
-        found.append(
-            Defect("cell_first", "loom.cell_first: immutable function has an unrecognized body")
-        )
+    found = _function_defects(function, fn)
     if fn is not None and not await conn.fetchval(
         "SELECT p.prorettype = 'trigger'::regtype AND l.lanname = 'plpgsql' "
         "FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.oid=$1",
         fn["oid"],
     ):
         found.append(Defect("cell_first", "loom.cell_first: immutable function has another type"))
+    if found:  # the probe creates triggers on the function, which needs it sound
+        return found
     first = await _triggers(conn, CELL_FIRST_TRIGGERS)
-    expected = await _expected_first(conn) if fn is not None else {}
+    expected = await _expected_first(conn)
     for name in CELL_FIRST_TRIGGERS:
         row = first.get(("cell_first", name))
         if row is not None and (
-            fn is None
-            or row["function_oid"] != fn["oid"]
+            row["function_oid"] != fn["oid"]
             or definition_shape(row["definition"]) != expected[name]
         ):
             found.append(

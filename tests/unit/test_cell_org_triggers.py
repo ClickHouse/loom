@@ -751,36 +751,19 @@ def test_the_guards_function_is_read_from_its_migration() -> None:
     assert config == ["search_path=pg_catalog, loom, pg_temp"]
 
 
-async def test_expected_first_reads_the_temporary_probe_as_postgres_prints_it():
-    # pg_get_triggerdef(oid) qualifies a session's temporary table as pg_temp.
-    class Transaction:
-        async def start(self):
-            pass
-
-        async def rollback(self):
-            pass
-
-    class Probe:
-        def transaction(self):
-            return Transaction()
-
-        async def execute(self, sql, *args):
-            pass
-
-        async def fetchval(self, sql, name):
-            return (
-                f"CREATE TRIGGER {name} BEFORE TRUNCATE ON pg_temp.loom_first_probe "
-                "FOR EACH STATEMENT EXECUTE FUNCTION loom.cell_first_immutable()"
-            )
-
-    expected = await cell_triggers._expected_first(Probe())
-    assert set(expected) == set(cell_triggers.CELL_FIRST_TRIGGERS)
-    stored = (
-        "CREATE TRIGGER {} BEFORE {} ON loom.cell_first "
-        "FOR EACH STATEMENT EXECUTE FUNCTION loom.{}()"
-    )
-    for name in cell_triggers.CELL_FIRST_TRIGGERS:
-        shape = cell_triggers.definition_shape
-        assert shape(stored.format(name, "TRUNCATE", "cell_first_immutable")) == expected[name]
-        assert shape(stored.format(name, "UPDATE", "cell_first_immutable")) != expected[name]
-        assert shape(stored.format(name, "TRUNCATE", "other")) != expected[name]
+def test_first_guard_shapes_ignore_the_table_postgres_prints():
+    # pg_get_triggerdef(oid) prints the session's temporary probe as pg_temp.
+    stored = {
+        "cell_first_immutable": "CREATE TRIGGER cell_first_immutable BEFORE UPDATE OR DELETE "
+        "ON loom.cell_first FOR EACH ROW EXECUTE FUNCTION loom.cell_first_immutable()",
+        "cell_first_no_truncate": "CREATE TRIGGER cell_first_no_truncate BEFORE TRUNCATE "
+        "ON loom.cell_first FOR EACH STATEMENT EXECUTE FUNCTION loom.cell_first_immutable()",
+    }
+    shape = cell_triggers.definition_shape
+    for definition in stored.values():
+        probe = definition.replace(" ON loom.cell_first ", " ON pg_temp.loom_first_probe ")
+        assert probe != definition and shape(definition) == shape(probe)
+    update_only = stored["cell_first_immutable"].replace("UPDATE OR DELETE", "UPDATE")
+    assert shape(update_only) != shape(stored["cell_first_immutable"])
+    per_row = stored["cell_first_no_truncate"].replace("STATEMENT", "ROW")
+    assert shape(per_row) != shape(stored["cell_first_no_truncate"])

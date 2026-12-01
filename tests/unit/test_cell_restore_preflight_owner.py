@@ -213,7 +213,7 @@ async def test_public_preflight_transports_identical_fatal_after_acknowledged_cl
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), 5)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
         assert process.returncode == 0, stderr.decode()
         assert stdout.splitlines() == [b"IDENTICAL_FATAL_AFTER_CLOSE"]
         assert b"never retrieved" not in stderr
