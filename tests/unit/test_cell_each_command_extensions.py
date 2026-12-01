@@ -70,12 +70,6 @@ import pytest
             True,
         ),
         (["blacklist", "global", "list"], "blacklist_global_list", {"limit": 50}, False),
-        (
-            ["blacklist", "global", "remove", "7fdc7f78-5946-478e-81dc-b3effcc71f9c"],
-            "blacklist_global_remove",
-            {"pattern_id": "7fdc7f78-5946-478e-81dc-b3effcc71f9c"},
-            True,
-        ),
     ],
 )
 def test_fixed_extension_shapes(tokens, action, arguments, mutating):

@@ -31,7 +31,6 @@ _ACTIONS = _READS | {
     "ratelimit_namespace_set",
     "budget_set",
     "blacklist_global_add",
-    "blacklist_global_remove",
 }
 _TARGET_KEYS = {
     "cell",
@@ -57,7 +56,6 @@ _ARGUMENTS = {
     "budget_set": {"op", "consumer", "clear", "budget_ms", "budget"},
     "blacklist_global_add": {"pattern_id", "pattern", "pattern_type", "reason"},
     "blacklist_global_list": {"limit"},
-    "blacklist_global_remove": {"pattern_id"},
 }
 _ARGUMENT_TYPES = {
     "clear": (bool,),

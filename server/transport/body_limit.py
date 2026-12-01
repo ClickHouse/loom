@@ -34,21 +34,14 @@ from server.core.errors import classified
 
 CODE = "PAYLOAD_TOO_LARGE"
 
-_CELL_BODY_LIMITS = {
-    "/v1/admin/cell.capabilities": 1024,
-    "/v1/admin/cell.settings_list": 65536,
-    "/v1/admin/cell.settings_set": 65536,
-    "/v1/admin/cell.settings_history": 65536,
-    "/v1/admin/cell.signing_keys_list": 65536,
-    "/v1/admin/cell.signing_keys_rotate": 65536,
-    "/v1/admin/cell.signing_keys_retire": 65536,
-    "/v1/admin/cell.subject_revoke": 65536,
-    "/v1/admin/cell.ratelimit_namespace_set": 65536,
-    "/v1/admin/cell.budget_set": 65536,
-    "/v1/admin/cell.blacklist_global_add": 65536,
-    "/v1/admin/cell.blacklist_global_list": 65536,
-    "/v1/admin/cell.blacklist_global_remove": 65536,
-}
+
+def _cell_limit(path: Any) -> int | None:
+    # Every cell administration route takes a small body; the prefix covers new ones.
+    if path == "/v1/admin/cell.capabilities":
+        return 1024
+    if isinstance(path, str) and path.startswith("/v1/admin/cell."):
+        return 65536
+    return None
 
 
 def _too_large_response(limit: int, declared: int | None) -> tuple[dict[str, Any], bytes]:
@@ -78,7 +71,7 @@ class BodyLimitMiddleware:
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         limit = self.max_bytes
-        fixed_limit = _CELL_BODY_LIMITS.get(scope.get("path"))
+        fixed_limit = _cell_limit(scope.get("path"))
         if fixed_limit is not None:
             limit = min(limit, fixed_limit) if limit > 0 else fixed_limit
         if (

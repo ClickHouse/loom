@@ -252,12 +252,6 @@ def _blacklist(tokens: list[str]) -> Command:
             {"limit": _integer(options.get("--limit", "50"), 50, 1)},
             mutating=False,
         )
-    if verb == "remove" and len(rest) == 1:
-        try:
-            pattern_id = str(uuid.UUID(rest[0]))
-        except ValueError:
-            raise _refuse() from None
-        return _command("blacklist_global_remove", {"pattern_id": pattern_id})
     if verb == "add" and rest:
         options = _options(rest[1:], {"--type", "--reason"})
         kind = options.get("--type", "substring")

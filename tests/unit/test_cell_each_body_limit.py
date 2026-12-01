@@ -15,6 +15,7 @@ PATHS = [
     ("signing_keys_rotate", 65536),
     ("signing_keys_retire", 65536),
     ("subject_revoke", 65536),
+    ("blacklist_global_add", 65536),
 ]
 
 
