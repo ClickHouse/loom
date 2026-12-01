@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 from clickhouse_connect.driver._backend.httpcommon import build_http_error
+from clickhouse_connect.driver.common import ShowClickHouseErrors
 from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
@@ -38,7 +39,7 @@ def server_error(
     *,
     body_code: int | None = None,
     with_header: bool = True,
-    detail: bool | str = True,
+    detail: ShowClickHouseErrors = True,
     retried: bool = False,
 ) -> DatabaseError:
     """A ClickHouse server error as the HTTP driver raises it: `message` after the

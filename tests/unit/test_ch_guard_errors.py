@@ -6,6 +6,7 @@ import itertools
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.common import ShowClickHouseErrors
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import pg, rmt_carry
@@ -29,7 +30,7 @@ def _refusal(guard: str) -> str:
     ),
 )
 def test_every_shape_of_a_native_refusal_is_recognized(
-    guard: str, detail: bool | str, retried: bool, with_header: bool, ending: str
+    guard: str, detail: ShowClickHouseErrors, retried: bool, with_header: bool, ending: str
 ) -> None:
     message = f"{guard}{ending} (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.2.1)"
     error = server_error(message, with_header=with_header, detail=detail, retried=retried)
@@ -48,6 +49,7 @@ def test_every_shape_of_a_native_refusal_is_recognized(
         pytest.param(lambda g: server_error(f"{g}post."), id="suffix"),
         pytest.param(lambda g: server_error(f"{g} extra."), id="extra_word"),
         pytest.param(lambda g: server_error(g), id="no_ending"),
+        pytest.param(lambda g: server_error(g, detail="scrub"), id="no_ending_scrubbed"),
         pytest.param(lambda g: RuntimeError(str(server_error(f"{g}."))), id="untyped"),
         pytest.param(lambda g: DatabaseError(f"{_refusal(g)}.", code=395), id="no_driver_prefix"),
         pytest.param(lambda g: server_error(f"{g}.", detail=False), id="generic"),

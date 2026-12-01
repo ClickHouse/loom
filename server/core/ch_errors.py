@@ -161,8 +161,8 @@ _THROW_IF_START = re.compile(
     rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )"
     r"Code: 395\. DB::Exception: "
 )
-# What follows the thrown message: the end, or its `.`/`:` and the server's suffix.
-_THROW_IF_END = re.compile(r"$|[.:](?:\s|$)")
+# What follows the thrown message: its `.` or `:`, then the server's suffix or the end.
+_THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
 def error_line(e: BaseException, limit: int = 200) -> str:
