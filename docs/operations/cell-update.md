@@ -65,11 +65,11 @@ fingerprint, so its updates take the directory path from prepare on. Update and 
 prepare rerun both refuse a cell that runs with another root secret; restore the one it
 was prepared with.
 
-A later cell that an older build prepared records no pair or root-secret fingerprint
-in the directory: update changes only its local pair, and a prepare rerun and attach
-refuse it. To bring it forward, clear its local state with the
+A later cell whose directory row holds no pair, no root-secret fingerprint and a blank
+origin cannot go forward: update changes only its local pair, and a prepare rerun and
+attach refuse it. To bring it forward, clear its local state with the
 [fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state), run
-`loom cell remove --cell <cell>`, then prepare it again with this build.
+`loom cell remove --cell <cell>`, then prepare it again.
 
 ## Finish or revert
 

@@ -72,9 +72,10 @@ PLACE_MAX_S = _bound_s(PLACE_STATEMENTS)  # not a setting: derived
 # The longest limit/credential change has ten statements: begin, directory lock, row,
 # other row, WAL, credential check, update, audit, read-back and commit.
 OPERATOR_CHANGE_MAX_S = _bound_s(10)  # not a setting: derived from the bound above
-# Later registration adds one bounded reservation read to the existing identity checks,
-# both before the probe and under the directory lock. The first-cell path is unchanged.
-# tests/unit/test_cell_register.py counts the longest paths against these bounds.
+# Registration under the lock: begin, lock, row, six refusal reads (first cell, credential,
+# deployment id, host, bucket, reservations), three inserts, read-back, commit. The read
+# before the probe: the row, the first cell, then the credential, deployment id, host,
+# bucket and reservation reads. tests/unit/test_cell_register.py counts them.
 REGISTER_STATEMENTS, REFUSAL_READ_STATEMENTS = 14, 7
 REGISTER_MAX_S = _bound_s(REGISTER_STATEMENTS)
 REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
@@ -628,8 +629,14 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
             f"cell {cell!r} is registered with probe address {held['probe_url']}: run "
             "`loom cell prepare` with that --probe-url"
         )
-    if not reg.is_first and (not held["upstream_url"] or held["upstream_url"] != reg.upstream_url):
-        return f"cell {cell!r} is registered with another or blank upstream; prepare never moves it"
+    if not reg.is_first and held["upstream_url"] != reg.upstream_url:
+        if not held["upstream_url"]:
+            return (
+                f"cell {cell!r} is registered with a blank upstream, which prepare never "
+                f"fills: a cell with no placements may clear its state (fenced state "
+                f"cleanup), run `loom cell remove --cell {cell}` and prepare again"
+            )
+        return f"cell {cell!r} is registered with another upstream; prepare never moves it"
     if reg.is_first and reg.upstream_url and held["upstream_url"] != reg.upstream_url:
         return (
             f"cell {cell!r} is registered with upstream {held['upstream_url']}: set this router "
@@ -670,8 +677,6 @@ def _order_refusal(reg: Registration, first: Mapping[str, Any] | None) -> str:
             f"the first cell {first['cell']!r} is not serving yet: a later cell registers "
             "once the first cell's attach is done"
         )
-    if not reg.is_first and not reg.upstream_url:
-        return "a later cell needs its verified main-port upstream"
     if reg.is_first and not reg.upstream_url:
         return (
             "the router needs LOOM_ROUTER_UPSTREAM_URL (http or https with a host) to register "

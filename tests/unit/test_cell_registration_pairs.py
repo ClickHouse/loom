@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -68,7 +69,6 @@ def pair_router(monkeypatch):
         "first",
         "missing-keys",
         "first-keys",
-        "size",
     ],
 )
 def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fault):
@@ -88,12 +88,29 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
         body = _body(current_fp=copy.deepcopy(CURRENT), next_fp=None)
     elif fault == "missing-keys":
         del body["keys_fp"]
-    elif fault == "first-keys":
-        body = _body(keys_fp="keys-eu-1")
     else:
-        body["current_fp"]["fields"]["opaque"] = "x" * MAX_BODY_BYTES
+        body = _body(keys_fp="keys-eu-1")
     answer = _post(client, body, cell="eu-2")
     assert answer.status_code in {400, 413}
+    assert listener.asked == []
+    assert written == []
+
+
+def test_http_registration_bounds_the_pair_as_it_is_stored(pair_router):
+    """The body fits its cap as UTF-8, but the pair re-encodes with escaped non-ASCII
+    characters past the bound."""
+    client, listener, written = pair_router
+    body = _later_body()
+    body["current_fp"]["fields"]["opaque"] = "\u00e9" * (MAX_BODY_BYTES // 3)
+    raw = json.dumps(body, ensure_ascii=False).encode()
+    assert len(raw) <= MAX_BODY_BYTES
+    answer = client.post(
+        "/cells/v1/operator/cells/eu-2/register",
+        content=raw,
+        headers={"Authorization": f"Bearer {OPERATOR}", "Content-Type": "application/json"},
+    )
+    assert answer.status_code == 400
+    assert answer.json()["error"] == "the registration fingerprint pair exceeds 64 KiB"
     assert listener.asked == []
     assert written == []
 
@@ -180,7 +197,8 @@ def directory_connection(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fault", ["blank-old", "changed-current", "changed-next", "changed-keys", "exact"]
+    "fault",
+    ["blank-old", "blank-row", "changed-current", "changed-next", "changed-keys", "exact"],
 )
 async def test_registration_rerun_preserves_the_exact_published_pair(directory_connection, fault):
     reg = _registration()
@@ -196,6 +214,8 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
     }
     if fault == "blank-old":
         held["current_fp"] = None
+    elif fault == "blank-row":
+        held.update(upstream_url="", current_fp=None, next_fp=None, keys_fp="")
     elif fault == "changed-current":
         reg.current_fp["fields"]["opaque"] = "changed"
     elif fault == "changed-next":
@@ -217,6 +237,12 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
         if fault == "changed-keys":
             assert "another root secret than it was prepared with" in why
             assert "loom cell remove --cell eu-2" in why
+        if fault == "blank-row":
+            assert why == (
+                "cell 'eu-2' is registered with a blank upstream, which prepare never fills: "
+                "a cell with no placements may clear its state (fenced state cleanup), run "
+                "`loom cell remove --cell eu-2` and prepare again"
+            )
         with pytest.raises(directory.OperatorRefused) as refused:
             await directory.register(reg)
         assert refused.value.reason == why

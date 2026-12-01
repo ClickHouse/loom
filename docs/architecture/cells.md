@@ -190,26 +190,25 @@ included, to `attaching` and `serving` cells alike, in order:
 The router reaches a cell at the `upstream_url` its directory row records, an address
 inside the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written
 by prepare, so registering it changes no route; a later cell's is the one prepare names
-and the router verifies, and its own host forwards there from registration on, though
-the cell holds and places no org until an attach), never at
-the cell's public host, which names the router itself; before the first cell is
-registered, rule 4's cell is the deployment it was put in front of
-(`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the first
-cell's own host and that cell's `hosts` aliases. It forwards each request as the client
-sent it (its raw path and query, its own `Host`) with the router's own view of the
+and the router verifies, and its own host forwards there from registration on, though the
+cell holds and places no org), never at the cell's public host, which names the router
+itself; before the first cell is registered, rule 4's cell is the deployment it was put in
+front of (`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the
+first cell's own host and that cell's `hosts` aliases. It forwards each request as the
+client sent it (its raw path and query, its own `Host`) with the router's own view of the
 client's address, scheme and host in `X-Forwarded-For`, `-Proto` and `-Host`, replacing
 what the client claims there (so each cell lists the router's addresses in
-`LOOM_TRUSTED_PROXIES`, or it counts every client as the router for its sign-in limits
-and reads the scheme as the router's), drops the headers that describe one connection
-(and those `Connection` names), keeps every header line of the answer (a second
-`Set-Cookie` included), streams both bodies (a server-sent event stream included),
-answers 502 when the cell cannot be reached, and never forwards a path under `/cells/`
-(one it does not serve answers 404). A registered first cell with no upstream address
-answers 503, as any cell's does. It reads the cells, their issuers and hosts once per
+`LOOM_TRUSTED_PROXIES`, or it counts every client as the router for its sign-in limits and
+reads the scheme as the router's), drops the headers that describe one connection (and
+those `Connection` names), keeps every header line of the answer (a second `Set-Cookie`
+included), streams both bodies (a server-sent event stream included), answers 502 when the
+cell cannot be reached, and never forwards a path under `/cells/` (one it does not serve
+answers 404). A registered first cell with no upstream address answers 503, as any cell's
+does. It reads the cells, their issuers and hosts once per
 `LOOM_ROUTER_DIRECTORY_CACHE_S`, answering from the last table while a stale one is read
-again behind it, so a directory that hangs or cannot be read delays no request; before
-its first read, it answers 503. An issuer two cells list (which attach refuses) routes
-to neither.
+again behind it, so a directory that hangs or cannot be read delays no request; before its
+first read, it answers 503. An issuer two cells list (which attach refuses) routes to
+neither.
 
 A client finds an org's cell with `GET /cells/lookup?org=<org>`, unauthenticated and
 rate-limited; an org with no placement answers the first cell with the same body as an
@@ -497,32 +496,32 @@ verified origin in the cell's directory row before prepare writes the cell's own
 The first cell accepts neither an upstream nor a probe address from prepare; its
 addresses are the router's configuration.
 
-Every router replica must run this build before a later cell is prepared. An older
-router refuses the later fields as unknown, and this build refuses a later registration
-that names none of `upstream_url`, `current_fp`, `next_fp` and `keys_fp` with a 400
-asking for an upgraded `loom cell prepare`; prepare never retries with fewer fields. A
-response without the exact verified origin refuses. A rerun keeps the registered origin,
-refuses a later cell whose origin is blank, and never fills or moves that address.
+A router that does not know `upstream_url`, `current_fp`, `next_fp` and `keys_fp`
+refuses them as unknown, so every router replica must know them before a later cell is
+prepared. A router that knows them refuses a later registration that names none of them
+with a 400 asking for an upgraded `loom cell prepare`; prepare never retries with fewer
+fields. A response without the exact verified origin refuses. A rerun keeps the
+registered origin, refuses a later cell whose origin is blank, and never fills or moves
+that address.
 
 A rerun of a later cell also refuses when its root-secret fingerprint differs from the
 one registration recorded: the cell runs with another root secret, and prepare and
 `loom cell update` refuse it until it runs with the original one again. A cell with no
 placements can instead be cleared, removed and prepared again, as below.
 
-A later cell that an older build registered (a blank origin and `keys_fp`, no pair)
-cannot go forward: a rerun and attach refuse it, `loom cell update` changes only its
-local pair, and `loom cell remove` deletes only the directory row, so a fresh prepare is
-then refused by the cell's own `loom.cell_first`, `loom.tenancy_mode` and
-`loom.cell_self` rows. Its recovery is the
+A later cell whose directory row holds a blank origin and `keys_fp` and no pair cannot
+go forward: a rerun and attach refuse it, `loom cell update` changes only its local
+pair, and `loom cell remove` deletes only the directory row, so a fresh prepare is then
+refused by the cell's own `loom.cell_first`, `loom.tenancy_mode` and `loom.cell_self`
+rows. Its recovery is the
 [fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
 which deletes those rows and `loom.tenancy` and drops the org triggers, then
 `loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL`
-again, `loom cell prepare` from this build.
+again, `loom cell prepare`.
 
 The replica that answers a registration reads credentials and routes again at once;
-other replicas do so within `LOOM_ROUTER_DIRECTORY_CACHE_S`. Unknown commit or reply
-outcomes stop the invocation before local writes; a fresh normal prepare rerun reads
-and verifies the actual row.
+other replicas do so within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown commit or reply
+stops prepare before it writes locally; a rerun reads and verifies the row.
 
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
 forwards to it from registration on, but it holds and places no org.
@@ -822,9 +821,8 @@ heartbeat lacks `LOOM_CELL` or names another cell. Prepare does three things, in
    No other cell's row may hold the hash, as its current or next one. A later
    registration also stores the verified current/next fingerprint pair in that same
    transaction, after checking both values against every other cell's reservations;
-   the first cell's registration names no pair and leaves it NULL. Every router replica
-   must run this build before a later cell is prepared
-   ([preparing a cell](#preparing-a-cell)).
+   the first cell's registration names no pair and leaves it NULL. A router that does
+   not know the pair's fields refuses them ([preparing a cell](#preparing-a-cell)).
 3. **It writes the cell's rows**: the mode (`recording` on the first cell, `enforced` on
    a later one), the `first` row and `current`.
 
