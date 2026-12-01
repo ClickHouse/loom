@@ -142,16 +142,12 @@ def encode_page(
         "hits": hits,
         READ_SCOPE_KEY: stored_read_scope(request_scope()),
     }
-    if first_page:
-        # Scope metadata lets later pages count the original hits without keeping their text.
-        page["first_page_scope"] = [
-            {
-                "namespace": hit.namespace,
-                "row_identity": hit._row_identity,
-                "source": hit.source,
-            }
-            for hit in first_page
-        ]
+    # Scope metadata lets later pages count the original hits without keeping their text; the
+    # key is always present, so a page without it was parked before it existed.
+    page["first_page_scope"] = [
+        {"namespace": hit.namespace, "row_identity": hit._row_identity, "source": hit.source}
+        for hit in first_page
+    ]
     if replay:
         page["replay"] = True
     return json.dumps(

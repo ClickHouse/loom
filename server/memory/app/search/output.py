@@ -104,6 +104,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
             allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
         )
     )
+    if withheld and "first_page_scope" not in payload:
+        # A page parked before the first page's scope was kept cannot say how many of its
+        # candidates are still readable.
+        return empty
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
