@@ -254,6 +254,23 @@ def test_a_run_sized_from_the_host_gains_no_edge_pass(
     assert not store.state.get("backfill_edges_owed:index")
 
 
+def test_a_pass_recorded_by_a_sized_run_cannot_be_declined_by_the_next(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The interrupted run wrote batches side by side, so the pass is owed whatever the
+    next run's flags say, and a run that runs the pass anyway is sized from the host."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    counts = _sized_host(monkeypatch)
+    plan["fail_batch"] = "f29.py"  # four workers cut 450 files every 29
+    with pytest.raises(_Interrupted):
+        _backfill(workers=None)
+    assert store.state["backfill_edges_owed:index"] == "workers"
+    plan["fail_batch"] = None
+    assert _backfill(workers=None, no_edges_second_pass=True) == 0
+    assert counts == [4, 4] and plan["edges"] == 1
+    assert store.state["backfill_edges_owed:index"] == ""
+
+
 @pytest.mark.parametrize(
     "run",
     [{}, {"paths_file": "repair.txt", "edges_second_pass": True}],

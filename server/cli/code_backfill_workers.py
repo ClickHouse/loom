@@ -169,10 +169,11 @@ def sized(files: int, *, hosted: bool) -> int:
 
     One for every two CPUs the process may use: a worker extracts at about one core,
     and the other is left to the embedder's threads, to ClickHouse and to whatever
-    else the host serves. One per GiB of memory still free, and at most
-    `web_workers.MAX_WORKERS`. One per 50 files: a smaller run stays in this process,
-    which starts nothing. Each worker's local model then embeds on at least two
-    one-thread streams, its share of the CPUs among the workers started.
+    else the host serves. One per GiB of memory still free, one in all where free
+    memory cannot be read, and at most `web_workers.MAX_WORKERS`. One per 50 files:
+    a smaller run stays in this process, which starts nothing. Each worker's local
+    model then embeds on at least two one-thread streams, its share of the CPUs among
+    the workers started.
 
     One when a hosted embedder embeds inline (`hosted`): each worker sends its own
     provider calls and nothing bounds them across processes, so N workers would send

@@ -494,7 +494,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             print("first full backfill of this namespace: edge second pass implied")
         elif owed == "workers":
             print("workers: batches were written side by side; the edge pass binds them")
-        second = await _second_edge_pass(run, paths, workers)
+        second = await _second_edge_pass(run, paths, workers, size=size)
     # By pass, read before the edge pass's rows join the run's counters below.
     lost = {"index phase": unwritten(counters), "second edge pass": unwritten(second or {})}
     if second is not None:
@@ -642,8 +642,12 @@ def edge_pass_owed(
     whatever the flags say: a file there resolved against a name table the other
     workers were still filling, where one process would have bound it, so a
     `--paths-file` repair runs it too and `--no-edges-second-pass` does not
-    decline it. Only a count the operator set gets there: a run sized from the host
-    starts no worker unless it owes the pass in one process (`_worker_count`)."""
+    decline it. A run sized from the host starts no worker unless it owes the pass
+    in one process (`_worker_count`), so a run that declines the pass writes side by
+    side only under a count the operator set. The pass such a run recorded
+    (`recorded == "workers"`) stays owed by every later run until one finishes it,
+    whether the earlier count was sized or set: a later run cannot decline it, and
+    because it runs the pass anyway it is sized from the host too."""
     if side_by_side or recorded == "workers":
         return "workers"
     if explicit:
@@ -656,7 +660,7 @@ def edge_pass_owed(
 
 
 async def _second_edge_pass(
-    run: _Run, paths: list[str], workers: code_backfill_workers.Workers | None
+    run: _Run, paths: list[str], workers: code_backfill_workers.Workers | None, *, size: int
 ) -> dict[str, int]:
     """The edges-only pass over the same paths once the whole
     tree is indexed. The first pass resolved each file against the name table
@@ -667,13 +671,14 @@ async def _second_edge_pass(
     index as it now stands (`forget_index_reads`), not what the index phase cached
     of it. Across `workers` its batches run in any order: names resolve against the
     finished symbols, but a Python class's inherited members are read from the edges
-    the pass has rewritten so far, which one process reads in tree order."""
+    the pass has rewritten so far, which one process reads in tree order. `size` is
+    the run's files per cursor batch, the one its workers were counted by."""
     from server.code.app.index.ingest_resolve import forget_index_reads
 
     forget_index_reads()
     started = time.monotonic()
     counters = run.edges
-    batches = _cursor_batches(paths, size=_batch_files(len(paths), run.args.workers))
+    batches = _cursor_batches(paths, size=size)
     print(f"second edge pass: {len(paths)} files against the finished name table")
     if workers is None:
         for _b, chunk in batches:

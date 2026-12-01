@@ -475,7 +475,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "skip the implied second pass of a first full backfill; the run then stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count",
+           "help": "skip the implied second pass of a first full backfill; the run then stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. A pass owed by batches written side by side, in this run or an earlier one whose count was sized or set, cannot be declined",
            "metavar": null
           },
           {

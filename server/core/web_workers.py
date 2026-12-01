@@ -166,7 +166,9 @@ def default_workers(
     free: bool = False,
 ) -> int:
     """`free` counts the memory still free instead of the limits: MemAvailable, and
-    each cgroup limit less the cgroup's working set."""
+    each cgroup limit less the cgroup's working set. Where none of them can be read
+    (no /proc/meminfo and no cgroup limit, as off Linux) the free count is one:
+    nothing says a second process fits."""
     if proc_cgroup is None:
         proc_cgroup = _read(Path("/proc/self/cgroup")) or ""
     if meminfo is None:
@@ -177,8 +179,9 @@ def default_workers(
         _meminfo_bytes(meminfo, "MemAvailable" if free else "MemTotal"),
     )
     n = float(min(cpu_limit(cpus=cpus, proc_cgroup=proc_cgroup, root=root), MAX_WORKERS))
-    if mem != math.inf:
-        n = min(n, mem // WORKER_MEMORY_BYTES)
+    if mem == math.inf:
+        return 1 if free else int(n)
+    n = min(n, mem // WORKER_MEMORY_BYTES)
     return max(1, int(n))
 
 

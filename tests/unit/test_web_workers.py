@@ -138,6 +138,16 @@ def test_free_memory_counts_what_the_host_has_left(tmp_path: Path) -> None:
     assert default_workers(**args, free=True) == 3
 
 
+def test_free_memory_that_cannot_be_read_counts_one(tmp_path: Path) -> None:
+    """No /proc/meminfo and no cgroup limit: nothing says a second process fits beside
+    what already runs. The limits' own count stays bounded by the CPUs."""
+    args = {"cpus": 10, "proc_cgroup": "", "meminfo": "", "root": tmp_path}
+    assert default_workers(**args, free=True) == 1
+    assert default_workers(**args) == MAX_WORKERS
+    total_only = {**args, "meminfo": BIG_MEM}  # MemTotal, no MemAvailable
+    assert default_workers(**total_only, free=True) == 1
+
+
 def test_free_memory_is_a_cgroup_limit_less_its_working_set(tmp_path: Path) -> None:
     """The container's limit, less what its processes hold; the file cache the kernel
     can drop is not held."""

@@ -64,7 +64,9 @@ def _add_backfill_pass_flags(p_bf: argparse.ArgumentParser) -> None:
         "--no-edges-second-pass",
         action="store_true",
         help="skip the implied second pass of a first full backfill; the run then "
-        "stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count",
+        "stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. "
+        "A pass owed by batches written side by side, in this run or an earlier one "
+        "whose count was sized or set, cannot be declined",
     )
     p_bf.add_argument(
         "--dialect-folder-pass",
